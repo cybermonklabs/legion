@@ -47,7 +47,6 @@ func TestEveryAlterTableSubcommandOfTheEmbeddedSetIsClassified(t *testing.T) {
 		t.Fatalf("alter table subcommands the reader does not classify, each to be classified in pgmigrate's reader with its test:\n%s", strings.Join(entries, "\n"))
 	}
 	t.Run("the embedded set and an added set tablespace", func(t *testing.T) {
-		t.Parallel()
 		const added = "99999999999999_issues_tablespace.up.sql"
 		set := migrationSubset(t, migrationFiles, func(int) bool { return true })
 		set["migrations/"+added] = &fstest.MapFile{Data: []byte("alter table issues set tablespace pg_default;\n")}

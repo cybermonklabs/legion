@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -73,7 +74,7 @@ const (
 	fixCallUnread        = "call a function by a name written in the text, whose body is plpgsql or sql that the guard and CI read"
 )
 
-func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Locking, migrations []pgmigrate.Migration, recorded map[int]bool, selected func(int) bool) (guardPlan, error) {
+func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Locking, migrations []pgmigrate.Migration, recorded map[int]bool, selected func(int) bool) (_ guardPlan, err error) {
 	superseded := s.supersededByVersion()
 	var pending []pgmigrate.Migration
 	for _, migration := range migrations {
@@ -90,6 +91,11 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 	if err := run.PinSession(ctx, conn); err != nil {
 		return guardPlan{}, fmt.Errorf("pin the large-table guard's settings: %w", err)
 	}
+	restore, err := s.boundGuardReads(ctx, conn)
+	if err != nil {
+		return guardPlan{}, err
+	}
+	defer func() { err = errors.Join(err, restore()) }()
 	name := pending[0].Name
 	overloads, err := catalogOverloads(ctx, conn, run, name, recordedDefinitions(migrations, recorded))
 	if err != nil {
@@ -124,6 +130,28 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 		return guardPlan{}, fmt.Errorf("migrations refused, none applied: %w", errors.Join(refusals...))
 	}
 	return g.plan, nil
+}
+
+// boundGuardReads sets conn's statement_timeout, session-level, to the runner's bound
+// (pgmigrate.MigrationStatementTimeout) for the guard's reads before the run, so the role's own
+// default does not end them, and answers the function that sets the value in force before again.
+func (s *Store) boundGuardReads(ctx context.Context, conn *pgx.Conn) (restore func() error, err error) {
+	var previous string
+	if err := conn.QueryRow(ctx, `select current_setting('statement_timeout')`, pgx.QueryExecModeExec).Scan(&previous); err != nil {
+		return nil, fmt.Errorf("read the session's statement_timeout before the large-table guard's reads: %w", err)
+	}
+	bound := strconv.FormatInt(pgmigrate.MigrationStatementTimeout.Milliseconds(), 10)
+	if _, err := conn.Exec(ctx, `select set_config('statement_timeout', $1, false)`, pgx.QueryExecModeExec, bound); err != nil {
+		return nil, fmt.Errorf("bound the large-table guard's reads by the runner's statement_timeout: %w", err)
+	}
+	return func() error {
+		restoring, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lockTimeout())
+		defer cancel()
+		if _, err := conn.Exec(restoring, `select set_config('statement_timeout', $1, false)`, pgx.QueryExecModeExec, previous); err != nil {
+			return fmt.Errorf("give the session's statement_timeout %s back after the large-table guard's reads: %w", previous, err)
+		}
+		return nil
+	}, nil
 }
 
 type runRelation struct {

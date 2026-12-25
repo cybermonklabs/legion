@@ -123,7 +123,6 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 		"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": "1s",
 	}
 	t.Run("job", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		tableWithRows(t, database, "ib_boot_t")
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env, Without: []string{indexBuildJobOffSetting}})
@@ -133,7 +132,6 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 		awaitValidIndex(t, database, "ib_boot_k")
 	})
 	t.Run("job_off", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		tableWithRows(t, database, "ib_boot_t")
 		holdWriterLock(t, database, "ib_boot_t")

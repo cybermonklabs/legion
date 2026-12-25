@@ -171,7 +171,6 @@ func TestTheRulesLookupOfACallGivesEveryMoveOfATypeName(t *testing.T) {
 		{"control: an underscore-named parameter's type, with no move between", "_ib_d", "select 1", []string{"select 20"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			set := []pgmigrate.Migration{
 				{Version: 1, Name: "0001_types.up.sql", SQL: "create type ib_d as (a integer);\ncreate type ib_e as (a integer);\n" + define(row.parameter, "10")},
 				{Version: 2, Name: "0002_move.up.sql", SQL: row.move},

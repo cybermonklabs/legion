@@ -226,7 +226,6 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 		{"create trigger g before insert on t for each row execute function f()", ""},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			refusals := refusalsOf(t, row.sql)
 			switch {
 			case row.want == "" && len(refusals) != 0:
@@ -393,7 +392,6 @@ func TestReadPiecesPlacesBodiesAndTemplates(t *testing.T) {
 			}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			reading, err := ReadPieces(row.sql)
 			if err != nil {
 				t.Fatal(err)
@@ -428,7 +426,6 @@ func TestReadPiecesPlacesBodiesAndTemplates(t *testing.T) {
 		})
 	}
 	t.Run("a body of a language the reader does not read is refused", func(t *testing.T) {
-		t.Parallel()
 		placed := placedOf(t, "create function f() returns void language plpython3u as $$ pass $$")
 		why, _ := AnySizeRefusal(placed[len(placed)-1])
 		if _, ok := placed[len(placed)-1].Statement.(DynamicSQL); !ok || why == "" {
@@ -454,7 +451,6 @@ func TestBodyDDLLiftsATemplateOnlyWhereItsNamesAreLiteral(t *testing.T) {
 		{body("alter table t add constraint k foreign key (c) references u (id)"), true},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			placed := placedOf(t, row.sql)
 			lifted := slices.ContainsFunc(placed, BodyDDL)
 			if lifted != row.lift {
@@ -585,7 +581,6 @@ func TestReadStatementsReadsWritesAndParents(t *testing.T) {
 			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t"), Target: "(k)"}}}}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			requireStatements(t, row.sql, readsAsLibpgQueryDoes(t, row.sql), row.want)
 		})
 	}
@@ -633,7 +628,6 @@ func TestReadInPartReadsEachFormWholeOrSaysWhy(t *testing.T) {
 		{sql: "create table t2 as execute p", partial: true},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			statements, err := ReadStatements(row.sql)
 			if err != nil || len(statements) != 1 {
 				t.Fatalf("ReadStatements(%q) = %#v, %v; want one statement", row.sql, statements, err)

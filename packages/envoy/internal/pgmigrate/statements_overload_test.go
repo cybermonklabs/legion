@@ -40,7 +40,6 @@ func TestReadStatementsKeepsAnOverloadsArgsApartFromTypeSyntax(t *testing.T) {
 		{`"char"`, "char"},
 	} {
 		t.Run(row.parameters, func(t *testing.T) {
-			t.Parallel()
 			sql := "create function ib_f(" + row.parameters + ") returns void language sql as $$ select 1 $$"
 			f, ok := readsAsLibpgQueryDoes(t, sql)[0].(CreateFunction)
 			if !ok || f.Args != row.args {
@@ -71,7 +70,6 @@ func TestReadStatementsKeepsAPublicTypeApartFromPgCatalogsOfItsName(t *testing.T
 		{`public."Int4"`, `"Int4"`},
 	} {
 		t.Run(row.parameters, func(t *testing.T) {
-			t.Parallel()
 			sql := "create function ib_f(" + row.parameters + ") returns void language sql as $$ select 1 $$"
 			f, ok := readsAsLibpgQueryDoes(t, sql)[0].(CreateFunction)
 			if !ok || f.Args != row.args {
@@ -156,7 +154,6 @@ func TestDefinedBelowKeepsTheOverloadOfEachTypeAQuotedNameLooksLike(t *testing.T
 		{`"int4[]"`, `public."int4[]"`, []string{"select 20"}},
 	} {
 		t.Run(row.first+" then "+row.second, func(t *testing.T) {
-			t.Parallel()
 			set := []Migration{
 				{Version: 10, Name: "0010_a.up.sql", SQL: "create or replace function ib_f(" + row.first + ") returns int language sql as $$ select 10 $$"},
 				{Version: 20, Name: "0020_b.up.sql", SQL: "create or replace function ib_f(" + row.second + ") returns int language sql as $$ select 20 $$"},
@@ -189,7 +186,6 @@ func TestDefinedBelowKeepsTheOverloadOfAPublicTypeUnderAPgCatalogNameAndOfEachTy
 		{"pg_catalog.int4", "integer", []string{"select 20"}},
 	} {
 		t.Run(row.first+" then "+row.second, func(t *testing.T) {
-			t.Parallel()
 			set := []Migration{
 				{Version: 10, Name: "0010_a.up.sql", SQL: "create or replace function ib_f(" + row.first + ") returns int language sql as $$ select 10 $$"},
 				{Version: 20, Name: "0020_b.up.sql", SQL: "create or replace function ib_f(" + row.second + ") returns int language sql as $$ select 20 $$"},
@@ -279,7 +275,6 @@ func TestDefinedBelowKeepsEachOverloadOfATypeNameAMoveMadeDenoteAnotherType(t *t
 		{"control: a domain's owner changed", around("ib_d", "alter domain ib_d owner to current_user"), later},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			var set []Migration
 			for i, sql := range row.migrations {
 				set = append(set, Migration{Version: 10 * (i + 1), Name: fmt.Sprintf("%04d_m.up.sql", 10*(i+1)), SQL: sql})

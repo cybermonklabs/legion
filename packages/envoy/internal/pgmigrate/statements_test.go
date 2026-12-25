@@ -99,7 +99,6 @@ func TestReadStatementsReadsEachMigrationAsLibpgQueryDoes(t *testing.T) {
 	t.Parallel()
 	texts := dispatchMigrations(t)
 	t.Run("libpg_query's walk reads each migration", func(t *testing.T) {
-		t.Parallel()
 		for _, name := range sortedNames(texts) {
 			if _, err := libpgQueryStatements(texts[name]); err != nil {
 				t.Errorf("%s: %v", name, err)
@@ -108,7 +107,6 @@ func TestReadStatementsReadsEachMigrationAsLibpgQueryDoes(t *testing.T) {
 	})
 	for _, name := range sortedNames(texts) {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			readsAsLibpgQueryDoes(t, texts[name])
 		})
 	}
@@ -283,7 +281,6 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			requireStatements(t, row.sql, readsAsLibpgQueryDoes(t, row.sql), row.want)
 		})
 	}
@@ -310,7 +307,6 @@ func TestReadStatementsKeepsTypeNamesApartFromTypeSyntax(t *testing.T) {
 	} {
 		for _, command := range []string{"add column c ", "alter column c type "} {
 			t.Run(command+row.typ, func(t *testing.T) {
-				t.Parallel()
 				sql := "alter table t " + command + row.typ
 				statements := readsAsLibpgQueryDoes(t, sql)
 				if len(statements) != 1 {
@@ -492,7 +488,6 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			var got []Statement
 			if row.readerOnly {
 				var err error
@@ -557,13 +552,11 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 		return entries
 	}
 	t.Run("the embedded set", func(t *testing.T) {
-		t.Parallel()
 		if entries := unclassified(t, texts); len(entries) != 0 {
 			t.Fatalf("statements the reader does not know, each to be classified with its libpg_query row:\n%s", strings.Join(entries, "\n"))
 		}
 	})
 	t.Run("the embedded set and a refresh of a materialized view", func(t *testing.T) {
-		t.Parallel()
 		withRefresh := map[string]string{"99999999999999_refresh.up.sql": "refresh materialized view m;"}
 		for name, text := range texts {
 			withRefresh[name] = text
@@ -574,7 +567,6 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 		}
 	})
 	t.Run("no landed body holds a backslash right before a quote in a plain string", func(t *testing.T) {
-		t.Parallel()
 		bodies := 0
 		var held []string
 		scan := func(name, body string) {
@@ -686,12 +678,10 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			requireStatements(t, row.sql, readsAsLibpgQueryDoes(t, row.sql), row.want)
 		})
 	}
 	t.Run("call ib_p() calls ib_p", func(t *testing.T) {
-		t.Parallel()
 		if names := calledNames(t, "call ib_p()"); !slices.Contains(names, "ib_p") {
 			t.Fatalf("the calls = %q, want ib_p among them", names)
 		}
@@ -711,7 +701,6 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 	}
 	for _, row := range bodies {
 		t.Run("in a function body: "+row.name, func(t *testing.T) {
-			t.Parallel()
 			sql := inFunction(row.declare, row.body)
 			got := readsAsLibpgQueryDoes(t, sql)
 			if _, ok := got[0].(CreateFunction); !ok {
@@ -721,7 +710,6 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 		})
 	}
 	t.Run("a trigger body's assignment to new and its return new", func(t *testing.T) {
-		t.Parallel()
 		sql := "create function f() returns trigger language plpgsql as $f$ begin new.version = nextval('s'); return new; end $f$"
 		got := readsAsLibpgQueryDoes(t, sql)
 		requireStatements(t, sql, got[1:], nil)
@@ -731,7 +719,6 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.T) {
 	t.Parallel()
 	t.Run("a create function", func(t *testing.T) {
-		t.Parallel()
 		sql := "create or replace function ib_f() returns void language plpgsql as $f$ begin create index ib_x on t (c); end $f$"
 		got := readsAsLibpgQueryDoes(t, sql)
 		want := CreateFunction{Name: RelationName{Name: "ib_f"}, Language: "plpgsql", Body: " begin create index ib_x on t (c); end "}
@@ -758,7 +745,6 @@ func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.
 		"do $$ begin execute format('select * from %I ()', 'ib_g'); end $$": "%I",
 	} {
 		t.Run("calls of "+sql, func(t *testing.T) {
-			t.Parallel()
 			names := calledNames(t, sql)
 			for _, reserved := range []string{"and", "or", "in", "any", "when", "array", "case"} {
 				if reserved != name && slices.Contains(names, reserved) {
@@ -771,7 +757,6 @@ func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.
 		})
 	}
 	t.Run("a qualified call keeps its schema and a quoted reserved word is a call", func(t *testing.T) {
-		t.Parallel()
 		calls := callsOf(t, `select "and"(1), s.or(2)`)
 		for _, want := range []RelationName{{Name: "and"}, {Schema: "s", Name: "or"}} {
 			if !slices.Contains(calls, want) {
@@ -786,7 +771,6 @@ func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.
 		"do $$ begin execute format('insert into %I.%I (a) values (1)', 'public', 't'); end $$",
 	} {
 		t.Run("no placeholder call in "+sql, func(t *testing.T) {
-			t.Parallel()
 			for _, call := range calledNames(t, sql) {
 				if strings.HasPrefix(call, "%") {
 					t.Fatalf("the calls of %q hold a placeholder call", sql)
@@ -795,7 +779,6 @@ func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.
 		})
 	}
 	t.Run("FollowCalls refuses a placeholder call", func(t *testing.T) {
-		t.Parallel()
 		calls := callsOf(t, "do $$ begin execute format('select * from %I ()', 'ib_g'); end $$")
 		if _, err := FollowCalls(calls, func(RelationName) []CreateFunction { return nil }); err == nil {
 			t.Fatal("FollowCalls of a placeholder call answered no error")
@@ -809,14 +792,12 @@ func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.
 		"grant execute on function ib_k(int) to public",
 	} {
 		t.Run("no ib_k call in "+sql, func(t *testing.T) {
-			t.Parallel()
 			if names := calledNames(t, sql); slices.Contains(names, "ib_k") {
 				t.Fatalf("the calls of %q = %q, holding the function it defines or names", sql, names)
 			}
 		})
 	}
 	t.Run("each call libpg_query finds in a migration of the set", func(t *testing.T) {
-		t.Parallel()
 		texts := dispatchMigrations(t)
 		for _, name := range sortedNames(texts) {
 			walk, err := libpgQueryRead(texts[name])
@@ -894,14 +875,12 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 		}
 	}
 	t.Run("args", func(t *testing.T) {
-		t.Parallel()
 		f := definition(t, "create function ib_f(a int, b text default 'x') returns void language plpgsql as $$ begin null; end $$")
 		if f.Args != "int4, text" {
 			t.Fatalf("Args = %q, want int4, text", f.Args)
 		}
 	})
 	t.Run("ReadFunctionBody", func(t *testing.T) {
-		t.Parallel()
 		plpgsql := CreateFunction{Name: RelationName{Name: "ib_f"}, Language: "plpgsql", Body: "begin create index x on t (c); end"}
 		sql := CreateFunction{Name: RelationName{Name: "ib_g"}, Language: "sql", Body: "create index y on t (c)"}
 		for f, index := range map[*CreateFunction]string{&plpgsql: "x", &sql: "y"} {
@@ -919,7 +898,6 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 		requireStatements(t, "plpython3u", statements, []Statement{DynamicSQL{}})
 	})
 	t.Run("each overload, each statement with its function", func(t *testing.T) {
-		t.Parallel()
 		define := defines(
 			definition(t, "create function ib_f(int) returns void language plpgsql as $$ begin create index x on t (c); end $$"),
 			definition(t, "create function ib_f(text) returns void language sql as $$ create index y on t (c) $$"),
@@ -937,7 +915,6 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 		}
 	})
 	t.Run("each overload of the types a quoted name looks like", func(t *testing.T) {
-		t.Parallel()
 		define := defines(
 			definition(t, "create function ib_f(integer[]) returns void language plpgsql as $$ begin create index x on t (c); end $$"),
 			definition(t, `create function ib_f("int4[]") returns void language sql as $$ create index y on t (c) $$`),
@@ -955,7 +932,6 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 		}
 	})
 	t.Run("each definition of one Args that copies a column's type", func(t *testing.T) {
-		t.Parallel()
 		define := defines(
 			definition(t, "create function ib_f(t.c%type) returns void language plpgsql as $$ begin create index x on t (c); end $$"),
 			definition(t, "create function ib_f(t.c%type) returns void language sql as $$ create index y on t (c) $$"),
@@ -973,7 +949,6 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 		}
 	})
 	t.Run("a qualified call of an unqualified definition", func(t *testing.T) {
-		t.Parallel()
 		calls := callsOf(t, "select public.ib_f()")
 		followed, err := FollowCalls(calls, defines(definition(t, "create function ib_f() returns void language plpgsql as $$ begin create index x on t (c); end $$")))
 		if err != nil {
@@ -984,7 +959,6 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 		}
 	})
 	t.Run("a cycle reads each body once", func(t *testing.T) {
-		t.Parallel()
 		define := defines(
 			definition(t, "create function ib_a() returns void language plpgsql as $$ begin perform ib_b(); end $$"),
 			definition(t, "create function ib_b() returns void language plpgsql as $$ begin perform ib_a(); end $$"),
@@ -1002,14 +976,12 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 		}
 	})
 	t.Run("a name define does not find", func(t *testing.T) {
-		t.Parallel()
 		followed, err := FollowCalls([]RelationName{{Name: "ib_nowhere"}}, defines())
 		if err != nil || len(followed) != 0 {
 			t.Fatalf("FollowCalls = %#v, %v, want nothing read", followed, err)
 		}
 	})
 	t.Run("a placeholder call", func(t *testing.T) {
-		t.Parallel()
 		calls := callsOf(t, "do $$ begin execute format('select %I ()', 'ib_f'); end $$")
 		if !slices.Contains(calls, RelationName{Placeholder: "%I"}) {
 			t.Fatalf("the calls = %#v, want the placeholder call", calls)
@@ -1094,7 +1066,6 @@ func TestReadStatementsKeepsABeginAtomicBodyWhole(t *testing.T) {
 		"with a case in its first statement": "create function ib_a() returns int language sql begin atomic select case when true then 1 else 2 end; select ib_g(); end",
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			statements := readsAsLibpgQueryDoes(t, sql)
 			if len(statements) != 3 || !reflect.DeepEqual(statements[1:], []Statement{DML{}, DML{}}) {
 				t.Fatalf("%q reads %#v, want its CreateFunction, then its body's two selects", sql, statements)
@@ -1121,7 +1092,6 @@ func TestReadStatementsReadsEachMarkedMigrationAsTheRunnerDoes(t *testing.T) {
 		}
 		read++
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			runner, err := scanConcurrentIndex(text)
 			if err != nil {
 				t.Fatal(err)
@@ -1219,12 +1189,10 @@ func TestReadStatementsDecodesAUnicodeEscapeNameAsPostgreSQLDoes(t *testing.T) {
 		{`select U&"set_config"('search_path', 'x', true)`, []Statement{DML{}, NoTable{Head: "set_config"}}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			requireStatements(t, row.sql, readsAsLibpgQueryDoes(t, row.sql), row.want)
 		})
 	}
 	t.Run("a dollar-quoted escape character after a comment, which libpg_query's parser refuses and PostgreSQL 18 reads", func(t *testing.T) {
-		t.Parallel()
 		const sql = `alter table t rename to U&"d\0065" /* c */ uescape $$!$$`
 		got, err := ReadStatements(sql)
 		if err != nil {
@@ -1247,7 +1215,6 @@ func TestReadStatementsDecodesAUnicodeEscapeNameAsPostgreSQLDoes(t *testing.T) {
 		`create index x on U&"a" uescape`,
 	} {
 		t.Run("refused: "+sql, func(t *testing.T) {
-			t.Parallel()
 			if _, err := libpgQueryRead(sql); err == nil {
 				t.Errorf("libpg_query reads %q", sql)
 			}
@@ -1261,7 +1228,6 @@ func TestReadStatementsDecodesAUnicodeEscapeNameAsPostgreSQLDoes(t *testing.T) {
 		})
 	}
 	t.Run("an escape character the reader does not decode", func(t *testing.T) {
-		t.Parallel()
 		const sql = `create index x on U&"a" uescape E'\\' (c)`
 		if _, err := ReadStatements(sql); err == nil {
 			t.Errorf("ReadStatements(%q) read it", sql)
@@ -1287,7 +1253,6 @@ func TestReadStatementsReadsAVirtualGeneratedColumnApartFromAStoredOne(t *testin
 		{"alter table t add column c int generated always as identity", AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Identity: true}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			statements, err := ReadStatements(row.sql)
 			if err != nil || len(statements) != 1 {
 				t.Fatalf("ReadStatements(%q) = %#v, %v; want one statement", row.sql, statements, err)
@@ -1338,7 +1303,6 @@ func TestReadStatementsKeepsAnIndexBuildsDefinitionAndItsNames(t *testing.T) {
 		{"create index x on t", "", nil},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			statements, err := ReadStatements(row.sql)
 			if err != nil || len(statements) != 1 {
 				t.Fatalf("ReadStatements(%q) = %#v, %v; want one statement", row.sql, statements, err)
@@ -1418,7 +1382,6 @@ func TestReadStatementsReadsEachOnConflictPostgreSQLRuns(t *testing.T) {
 			CreateFunction{Name: name("p"), Language: "sql", Body: "insert into t values (1) on conflict (k) do nothing;"}, onT}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
-			t.Parallel()
 			requireStatements(t, row.sql, readsAsLibpgQueryDoes(t, row.sql), row.want)
 		})
 	}
@@ -1442,7 +1405,6 @@ func TestReadStatementsRefusesAnUnplacedSearchClause(t *testing.T) {
 		"search depth first by n set ord extra insert into t values (1) on conflict (k) do nothing",
 	} {
 		t.Run(search, func(t *testing.T) {
-			t.Parallel()
 			sql := "with recursive r(n) as (select 1) " + search
 			statements, err := ReadStatements(sql)
 			if err != nil {

@@ -387,7 +387,6 @@ func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 		{name: "a longer bound, each statement its own text", timeout: "10s", each: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			conn := connect(t, ctx, testpg.URL(t))
 			tx, err := conn.Begin(ctx)
 			if err != nil {

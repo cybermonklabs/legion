@@ -360,20 +360,17 @@ func TestAddedMigrationsResolveAReindexedIndexByItsName(t *testing.T) {
 	withoutRename := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": things, "0002_k.up.sql": "alter table things add constraint things_c_k unique (c);\n"}), nil)
 	ownIndex := map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index things_c_uniq on u (c);\n" + addedWaiver + "reindex index things_c_uniq;\n"}
 	t.Run("the plain base", func(t *testing.T) {
-		t.Parallel()
 		requireAddedRows(t, plain, []addedRow{
 			{name: "a reindex of an unnamed build's index by the name PostgreSQL gives it", added: map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index on u (c);\n" + addedWaiver + "reindex index u_c_idx;\n"}},
 			{name: "a reindex of the index built by name", added: map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index u_c_idx on u (c);\n" + addedWaiver + "reindex index u_c_idx;\n"}},
 		})
 	})
 	t.Run("the base that renames a constraint", func(t *testing.T) {
-		t.Parallel()
 		requireAddedRows(t, withRename, []addedRow{
 			{name: "a build under the name a base constraint's index was renamed to", added: ownIndex, refused: []string{"0003_u.up.sql does not apply", `relation "things_c_uniq" already exists`}},
 		})
 	})
 	t.Run("the base that does not", func(t *testing.T) {
-		t.Parallel()
 		requireAddedRows(t, withoutRename, []addedRow{{name: "the same against a base without the rename", added: ownIndex}})
 	})
 }
@@ -529,11 +526,9 @@ func TestAddedMigrationsJudgeNoLandedMigration(t *testing.T) {
 	t.Parallel()
 	const table, build = "create table t (c int);\n", "create index t_c on t (c);\n"
 	t.Run("landed", func(t *testing.T) {
-		t.Parallel()
 		requireAddedRows(t, newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": table, "0002_t_c.up.sql": build}), nil), []addedRow{{name: "the head adds nothing", added: map[string]string{}}})
 	})
 	t.Run("added", func(t *testing.T) {
-		t.Parallel()
 		requireAddedRows(t, newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": table}), nil), []addedRow{
 			{name: "control: the same migration added", added: map[string]string{"0002_t_c.up.sql": build}, refused: []string{"0002_t_c.up.sql runs create index t_c on t,", markedBuildRoute}},
 		})
@@ -641,7 +636,6 @@ func TestAddedMigrationsRefuseAReindexOfANameASkippedBuildTook(t *testing.T) {
 		"the base's index is built by that name":         "create table things (c int);\ncreate index things_c_idx on things (c);\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			requireAddedRows(t, newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": things}), nil), []addedRow{
 				{name: "the skipped build and the waived reindex", added: one("create table ib_new (c int);\ncreate index if not exists things_c_idx on ib_new (c);\n" + addedWaiver + "reindex index things_c_idx;\n"),
 					refused: []string{added + " runs reindex index things_c_idx of things, a relation of its base", reindexBuildRoute}},

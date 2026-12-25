@@ -138,48 +138,39 @@ func TestTheReleaseOrderReadsThePreviousReleasesList(t *testing.T) {
 		{name: "a replica identity using the index", later: []string{"alter table ib_l replica identity using index ib_listed;\nalter table ib_h replica identity using index ib_head_only"}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
-			t.Parallel()
 			set := fixtureSet(t, form.later...)
 			t.Run("refuses the index the release does not list and passes the one it lists", func(t *testing.T) {
-				t.Parallel()
 				wantRefused(t, runCommand(t, []string{"--previous-release-state", release}, set, form.retired), headOnly)
 			})
 			t.Run("refuses both against a release with no list", func(t *testing.T) {
-				t.Parallel()
 				wantRefused(t, runCommand(t, []string{"--previous-release-state", unlisted}, set, form.retired), listed, headOnly)
 			})
 		})
 	}
 	t.Run("passes a set that changes no marked build's index", func(t *testing.T) {
-		t.Parallel()
 		o := runCommand(t, []string{"--previous-release-state", unlisted}, fixtureSet(t), nil)
 		if want := "release-order: against the previous release: 0 refused\n"; o.code != 0 || o.stdout != want || o.stderr != "" {
 			t.Errorf("run exited %d with stdout %q and stderr %q; want 0 with stdout %q alone", o.code, o.stdout, o.stderr, want)
 		}
 	})
 	t.Run("the state none judges nothing and passes", func(t *testing.T) {
-		t.Parallel()
 		o := runCommand(t, []string{"--previous-release-state", releaseState(t, "none", nil)}, fixtureSet(t, "drop index if exists ib_head_only"), nil)
 		if o.code != 0 || !strings.Contains(o.stdout, "nothing judged") || strings.Contains(o.stdout, "REFUSED") {
 			t.Errorf("run exited %d with stdout %q; want 0, nothing judged and no refusal", o.code, o.stdout)
 		}
 	})
 	t.Run("the state unset names LEGION_PREVIOUS_RELEASE_SHA", func(t *testing.T) {
-		t.Parallel()
 		wantNotChecked(t, runCommand(t, []string{"--previous-release-state", releaseState(t, "unset", nil)}, fixtureSet(t), nil), "LEGION_PREVIOUS_RELEASE_SHA")
 	})
 	t.Run("an empty or missing --previous-release-state is a usage error", func(t *testing.T) {
-		t.Parallel()
 		for _, args := range [][]string{{"--previous-release-state", ""}, {"--previous-release-state", " \n"}, {}} {
 			wantNotChecked(t, runCommand(t, args, fixtureSet(t), nil), usage)
 		}
 	})
 	t.Run("a stray argument is a usage error", func(t *testing.T) {
-		t.Parallel()
 		wantNotChecked(t, runCommand(t, []string{"--previous-release-state", release, "extra"}, fixtureSet(t), nil), usage)
 	})
 	t.Run("a repository whose paths do not name the list names the file", func(t *testing.T) {
-		t.Parallel()
 		state := releaseState(t, "base", &listing)
 		if err := os.WriteFile(filepath.Join(filepath.Dir(state), "paths"), []byte("packages/envoy/internal/dispatch/store/migrations/\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -187,7 +178,6 @@ func TestTheReleaseOrderReadsThePreviousReleasesList(t *testing.T) {
 		wantNotChecked(t, runCommand(t, []string{"--previous-release-state", state}, fixtureSet(t), nil), store.NoLongerOwedIndexesFile, "previous_release_lists")
 	})
 	t.Run("a list the command cannot read names the file", func(t *testing.T) {
-		t.Parallel()
 		state := releaseState(t, "base", nil)
 		if err := os.MkdirAll(filepath.Join(filepath.Dir(state), "files", filepath.FromSlash(store.NoLongerOwedIndexesFile)), 0o755); err != nil {
 			t.Fatal(err)

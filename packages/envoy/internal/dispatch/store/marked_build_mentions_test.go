@@ -369,7 +369,6 @@ func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
 	t.Parallel()
 	runLaterRows(t, []laterRow{{name: "an earlier function's body that renames a build's table", laterCase: filesCase(renamingCall()...), want: []wantRefusal{inFile(1, "")}, words: saysGuard}})
 	t.Run("a foreign key or an on conflict on a marked unique build's key", func(t *testing.T) {
-		t.Parallel()
 		const fk = "alter table ib_u add foreign key (x, y) references ib_t (a, b)"
 		const upsert = "insert into ib_t (a, b) values (1, 2) on conflict (b, a) do nothing"
 		const view = "create view ib_tv as select a, b from ib_t"

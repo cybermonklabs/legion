@@ -127,13 +127,11 @@ func TestARelationTheCatalogLacksBeforeTheRunIsMeasuredAtItsStatement(t *testing
 	const body = "do $$ begin create table ib_body (c integer); end $$"
 	rig := newGuardRig(t)
 	t.Run("a build on a table a listed do body creates", func(t *testing.T) {
-		t.Parallel()
 		row := guardRow{pending: []string{body, "create index ib_body_c on ib_body (c)"}, bound: guardBelowThings,
 			admitted: pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body), Reason: "a table whose creation the review reads"}}}
 		rig.run(t, row).check(t, row)
 	})
 	t.Run("a build on a table nothing creates", func(t *testing.T) {
-		t.Parallel()
 		outcome := rig.run(t, guardRow{pending: []string{"create index ib_x on ib_missing (c)"}, bound: guardBelowThings})
 		var refusal *LargeTableRefusal
 		var pgErr *pgconn.PgError
@@ -184,7 +182,6 @@ func TestTheGuardReadsTheCatalogAgainWhereAFunctionIsDroppedWhileItReads(t *test
 		{name: "gone_fn dropped while each read ran", vanishing: catalogDefinitionReads, refused: []string{"gone_fn", fmt.Sprintf("%d reads", catalogDefinitionReads)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			q := &vanishingDefinitions{Querier: store.Pool, vanishing: row.vanishing}
 			o, err := catalogOverloads(ctx, q, pgmigrate.Locking{}, "0001_m.up.sql", []string{"kept_fn", "gone_fn"})
 			if row.refused != nil {

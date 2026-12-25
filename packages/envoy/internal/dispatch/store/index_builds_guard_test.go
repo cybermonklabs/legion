@@ -1021,12 +1021,10 @@ func TestARunFillingATableIsRefusedAtTheStatementTheTableReachesTheBoundBefore(t
 	rig := newGuardRig(t)
 	for _, fill := range fills {
 		t.Run(fill.name, func(t *testing.T) {
-			t.Parallel()
 			outcome := rig.run(t, guardRow{pending: []string{fill.first, fill.second}, bound: fill.bound})
 			outcome.requireRefusedAtTheStatement(t, 1, fill.stands, fill.want...)
 		})
 		t.Run(fill.name+", at the default bound", func(t *testing.T) {
-			t.Parallel()
 			row := guardRow{pending: []string{fill.first, fill.second}}
 			rig.run(t, row).check(t, row)
 		})
@@ -1844,7 +1842,6 @@ func TestARefusalAtAnySizeNamesItsFixBeforeTheMerge(t *testing.T) {
 			row.refused = append(row.refused, guardBeforeMerge+anySizeFixOf(t, strings.Join(row.pending, ";\n")))
 		}
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			outcome := rig.run(t, row.guardRow)
 			outcome.check(t, row.guardRow)
 			if outcome.err == nil {
@@ -1909,7 +1906,6 @@ func TestTheGuardJudgesAnIndexByItsOwnersSize(t *testing.T) {
 		below.name, below.bound, below.refused = row.name+", below the bound", guardDefault, nil
 		for _, row := range []guardRow{row, below} {
 			t.Run(row.name, func(t *testing.T) {
-				t.Parallel()
 				rig.run(t, row).check(t, row)
 			})
 		}
@@ -2527,4 +2523,70 @@ func TestTheGuardsReadWaitsOutAShortLockAndRetries(t *testing.T) {
 	if strings.Contains(out, "attempt=2") {
 		t.Errorf("a second attempt timed out after the holder committed:\n%s", out)
 	}
+}
+
+// The guard's reads before the run give the session's own statement_timeout back, after an error
+// of the reads as after their success: on a connection whose statement_timeout is 250 ms, as a
+// role's default sets it, H holds things in access exclusive mode, so the guard's read of things'
+// size waits past the run's lock_timeout of 200 ms and, with no retry budget left, guardRun fails
+// naming the guard's read; the connection reads 250ms again. Once H commits, guardRun admits the
+// pending type change, and the connection reads 250ms again.
+func TestTheGuardGivesTheSessionsStatementTimeoutBackAfterItsReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newGuardRig(t)
+	store := openTemplateCopy(t, rig.admin, rig.template)
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, "set statement_timeout = '250ms'"); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { held.Rollback(context.Background()) })
+	if _, err := held.Exec(ctx, "lock table things in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	run := store.locking
+	run.Timeout = 200 * time.Millisecond
+	run.RetryBudget = time.Nanosecond
+	migrations := []pgmigrate.Migration{
+		{Version: 1, Name: "0001_things.up.sql", SQL: guardThings},
+		{Version: 200, Name: pendingName(0), SQL: "alter table things alter column v type text"},
+	}
+	guard := func() error {
+		_, err := store.guardRun(ctx, conn, run, migrations, map[int]bool{1: true}, func(int) bool { return true })
+		return err
+	}
+	requireOwnStatementTimeout := func(after string) {
+		t.Helper()
+		var shown string
+		if err := conn.QueryRow(ctx, "show statement_timeout").Scan(&shown); err != nil {
+			t.Fatal(err)
+		}
+		if shown != "250ms" {
+			t.Errorf("the connection reads statement_timeout %s after %s, want 250ms, its own", shown, after)
+		}
+	}
+	if err := guard(); err == nil || !strings.Contains(err.Error(), "the large-table guard's read") {
+		t.Fatalf("guardRun behind H's lock = %v, want the guard's read to give up", err)
+	}
+	requireOwnStatementTimeout("the guard's reads failed")
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard(); err != nil {
+		t.Fatalf("guardRun once H committed: %v", err)
+	}
+	requireOwnStatementTimeout("the guard's reads passed")
 }

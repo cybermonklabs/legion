@@ -52,7 +52,6 @@ func TestEachSupersededMigrationDiffersOnlyInItsNamedObjects(t *testing.T) {
 	ctx := context.Background()
 	for _, entry := range SupersededMigrations() {
 		t.Run(fmt.Sprintf("the embedded set's %d", entry.Version), func(t *testing.T) {
-			t.Parallel()
 			if difference := supersededDifference(t, ctx, migrationFiles, entry); difference != "" {
 				t.Errorf("the superseded entry %d differs in what it does not name: %s", entry.Version, difference)
 			}
@@ -109,7 +108,6 @@ func TestEachSupersededMigrationDiffersOnlyInItsNamedObjects(t *testing.T) {
 			entry: SupersededMigration{Version: 3, By: 4, Differs: serialColumn}, want: []string{"things_s_seq"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			difference := supersededDifference(t, ctx, craftedSet(base, row.files), row.entry)
 			if row.want == nil {
 				if difference != "" {
@@ -162,7 +160,6 @@ func TestEachSupersededMigrationNamesVersionsOfTheSet(t *testing.T) {
 		t.Error(refusal)
 	}
 	t.Run("a By that is not later", func(t *testing.T) {
-		t.Parallel()
 		own := []pgmigrate.Migration{{Version: 1}, {Version: 2}}
 		refusals := supersededListRefusals(own, []SupersededMigration{{Version: 2, By: 1}, {Version: 1, By: 3}})
 		for _, want := range []string{"2 is carried by 1, which is not later", "1 is carried by 3, which names no migration"} {
