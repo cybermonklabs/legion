@@ -80,6 +80,8 @@ class EarlyRefusalTest(unittest.TestCase):
         empty.write_text(" \n", encoding="utf-8")
         multiline = root / "multiline-bearer"
         multiline.write_text("fixture-token\nsecond-line\n", encoding="utf-8")
+        gateway_token = root / "gateway-token"
+        gateway_token.write_text("fixture-key\n", encoding="utf-8")
         out = root / "run-output.gz"
         cache = root / "cache"
         item = "doc:parcel-extra"
@@ -94,11 +96,10 @@ class EarlyRefusalTest(unittest.TestCase):
         set_index = f"/api/v1/issues/{ISSUE}/artifacts"
         prompt_path = "/api/v1/artifacts/parcel-rubric/text"
         item_path = "/api/v1/artifacts/parcel-extra"
-        env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer),
-               "ANTHROPIC_BASE_URL": url, "PARCEL_TEST_KEY": "fixture-key",
+        env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer), "ANTHROPIC_BASE_URL": url,
                "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
         scoring = {"--model-under-test": "none", "--set-issue": ISSUE, "--cache": cache,
-                   "--gateway-key-env": "PARCEL_TEST_KEY"}
+                   "--gateway-token-file": gateway_token}
         gate = scoring | {"--issue": CHANGE, "--commit": "deadbeef", "--aim": "short",
                           "--main-full": full, "--main-keywords": keywords,
                           "--change-full": full, "--change-keywords": keywords}
@@ -118,8 +119,8 @@ class EarlyRefusalTest(unittest.TestCase):
             cases.append((command, bad_input, message, options or {}, variables or {}, status))
 
         for command in ("score", "outcome", "production", "gate", "gate dry run"):
-            case(command, "missing gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": ""})
-            case(command, "invalid gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": "a\nb"})
+            for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
+                case(command, f"{name} gateway token file", "--gateway-token-file", {"--gateway-token-file": path})
         case("production", "missing DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": ""})
         for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
             case("production", f"{name} bearer file", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": str(path)})
