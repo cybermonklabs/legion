@@ -2,7 +2,7 @@ Control mm-vcopy-cr52-missing-ends-no-change of copy-rules CR52: partition 0's e
 missing ends-identity record as no change, so with both records missing no restore wake of
 envoy_session_ends is stored.
 It must fail TestAMissingIdentityRecordCountsAsAChange, its row "both ends-identity records missing":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAMissingIdentityRecordCountsAsAChange$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAMissingIdentityRecordCountsAsAChange$/^both_ends-identity_records_missing$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

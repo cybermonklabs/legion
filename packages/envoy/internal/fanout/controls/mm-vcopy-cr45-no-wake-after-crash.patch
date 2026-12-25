@@ -2,7 +2,7 @@ Control mm-vcopy-cr45-no-wake-after-crash of marks-v-copy (15), CR45: partition 
 wake first_wake_owed owes only for a wake-key it created itself, so the next owner after a crash
 between the create and the wake clears the flag with no wake.
 It must fail TestEachWakeKeyCreateStoresTheRestoreWake, then TestMarksVCopy15CR45:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestEachWakeKeyCreateStoresTheRestoreWake$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestEachWakeKeyCreateStoresTheRestoreWake$/^a_crash_between_the_create_and_the_wake,_the_create.s_answer_lost$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

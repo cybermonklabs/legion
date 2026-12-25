@@ -2,7 +2,7 @@ Control mm-vcopy-cr45-no-wake-on-create of marks-v-copy (15), CR45: partition 0 
 wake for a wake-key it created itself and clears first_wake_owed all the same, so the first create's
 wake is never stored.
 It must fail TestEachWakeKeyCreateStoresTheRestoreWake, then TestMarksVCopy15CR45:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestEachWakeKeyCreateStoresTheRestoreWake$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestEachWakeKeyCreateStoresTheRestoreWake$/^the_first_create_on_a_stack$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

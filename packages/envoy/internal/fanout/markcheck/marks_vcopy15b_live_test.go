@@ -972,7 +972,7 @@ func crcRequireRestoreWakes(t *testing.T, r *Rig, what, owner string, want []str
 func TestMarksVCopy15CR45(t *testing.T) {
 	t.Parallel()
 	const other = "cr45-other"
-	t.Run("a crash between the create and the wake", func(t *testing.T) {
+	if !t.Run("a crash between the create and the wake", func(t *testing.T) {
 		r := StartRig(t, RigOptions{Owners: []string{other}})
 		hold := newCRCStepHold("restore-wake")
 		a := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{AtZeroStep: hold.hook}}))
@@ -989,8 +989,10 @@ func TestMarksVCopy15CR45(t *testing.T) {
 		}
 		r.StartFanout(t, 1, r.FanoutOptions("fanout-b"))
 		crcAwaitFirstWakePaid(t, r, "the next owner of partition 0 to store the owed wake on every lane, then clear the flag", 1, nativeaccounts.RigOwner, other)
-	})
-	t.Run("the create's answer lost", func(t *testing.T) {
+	}) {
+		return
+	}
+	if !t.Run("the create's answer lost", func(t *testing.T) {
 		r := StartRig(t, RigOptions{Owners: []string{other}})
 		gate := newCRCStepHold("wake-key-create")
 		a := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{AtZeroStep: gate.hook}}))
@@ -1000,7 +1002,9 @@ func TestMarksVCopy15CR45(t *testing.T) {
 		gate.Release()
 		crcAwaitFirstWakePaid(t, r, "the owner whose create's answer was lost to store the owed wake on every lane, then clear the flag", 1, nativeaccounts.RigOwner, other)
 		fanouttest.RequireLost(t, "the create's answer", lost)
-	})
+	}) {
+		return
+	}
 }
 
 // copy rules CR46: restore envoy_fanout alone from a backup whose wake-key has first_wake_owed clear,
@@ -2269,7 +2273,7 @@ func TestMarksVCopy15CR42(t *testing.T) {
 // is refused, and the copy still equals the applied record.
 func TestMarksVCopy15CR43(t *testing.T) {
 	t.Parallel()
-	t.Run("the deposed twin and the owner's end (a)", func(t *testing.T) {
+	if !t.Run("the deposed twin and the owner's end (a)", func(t *testing.T) {
 		r := StartRig(t, RigOptions{MarksMaxBytes: 64 << 10})
 		hooks := fanouttest.NewMarkHooks()
 		a := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Writes: hooks}))
@@ -2320,8 +2324,10 @@ func TestMarksVCopy15CR43(t *testing.T) {
 				t.Errorf("the owner's lane holds %+v, want no mark of %s answered applied", answer.MarkAnswer, sid)
 			}
 		}
-	})
-	t.Run("the deposed owner's purge after the new owner applied the retry", func(t *testing.T) {
+	}) {
+		return
+	}
+	if !t.Run("the deposed owner's purge after the new owner applied the retry", func(t *testing.T) {
 		r := StartRig(t, RigOptions{MarksMaxBytes: 64 << 10})
 		a := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 		r.AwaitMarksOn(t, a)
@@ -2345,7 +2351,9 @@ func TestMarksVCopy15CR43(t *testing.T) {
 			c, _, ok := r.MarkCopyOf(t, sid)
 			return fmt.Sprintf("the copy %+v (found %t)", c, ok), !ok || c.Record == nil || c.Record.PublicationID != rec.PublicationID
 		})
-	})
+	}) {
+		return
+	}
 }
 
 // copy rules CR44: take a partition over and write back a refused raise while the deposed owner's
@@ -3085,7 +3093,7 @@ func (s *crcWalkSignal) Release() { s.once.Do(func() { close(s.release) }) }
 // owner does, which would supersede the put at end_seq the rule watches.
 func TestMarksVCopy15CR52(t *testing.T) {
 	t.Parallel()
-	t.Run("an empty envoy_fanout while envoy_session_ends was recovered too", func(t *testing.T) {
+	if !t.Run("an empty envoy_fanout while envoy_session_ends was recovered too", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 		r.AwaitMarksOn(t, f)
@@ -3123,8 +3131,10 @@ func TestMarksVCopy15CR52(t *testing.T) {
 				t.Fatalf("the end was answered at %v, before both ends-identity records named %s (%v)", answered, ends, writes)
 			}
 		}
-	})
-	t.Run("envoy_session_ends recovered alone past an answered key's keep", func(t *testing.T) {
+	}) {
+		return
+	}
+	if !t.Run("envoy_session_ends recovered alone past an answered key's keep", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		keep := r.Settings.ReWake + r.Settings.ReWake/2
 		f := r.StartFanout(t, 0, crcShortKeeps(r, "fanout-a", CopyHooks{}, keep, r.Settings.TombstoneKeep))
@@ -3174,8 +3184,10 @@ func TestMarksVCopy15CR52(t *testing.T) {
 				t.Fatalf("the earlier answered key was purged at %v, not before the write or answer at %v", purged[0].at, at)
 			}
 		}
-	})
-	t.Run("a walk read an answered key, then envoy_session_ends recovered before its keep", func(t *testing.T) {
+	}) {
+		return
+	}
+	if !t.Run("a walk read an answered key, then envoy_session_ends recovered before its keep", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		keep := r.Settings.ReWake + r.Settings.ReWake/2
 		walks := newCRCWalkSignal()
@@ -3207,8 +3219,10 @@ func TestMarksVCopy15CR52(t *testing.T) {
 			}
 			return fmt.Sprintf("stands %t", stands), time.Now().After(answered.Add(keep))
 		})
-	})
-	t.Run("an end replaced before its scheduled delete, the next walk held past that deadline", func(t *testing.T) {
+	}) {
+		return
+	}
+	if !t.Run("an end replaced before its scheduled delete, the next walk held past that deadline", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		keep := r.Settings.ReWake + r.Settings.ReWake/2
 		walks := newCRCWalkSignal()
@@ -3253,7 +3267,9 @@ func TestMarksVCopy15CR52(t *testing.T) {
 		if firstAnswer.Echo.Case != native.MarkEndCaseA {
 			t.Fatalf("the first answer echoes %+v, want the end (a)", firstAnswer.Echo)
 		}
-	})
+	}) {
+		return
+	}
 }
 
 // crcRepairCount is partition's marks-repair.<partition>, false where it holds none.
