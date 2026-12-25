@@ -236,6 +236,11 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 				route.write(t, rig, architect, child, "todo", false), http.StatusOK)
 			(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
 		}
+		child := rig.issue(t, nil, root, "backlog")
+		setChildStatusAsPerson(t, rig, child, "triage")
+		requireTaken(t, "the managing architect sets a never-run child a person moved back to triage to todo",
+			patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
 	})
 
 	t.Run("a child the controller stopped in backlog stays stopped", func(t *testing.T) {
