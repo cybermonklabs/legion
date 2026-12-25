@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -159,7 +159,8 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement)
 	}
-	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
+	current := source.LastError == nil && !source.edgesWithoutKind
+	if current && source.LastCommit != nil && *source.LastCommit == commit {
 		switch {
 		case !authority:
 			return i.touch(ctx, source, commit, retirement)
@@ -216,7 +217,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if mapWrite != nil {
 		mapWrite.readSeq = readSeq
 	}
-	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
+	if current && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
 		return i.touch(ctx, source, commit, mapWrite)
 	}
 	files := map[string][]byte{}

@@ -433,10 +433,9 @@ func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
 	if drifted := driftOf(t, g, g.r, loc); len(drifted) > 0 {
 		t.Fatalf("PodDrift of a pod projecting no trusted list = %q, want no reason", drifted)
 	}
-	for _, role := range podKindFor(claim.RoleTester).roles(g.r.issueRoles) {
-		if moved, drifted := g.r.movedGhDirs(g.pod(name), role); drifted {
-			t.Errorf("%s's gh directories read as moved (%s), want none: the pod holds every directory the daemon serves and projects the pairs file", role, moved.String())
-		}
+	reasons, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
+	if err != nil || len(reasons) != 0 {
+		t.Errorf("IssuePodDrift for the pod projecting no trusted list = %v, %v; want no reason or error", reasons, err)
 	}
 }
 
@@ -614,7 +613,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	}
 	read := func(r *Runtime) reading {
 		t.Helper()
-		_, moved := r.movedGhDirs(g.pod(loc.Sandbox.Name), claim.RoleTester)
+		moved := len(ghVolumeReasons(driftReasonsOf(t, g, r, loc), claim.RoleTester)) > 0
 		return reading{
 			moved:      moved,
 			configDir:  startEnv(lastStart(t, g, workerToken))["GH_CONFIG_DIR"],
@@ -675,9 +674,10 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	}
 
 	r3 := secondRuntime(t, g, servingAddedOwner)()
-	control, ok := r3.movedGhDirs(pod, claim.RoleTester)
-	if want := (movedAddress{ghVolumeName, ghDirsName(renamedDirs), ghDirsName(servedDirs)}); !ok || control != want {
-		t.Fatalf("the control reads %+v (moved %t), want %+v: a daemon serving an owner the pod projects no directory for moves it", control, ok, want)
+	control := ghVolumeReasons(driftReasonsOf(t, g, r3, loc), claim.RoleTester)
+	wantControl := (movedAddress{ghVolumeName, ghDirsName(renamedDirs), ghDirsName(servedDirs)}).String()
+	if len(control) != 1 || control[0].Kind != runtime.DriftGhOwner || control[0].Text != wantControl {
+		t.Fatalf("the control reads %v, want one draining reason %q", control, wantControl)
 	}
 	launched := ghItems(t, &corev1.Pod{Spec: r3.podTemplate(launchOf(t, r3, spec)).Spec}, claim.RoleTester)
 	for _, item := range ghItemsFor(addedOwner) {

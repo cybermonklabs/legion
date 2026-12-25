@@ -14,26 +14,22 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func setupHeldNATS(t *testing.T) *bus.Client {
+	t.Helper()
+	return setupNATS(t, bustest.Held(t)...)
+}
+
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
-	client := setupNATS(t)
-	known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionClock(now))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
-	return known
+	return openKnownOn(t, setupHeldNATS(t).Conn, now)
 }
 
 func matchedIDs(known *KnownSessions, topic string) []string {
@@ -48,12 +44,12 @@ func TestKnownSessionsAnswerByIDAndByTopic(t *testing.T) {
 	t.Parallel()
 	known := openKnown(t, time.Now)
 	topics := []string{"notifications.agent.ses_known", "notifications.team.deploy-squad"}
-	if err := known.RecordWithin(context.Background(), KnownSession{
+	if err := register(t, known, KnownSession{
 		SessionID:    "ses_known",
 		Title:        "a known session",
 		Capabilities: []string{"aside"},
 		Topics:       topics,
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	record, ok := known.Get("ses_known")
@@ -79,7 +75,7 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	clock := &knownClock{at: time.Now()}
 	known := openKnown(t, clock.Now)
 	topics := []string{"notifications.team.deploy-squad"}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_touch", Topics: topics}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: "ses_touch", Topics: topics}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	first, _ := known.Get("ses_touch")
@@ -120,7 +116,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
-		awaitKnown(t, 5*time.Second, "the store's copy held the newer build's record", func() bool {
+		testwait.Eventually(t, "the store's copy to hold the newer build's record", func() bool {
 			record, ok := known.Get(sessionID)
 			return ok && record.Title == title
 		})
@@ -182,11 +178,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
-	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
+	known := openKnownOn(t, setupHeldNATS(t).Conn, now, extra...)
 	previous := known.watch()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	previous.End(ctx)
+	previous.End(testwait.Context(t))
 	held := &holdingCache{Cache: knownCache{known}}
 	replacement := kvwatch.New("known session store", previous.KV(), held,
 		append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
@@ -194,7 +188,7 @@ func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOpt
 	known.watcher = replacement
 	known.openMu.Unlock()
 	replacement.Start()
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the replaced watcher's first read did not complete: %v", err)
 	}
 	return known, held
@@ -211,10 +205,10 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 		}}))
 	delivered := cache.holdApply(t, "ses_old")
 	delivered.open()
-	if err := known.RecordWithin(context.Background(), KnownSession{
+	if err := register(t, known, KnownSession{
 		SessionID: "ses_old",
 		Topics:    []string{"notifications.team.deploy-squad"},
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	testwait.Eventually(t, "the watcher to deliver ses_old's write back to the copy", func() bool {
@@ -323,20 +317,18 @@ func (w *forwardedKeyWatcher) Updates() <-chan jetstream.KeyValueEntry { return 
 // If this test fails because it is brittle, delete it.
 func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupNATS(t, bustest.AnsweredOnTheWallClock(t)...)
 	const topic = "notifications.team.timed-out-scan"
 	ids := []string{"ses_timeout_1", "ses_timeout_2", "ses_timeout_3"}
-	filling, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	filling := openKnownOn(t, client.Conn, time.Now)
+	ctx := testwait.Context(t)
 	for _, id := range ids {
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
+		if err := register(t, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
 	filling.StopWatch()
-	raw, err := bus.OpenKeyValue(context.Background(), client.Conn, client.JS(), bus.KnownSessionBucket)
+	raw, err := bus.OpenKeyValue(ctx, client.Conn, client.JS(), bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatalf("open the known-session bucket: %v", err)
 	}
@@ -385,6 +377,8 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+	// A bus client reports a refusal immediately and selects the no-grant backoff.
+	// A raw connection leaves the move unanswered so these tests exercise the store's retry waits.
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
@@ -394,6 +388,7 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	logs := &lockedWriter{}
 	options := append([]KnownSessionsOption{
 		WithKnownSessionReplicas(1),
+		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		withKnownSessionRetry(first, longest),
 	}, extra...)
@@ -402,7 +397,7 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
 	if !known.Opened() {
@@ -461,7 +456,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	awaitKnown(t, 60*time.Second, "the repaired store did not report its bucket open", known.Opened)
 	const repaired = "ses_after_the_repair"
 	const topic = "notifications.team.repaired-move"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: repaired, Topics: []string{topic}}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{repaired}) {
@@ -559,12 +554,9 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
-	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	filling := openKnownFillingStore(t, grant.URL, seed)
 	for _, id := range held {
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
+		if err := register(t, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -628,7 +620,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	}
 	const written = "ses_after_the_late_repair"
 	const writtenTopic = "notifications.team.late-open-written"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{writtenTopic}}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: written, Topics: []string{writtenTopic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, writtenTopic); !slices.Equal(got, []string{written}) {
@@ -685,7 +677,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, 60*time.Second, "the store did not repair the watch that ended before its first read", known.Opened)
 	const written = "ses_after_the_ended_watch"
 	const topic = "notifications.team.ended-watch"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{topic}}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: written, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{written}) {

@@ -45,6 +45,7 @@ var (
 	CredentialGrantMissing   = Condition{"credential grant missing"}
 	MachineLoginMissing      = Condition{"machine login missing"}
 	SigninMissing            = Condition{"sign-in missing"}
+	PushSubscriptionMissing  = Condition{"push subscription not held by the caller"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
 	// that names no thread's root: no ask, no root comment and no root message.
 	ThreadMissing = Condition{"thread missing"}
@@ -68,6 +69,14 @@ var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+)
+
+var (
+	PushOriginMissing      = Condition{"push registration has no Origin"}
+	PushDisabled           = Condition{"push is off"}
+	PushDestinationRefused = Condition{"endpoint does not name an allowed push service"}
+	PushDeviceLabelTooLong = Condition{"push device label exceeds its character limit"}
+	PushBodyInput          = Condition{"push registration is missing an endpoint or has missing or invalid device keys"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -151,6 +160,14 @@ var (
 	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
+	// IssueChecksUnpassed means another kind of non-passing answer makes a close non-retryable.
+	IssueChecksUnpassed = Condition{"the issue has a merged pull request and a check of its Verification document does not pass for a reason other than a failed read"}
+	// IssueChecksUnread means every non-passing answer is missing because its read failed.
+	IssueChecksUnread = Condition{"the issue has a merged pull request and each check of its Verification document that does not pass is one whose read failed"}
+	// IssueCloseChecksChanged means the stored inputs moved on every close attempt.
+	IssueCloseChecksChanged = Condition{"the stored inputs to the issue's Verification checks changed during every close attempt"}
+	// IssueCloseBasisMoves means the request would change which pull requests decide the checks.
+	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
@@ -320,7 +337,9 @@ var (
 	HandoffFromCookie = Condition{"handoff from a cookie caller"}
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
-	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
+	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
+	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
 	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
 	// while another item's outage is open, and an end of an item whose join has not opened its
 	// issue. Each is answered again by the same write once the other has landed, so its answer
@@ -729,7 +748,7 @@ var (
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
-	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	ForwardMergeQueryInvalid   = Condition{"forward merge query invalid"}
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
@@ -1061,7 +1080,9 @@ var (
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
-	AccessAccountMissing = Condition{"caller no access account"}
+	AccessAccountMissing   = Condition{"caller no access account"}
+	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store or does not represent the named store"}
+	PrivacyRevisionNotOpen = Condition{"revision is not the project's open privacy preparation"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.
 	AccessPersonMissing = Condition{"access answer names no person"}
 	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project

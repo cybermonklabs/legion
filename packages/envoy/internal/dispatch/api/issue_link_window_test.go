@@ -83,7 +83,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil)
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(listenerDone); hub.Run(ctx) }()
-	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, wake) }()
+	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, nil, nil, wake) }()
 	testcleanup.Add(t, func() { cancel(); <-runnerDone; <-listenerDone })
 	boot := testwait.Until(t, "the window reconcile's complete pass at its start", func() (time.Time, bool) {
 		at := readAt()
@@ -138,8 +138,8 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 			t.Fatalf("the window posted a success on %s (%s) while the read #401's link owes was held: a rank no read gave", posted.Head, posted.Title)
 		}
 	}
-	w.require(t, "the link, before the read that applies it",
-		windowCreate(s, "failure", "Not judged: the Dispatch issue of #401"), windowPatch(tt, "Not judged: the Dispatch issue of #401"))
+	w.require(t, "the link, before the read that applies it: T keeps its verdict while only #401's facts are owed",
+		windowCreate(s, "failure", "Not judged: the Dispatch issue of #401"))
 
 	release()
 	testwait.Until(t, "#401's row naming "+low+" and its owed read ending", func() (string, bool) {

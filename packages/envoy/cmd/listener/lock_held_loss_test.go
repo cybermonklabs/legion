@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -158,7 +158,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		cutMainConnection(t, hold, client)
 		var writeErr error
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			writeErr = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, sessionID, "the test's write")
+			writeErr = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, rig.deps.sessions, sessionID, "the test's write")
 		})
 		hold.Restore()
 		testwait.Receive(t, "the filter write to return once the connection was back", returned)
@@ -308,10 +308,11 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 			sweepPassEnded(ctx, rig.cfg, sweep)
 		}()
 		testwait.Receive(t, "the proxy to hold back the sweep's read of the default lane's head", head.Held())
-		if release, free := rig.cfg.roleKeepDrains.tryHold(rig.role); free {
-			release()
-			t.Fatal("control: the role's guard was free while the sweep read the default lane's head under it")
+		release, free := rig.cfg.roleKeepDrains.tryHold(rig.role)
+		if !free {
+			t.Fatal("the sweep held the guard while reading the default lane's head")
 		}
+		release()
 		cutMainConnection(t, rig.hold, rig.client)
 		head.Release()
 		rig.takeGuardWhileDown(t, "the sweep")()

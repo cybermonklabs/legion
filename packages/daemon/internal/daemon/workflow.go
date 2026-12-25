@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
@@ -104,6 +104,7 @@ type workflowRuntime struct {
 	controllerFirstWake                                                time.Duration
 	controllerTicks                                                    <-chan time.Time
 	workerTicks                                                        <-chan time.Time
+	owedWorkerEvents                                                   func(context.Context)
 	keptSweepTicks                                                     <-chan time.Time
 	idlePeriod                                                         time.Duration
 	idleStore                                                          *store.Store

@@ -26,7 +26,6 @@ type serverWriteState struct {
 	deleteLeavesSettlement                                 bool
 	slowWrites                                             sync.Map
 	slowWritesArming                                       sync.Mutex
-	slowWriteRuns                                          sync.Map
 	newIssueOverride                                       atomic.Pointer[newIssueSettings]
 	loneCRCallers                                          auth.CallerLog
 }

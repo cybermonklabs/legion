@@ -25,7 +25,6 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -86,9 +85,6 @@ func TestRigDaemonLive(t *testing.T) {
 		}
 	}
 	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
-	if world.MergeForward {
-		l.reviewer = l.claims[l.token(claim.RoleReviewer)]
-	}
 	l.awaitReady(stop)
 	l.writeReady(files.ready)
 	l.enterMomentChild(world, func(method, path string, body any, want int, into any) {
@@ -120,7 +116,6 @@ type rigDaemonLive struct {
 	origin                        string
 	git                           fixturegit.Runner
 	pushes                        []rigDaemonPush
-	reviewer                      *stepClaimant
 }
 
 func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, natsURL string) *rigDaemonLive {
@@ -388,9 +383,6 @@ func (l *rigDaemonLive) recordPush(key, head string) {
 	l.standIn.synchronizeRigPull(l.number, push, mergeable)
 	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
 	l.awaitProcessed("github", event)
-	if mergeable && l.reviewer != nil {
-		l.d.submitReview(api.ReviewSubmitRequest{GrantID: l.reviewer.grant(), Event: record.ReviewApprove, Body: "Approved the merge forward."})
-	}
 	l.pushes = append(l.pushes, push)
 	writeRigFile(l.t, filepath.Join(l.req.RunDir, "pushed-head.json"), struct {
 		Head      string `json:"head"`
@@ -657,7 +649,7 @@ func (l *rigDaemonLive) watchGitHub() {
 			argv = argv[1:]
 		}
 		if !l.merged && len(argv) >= 2 && argv[0] == "pr" && argv[1] == "merge" {
-			if last, ok := l.lastPush(); l.file.MergeForward && (!ok || call.MergedHead != last.Head) {
+			if last, ok := l.lastPush(); l.file.UpdatesHead && (!ok || call.MergedHead != last.Head) {
 				continue
 			}
 			merge := l.standIn.merge(l.number, doneByChecksMergeCommit)

@@ -100,6 +100,12 @@ import type {
   UserIssueState,
 } from "./types";
 
+type IssueReferenceRoute = "/api/v1/issues/{key}/references";
+export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
+export type IssueReferencePresentation =
+  | IssueReferencesAnswer
+  | Json200<Op<IssueReferenceRoute, "get">>;
+
 export type FetchImplementation = (
   input: RequestInfo | URL,
   init?: RequestInit
@@ -2172,8 +2178,11 @@ export class DispatchApiClient {
     );
   }
 
-  getIssueReferences(key: string): Promise<IssueReferencesAnswer> {
-    return this.read("/api/v1/issues/{key}/references", { key }, { versions: "latest" });
+  getIssueReferences(
+    key: string,
+    shape?: IssueReferenceShape
+  ): Promise<IssueReferencePresentation> {
+    return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
   }
 
   getIssueCollaborators(key: string) {
@@ -2374,11 +2383,29 @@ export class DispatchApiClient {
     return this.read("/api/v2/me", {});
   }
 
+  getPushPublicKey() {
+    return this.read("/api/v2/me/push", {});
+  }
+
+  postPushSubscription(input: Body<"/api/v2/me/push-subscriptions", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/me/push-subscriptions", {}, input, bounds);
+  }
+
+  deletePushSubscription(id: string, bounds: WriteBounds) {
+    return this.remove("/api/v2/me/push-subscriptions/{id}", { id }, bounds);
+  }
+
   logout(): Promise<{ ok: true }> {
     return this.json<{ ok: true }>("/auth/logout", { method: "POST" });
   }
 
-  githubRest(path: string, init: { readonly signal?: AbortSignal } = {}): Promise<Response> {
+  githubRest(
+    path: string,
+    init: {
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly signal?: AbortSignal;
+    } = {}
+  ): Promise<Response> {
     return this.response(`/api/github/rest/${path.replace(/^\/+/, "")}`, init);
   }
 

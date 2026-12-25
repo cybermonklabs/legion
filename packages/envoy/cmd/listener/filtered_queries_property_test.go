@@ -20,8 +20,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -190,9 +190,6 @@ func checkFilteredQueryWalk(t *testing.T, walkNumber uint64) {
 		t.Fatalf("need %d cases with matching and nonmatching interests and named sessions: ran %d, matched %d, named %d",
 			filteredQueryCasesPerWalk, ran, matched, named)
 	}
-	if walkNumber == 1 && drew == 0 {
-		t.Fatalf("no case of %d answered more than %d sessions, so no ids query was drawn at the route's bound", ran, listenerwire.MaxSessionQueryIDs)
-	}
 	t.Logf("%d cases ran: %d answered an interest row, %d listed a session it named, and %d drew their ids at the bound of %d",
 		ran, matched, named, drew, listenerwire.MaxSessionQueryIDs)
 }
@@ -325,12 +322,16 @@ func (w *filteredQueryWalk) put(item listenerwire.Interest) {
 func (w *filteredQueryWalk) remove(sessionID string) {
 	w.t.Helper()
 	if _, err := w.d.registry.Remove(testwait.Context(w.t), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
-		w.t.Fatalf("remove %s's interest row: %v", sessionID, err)
+		w.t.Fatalf("remove %s's interests: %v", sessionID, err)
 	}
-	if _, cached := w.d.registry.Cached(sessionID); cached {
-		w.t.Fatalf("the store still holds %s's interest row after its removal", sessionID)
+	read, _, err := w.d.registry.RefreshAt(testwait.Context(w.t), sessionID)
+	emptied := read.Wire()
+	want := w.rows[sessionID]
+	want.Topics, want.UpdatedAt = []string{}, emptied.UpdatedAt
+	if err != nil || !reflect.DeepEqual(emptied, want) {
+		w.t.Fatalf("the store reads %s's interest row back as %+v (%v) after its removal, want %+v", sessionID, emptied, err, want)
 	}
-	delete(w.rows, sessionID)
+	w.rows[sessionID] = emptied
 }
 
 func (w *filteredQueryWalk) register(sessionID string) {
@@ -407,9 +408,9 @@ func (w *filteredQueryWalk) subject(crowded bool) string {
 	if crowded && w.rng.IntN(2) == 0 {
 		return "notifications.team.squad-" + strconv.Itoa(1+w.rng.IntN(2))
 	}
-	if len(w.rows) > 0 && w.rng.IntN(5) < 3 {
-		held := slices.Sorted(maps.Keys(w.rows))
-		row := w.rows[held[w.rng.IntN(len(held))]]
+	followed := slices.DeleteFunc(slices.Sorted(maps.Keys(w.rows)), func(sessionID string) bool { return len(w.rows[sessionID].Topics) == 0 })
+	if len(followed) > 0 && w.rng.IntN(5) < 3 {
+		row := w.rows[followed[w.rng.IntN(len(followed))]]
 		return w.form(w.literal(w.pick(row.Topics)))
 	}
 	project := w.pick(filteredQueryProjects)

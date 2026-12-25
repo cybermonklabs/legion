@@ -37,8 +37,6 @@ type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
 }
 
-// RepositoryCacheGate reports why an issue pod cannot be replaced until its cache is ready.
-// The sweep prechecks the informer. A replacement checks the API under the issue pod's turn.
 type RepositoryCacheGate interface {
 	IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error
 	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
@@ -471,7 +469,6 @@ type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, po
 
 type VolumeReported func(ctx context.Context, issue, podUID string, report shimwire.LauncherVolumeReport) error
 
-// repo is the repository this launch prepared, not a later reading of the issue's repository.
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
 type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)

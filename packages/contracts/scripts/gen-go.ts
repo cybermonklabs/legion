@@ -151,6 +151,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_CAPABILITIES_HEADER,
   MINUTES_ATTRIBUTE_MAX,
+  PUSH_DEVICE_LABEL_MAX_RUNES,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "../src/dispatch-api-limits";
@@ -738,6 +739,8 @@ const MaxIssueAdvances = ${MAX_ISSUE_ADVANCES}
 // issue tools' bounds are one number each.
 const MaxIssueLabels = ${MAX_ISSUE_LABELS}
 const IssueLabelMax = ${ISSUE_LABEL_MAX}
+
+const PushDeviceLabelMaxRunes = ${PUSH_DEVICE_LABEL_MAX_RUNES}
 
 // MaxIssueComponents bounds the ids of a components input of mode explicit before deduplication.
 // Generated from MAX_ISSUE_COMPONENTS in packages/contracts so the server's refusal and the issue

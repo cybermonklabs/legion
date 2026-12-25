@@ -17,7 +17,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asof",
@@ -52,6 +52,7 @@ go_test(
         "-test.skip",
         anchored(ISOLATED.values()),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
@@ -66,18 +67,23 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    tools = ["postgresql"],  # keep
+    # stored_order_export_delta_test.go's bash runs jq.
+    tools = [
+        "jq",
+        "postgresql",
+    ],  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
@@ -115,6 +121,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
@@ -178,6 +185,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/graphcensus:__pkg__",
         "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+        "//packages/envoy/internal/dispatch/issuetree:__pkg__",
         "//packages/envoy/internal/dispatch/legion/legionbench:__pkg__",
         "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",

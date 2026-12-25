@@ -873,6 +873,14 @@ export function blockTextTree(node: GraphReferences["node"]): DisplayTree | unde
   return node.pin === undefined ? node.text_tree : node.pin.text_tree;
 }
 
+export function useReferenceHeadline(
+  route: DispatchReferenceRoute | undefined,
+  tree: DisplayTree | undefined,
+  markdown: string | undefined
+) {
+  return useMarkdownHeadline(tree, linkTitleMax(route), WHOLE_TEXT, markdown, TITLE_NAMING);
+}
+
 export function useReferenceTarget(
   route: DispatchReferenceRoute | undefined,
   options: ReferenceReadOptions
@@ -917,13 +925,7 @@ export function useReferenceTarget(
       authoredTree = message?.message.body_tree;
       break;
   }
-  const headline = useMarkdownHeadline(
-    authoredTree,
-    linkTitleMax(route),
-    WHOLE_TEXT,
-    authored,
-    TITLE_NAMING
-  );
+  const headline = useReferenceHeadline(route, authoredTree, authored);
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted =

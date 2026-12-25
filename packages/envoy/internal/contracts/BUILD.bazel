@@ -36,6 +36,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -102,12 +103,6 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
     ],
-)
-
-# keep
-exports_files(
-    ["ci_ok.go"],
-    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # keep

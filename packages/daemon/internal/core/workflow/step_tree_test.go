@@ -291,11 +291,6 @@ func treeSequences() []sequence {
 	}
 }
 
-// No hold of the issue's acceptance holds the move past a task's last step: with an issue beneath
-// still in the workflow, or with an open Dispatch child, the approval of the last step starts the
-// retro, or on the line of the retro beside the merge the merge, and holds nothing for the children.
-// The control is the removed retro hold, which held the task there for its children and told the
-// owner.
 func TestTheHoldsOnTheAcceptanceHoldNoRetroOrMerge(t *testing.T) {
 	t.Parallel()
 	approvedBeneath := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Beneath = []string{"LEG-9"} })

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// JSON numbers can expand far beyond twice their input size when jsonb renders exponents. A
-// valid short message must not fail the storage bound after Send accepts it.
 func TestAShortJSONPayloadWithLargeExponentsIsStored(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")

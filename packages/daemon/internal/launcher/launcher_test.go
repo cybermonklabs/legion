@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -98,6 +97,7 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	private := shortTempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	keepRigLog(t, g.stderr)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
@@ -285,9 +285,22 @@ func published(t *testing.T, marker string) (int, string) {
 		pid, rest = n, tail
 		return true
 	}) {
-		t.Fatal("the child never published its marker")
+		msg := "the child never published its marker"
+		if log, ok := rigLogs.Load(t); ok {
+			msg += "; the launcher's log, which names how the child ended:\n" + log.(*lockedBuffer).String()
+		}
+		t.Fatal(msg)
 	}
 	return pid, rest
+}
+
+// rigLogs holds the launcher log of each running rig by its test, so a wait for a child's marker
+// that gives up can say how the child ended.
+var rigLogs sync.Map
+
+func keepRigLog(t *testing.T, log *lockedBuffer) {
+	rigLogs.Store(t, log)
+	t.Cleanup(func() { rigLogs.Delete(t) })
 }
 
 func publishedAll(t *testing.T, marker string) observed {
@@ -1444,7 +1457,7 @@ func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	dialer.stallAt(silentUpstream(t))
-	grace := shim.DefaultStopGrace
+	const grace = 2 * time.Second
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: grace})
 	marker := filepath.Join(t.TempDir(), "marker")
 

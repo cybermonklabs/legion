@@ -271,7 +271,7 @@ func TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder(t *testing.T) {
 		t.Fatalf("Mentions() error: %v", err)
 	}
 	want := []text.Located{
-		{Ref: ask(askID), Offset: 0},
+		{Ref: ask(askID), Offset: 0, Address: true},
 		{Ref: core1, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then ")},
 		{Ref: q2, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and ")},
 		{Ref: core1, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again ")},

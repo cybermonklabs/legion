@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -14,45 +13,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const openSetEnv = "STORETEST_OPEN_SET"
 
 func TestMain(m *testing.M) {
-	if raw := os.Getenv(openSetEnv); raw != "" {
-		if err := useRowOpenSet(raw); err != nil {
-			fmt.Fprintf(os.Stderr, "storetest: %s: %v\n", openSetEnv, err)
-			os.Exit(2)
-		}
-	}
-	if os.Getenv(eagerBuiltChildEnv) != "" {
-		os.Exit(RunEagerBuilt(func() int {
-			eagerBuildsBeforeRun = eagerBuilds.Load()
-			eagerDoneBeforeRun = eagerBuildsDone.Load()
-			return testwait.Run(m)
-		}, eagerBuilt))
-	}
 	os.Exit(Main(m))
 }
-
-const eagerBuiltChildEnv = "STORETEST_EAGER_BUILT_CHILD"
-
-var (
-	eagerBuilds          atomic.Int64
-	eagerBuildsBeforeRun int64
-	eagerBuildsDone      atomic.Int64
-	eagerDoneBeforeRun   int64
-)
-
-var eagerBuilt = Built{Key: "storetest eager Built", Build: func(ctx context.Context, databaseURL string) error {
-	eagerBuilds.Add(1)
-	if err := execOnBuild(ctx, databaseURL, "insert into storetest_row_set values (true)"); err != nil {
-		return err
-	}
-	eagerBuildsDone.Add(1)
-	return nil
-}}
 
 func execOnBuild(ctx context.Context, databaseURL string, statements ...string) error {
 	conn, err := pgx.Connect(ctx, databaseURL)
@@ -161,74 +126,13 @@ func TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *te
 	}
 }
 
-func TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild(t *testing.T) {
-	if os.Getenv(eagerBuiltChildEnv) == "" {
-		t.Skip(eagerBuiltChildEnv + " is not set: this test is the copy's of TestRunEagerBuiltMakesItsTemplateBeforeTheTests")
-	}
-	if eagerBuildsBeforeRun != 1 {
-		t.Fatalf("eagerBuilt's Build had run %d times when RunEagerBuilt called run; want 1", eagerBuildsBeforeRun)
-	}
-	if eagerDoneBeforeRun != 1 {
-		t.Fatalf("eagerBuilt's Build had completed its SQL %d times when RunEagerBuilt called run; want 1", eagerDoneBeforeRun)
-	}
-	clone := OpenBuilt(t, eagerBuilt)
-	var rows int
-	if err := clone.Pool.QueryRow(t.Context(), "select count(*) from storetest_row_set").Scan(&rows); err != nil || rows != 1 {
-		t.Fatalf("OpenBuilt's clone holds %d rows of its Build (%v); want the 1 it wrote into the copy of Open's template", rows, err)
-	}
-	if got := eagerBuilds.Load(); got != 1 {
-		t.Fatalf("eagerBuilt's Build ran %d times once OpenBuilt returned; want the 1 RunEagerBuilt ran", got)
-	}
-}
-
-type rowOpenSet struct {
-	Prefix     string `json:"prefix"`
-	BuildClass string `json:"buildClass"`
-	HoldClass  string `json:"holdClass"`
-	Digest     string `json:"digest"`
-	Gate       string `json:"gate"`
-}
-
-func useRowOpenSet(raw string) error {
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var set rowOpenSet
-	if err := decoder.Decode(&set); err != nil {
-		return fmt.Errorf("does not parse: %w", err)
-	}
-	switch {
-	case !strings.HasPrefix(set.Prefix, "storetest_row_") || strings.Trim(set.Prefix, "abcdefghijklmnopqrstuvwxyz0123456789_") != "":
-		return fmt.Errorf("prefix %q is not a row's: storetest_row_ and lower-case letters, digits and underscores", set.Prefix)
-	case set.BuildClass == "" || set.HoldClass == "" || set.BuildClass == openScheme.buildClass || set.HoldClass == openScheme.holdClass:
-		return fmt.Errorf("lock classes %q and %q are not a row's own: each is named, and neither is production's", set.BuildClass, set.HoldClass)
-	case len(set.Digest) != 64 || strings.Trim(set.Digest, "0123456789abcdef") != "":
-		return fmt.Errorf("digest %q is not 64 lower-case hex", set.Digest)
-	}
-	openSet.scheme = scheme{prefix: set.Prefix, buildClass: set.BuildClass, holdClass: set.HoldClass}
-	openSet.digest = func() (string, error) { return set.Digest, nil }
-	openSet.migrate = func(databaseURL string) error { return migrateRowSet(databaseURL, set.Gate) }
-	return nil
-}
-
-func migrateRowSet(databaseURL, gate string) error {
-	if gate != "" {
-		if err := testwait.InMain("the gate file "+gate+" to exist", func() bool {
-			_, err := os.Stat(gate)
-			return err == nil
-		}); err != nil {
-			return err
-		}
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
+func randomName(t testing.TB, prefix string) string {
+	t.Helper()
+	suffix, err := randomSuffix()
 	if err != nil {
-		return fmt.Errorf("connect to the build: %w", err)
+		t.Fatalf("%v", err)
 	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "create table storetest_row_set (made boolean)"); err != nil {
-		return fmt.Errorf("create storetest_row_set: %w", err)
-	}
-	return nil
+	return prefix + suffix
 }
 
 func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {

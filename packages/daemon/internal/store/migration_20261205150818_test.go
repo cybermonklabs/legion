@@ -42,9 +42,7 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 	if got := rowsAsText(t, store, marks); !reflect.DeepEqual(got, []string{"LEGION-208 unmarked", "LEGION-209 unmarked", "LEGION-210 unmarked"}) {
 		t.Fatalf("the marks before the migration = %v, want none: the fixture is not what the release before wrote", got)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the mark of an ask made at the implementation step: %v", err)
-	}
+	migrateThrough(t, store, mergeForwardOwnVersion)
 	if got := rowsAsText(t, store, marks); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the migration = %v, want %v: the ask in implementing alone is made at its agent's own step", got, want)
 	}
@@ -125,9 +123,7 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
 	}
 	exec(`update pull_requests set merge_forward = merge_forward - 'own' where merge_forward is not null`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward: %v", err)
-	}
+	migrateThrough(t, store, mergeForwardOwnVersion)
 	if got, want := rowsAsText(t, store, marks), append(want, "LEGION-211 unmarked", "LEGION-212 unmarked", "LEGION-213 unmarked", "LEGION-214 unmarked", "LEGION-215 unmarked",
 		"LEGION-216 unmarked", "LEGION-217 unmarked"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the roll forward = %v, want %v", got, want)

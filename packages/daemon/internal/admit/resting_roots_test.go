@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Admission gives an ancestor its own work even while another root runs on its approval.
 func TestAnAncestorsStartTaskAtAdmissionDoesNotWaitForASeparateRoot(t *testing.T) {
 	t.Parallel()
 	const (

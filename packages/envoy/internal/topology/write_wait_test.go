@@ -54,6 +54,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	t.Parallel()
 	row := eventsRow(t)
 	stores := []topology.Store{row}
+	var cases []hubRow
 	for _, tc := range []struct {
 		name, prefix, contains string
 		prepare                func(t *testing.T, h *hub)
@@ -68,9 +69,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
+		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
 			if tc.prepare != nil {
 				tc.prepare(t, h)
 			}
@@ -125,8 +124,9 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			if differences := h.check(t, stores); len(differences) > 0 {
 				t.Fatalf("after Apply Check returned %v, want the declared %s", differences, row.Name())
 			}
-		})
+		}})
 	}
+	onHubs(t, 1, cases)
 	t.Run("a create never answered", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
@@ -245,6 +245,7 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 	row := eventsRow(t)
 	stores := []topology.Store{row}
 	stream, durable := reconcile.Change{Stream: row.Name()}, reconcile.Change{Stream: row.Name(), Consumer: topology.ClickHouseCIDurable}
+	var cases []hubRow
 	for _, tc := range []struct {
 		name, prefix, contains string
 		made, carried          []reconcile.Change
@@ -263,20 +264,16 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 			}
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
 			carried := tc.carried
 			if tc.prepare != nil {
-				twin := startHub(t)
-				tc.prepare(t, twin)
-				changes, err := twin.apply(t, stores)
+				tc.prepare(t, h)
+				changes, err := h.apply(t, stores)
 				if err != nil || len(changes) == 0 {
-					t.Fatalf("Apply on the twin hub returned %v and changes %v, want the update's changes", err, changes)
+					t.Fatalf("Apply of the prepared hub returned %v and changes %v, want the update's changes", err, changes)
 				}
 				carried = changes
-			}
-			h := startHub(t)
-			if tc.prepare != nil {
+				h.clear(t)
 				tc.prepare(t, h)
 			}
 			h.api = &leaderlessAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains}
@@ -288,8 +285,9 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 			if !slices.Equal(write.Changes, carried) || !slices.Equal(changes, tc.made) {
 				t.Fatalf("Apply returned changes %v and an UnansweredWrite carrying %v, want %v and %v", changes, write.Changes, tc.made, carried)
 			}
-		})
+		}})
 	}
+	onHubs(t, 1, cases)
 }
 
 func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {

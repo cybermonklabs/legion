@@ -46,8 +46,6 @@ TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
-    # The publisher extracts the install and archives an existing one with tar: the declared tar,
-    # first on PATH before with-tools.sh runs it.
     "bun_checkout": struct(
         path = ["@tar//:tar"],
         files = {
@@ -64,6 +62,14 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    "carry_typescript": struct(
+        files = {"LEGION_MOVES_TYPESCRIPT_KEY": "@carry_typescript//:install/key"},
+        data = ["@carry_typescript//:install"],
+    ),
+    "carry_typescript_downloads": struct(
+        files = {"LEGION_MOVES_BUN_DOWNLOADS_ROOT": "@carry_typescript//:downloads/root"},
+        data = ["@carry_typescript//:downloads"],
+    ),
     "cc": struct(
         files = {
             "CC": "//bazel/tools:zig-cc.sh",
@@ -74,7 +80,6 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
-    # The programs the clustered NATS hub live tests start, each from its Bazel runfile.
     "clustered_hub": struct(files = {
         "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
         "CLUSTERED_HUB_HELM": "//bazel/tools:helm",
@@ -102,7 +107,10 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
         data = ["//:go_work"],
     ),
-    # External builds of historical checkouts resolve the modules those checkouts name.
+    "go_stdlib": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
+    ),
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
@@ -118,7 +126,6 @@ TOOLS = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
-    # npm and npx use the pinned distribution beside bin/node.
     "node": struct(path = ["//bazel/tools:node"], data = ["//bazel/tools:node_row", "//bazel/tools:node_tree"]),
     "omp": struct(path = ["//bazel/tools:omp"], files = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
@@ -140,6 +147,19 @@ TOOLS = {
         data = ["@playwright_webkit_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
+    "playwright_all": struct(
+        dirs = {
+            "PLAYWRIGHT_CHROMIUM_DIR": "@playwright_chromium_linux_amd64//:fonts.conf",
+            "PLAYWRIGHT_FIREFOX_DIR": "@playwright_firefox_linux_amd64//:fonts.conf",
+            "PLAYWRIGHT_WEBKIT_DIR": "@playwright_webkit_linux_amd64//:fonts.conf",
+        },
+        data = [
+            "@playwright_chromium_linux_amd64//:browsers",
+            "@playwright_firefox_linux_amd64//:browsers",
+            "@playwright_webkit_linux_amd64//:browsers",
+        ],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "postgresql_server": struct(
         path = ["//bazel/postgres:bin_postgres"],
@@ -152,7 +172,6 @@ TOOLS = {
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],
     ),
-    # The formal model runner also needs Apalache and Java. It takes their versions from the rows.
     "model_tools": struct(
         path = ["//bazel/tools:quint"],
         files = {
@@ -185,8 +204,11 @@ TOOLS = {
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    "weed": struct(path = ["//bazel/seaweedfs:weed"]),
+    "wget": struct(path = ["@wget//:wget"]),
     "yq": struct(path = ["//bazel/tools:yq"], data = ["//bazel/tools:yq_row"]),
     "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
+    "zstd": struct(path = ["@zstd//:zstd"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -293,7 +315,7 @@ def race_memory_attributes(limit_kb):
         },
     )
 
-_TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
+_TEST_DOCKER = "//bazel/tools:test-docker.sh"
 
 def image_attributes(images):
     """The env, inherited variables, data and tags with which with-tools.sh loads images, the

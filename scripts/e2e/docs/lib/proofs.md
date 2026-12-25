@@ -1,10 +1,11 @@
 # lib/proofs.bzl
 
 The live proofs of `scripts/e2e` as Bazel tests: each entry script runs whole, as it runs by hand, on inputs its target declares.
-`scripts/BUILD.bazel` calls `live_proofs()`, which declares one test in `//scripts` for each entry script the file lists, named for the script (`conflict-retro.sh` is `//scripts:conflict_retro_test`).
+`scripts/BUILD.bazel` calls `live_proofs()`.
+The targets are named for the scripts (`conflict-merger.sh` is `//scripts:conflict_merger_test`).
 
 ```sh
-bazel test //scripts:conflict_retro_test
+bazel test //scripts:conflict_merger_test
 ```
 
 `daemon_proof_test` makes such a test of an entry script that ends in [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)'s run.
@@ -25,6 +26,19 @@ A script that names that copy as `LEGION_E2E_REPO_ROOT` (`left-issue-reads.sh`, 
 The script still makes each of its own checks and prints its own PASS or FAIL line.
 
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
-A proof is `medium`, under a 280-second deadline, unless its uncached run on the build cluster took over 120 seconds; then it is `large`, under 840 seconds.
+The size selects the deadline: `small` has 60 seconds, `medium` 280 seconds, and `large` 840 seconds.
 
 `fixture_proof_test` makes a test of an entry script that judges committed fixtures (`consumer-lag-judge-fixtures.sh`, `trees-in-flight-judge-fixtures.sh`): the judges it runs and its directory of `scripts/e2e/testdata`, with `jq`.
+
+`live_proofs()` also makes `//scripts:pane_environment_tmux_test` of [`pane-environment-tmux.sh`](../pane-environment-tmux.md#pane-environment-tmuxsh), the one pane proof that needs no root, small with the 60-second deadline.
+By hand, its run ([`lib/pane-rig.sh`](./pane-rig.md#libpane-rigsh)) builds `legion`, `legiond` and a `nats-server` with the host `go`, and reads the PostgreSQL that `LEGION_E2E_PG_DSN` names.
+The target hands the script each of these instead, so this run too builds nothing and reaches no network:
+
+| input | how the target hands it |
+| :--- | :--- |
+| `legion` and `legiond` | `//packages/daemon/cmd/legion` and `//packages/daemon/cmd/legiond`, in `LEGION_TEST_BUILD_LEGION` and `LEGION_TEST_BUILD_LEGIOND` |
+| the broker | `//bazel/tools:nats_server_2_15_4`, in `LEGION_E2E_NATS_BIN` |
+| the database | a PostgreSQL server of the target's own (the `postgres` service), in `LEGION_TEST_PG_DSN`, which the rig takes as `LEGION_E2E_PG_DSN` |
+| jq, psql and tmux | the pinned tools of those names (`jq`, `postgresql`, `tmux`) |
+
+Its `legion.yaml` names no project, so the daemon's boot resolves no git, jj or gh, and the target declares none.

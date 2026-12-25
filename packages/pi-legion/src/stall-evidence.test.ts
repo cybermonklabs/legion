@@ -26,7 +26,7 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { LegionSessionKind } from "./classify";
 import {
   boundedText,
@@ -413,7 +413,7 @@ test("a notice whose claim ended while the publisher was built is not sent under
     return built.promise;
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
-  await building.promise;
+  await settled("the publisher's build to start", building.promise);
   rig.claim = undefined;
   built.resolve();
 
@@ -433,7 +433,7 @@ test("a notice whose claim changed while the publisher was built is not sent und
     return built.promise;
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
-  await building.promise;
+  await settled("the publisher's build to start", building.promise);
   rig.claim = claimOf({ issue: "INFRA-1275" });
   built.resolve();
 

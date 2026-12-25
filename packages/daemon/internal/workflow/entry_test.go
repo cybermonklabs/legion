@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,8 +133,6 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	assertEntryUntouched(t, pool, claim.RoleImplementer, "the resume")
 }
 
-// An operator's retry hands the tester back the work its current entry already gave it, without
-// changing the entry number, its work, its timestamp, or whether it was opened by a move back.
 func TestAnOperatorsRetryKeepsTheOpenEntrysWorkAndIdentity(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -203,12 +202,15 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	}
 	start := starts[0]
 	want := phaseResumeTask(t, pool, engine, entryIssue)
-	if start.Entry != seededEntry+1 || start.Task != want || !start.ResumeTask {
-		t.Fatalf("the promotion's start = %+v, want entry %d carrying %q, marked as the phase's resume task: the promotion hands the role its work again",
+	copyLine, task, _ := strings.Cut(start.Task, "\n")
+	preparation, resume, _ := strings.Cut(task, "\n")
+	if start.Entry != seededEntry+1 || copyLine+"\n"+resume != want || !start.ResumeTask ||
+		!strings.Contains(preparation, "legion working-copy --branch legion/LEGION-208 --from <revision>") {
+		t.Fatalf("the promotion's start = %+v, want entry %d with branch preparation and %q, marked as the phase's resume task",
 			start, seededEntry+1, want)
 	}
 	run := entryRunOf(t, pool, claim.RoleImplementer)
-	if run.Entry.Entry != seededEntry+1 || run.Entry.Task != want || !run.StartedAt.Equal(engine.now()) || run.Entry.MovedBack {
+	if run.Entry.Entry != seededEntry+1 || run.Entry.Task != start.Task || !run.StartedAt.Equal(engine.now()) || run.Entry.MovedBack {
 		t.Fatalf("the implementer's entry after the promotion = entry %d, task %q, raised at %s, moved back %t; want entry %d, the task the start carries, raised at %s and moved back false: the promotion hands back the phase the issue stands in",
 			run.Entry.Entry, run.Entry.Task, run.StartedAt, run.Entry.MovedBack, seededEntry+1, engine.now())
 	}
