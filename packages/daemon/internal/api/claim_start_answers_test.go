@@ -309,7 +309,7 @@ func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
 	}
 }
 
-func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
+func TestAFreshSessionWhoseStartWaitsSaysItWaitsOnDispatchsBlockers(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
@@ -321,7 +321,7 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 
 			door.wantStartAnswered(t, recorder)
 			want := string(token) + " stays failed with its recorded session ses_implementer left behind, and the start of its phase implementing " +
-				"waits for an admission slot of LEGION-209, which holds none and waits on LEGION-300; `read_state` (`legion claims list`) shows its state"
+				"waits for an admission slot of LEGION-209, which holds none and waits on its blockers, which Dispatch reports unfinished; `read_state` (`legion claims list`) shows its state"
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
