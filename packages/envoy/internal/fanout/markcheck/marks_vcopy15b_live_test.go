@@ -2426,11 +2426,14 @@ func TestMarksVCopy15CR54(t *testing.T) {
 	in := TurnOnInputs(t, turnOnOwner)
 	r := StartRig(t, TurnOnRigOptions(RigOptions{Partitions: turnOnPartitions, Owners: []string{turnOnOwner}}, in))
 	r.Object.Set(fanouttest.MarksObjectAbsent)
+	pulls := newCRCStepHold("")
+	pulls.every = true
+	defer pulls.Release()
 	var opts service.Options
 	var fanouts []*Fanout
 	var proxies []*testnats.Proxy
 	for i, holder := range []string{"fanout-a", "fanout-b"} {
-		opts = r.FanoutOptions(holder)
+		opts = r.HookedFanoutOptions(holder, CopyHooks{Ends: store.EndReaderHooks{BeforePull: func(uint32) { pulls.hook("") }}})
 		opts.Settings.Marks = false
 		f := r.StartFanout(t, 2*i, opts)
 		fanouts, proxies = append(fanouts, f), append(proxies, f.Proxy)
@@ -2477,6 +2480,7 @@ func TestMarksVCopy15CR54(t *testing.T) {
 		m, ok := r.Reconciled(t)
 		return m, ok && m.MarksStreamID == marksID
 	})
+	pulls.Release()
 	testwait.Pause(crcQuiet)
 	noMarkWork()
 	if a, ok := crcAnswered(t, r, ended); ok {

@@ -362,13 +362,9 @@ func TestMarksVCopy15CR03(t *testing.T) {
 	r.AwaitMarksOn(t, f)
 	for _, tie := range ties {
 		w := want[tie.sid]
-		rec := r.AwaitRecordOf(t, "the reconcile to settle "+tie.sid+"'s record by the later term", tie.sid, func(rec native.MarkRecord, ok bool) bool {
-			return ok && rec.Title != nil && *rec.Title == *w.Title && rec.Term == w.Term
-		})
-		c := r.AwaitCopy(t, "the reconcile to settle "+tie.sid+"'s copy by the later term", tie.sid, func(c native.MarkCopy, ok bool) bool {
-			return ok && c.Record != nil && c.Record.Title != nil && *c.Record.Title == *w.Title && c.Record.Term == w.Term
-		})
-		if rec.Version != w.Version || c.Record.Version != w.Version || c.Pending != nil {
+		rec, _, recOK := r.RecordAt(t, tie.sid)
+		c, _, copyOK := r.MarkCopyOf(t, tie.sid)
+		if !recOK || !copyOK || !SameMark(rec, w) || rec.Title == nil || *rec.Title != *w.Title || c.Record == nil || !SameMark(*c.Record, w) || c.Record.Title == nil || *c.Record.Title != *w.Title || c.Pending != nil {
 			t.Errorf("%s settles at the record %+v and the copy %+v, want both the later term's write %+v at its version", tie.sid, rec, c, w)
 		}
 	}
