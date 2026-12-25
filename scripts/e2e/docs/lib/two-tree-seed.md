@@ -12,6 +12,7 @@ The engine form (`two-tree-seed-engine-<n>.go.txt`) builds the release's `workfl
 Below contract 371, form 279 calls the three-argument `workflow.New` and opens the transaction on the plain context.
 From contract 371, `workflow.New` takes a fourth argument, the `CoreDoor` that it calls at once, so form 371 passes `workflowtest.Core`.
 That core takes the fact lock as the seed's fact settles, and the lock requires a connection counted in the facts class, so form 371 opens the transaction with `pg.InClass(ctx, pg.ClassFacts)`.
+From contract 386 the seed binds the pool to its project and opens the transaction under the exclusive workflow lock. The engine records the start with the release's normal launch accounting and has no live reads before a process exists. The first real daemon launch supplies its role profile.
 
 The program reads one private JSON input file that the driver writes and removes:
 the database, the project, the issue and its title, head, rank, pull request number and last Dispatch sequence,
