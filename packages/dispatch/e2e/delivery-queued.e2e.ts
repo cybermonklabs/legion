@@ -17,9 +17,10 @@ import {
 } from "./agents";
 import { createIssue, createMessage, createProject, queuedEnvelopesOf } from "./api";
 import { listTrigger, pickFromList } from "./filters";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { pickReference } from "./ref-picker";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const planner: FakeSession = {
@@ -40,13 +41,6 @@ const observer: FakeSession = {
   title: "Observer",
 };
 
-function turn(page: Page, text: string): Locator {
-  return page
-    .getByRole("list", { name: "Conversation turns" })
-    .locator(":scope > li")
-    .filter({ has: page.getByText(text, { exact: true }) });
-}
-
 async function sentTo(): Promise<unknown[]> {
   return (await getSentMessages()).map((send) => send.target_session);
 }
@@ -63,16 +57,21 @@ test("a person's message to a stopped but known session is queued for it, and th
   const issue = await issueFor("Message to a stopped session");
   await setSessionStopped(planner.session_id, true);
   const body = "Report status when you are back.";
-  await createMessage(issue, { body, delivery: "steer", target: `session:${planner.session_id}` });
+  const message = await createMessage(issue, {
+    body,
+    delivery: "steer",
+    target: `session:${planner.session_id}`,
+  });
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue}/conversation`);
-    await expect(turn(page, body)).toContainText(QUEUED(shortSessionId(planner.session_id)));
-    await expect(turn(page, body)).not.toContainText(NO_LIVE_SESSION);
+    await page.goto(threadsPath(issue, message.id));
+    const entry = recordEntry(page, message.id);
+    await expect(entry).toContainText(QUEUED(shortSessionId(planner.session_id)));
+    await expect(entry).not.toContainText(NO_LIVE_SESSION);
     expect(await sentTo()).toEqual([planner.session_id]);
-    await expect(turn(page, body).getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await expect(entry.getByRole("button", { name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -85,13 +84,17 @@ test("a message whose registry read found the session live and whose send answer
   const issue = await issueFor("Message to a session that crashed");
   await setSessionSendState(planner.session_id, "stopped");
   const body = "Did you survive the deploy?";
-  await createMessage(issue, { body, delivery: "steer", target: `session:${planner.session_id}` });
+  const message = await createMessage(issue, {
+    body,
+    delivery: "steer",
+    target: `session:${planner.session_id}`,
+  });
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue}/conversation`);
-    await expect(turn(page, body)).toContainText(QUEUED("Planner"));
+    await page.goto(threadsPath(issue, message.id));
+    await expect(recordEntry(page, message.id)).toContainText(QUEUED("Planner"));
     expect(await sentTo()).toEqual([planner.session_id]);
   } finally {
     await alice.close();
@@ -107,15 +110,25 @@ test("a mention of a stopped but known session is queued for it, and the listene
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue}/conversation`);
+    await page.goto(threadsPath(issue));
+    await page.getByRole("button", { name: "New comment", exact: true }).click();
     const field = page.getByRole("form", { name: "Comment composer" }).getByLabel("Comment");
     await pickReference(field, "/btw @", /^Planner/);
     await expect(field).toHaveValue(`/btw [@Planner](dispatch://agent/${planner.session_id})`);
     await setSessionStopped(planner.session_id, true);
+    const posted = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/issues/${issue}/comments`
+    );
     await page
       .getByRole("form", { name: "Comment composer" })
       .getByRole("button", { name: "Send" })
       .click();
+    const response = await posted;
+    expect(response.status()).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    await page.goto(threadsPath(issue, id));
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText(QUEUED("Planner"));
     await expect(deliveries).not.toContainText(NO_LIVE_SESSION);
@@ -243,10 +256,11 @@ test("a message to a session Envoy does not know is queued by Dispatch itself, w
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue}/conversation`);
-    await expect(turn(page, body)).toContainText(QUEUED(shortSessionId(planner.session_id)));
-    await expect(turn(page, body)).not.toContainText(NO_LIVE_SESSION);
-    await expect(turn(page, body).getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await page.goto(threadsPath(issue, message.id));
+    const entry = recordEntry(page, message.id);
+    await expect(entry).toContainText(QUEUED(shortSessionId(planner.session_id)));
+    await expect(entry).not.toContainText(NO_LIVE_SESSION);
+    await expect(entry.getByRole("button", { name: "Retry" })).toHaveCount(0);
     expect(await sentTo()).toEqual([]);
     const queued = await queuedEnvelopesOf(message.id);
     expect(queued).toEqual([
