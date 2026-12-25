@@ -356,7 +356,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			report.ReadinessRead = true
 		}
 		var recreating *recreation
-		if i == 0 && !served.IsZero() {
+		if i == 0 && !served.IsZero() && !r.withoutAdded {
 			var driven, remade, sessions []string
 			driven, remade, sessions, recreating = c.drive(t, list, acc, r, l, s, retries, recordPath)
 			res.Events, res.remade, res.Sessions = append(res.Events, driven...), remade, sessions
@@ -369,6 +369,9 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		}
 		if floored := from.Add(r.floor - lasted); i == starts-1 && r.floor > 0 && floored.After(end) {
 			end = floored
+		}
+		if r.withoutAdded {
+			end = time.Now()
 		}
 		wait := time.NewTimer(time.Until(end))
 		samples := time.NewTicker(sampleEvery)
