@@ -23,8 +23,7 @@ const (
 func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.T) {
 	t.Parallel()
 	type site struct {
-		name string
-		// setup stores what the read needs and returns the read and the subject a proxy holds.
+		name  string
 		setup func(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (read func(), subject string)
 		line  string
 		where func(role string) map[string]any
@@ -63,7 +62,7 @@ func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.
 				var walk keptCopyWalk
 				walk.add(lane, walkedKeptCopy{seq: first})
 				walk.openLane(lane, keptOpenRange{from: first + 1, through: last})
-				cfg.keptIndex.publish(walk, last, stored.Time, stream)
+				cfg.keptIndex.publish(walk, 0, last, stored.Time, stream)
 				return func() {
 					if _, err := nextKeptCopy(ctx, cfg, lane, first); err != nil {
 						t.Errorf("read role %s's lane past %d: %v", role, first, err)

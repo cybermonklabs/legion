@@ -71,6 +71,7 @@ type listenerDeliveryHandlerConfig struct {
 	roleReceipts                *metrics.Counter
 	roleKeptExpiryNotices       *metrics.Counter
 	roleKeptUndecodable         *metrics.Counter
+	handoversPending            *metrics.Counter
 	outcomes                    *deliveryOutcomes
 	roleKeptSweepWalked         *metrics.Counter
 	roleKeptSweepPasses         *metrics.Counter
@@ -78,6 +79,9 @@ type listenerDeliveryHandlerConfig struct {
 	roleKeptSweepStretchReads   *metrics.Counter
 	roleKeptSweepFloorGaveUp    *metrics.Counter
 	takeoverFloorGaveUp         *metrics.Counter
+	roleKeptGivenUpCapped       *metrics.Counter
+	roleKeptNoticesUnavailable  *metrics.Counter
+	keptGivenUp                 *keptGivenUpBudget
 	roleKeptSweepHoldAge        *metrics.Gauge
 	keptIndex                   *keptLaneIndex
 	takeoverFaults              *takeoverFaultHooks

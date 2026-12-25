@@ -122,6 +122,7 @@ var listenerBasePublish = []string{
 	"$KV.envoy_last_seen.seen.*",
 	"$JS.API.STREAM.PURGE.KV_envoy_interests",
 	"$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
+	"envoy.kept.notices.>",
 }
 
 var sessionConsumerPublish = []string{

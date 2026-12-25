@@ -1050,11 +1050,13 @@ func main() {
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Receipts sent to the sender session of a role message, a Legion daemon's under its own session, once the holder's session answered the frame done to its relay, by result: stored, refused for good and not sent again, or not_stored at the frame's twentieth delivery")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
+	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's passes read, one stream read each: from where the last completed pass read through to the last kept message, or, on a first pass with no recorded state, from each lane's cursor, or from the read floor when the cursor lies below it")
 	roleKeptSweepPasses := met.NewCounter("envoy_role_kept_sweep_passes_total", "Completed passes of the kept-role sweep: one for each pass whose reads ended and whose context did not end, the passes that record the sweep's state and set envoy_role_kept_sweep_hold_age_seconds. A pass whose reads failed or whose context ended counts none, though the copies it read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from one that only read copies")
 	roleKeptSweepRecordFailures := met.NewCounter("envoy_role_kept_sweep_record_failures_total", "Completed passes of the kept-role sweep whose state the listener could not record on notifications.envoy.kept.sweep: a publish that failed, or a state too large for the server's max_payload even with every lane's copies kept as one range and its unseen lanes left out to be listed again. A listener that starts after such a pass starts from an older record, or seeds from each lane's cursor")
 	roleKeptSweepStretchReads := met.NewCounter("envoy_role_kept_sweep_stretch_reads_total", "Stored-message reads the kept-role sweep's passes made on the lanes' open stretches: a lane's last copy and cursor for a lane a pass with no record listed, and reads by subject of the copies no pass named yet, none from below the read floor (the stream's newest four hours, and its newest 300 MB by its mean message size). Each pass makes at most a bounded number, one at a time and spaced, ends them at its first read over one second, and leaves the rest for the next pass")
-	roleKeptSweepFloorGaveUp := met.NewCounter("envoy_role_kept_sweep_floor_gave_up_total", "Stretches of a role's kept lane a drain gave up unread because a read by subject there would start below the read floor, each named in one notice on notifications.envoy.kept.given-up.<role> stored before the drain moved the lane's cursor past it. A stretch may hold copies or none; one the sweep proves holds no copy of the lane gets no notice and is not counted")
+	roleKeptSweepFloorGaveUp := met.NewCounter("envoy_role_kept_sweep_floor_gave_up_total", "Stretches of a role's kept lane a drain gave up unread, each named in one notice on envoy.kept.notices.given-up.<role> of the kept-notices stream, stored before the drain moved the lane's cursor past it: a stretch a read by subject would start below the read floor in, one below the stream's first sequence or the sweep's coverage, or a copy the sweep named that the stream no longer holds (the notice's reason). A stretch may hold copies or none; one the sweep's coverage or a read shows holds no copy of the lane gets no notice and is not counted")
+	roleKeptGivenUpCapped := newRoleKeptGivenUpCapped(met)
 	takeoverFloorGaveUp := met.NewCounter("envoy_listener_takeover_floor_gave_up_total", "Stretches of a replaced session's messages a takeover or handover pass gave up unread because a read by subject there would start below the read floor (the stream's newest four hours, and its newest 300 MB by its mean message size), each named in the takeover record by the same write that moved its next start past it. A stretch may hold role messages or none")
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the oldest kept role copy the kept-role sweep holds because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when the sweep holds no copy. Set by each completed pass")
 	deliveryDuration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
@@ -1377,12 +1379,16 @@ func main() {
 		roleReceipts:                roleReceipts,
 		roleKeptExpiryNotices:       roleKeptExpiryNotices,
 		roleKeptUndecodable:         roleKeptUndecodable,
+		handoversPending:            handoversPending,
 		roleKeptSweepWalked:         roleKeptSweepWalked,
 		roleKeptSweepPasses:         roleKeptSweepPasses,
 		roleKeptSweepRecordFailures: roleKeptSweepRecordFailures,
 		roleKeptSweepStretchReads:   roleKeptSweepStretchReads,
 		roleKeptSweepFloorGaveUp:    roleKeptSweepFloorGaveUp,
 		takeoverFloorGaveUp:         takeoverFloorGaveUp,
+		roleKeptGivenUpCapped:       roleKeptGivenUpCapped,
+		roleKeptNoticesUnavailable:  newRoleKeptNoticesUnavailable(met),
+		keptGivenUp:                 newKeptGivenUpBudget(time.Now()),
 		keptReads:                   newKeptReadPacer(roleKeepReadSpacing),
 		roleKeptSweepHoldAge:        roleKeptSweepHoldAge,
 		keptIndex:                   newKeptLaneIndex(),
@@ -1427,6 +1433,7 @@ func main() {
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
 	delivery.rewrites = rewrites
 	delivery.registrationCallBudget = storeRequestWait()
+	serveInterestRowHeld(met, delivery)
 	delivery.consumerCounts = deliverySeries.consumers
 	delivery.outcomes = deliverySeries.outcomes
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
@@ -1645,6 +1652,10 @@ func main() {
 
 	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
 		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
+
+	kvLoopsDone = append(kvLoopsDone, startSweep(kvLoopsCtx, clock.Real(), interestRowRecheckInterval,
+		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
+		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 
 	kvLoopsDone = append(kvLoopsDone, registry.StartInterestMarkerCollector(kvLoopsCtx, client.JS, 5*time.Minute))
 

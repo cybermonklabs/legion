@@ -183,6 +183,8 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
 		{Stream: "ENVOY_CI_RECEIPTS"},
 		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
+		{Stream: "ENVOY_KEPT_NOTICES"},
+		{Stream: "ENVOY_KEPT_NOTICES", Consumer: "dispatch-kept-notices"},
 	}, changes)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())

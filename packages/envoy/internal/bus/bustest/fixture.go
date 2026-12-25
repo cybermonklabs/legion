@@ -69,6 +69,31 @@ func ProvisionCIEvidenceWithLimit(js natsgo.JetStreamContext, replicas int, maxB
 	return nil
 }
 
+// ProvisionKeptNotices makes the kept-notices stream and Dispatch's durable from their declared
+// row (topology.KeptNoticesStream), as the topology Job makes them, with replicas copies and a
+// byte limit a test server holds.
+func ProvisionKeptNotices(js natsgo.JetStreamContext, replicas int) error {
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.KeptNoticesStream {
+			continue
+		}
+		config := row.Config()
+		config.Replicas = replicas
+		config.MaxBytes = 4 << 20
+		if _, err := js.AddStream(&config); err != nil {
+			return fmt.Errorf("provision fixture stream %s: %w", row.Name(), err)
+		}
+		for _, consumer := range row.Consumers {
+			cfg := consumer.Config
+			if _, err := js.AddConsumer(row.Name(), &cfg); err != nil {
+				return fmt.Errorf("provision fixture consumer %s on %s: %w", cfg.Durable, row.Name(), err)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("the topology declares no %s", topology.KeptNoticesStream)
+}
+
 type copiedOpen func(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error
 
 func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
@@ -99,6 +124,9 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 		if err := open(ctx, conn, js, bucket, replicas); err != nil {
 			return fmt.Errorf("create %s: %w", bucket, err)
 		}
+	}
+	if err := ProvisionKeptNotices(js, replicas); err != nil {
+		return err
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		return fmt.Errorf("mark the server as a fixture's (%s): %w", MarkerStream, err)

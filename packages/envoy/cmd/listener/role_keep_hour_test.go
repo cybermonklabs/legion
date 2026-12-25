@@ -77,10 +77,15 @@ func newHourRig(t *testing.T) *hourRig {
 
 func newHourRigOn(t *testing.T, uri string) *hourRig {
 	t.Helper()
-	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
+	return newHourRigEach(t, [2]string{uri, uri})
+}
+
+func newHourRigEach(t *testing.T, uris [2]string) *hourRig {
+	t.Helper()
+	rig := &hourRig{t: t, uri: uris[0], ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
 		routeClock := heldToTheGiveUp(t)
-		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
+		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uris[i]), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
