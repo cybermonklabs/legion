@@ -630,10 +630,12 @@ func awaitLeft(ctx context.Context, leader *bus.Client, seq uint64) (held bool, 
 
 // A replica that owns both partitions crashes, and partition 1's copy fence leaves ENVOY_NOTIFICATIONS
 // by age, the stream keeping each message agedOutAge, before a second replica takes the partition
-// over. The crashed owner copied the direct mail at s1 and committed its checkpoint past it. The
-// mail at s3 is stored 3 s after the crash, so it is in the stream when the takeover writes the
-// owner key, and leaves by age before the takeover's first read of the stream's first sequence:
-// the test holds the takeover right after that write until s3 has left
+// over. ENVOY_CONTROL keeps the production 48:72 age ratio, so a pass copy ages out before its
+// ENVOY_NOTIFICATIONS record rather than falsely stopping a takeover at DamageLead. The crashed
+// owner copied the direct mail at s1 and committed its checkpoint past it. The mail at s3 is stored
+// 3 s after the crash, so it is in the stream when the takeover writes the owner key, and leaves
+// by age before the takeover's first read of the stream's first sequence: the test holds the
+// takeover right after that write until s3 has left
 // (scan.Config.AfterOwnerKey), and then stores the mail at s4. Each mail above the committed
 // checkpoint is copied once, or is covered by the retention marker of the first sequence past the
 // checkpoint before any copy of a later mail: s3 by the marker, s4 copied; and the takeover never
@@ -642,7 +644,7 @@ func awaitLeft(ctx context.Context, leader *bus.Client, seq uint64) (held bool, 
 func TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint(t *testing.T) {
 	t.Parallel()
 	const partition = 1
-	w := startWorld(t, 2, fanouttest.Options{NotificationsAge: agedOutAge})
+	w := startWorld(t, 2, fanouttest.Options{NotificationsAge: agedOutAge, ControlAge: 2 * agedOutAge / 3})
 	sid := w.sessionIn(t, "ses_aged_out", partition)
 	w.register(t, sid, ctxN(1))
 	a := w.startArm(t, 0, w.config("replica-a"))
