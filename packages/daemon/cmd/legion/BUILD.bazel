@@ -13,10 +13,7 @@ go_library(
         ],
     ),  # keep
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/api:__pkg__",
-    ],  # keep
+    visibility = ["//packages/daemon/internal/api:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/backoff",
@@ -306,7 +303,7 @@ exports_files(
 # keep
 exports_files(
     ["testdata/gh-help/VERSION"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

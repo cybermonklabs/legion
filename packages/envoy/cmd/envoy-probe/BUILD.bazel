@@ -47,9 +47,15 @@ _LISTENER = "//packages/envoy/cmd/listener:listener_test_default"
 _ENVOY_TEST_BINARIES = json.encode([
     {
         "command": "envoy-probe",
-        "binaries": [{"flags": [], "path": "$(rlocationpath :envoy-probe)"}] + [
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :envoy-probe)",
+        }] + [
             {
-                "flags": ["-tags", "envoy_observation_test"] + ([
+                "flags": [
+                    "-tags",
+                    "envoy_observation_test",
+                ] + ([
                     "-ldflags",
                     " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
                 ] if defs else []),
@@ -60,7 +66,10 @@ _ENVOY_TEST_BINARIES = json.encode([
     },
     {
         "command": "envoy-listener",
-        "binaries": [{"flags": [], "path": "$(rlocationpath %s)" % _LISTENER}],
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath %s)" % _LISTENER,
+        }],
     },
 ])
 
