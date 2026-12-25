@@ -9,8 +9,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/logging"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
@@ -95,7 +99,7 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 // and a later connection's grant refusal, release floor and other failures, which did too.
 func TestEachStartClassBacksOffOnItsOwnWait(t *testing.T) {
 	t.Parallel()
-	backoff := newStartBackoff()
+	backoff := newStartBackoff(clock.Real())
 	for i, step := range []struct {
 		class startClass
 		want  time.Duration
@@ -115,6 +119,49 @@ func TestEachStartClassBacksOffOnItsOwnWait(t *testing.T) {
 	for _, want := range []time.Duration{16 * time.Second, refusedRetryCap, refusedRetryCap} {
 		if got := capped.take(); got != want {
 			t.Fatalf("a backoff from 16 s waits %s, want %s", got, want)
+		}
+	}
+}
+
+// JetStream's "temporarily unavailable" (JSClusterNotAvailErr, 10008), what a routine JetStream
+// leader change answers until its election ends, is logged at WARN for its first 30 s
+// (clusterUnavailableWarnFor) and at ERROR at each try after, on the backoff of every answer of
+// the cluster's state. The main connect here meets eight such answers on a fake clock that moves
+// to each wait the start arms, so the row waits no wall time: five WARN lines with waits of 1 s,
+// 2 s, 4 s, 8 s and 16 s, each under 30 s after the first answer, then three ERROR lines with a
+// wait of 30 s, each 30 s or more after it, and the start returns what its ninth try opened.
+// TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready shows a real member
+// answering 10008 to a listener process.
+func TestAStartAnsweredTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+	fake.MoveAtEachArm(t)
+	logs := &cmdtest.LockedBuffer{}
+	step := connectListenerStep(config.Service{NATSReplicas: 3}, nil, logging.NewWithWriter("test", logs), newNATSStart(time.Minute))
+	unavailable := &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: natsgo.JSErrCodeJetStreamNotAvailable, Description: "JetStream system temporarily unavailable"}
+	var tried []time.Time
+	opened := runStartStepOn(fake, step, func() (string, error) {
+		tried = append(tried, fake.Now())
+		if len(tried) <= 8 {
+			return "", unavailable
+		}
+		return "opened", nil
+	})
+	if opened != "opened" || len(tried) != 9 {
+		t.Fatalf("the start returned %q after %d tries, want what its ninth try opened", opened, len(tried))
+	}
+	answers := linesIn(logs.String(), clusterStateLine, map[string]any{"stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
+	if len(answers) != 8 {
+		t.Fatalf("the start logged %d %q lines for eight answers of 10008, want one each:\n%s", len(answers), clusterStateLine, logs.String())
+	}
+	for index, record := range answers {
+		since := tried[index].Sub(tried[0])
+		level, wait := "WARN", []string{"1s", "2s", "4s", "8s", "16s", "30s", "30s", "30s"}[index]
+		if index >= 5 {
+			level = "ERROR"
+		}
+		if record["level"] != level || record["retry_in"] != wait || (level == "WARN") != (since < clusterUnavailableWarnFor) {
+			t.Fatalf("answer %d, %s after the first = %v, want %s with retry_in %s", index+1, since, record, level, wait)
 		}
 	}
 }

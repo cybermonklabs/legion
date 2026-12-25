@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -95,13 +96,16 @@ func replicasSetting(replicas int) slog.Attr {
 	return slog.String("setting", fmt.Sprintf("%s=%d", bus.ReplicasEnvVar, replicas))
 }
 
+// startBackoff is a step's waits, one per class, and when the step's run of JetStream's
+// "temporarily unavailable" answers began. Its clock times both: production's is the real one.
 type startBackoff struct {
 	waits            [classCount]refusedBackoff
 	unavailableSince time.Time
+	clock            clock.Clock
 }
 
-func newStartBackoff() *startBackoff {
-	b := &startBackoff{}
+func newStartBackoff(c clock.Clock) *startBackoff {
+	b := &startBackoff{clock: c}
 	for class := range b.waits {
 		b.waits[class] = newRefusedBackoff(refusedRetryFirst)
 	}
@@ -110,20 +114,23 @@ func newStartBackoff() *startBackoff {
 
 func (b *startBackoff) take(class startClass) time.Duration { return b.waits[class].take() }
 
+func (b *startBackoff) wait(d time.Duration) { _ = b.clock.Sleep(context.Background(), d) }
+
 func (b *startBackoff) sleep(logger *logging.Logger, class startClass, level slog.Level, line string, err error, attrs ...slog.Attr) {
 	wait := b.take(class)
 	logger.LogEvent(level, line, slices.Concat(attrs, []slog.Attr{slog.String("error", err.Error()), slog.String("retry_in", wait.String())})...)
-	time.Sleep(wait)
+	b.wait(wait)
 }
 
 func (b *startBackoff) clusterLevel(code int) slog.Level {
 	if code != int(nats.JSErrCodeJetStreamNotAvailable) && code != int(nats.JSErrCodeInsufficientResourcesErr) {
 		return slog.LevelError
 	}
+	now := b.clock.Now()
 	if b.unavailableSince.IsZero() {
-		b.unavailableSince = time.Now()
+		b.unavailableSince = now
 	}
-	if time.Since(b.unavailableSince) < clusterUnavailableWarnFor {
+	if now.Sub(b.unavailableSince) < clusterUnavailableWarnFor {
 		return slog.LevelWarn
 	}
 	return slog.LevelError
@@ -190,7 +197,7 @@ func (s *startStep) waitOut(backoff *startBackoff, err error) (stop bool) {
 	case classUnreachable:
 		s.logger.Warn(s.unreachable.msg, slices.Concat(s.unreachable.attrs,
 			[]slog.Attr{slog.String("error", err.Error()), slog.String("retry_in", startRetry.String())})...)
-		time.Sleep(startRetry)
+		backoff.wait(startRetry)
 	case classAccountState:
 		s.admit()
 		attrs := slices.Concat(s.what, []slog.Attr{slog.Int("code", failure.code)})
@@ -211,7 +218,12 @@ func (s *startStep) admit() {
 }
 
 func runStartStep[T any](step startStep, try func() (T, error)) T {
-	backoff := newStartBackoff()
+	return runStartStepOn(clock.Real(), step, try)
+}
+
+// runStartStepOn is runStartStep with its waits and its cluster window on c.
+func runStartStepOn[T any](c clock.Clock, step startStep, try func() (T, error)) T {
+	backoff := newStartBackoff(c)
 	for {
 		opened, err := try()
 		if err == nil {
@@ -496,7 +508,7 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 		}
 		wait := min(backoff.take(classCredentialWait), left)
 		logger.Warn(listenerStateCredentialRefusedLine, bucket, slog.String("error", err.Error()), slog.String("retry_in", wait.String()))
-		time.Sleep(wait)
+		backoff.wait(wait)
 		return hookWaited
 	}
 	failed := startLine{msg: listenerStateOpenFailedLine, attrs: []slog.Attr{bucket}}
