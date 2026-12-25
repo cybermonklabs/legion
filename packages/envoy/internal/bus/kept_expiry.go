@@ -17,6 +17,15 @@ import (
 
 const KeptRoleWindowMax = 3 * time.Hour
 
+// KeptReadFloorAge and KeptReadFloorBytes are the bounds of the read floor of every read by
+// subject of the kept subjects (Client.ReadFloor): the stream's newest messages within an hour past
+// the longest keep window, and its newest 300 MB, the hub's disk read bound of about 5 MB a second
+// over one minute.
+const (
+	KeptReadFloorAge   = KeptRoleWindowMax + time.Hour
+	KeptReadFloorBytes = 300_000_000
+)
+
 const KeptKeepForHeader = "Envoy-Keep-For"
 
 const KeptKeepKeyHeader = "Envoy-Keep-Key"

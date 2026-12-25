@@ -317,10 +317,6 @@ func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	return stored, took, err
 }
 
-// keptReadBytesMax is how many of the stream's newest bytes one read by subject of a kept lane may
-// walk: the hub's disk read bound of about 5 MB a second, over one minute.
-const keptReadBytesMax = 300_000_000
-
 // keptFloor is the read floor of a pass: the lowest sequence a read by subject of a kept lane
 // starts at, and the store time of the message there (zero when the stream no longer holds it).
 type keptFloor struct {

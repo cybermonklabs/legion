@@ -3,12 +3,14 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,28 +28,38 @@ import (
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
 // keptNoticeReader is one of the outbox's reads of the notices the listeners store in the stream:
-// the subjects its notices are stored under, the table of its one-row cursor, the words its log
-// lines name a notice by, and how it records one notice, which calls advance in its holder
-// transaction so the cursor moves past that notice with what the notice wrote.
+// the subjects its notices are stored under (prefix, then the role) and their filter, the table of
+// its one-row cursor, the words its log lines and its counter name it by, the kind of note a
+// stretch it passes unread becomes, and how it records one notice, which calls advance in its
+// holder transaction so the cursor moves past that notice with what the notice wrote.
 type keptNoticeReader struct {
+	prefix  string
 	filter  string
 	cursor  string
+	name    string
 	notices string
 	a       string
+	unread  string
 	record  func(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string, advance func(context.Context, pgx.Tx) error) error
 }
 
 var (
 	keptExpiryReader = keptNoticeReader{
-		filter: keptExpiryNotices, cursor: "outbox_kept_expiry_cursor", notices: "expiry notices", a: "an expiry notice",
-		record: recordKeptExpiry,
+		prefix: bus.KeptExpiredSubjectPrefix, filter: keptExpiryNotices, cursor: "outbox_kept_expiry_cursor", name: "expiry",
+		notices: "expiry notices", a: "an expiry notice", unread: kindExpiryUnread, record: recordKeptExpiry,
 	}
 	keptGivenUpReader = keptNoticeReader{
-		filter: keptGivenUpNotices, cursor: "outbox_kept_given_up_cursor", notices: "given-up notices", a: "a given-up notice",
-		record: recordKeptGivenUp,
+		prefix: bus.KeptGivenUpSubjectPrefix, filter: bus.KeptGivenUpSubjectPrefix + ">", cursor: "outbox_kept_given_up_cursor", name: "given_up",
+		notices: "given-up notices", a: "a given-up notice", unread: kindGivenUpUnread, record: recordKeptGivenUp,
 	}
 )
 
+// readKeptNotices reads reader's notices from past its cursor, at most batchSize of them. No read
+// starts below the read floor: a read by subject loads every block from its start to its next
+// match under the stream's read lock, and every publish to the stream waits behind it. So a cursor
+// below the floor first passes the stretch up to the floor unread (passUnread). A read that finds
+// no notice moves the cursor to the stream's last sequence as last read, which it read past, so
+// the next read starts there and not at the last notice.
 func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, reader keptNoticeReader) (full, failed bool) {
 	deps, instance, stream := o.deps, o.instance, &o.keptStream
 	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
@@ -57,32 +69,99 @@ func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, reader keptNot
 	if !proceed {
 		return false, failed
 	}
+	if stream.floored && after+1 < stream.floor {
+		if err := reader.passUnread(ctx, deps, instance, *stream, after); err != nil {
+			return false, reader.failed(ctx, err, "pass a stretch of the "+reader.notices+" unread", after)
+		}
+		after = stream.floor - 1
+	}
 	for range batchSize {
 		stored, err := deps.KeptLanes.NextStoredMessage(ctx, reader.filter, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return false, false
+			if stream.last <= after {
+				return false, false
+			}
+			err := inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
+				return nil, reader.advance(ctx, tx, stream.last, stream.id)
+			})
+			return false, err != nil && reader.failed(ctx, err, "move the "+reader.notices+"' cursor past the stream's last sequence", stream.last)
 		}
 		if err != nil {
-			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: read the "+reader.notices, "after", after, "error", err)
-			}
-			return false, true
+			return false, reader.failed(ctx, err, "read the "+reader.notices, after)
 		}
 		advance := func(ctx context.Context, tx pgx.Tx) error { return reader.advance(ctx, tx, stored.Sequence, stream.id) }
 		if err := reader.record(ctx, deps, instance, stored, stream.id, advance); err != nil {
-			if errors.Is(err, errNotTheHolder) {
-				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the "+reader.notices+" are left to the hold's next pass",
-					"sequence", stored.Sequence)
-				return false, false
-			}
-			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: record "+reader.a, "sequence", stored.Sequence, "error", err)
-			}
-			return false, true
+			return false, reader.failed(ctx, err, "record "+reader.a, stored.Sequence)
 		}
 		after = stored.Sequence
 	}
 	return true, false
+}
+
+// failed logs err, the failure of what at sequence, and reports whether it failed the read: a
+// hold that is no longer this process's leaves the notices to the hold's next pass.
+func (reader keptNoticeReader) failed(ctx context.Context, err error, what string, sequence uint64) bool {
+	if errors.Is(err, errNotTheHolder) {
+		slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the "+reader.notices+" are left to the hold's next pass",
+			"sequence", sequence)
+		return false
+	}
+	if !lostToContextEnd(ctx, err) {
+		slog.Error("dispatch outbox: "+what, "sequence", sequence, "error", err)
+	}
+	return true
+}
+
+// passUnread passes the stretch of the stream from past the cursor after to below the read floor
+// unread: it notes the stretch for each role whose notices of reader's kind the stream holds at or
+// past the stretch's start, which the stretch may hold, and moves the cursor to the end of the
+// stretch, in one holder transaction, then counts the stretch and logs it. The roles come from the
+// stream's per-subject index and each subject's last message, which load no block of the stretch.
+func (reader keptNoticeReader) passUnread(ctx context.Context, deps Deps, instance uuid.UUID, stream keptStreamRead, after uint64) error {
+	from, through := after+1, stream.floor-1
+	subjects, err := deps.KeptLanes.StoredSubjects(ctx, stream.id, stream.last, reader.filter)
+	if err != nil {
+		return fmt.Errorf("list the subjects of the %s: %w", reader.notices, err)
+	}
+	var held []string
+	for _, subject := range subjects {
+		role, ok := strings.CutPrefix(subject, reader.prefix)
+		if !ok || !roles.Valid(role) {
+			continue
+		}
+		last, err := deps.KeptLanes.LastStoredSequence(ctx, subject)
+		if err != nil {
+			return fmt.Errorf("read the last of role %s's %s: %w", role, reader.notices, err)
+		}
+		if last >= from {
+			held = append(held, role)
+		}
+	}
+	fromAt, err := storedTimeAt(ctx, deps.KeptLanes, from)
+	if err != nil {
+		return err
+	}
+	throughAt, err := storedTimeAt(ctx, deps.KeptLanes, through)
+	if err != nil {
+		return err
+	}
+	if err := inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
+		for _, role := range held {
+			if err := noteGivenUp(ctx, tx, givenUpNote{
+				stream: stream.id, kind: reader.unread, notice: through, role: role,
+				from: from, through: through, fromAt: fromAt, throughAt: throughAt,
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, reader.advance(ctx, tx, through, stream.id)
+	}); err != nil {
+		return err
+	}
+	deps.KeptNoticesUnread.Inc([2]string{"reader", reader.name})
+	slog.Warn("dispatch outbox: passed a stretch of the stream unread for the "+reader.notices+", since it lies below the read floor; each role whose notices it may hold is told",
+		"from", from, "through", through, "floor", stream.floor, "roles", held)
+	return nil
 }
 
 func (reader keptNoticeReader) start(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead) (after uint64, proceed, failed bool) {
@@ -96,9 +175,9 @@ func (reader keptNoticeReader) start(ctx context.Context, deps Deps, instance uu
 		}
 		return 0, false, true
 	}
-	if err := stream.refresh(ctx, deps.KeptLanes, written && cursorStream != stream.id); err != nil {
+	if err := stream.refresh(ctx, deps, written && cursorStream != stream.id); err != nil {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: read the stream's identity for the "+reader.notices+"' cursor", "error", err)
+			slog.Error("dispatch outbox: read the stream's identity and read floor for the "+reader.notices+"' cursor", "error", err)
 		}
 		return 0, false, true
 	}
@@ -137,20 +216,33 @@ func (reader keptNoticeReader) advance(ctx context.Context, tx pgx.Tx, seq uint6
 	return err
 }
 
+// keptStreamRead is the stream as the expiry pass last read it, at at: its identity, its last
+// sequence and the read floor of the notices' reads, floored when the stream held a message.
 type keptStreamRead struct {
-	id string
-	at time.Time
+	id      string
+	last    uint64
+	floor   uint64
+	floored bool
+	at      time.Time
 }
 
-func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, force bool) error {
+// refresh reads the stream again once keptExpiryReadEvery has passed since the last read, or at
+// once when force is set. The last sequence is read before the floor, so a read that finds no
+// notice after both has read past that sequence. A floor read up to keptExpiryReadEvery back lies
+// below the floor now, so a read that starts there walks at most that much more of the stream.
+func (r *keptStreamRead) refresh(ctx context.Context, deps Deps, force bool) error {
 	if !force && !r.at.IsZero() && time.Since(r.at) < keptExpiryReadEvery {
 		return nil
 	}
-	id, err := reader.StreamID(ctx)
+	id, last, err := deps.KeptLanes.StreamIDAndLastSequence(ctx)
 	if err != nil {
 		return err
 	}
-	*r = keptStreamRead{id: id, at: time.Now()}
+	floor, _, floored, err := deps.KeptLanes.ReadFloor(ctx, cmp.Or(deps.keptFloorAge, bus.KeptReadFloorAge), cmp.Or(deps.keptFloorBytes, bus.KeptReadFloorBytes))
+	if err != nil {
+		return err
+	}
+	*r = keptStreamRead{id: id, last: last, floor: floor, floored: floored, at: time.Now()}
 	return nil
 }
 

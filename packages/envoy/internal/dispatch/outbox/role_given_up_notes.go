@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-const keptGivenUpNotices = bus.KeptGivenUpSubjectPrefix + ">"
-
 // The kinds of a stretch a role's holder is told of (outbox_role_given_up_notes.kind).
 const (
 	// kindGivenUp is a stretch of the role's kept lane a listener's drain gave up unread

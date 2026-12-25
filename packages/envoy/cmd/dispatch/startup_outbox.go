@@ -34,6 +34,10 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	outboxKeptNoticesUnread := met.NewCounter(
+		"envoy_dispatch_outbox_kept_notices_unread_total",
+		"Stretches of the notification stream a read of the listeners' kept notices passed unread because they lie below the read floor (the stream's newest 4 h and 300 MB), by reader: expiry (notifications.envoy.kept.expired.>) or given_up (notifications.envoy.kept.given-up.>). Each stretch is noted for the holder of each role whose notices it may hold",
+	)
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker, deps.Listen = broker, database.Pool.Listener
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
@@ -43,6 +47,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.PostSystemMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
+		deps.KeptNoticesUnread = outboxKeptNoticesUnread
 		deps.Metrics = met
 	}
 	running := outbox.New(deps)

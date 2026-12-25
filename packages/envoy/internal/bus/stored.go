@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -139,55 +140,63 @@ type KeptSweepCopy struct {
 }
 
 // KeptLaneSubjects lists the subject of every kept role lane the stream named stream holds through
-// sequence through, from the stream's per-subject index alone (filtered STREAM.INFO), so the list
-// loads no message block. Each answer must name stream and reach through: a member that lags the
-// stream's leader can answer a stream info while the stream elects one, from a state that predates
-// a lane. Each filter's list must also come in one page: the server builds each page from the
-// subjects it holds when that page is asked for, so a subject that leaves between pages moves a
-// later one past the next page's offset, and a list read in pages can leave a lane out. A filter
-// past the server's page size (100,000 subjects) therefore fails every list.
+// sequence through, from the stream's per-subject index alone (StoredSubjects).
 func (c *Client) KeptLaneSubjects(ctx context.Context, stream string, through uint64) ([]string, error) {
 	var subjects []string
 	for _, filter := range [...]string{KeptRoleSubject(">"), KeptRoleForSubjects(">")} {
-		data, err := json.Marshal(struct {
-			Filter string `json:"subjects_filter"`
-		}{Filter: filter})
-		if err != nil {
-			return nil, err
-		}
-		reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
+		listed, err := c.StoredSubjects(ctx, stream, through, filter)
 		if err != nil {
 			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, err)
 		}
-		var info struct {
-			Total  int            `json:"total"`
-			Error  *nats.APIError `json:"error"`
-			Config struct {
-				Metadata map[string]string `json:"metadata"`
-			} `json:"config"`
-			State struct {
-				LastSeq  uint64            `json:"last_seq"`
-				Subjects map[string]uint64 `json:"subjects"`
-			} `json:"state"`
-		}
-		if err := json.Unmarshal(reply.Data, &info); err != nil {
-			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, err)
-		}
-		if info.Error != nil {
-			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, info.Error)
-		}
-		if id := info.Config.Metadata[StreamIDMetadataKey]; id != stream || info.State.LastSeq < through {
-			return nil, fmt.Errorf("bus: list the kept lanes under %s: the answer is of stream %q through %d, want %q through at least %d", filter, id, info.State.LastSeq, stream, through)
-		}
-		if len(info.State.Subjects) != info.Total {
-			return nil, fmt.Errorf("bus: list the kept lanes under %s: the stream holds %d subjects there and its first page lists %d", filter, info.Total, len(info.State.Subjects))
-		}
-		for subject := range info.State.Subjects {
-			subjects = append(subjects, subject)
-		}
+		subjects = append(subjects, listed...)
 	}
 	slices.Sort(subjects)
 	return subjects, nil
+}
+
+// StoredSubjects lists every subject under filter that the stream named stream holds through
+// sequence through, sorted, from the stream's per-subject index alone (filtered STREAM.INFO), so
+// the list loads no message block. The answer must name stream and reach through: a member that
+// lags the stream's leader can answer a stream info while the stream elects one, from a state that
+// predates a subject. The list must also come in one page: the server builds each page from the
+// subjects it holds when that page is asked for, so a subject that leaves between pages moves a
+// later one past the next page's offset, and a list read in pages can leave a subject out. A filter
+// past the server's page size (100,000 subjects) therefore fails every list.
+func (c *Client) StoredSubjects(ctx context.Context, stream string, through uint64, filter string) ([]string, error) {
+	data, err := json.Marshal(struct {
+		Filter string `json:"subjects_filter"`
+	}{Filter: filter})
+	if err != nil {
+		return nil, err
+	}
+	reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
+	if err != nil {
+		return nil, err
+	}
+	var info struct {
+		Total  int            `json:"total"`
+		Error  *nats.APIError `json:"error"`
+		Config struct {
+			Metadata map[string]string `json:"metadata"`
+		} `json:"config"`
+		State struct {
+			LastSeq  uint64            `json:"last_seq"`
+			Subjects map[string]uint64 `json:"subjects"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return nil, err
+	}
+	if info.Error != nil {
+		return nil, info.Error
+	}
+	if id := info.Config.Metadata[StreamIDMetadataKey]; id != stream || info.State.LastSeq < through {
+		return nil, fmt.Errorf("the answer is of stream %q through %d, want %q through at least %d", id, info.State.LastSeq, stream, through)
+	}
+	if len(info.State.Subjects) != info.Total {
+		return nil, fmt.Errorf("the stream holds %d subjects there and its first page lists %d", info.Total, len(info.State.Subjects))
+	}
+	return slices.Sorted(maps.Keys(info.State.Subjects)), nil
 }
 
 // KeptSweepVersion is the form of KeptSweepStart this build writes and reads. Form 3 added Relist,
