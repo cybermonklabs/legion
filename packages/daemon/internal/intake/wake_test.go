@@ -155,6 +155,27 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 	}
 }
 
+func TestProjectWakeDecodesLikeItsSharedCopy(t *testing.T) {
+	t.Parallel()
+	const payload = `{"kind":"role_message","role":"legion-capture-capture-208-implementer","at":1793610000000}`
+	data := envelopeJSON(t, "wake-1", "envoy", payload)
+	for _, subject := range []string{
+		"notifications.legion.capture.wake",
+		"private.CAPTURE.notifications.legion.capture.wake",
+	} {
+		t.Run(subject, func(t *testing.T) {
+			got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ListenerWake{Kind: ListenerWakeRole, Role: "legion-capture-capture-208-implementer", At: time.UnixMilli(1793610000000).UTC(), Report: "wake-1"}
+			if got.Source != "envoy" || got.EventID != "wake-1" || !reflect.DeepEqual(got.Fact, want) {
+				t.Fatalf("project wake = %+v, want fact %+v with the original Envoy event identity", got, want)
+			}
+		})
+	}
+}
+
 func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	t.Parallel()
 	if legionWakeSubject != "notifications.legion.wake" {

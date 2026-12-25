@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net"
@@ -174,11 +175,47 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 	}
 }
 
+const prePrivateWakeGeneration = 9
+
+// Generation 9's released settings, the last before the private wake family, so the rollout
+// test can play that listener.
+var prePrivateWakeStream = struct {
+	maxAge, duplicates time.Duration
+	subjects           []string
+}{
+	maxAge:     72 * time.Hour,
+	duplicates: 72 * time.Hour,
+	subjects: []string{
+		"notifications.agent.>",
+		"notifications.dispatch.>",
+		"notifications.github.>",
+		"notifications.slack.>",
+		"notifications.legion.>",
+		"notifications.ghostwispr.>",
+		"notifications.whatsapp.>",
+		"notifications.team.>",
+		"notifications.envoy.exceptions.notifications.agent.>",
+		"notifications.envoy.exceptions.notifications.team.>",
+		"notifications.envoy.kept.>",
+		"notifications.envoy.resume.>",
+		"notifications.envoy.takeover.>",
+		"envoy.private.direct_send.>",
+		"notifications.envoy.github_rate.>",
+	},
+}
+
+func TestThePrivateWakeFamilyTakesAGenerationAfterNine(t *testing.T) {
+	t.Parallel()
+	if streamConfigGeneration <= prePrivateWakeGeneration {
+		t.Fatalf("stream generation %d carries the private wake family, which generation %d does not; a changed subject list takes a new generation", streamConfigGeneration, prePrivateWakeGeneration)
+	}
+}
+
 func TestStreamKeepsDirectSendReceiptsAndGitHubRateEvents(t *testing.T) {
 	t.Parallel()
 	subjects := StreamCarriedSubjects()
 	filters := RetentionDurableConfig().FilterSubjects
-	for _, lane := range []string{"envoy.private.direct_send.>", "notifications.envoy.github_rate.>"} {
+	for _, lane := range []string{"envoy.private.direct_send.>", "notifications.envoy.github_rate.>", "private.*.notifications.legion.*.wake"} {
 		if !slices.Contains(subjects, lane) {
 			t.Errorf("stream generation %d does not carry %s", streamConfigGeneration, lane)
 		}
@@ -188,6 +225,47 @@ func TestStreamKeepsDirectSendReceiptsAndGitHubRateEvents(t *testing.T) {
 	}
 }
 
+func TestPrivateWakeGenerationKeepsTheHeldLaneContract(t *testing.T) {
+	t.Parallel()
+	const wakeFamily = "private.*.notifications.legion.*.wake"
+	held := []string{"notifications.envoy.mark.>", "notifications.envoy.ownerwake.>",
+		"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
+	check := func(subjects []string) error {
+		if !slices.Contains(subjects, wakeFamily) {
+			return fmt.Errorf("expected the exact wake family %q", wakeFamily)
+		}
+		for _, subject := range subjects {
+			if subject != wakeFamily && subjectsOverlap(subject, wakeFamily) {
+				return fmt.Errorf("%q overlaps the private wake family", subject)
+			}
+			for _, lane := range held {
+				if subjectsOverlap(subject, lane) {
+					return fmt.Errorf("%q overlaps held-only lane %q", subject, lane)
+				}
+			}
+		}
+		return nil
+	}
+	if err := check(streamCfg.Subjects); err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range prePrivateWakeStream.subjects {
+		if !slices.Contains(streamCfg.Subjects, subject) {
+			t.Errorf("generation %d lost preceding subject %q", streamConfigGeneration, subject)
+		}
+	}
+	for _, overlap := range append(slices.Clone(held), "private.>", "private.*.notifications.legion.>") {
+		if err := check(append(slices.Clone(streamCfg.Subjects), overlap)); err == nil {
+			t.Errorf("control accepted conflicting subject %q", overlap)
+		}
+	}
+
+	deployed := append([]string{wakeFamily}, held...)
+	got := reconcileSubjects(deployed, streamCfg.Subjects)
+	if !slices.Equal(got.subjects[:min(len(deployed), len(got.subjects))], deployed) || len(got.replaced) != 0 {
+		t.Fatalf("reconcile changed held captures %v to %v; replacements %v", deployed, got.subjects, got.replaced)
+	}
+}
 func TestNoListenerConsumerFilterTakesTheGithubRateLane(t *testing.T) {
 	t.Parallel()
 	lane := contracts.GithubRateTopicPrefix + ">"
