@@ -14,13 +14,16 @@ type rowGroups map[string][]string
 
 // rowRunner runs the rows of its top-level test's group and declines the rest. Every row a body
 // declares must be in exactly one group, and every row a group lists must be declared by the body,
-// or the test fails, so a renamed, added or dropped row cannot leave a row run by no test.
+// or the test fails, so a renamed, added or dropped row cannot leave a row run by no test. A row
+// below a within is checked only where that within's function ran and was not skipped, since a
+// -run filter that leaves the within out, or a skip inside it, declares none of its later rows.
 type rowRunner struct {
-	mine   map[string]bool
-	owner  map[string]string
-	prefix string
-	mu     *sync.Mutex
-	seen   map[string]bool
+	mine    map[string]bool
+	owner   map[string]string
+	prefix  string
+	mu      *sync.Mutex
+	seen    map[string]bool
+	entered map[string]bool
 }
 
 // runner returns t's runner over groups, t being one of the top-level tests groups names.
@@ -39,14 +42,20 @@ func (groups rowGroups) runner(t *testing.T) rowRunner {
 			owner[row] = test
 		}
 	}
-	runner := rowRunner{mine: map[string]bool{}, owner: owner, mu: &sync.Mutex{}, seen: map[string]bool{}}
+	runner := rowRunner{mine: map[string]bool{}, owner: owner, mu: &sync.Mutex{}, seen: map[string]bool{}, entered: map[string]bool{"": true}}
 	for _, row := range rows {
 		runner.mine[row] = true
 	}
 	t.Cleanup(func() {
+		if t.Skipped() {
+			return
+		}
 		runner.mu.Lock()
 		defer runner.mu.Unlock()
 		for _, row := range rows {
+			if !runner.entered[row[:strings.LastIndex(row, "/")+1]] {
+				continue
+			}
 			if !runner.seen[row] {
 				t.Errorf("%s's group lists the row %q, which the body does not declare", t.Name(), row)
 			}
@@ -80,7 +89,16 @@ func (r rowRunner) within(t *testing.T, name string, f func(t *testing.T, rows r
 	below.prefix = r.prefix + name + "/"
 	for row := range r.mine {
 		if strings.HasPrefix(row, below.prefix) {
-			t.Run(name, func(t *testing.T) { f(t, below) })
+			t.Run(name, func(t *testing.T) {
+				defer func() {
+					if !t.Skipped() {
+						r.mu.Lock()
+						r.entered[below.prefix] = true
+						r.mu.Unlock()
+					}
+				}()
+				f(t, below)
+			})
 			return
 		}
 	}

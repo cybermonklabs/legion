@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -149,14 +150,16 @@ func summed(holds []jobHold) time.Duration {
 
 // mainHold is main's owner-lock hold for the write a row names, as SPELLINGJOB_MAIN_HOLDS gives it
 // ("name=ms,name=ms"). It is measured at main on the machine the row runs on, so a row that holds
-// its write to main's hold and 250 ms fails without it.
+// its write to main's hold and 250 ms fails without it. It must be a positive number of
+// milliseconds a Duration holds: a NaN passes every comparison with the head's hold, and a value out
+// of a Duration's range overflows the sum.
 func mainHold(t *testing.T, name string) time.Duration {
 	t.Helper()
 	for _, pair := range strings.Split(os.Getenv("SPELLINGJOB_MAIN_HOLDS"), ",") {
 		if key, value, ok := strings.Cut(pair, "="); ok && key == name {
-			ms, err := strconv.ParseFloat(value, 64)
-			if err != nil {
-				t.Fatalf("SPELLINGJOB_MAIN_HOLDS gives %s as %q: %v", name, value, err)
+			ms, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil || !(ms > 0) || ms > float64(math.MaxInt64/int64(time.Millisecond)) {
+				t.Fatalf("SPELLINGJOB_MAIN_HOLDS gives main's hold of %s as %q, want a positive number of milliseconds", name, value)
 			}
 			return time.Duration(ms * float64(time.Millisecond))
 		}
@@ -512,6 +515,9 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 	}
 	requireMainHold := func(t *testing.T, name string, write []jobHold) string {
 		t.Helper()
+		if len(write) == 0 {
+			t.Fatal("the crafted write recorded no owner-lock hold")
+		}
 		held, mainHeld := summed(write), mainHold(t, name)
 		if held > mainHeld+250*time.Millisecond {
 			t.Errorf("the crafted write held its owner lock %s in all, past main's %s for the same write and 250 ms", held, mainHeld)

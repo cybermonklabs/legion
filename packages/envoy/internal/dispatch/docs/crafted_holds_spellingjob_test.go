@@ -90,6 +90,9 @@ func decodeCapWrite(t *testing.T, record *jobRecord, open bool) time.Duration {
 	took := time.Since(started)
 	restore()
 	holds, spellings := record.take()
+	if len(holds) == 0 {
+		t.Fatal("the insert recorded no owner-lock hold")
+	}
 	var spans []string
 	for _, hold := range holds {
 		spans = append(spans, strconv.FormatInt(hold.end.Sub(hold.start).Milliseconds(), 10))
@@ -130,11 +133,7 @@ func mainHoldOnce(t *testing.T, row string) time.Duration {
 		t.Fatalf("measure main's hold of %s: %v", row, err)
 	}
 	lines := strings.Split(string(bytes.TrimSpace(out)), "\n")
-	ms, err := strconv.ParseFloat(strings.TrimSpace(lines[len(lines)-1]), 64)
-	if err != nil {
-		t.Fatalf("main's hold of %s reads %q: %v", row, out, err)
-	}
-	return time.Duration(ms * float64(time.Millisecond))
+	return mainHoldValue(t, "SPELLINGJOB_MAIN_HOLD_COMMAND", row, lines[len(lines)-1])
 }
 
 // linkedText is the text text linking to https://u.test under title.

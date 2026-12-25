@@ -4,6 +4,7 @@ package docs
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"runtime"
@@ -56,15 +57,23 @@ func mainHold(t *testing.T, name string) time.Duration {
 	t.Helper()
 	for _, pair := range strings.Split(os.Getenv("SPELLINGJOB_MAIN_HOLDS"), ",") {
 		if key, value, ok := strings.Cut(pair, "="); ok && key == name {
-			ms, err := strconv.ParseFloat(value, 64)
-			if err != nil {
-				t.Fatalf("SPELLINGJOB_MAIN_HOLDS gives %s as %q: %v", name, value, err)
-			}
-			return time.Duration(ms * float64(time.Millisecond))
+			return mainHoldValue(t, "SPELLINGJOB_MAIN_HOLDS", name, value)
 		}
 	}
 	t.Fatalf("SPELLINGJOB_MAIN_HOLDS gives no hold of main's for %s: measure it at main on this machine", name)
 	return 0
+}
+
+// mainHoldValue is main's hold of row as source gives it, raw milliseconds, which must be a
+// positive number a Duration holds: a NaN passes every comparison with the head's hold, and a value
+// out of a Duration's range overflows the difference.
+func mainHoldValue(t *testing.T, source, row, raw string) time.Duration {
+	t.Helper()
+	ms, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || !(ms > 0) || ms > float64(math.MaxInt64/int64(time.Millisecond)) {
+		t.Fatalf("%s gives main's hold of %s as %q, want a positive number of milliseconds", source, row, raw)
+	}
+	return time.Duration(ms * float64(time.Millisecond))
 }
 
 // cgroupLimits is the container's CPU limit (cgroup v2's cpu.max, else v1's quota and period) and
