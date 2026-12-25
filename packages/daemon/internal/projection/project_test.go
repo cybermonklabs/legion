@@ -1274,6 +1274,34 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 		t.Errorf("the issue whose tree left the workflow is served movement %v and quiet hours %v, want neither",
 			view.TreeMovedAt, view.QuietHours)
 	}
+
+	for _, tc := range []struct {
+		name                 string
+		step, turn, movement time.Time
+		hours                float64
+	}{
+		{name: "step", step: projectedAt.Add(-30 * time.Minute), turn: projectedAt.Add(-time.Hour),
+			movement: projectedAt.Add(-30 * time.Minute), hours: 0.5},
+		{name: "turn start", step: projectedAt.Add(-time.Hour), turn: projectedAt.Add(-15 * time.Minute),
+			movement: projectedAt.Add(-15 * time.Minute), hours: 0.25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt, Claims: []supervise.Claim{{
+				Token: realToken(root.Key, claim.RoleImplementer), Issue: root.Key, Tree: root.Key,
+				Role: claim.RoleImplementer, State: supervise.StateIdle,
+				Step: supervise.StepRecord{At: tc.step, TurnStartedAt: tc.turn},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{root.Key, child.Key} {
+				view := got.Issues[key]
+				if view.TreeMovedAt == nil || !view.TreeMovedAt.Equal(tc.movement) || view.QuietHours == nil || *view.QuietHours != tc.hours {
+					t.Fatalf("%s tree movement = %v, quiet hours = %v, want %s and %v", key, view.TreeMovedAt, view.QuietHours, tc.movement, tc.hours)
+				}
+			}
+		})
+	}
 }
 
 func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
