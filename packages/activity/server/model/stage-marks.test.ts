@@ -302,6 +302,37 @@ test("the note of a partly read project says how many issues are unread and that
 });
 
 // Fails if a project whose whole read failed carries the words of a partly read one: it has no
+// Fails if the note keeps a count from an earlier refresh: the number must follow the store, so an
+// issue that fits again leaves the count and brings its marks in.
+test("the count falls when an issue the store refused fits again", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warnings = spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    const refused = (keys: readonly string[]): Sources => ({
+      ...source(new Set()),
+      async *stageMarkers(_cut, project) {
+        yield stageMark(project);
+        if (project === "OPS" && keys.length > 0) {
+          yield stageMark(project, "stage-OPS-3");
+          throw new UnreadIssuesError(keys, memoryLimit());
+        }
+      },
+    });
+    await model.refresh(refused(["OPS-2", "OPS-3"]), firstCut, signal());
+    expect(notes(model)).toEqual([note("OPS", hour, 2)]);
+    await model.refresh(refused(["OPS-2"]), secondCut, signal());
+    expect(notes(model)).toEqual([note("OPS", hour, 1)]);
+    expect(marks(model)).toContain("stage-OPS-3");
+    await model.refresh(refused([]), thirdCut, signal());
+    expect(notes(model)).toEqual([]);
+  } finally {
+    warnings.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
 // marks at all, so nothing of it is current.
 test("the note of a project with no marks at all keeps its own words", async () => {
   const model = openModel(":memory:");
