@@ -318,6 +318,7 @@ func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatc
 			return 0, false, errHeadMoved
 		}
 		c.h.anchor = landed.anchor
+		c.h.minNotificationSeq = max(c.h.minNotificationSeq, landed.last)
 	}
 	commit, found, err := s.committedChange(ctx, conn, c.h, c.derived, resolved)
 	if err != nil {
