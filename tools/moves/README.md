@@ -84,7 +84,30 @@ In a jj workspace, it uses the name and email from jj for the merge commit.
 It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
-The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`. Only the bridge's reinstall test runs `bun install`, from declared download inputs. Routine split and join fixtures run as Bazel-built executables. Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
+The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`.
+Only the bridge's reinstall test runs `bun install`, from declared download inputs.
+Routine split and join fixtures run as Bazel-built executables.
+Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
+
+### Import origins for crossing comparisons
+
+`go -C tools run ./moves/cmd/crossing-provenance [--no-lazy-fetch] [--mode head|merged-range] [--head <commit>] <checkout> <base> <list path>...` emits version 2 JSON for the crossing-list comparator.
+The default `head` mode starts from the comparison base and composes newly added maps in carry history order; at most one uncommitted map can follow committed maps.
+The `merged-range` mode selects registry-changing commits on the head's first-parent history and starts each layer from that commit's actual first-parent program tree.
+Maps introduced by one merge retain their recursive carry history order.
+The comparison base must be on the head's first-parent history, and every newly added map must have matching committed registry inputs.
+Only the comparison base's exact lists establish permitted identities; reading a later preimage never adds permission.
+Ordinary first-parent commits before, between and after maps retire exact imports, removed package directories and deleted list identities without granting renamed or added identities.
+A later reappearance cannot restore an identity retired by an earlier commit.
+Changing a crossing's remover label preserves its file/import/rule identity.
+Each map records origins from its kind transform before patches.
+Every patch step can retire origins but cannot establish them, so removing and later restoring an import in separate patches does not preserve permission.
+The output binds the selected mode, base-list bytes and each map's registry inputs.
+Native `dispatch-modules --base` reads `REGISTRY_MODE` (default `head`) and optional `REGISTRY_HEAD_SHA`; staging uses the same producer and records its selected mode and head.
+The snapshot repository refuses a different independently selected mode or head before passing the versioned JSON and checked mode into the sandbox.
+The sandbox reads staged data without importing the tools module or running Git.
+`DISPATCH_CROSSING_PROVENANCE` can name a prebuilt executable in place of `go run`.
+`--no-lazy-fetch` refuses missing Git objects without contacting the configured promisor; staging passes it unless `--fetch-missing-blobs` was selected.
 
 ## The map
 

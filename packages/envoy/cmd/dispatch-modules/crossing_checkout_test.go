@@ -1,3 +1,5 @@
+//go:build bazel
+
 package main
 
 import (
@@ -11,10 +13,7 @@ import (
 )
 
 func TestCrossingCheckout(t *testing.T) {
-	root := os.Getenv("DISPATCH_CROSSING_ROOT")
-	if root == "" {
-		root = os.Getenv("LEGION_TEST_CHECKOUT")
-	}
+	root := os.Getenv("LEGION_TEST_CHECKOUT")
 	if root == "" {
 		root = testcheckout.RepositoryRoot(t)
 	}

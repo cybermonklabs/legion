@@ -2,6 +2,7 @@ internal/alonetest
 internal/buildversion
 internal/cmdtest
 internal/contracts
+internal/ctxlock
 internal/explaintest
 internal/fixtureenv
 internal/fold
@@ -19,9 +20,7 @@ internal/oidc/oidctest
 internal/pglisten
 internal/pgmigrate
 internal/pgmigrate/pgmigratetest
-internal/principal
 internal/procgroup
-internal/ratelimit
 internal/redact
 internal/redirects
 internal/serverwait

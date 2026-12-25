@@ -9,6 +9,7 @@ go_library(
         "goextract_rewrite.go",
         "modulemerge.go",
         "patch.go",
+        "provenance.go",
         "rename.go",
         "split.go",
         "transform.go",
