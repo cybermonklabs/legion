@@ -63,8 +63,9 @@ body: |-
   deadlock in one build; a try (`store.TryLockOwners`) never waits and keeps one statement.
   A deadlock of a write of this build and a write of the build before stays possible during a
   roll, as the spec's decision accepts.
-  The outage join and the outage end take the outage issue's owner lock before the project's, as
-  every other write over an existing issue and its project does. A write that takes the owner lock
+  The join of an open outage and the outage end take the outage issue's owner lock before the
+  project's, as every other write over an existing issue and its project does; a join of an outage
+  that has ended takes the project's lock alone, so it waits on no writer of the issue. A write that takes the owner lock
   of an issue its request names first reads that the issue exists, and refuses a missing one with
   the answer it gave before, taking no lock, so no write waits for the lock of an issue a create is
   numbering. `Take.Exec` refuses a try, whose answer it would drop, before it sends anything.

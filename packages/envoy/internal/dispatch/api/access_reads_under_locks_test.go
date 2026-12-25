@@ -72,6 +72,18 @@ func requireQueuedBehind(t *testing.T, hold *lockstep.Hold, pid uint32, answered
 	}
 }
 
+// requireAnsweredWhileHeld waits for the request sent on the backend of pid to answer while hold
+// still holds its lock, and fails if it queues behind that lock instead.
+func requireAnsweredWhileHeld(t *testing.T, hold *lockstep.Hold, pid uint32, answered <-chan *httptest.ResponseRecorder, what string) *httptest.ResponseRecorder {
+	t.Helper()
+	answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered)
+	if !early {
+		_ = hold.Tx.Rollback(context.Background())
+		t.Fatalf("%s queued behind %s, want its answer at once", what, hold.Name)
+	}
+	return answer
+}
+
 func (r scopedRig) issueIn(t *testing.T, project, title string) string {
 	t.Helper()
 	return createdIssue(t, "create "+title, r.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
