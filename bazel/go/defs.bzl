@@ -59,23 +59,17 @@ keeps none, and a go_test_part with shared runs the same inner, compiled and lin
 of its own (each wrapper names the inner in its args).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
-  deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
-  -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
-  deadline.sh sets to its budget. wrapper.sh gives the inner the whole seconds left of that
-  budget less one, so t.Deadline() and each wait a test budgets from it count the time left.
-  Go's alarm starts inside (*M).Run, so later by
-  what a TestMain does before it; every TestMain runs its tests through testwait.Run
-  (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
-  (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
-  which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
-  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
-  ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
-  and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
+  deadline:<seconds>, and takes the shortest timeout category that covers it.
 - tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
   public test runs only the tag's tests: //tools/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
 wrapper.sh runs every public Go test's cases and checks its target-local caps.
+
+The inner gets no -test.timeout from the wrapper: rules_go sets the inner's Go timeout from
+TEST_TIMEOUT, which wrapper.sh sets to what is left of a deadline's budget.
+docs/testing/bazel-test-deadlines.md has how the inner's test main cuts that timeout to
+LEGION_ACTION_DEADLINE_MS, every other bound and the order they come in.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
