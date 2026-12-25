@@ -404,8 +404,16 @@ function CheckResults({
   );
 }
 
-function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean }): ReactNode {
-  const results = useQuery(issueResultsQuery(issueKey));
+function Checks({
+  active,
+  issueKey,
+  markEmpty,
+}: {
+  active: boolean;
+  issueKey: string;
+  markEmpty: boolean;
+}): ReactNode {
+  const results = useQuery({ ...issueResultsQuery(issueKey), enabled: active, staleTime: 0 });
 
   if (results.isPending) {
     return (
@@ -444,6 +452,7 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
 }
 
 export function VerificationTab({
+  active = true,
   artifact,
   children,
   documentHasWords,
@@ -470,7 +479,7 @@ export function VerificationTab({
   return (
     <section className="space-y-4" data-testid="verification-tab">
       {children}
-      <Checks issueKey={issueKey} markEmpty={documentHasWords === false} />
+      <Checks active={active} issueKey={issueKey} markEmpty={documentHasWords === false} />
     </section>
   );
 }
