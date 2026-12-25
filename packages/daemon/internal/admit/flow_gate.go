@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"math/big"
 	"slices"
@@ -11,12 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type flowConfig struct {
@@ -118,7 +115,7 @@ func (g *flowPassGate) repository(repo string) string {
 }
 
 func (g *flowPassGate) hold(entry record.LineEntry, kind signals.PassKind) record.SlotPassedReason {
-	if g == nil || entry.Issue.Repo == "" || (!promotedFlowKind(entry.Kind) && entry.Kind != record.LineMemberRestart) {
+	if g == nil || entry.Issue.Repo == "" || !promotedFlowKind(entry.Kind) {
 		return ""
 	}
 	reading := g.readings[g.repository(entry.Issue.Repo)]
@@ -146,7 +143,7 @@ func (a *Admission) openPromotedFlowRun(ctx context.Context, tx pgx.Tx, gate *fl
 }
 
 func (a *Admission) openAdmissionFlowRun(ctx context.Context, tx pgx.Tx, gate *flowPassGate, issue record.Issue, now time.Time, holds bool) error {
-	id, err := a.store.OpenFlowRun(ctx, tx, issue, now, "admission", holds)
+	id, err := a.store.OpenFlowRunID(ctx, tx, issue, now, "admission", holds)
 	if err != nil || id == 0 || issue.Repo == "" {
 		return err
 	}
@@ -230,99 +227,13 @@ func flowLogValue[T any](value *T) any {
 	return *value
 }
 
-type memberReturnPolicy struct {
-	gate      *flowPassGate
-	ranked    bool
-	deferRoot bool
-}
-
-func (g *flowPassGate) ranksMemberRestart(issue record.Issue) bool {
-	if g == nil || issue.Repo == "" {
-		return false
+func (a *Admission) refreshFlowOpenings(ctx context.Context, tx pgx.Tx, gate *flowPassGate, wrote bool) error {
+	if gate.openings == nil || !wrote {
+		return nil
 	}
-	reading := g.readings[g.repository(issue.Repo)]
-	return g.holds && reading.Limit != nil && len(reading.Reasons) == 0 && g.openings[issue.Key].Opens(issue, false)
-}
-
-func (g *flowPassGate) targets(issue record.Issue) bool {
-	return g != nil && issue.Repo != "" && g.readings[g.repository(issue.Repo)].Limit != nil
-}
-
-func (a *Admission) deferFlowRoot(ctx context.Context, tx pgx.Tx, gate *flowPassGate, root record.Issue) (bool, error) {
-	if !gate.ranksMemberRestart(root) {
-		return false, nil
-	}
-	return true, a.store.SetFlowRestartOwed(ctx, tx, root.Key, true)
-}
-
-func (a *Admission) returnUntargetedRestarts(ctx context.Context, tx pgx.Tx, issues []record.Issue,
-	facts record.LineFacts, gate *flowPassGate, held func(string) bool,
-) (bool, error) {
-	wrote := false
-	for _, issue := range issues {
-		if !issue.FlowRestartOwed || record.OwesRankedRestart(issue) || gate.targets(issue) || held(issue.Tree) {
-			continue
-		}
-		wrote = true
-		if err := a.store.SetFlowRestartOwed(ctx, tx, issue.Key, false); err != nil {
-			return wrote, err
-		}
-	}
-	live := record.LiveRoots(issues, facts)
-	for _, member := range issues {
-		if !record.OwesRankedRestart(member) || gate.targets(member) || held(member.Tree) {
-			continue
-		}
-		root, found := record.IssueInLineRead(issues, facts, member.Tree)
-		if !found {
-			stored, err := a.store.Issue(ctx, tx, member.Tree)
-			if err != nil {
-				return wrote, fmt.Errorf("read the root %s of %s, which owes a restart: %w", member.Tree, member.Key, err)
-			}
-			if stored != nil {
-				root, found = *stored, true
-			}
-		}
-		lingers := found && root.Lingers()
-		if _, running := live[member.Tree]; !lingers && (!running || !record.InWorkflow(member)) {
-			continue
-		}
-		wrote = true
-		if err := a.store.SetFlowRestartOwed(ctx, tx, member.Key, false); err != nil {
-			return wrote, err
-		}
-		if lingers {
-			continue
-		}
-		member.FlowRestartOwed = false
-		if err := a.startRankedMember(ctx, tx, gate, member, issues, facts, a.now()); err != nil {
-			return wrote, err
-		}
-	}
-	return wrote, nil
-}
-
-func (a *Admission) refreshFlowOpenings(ctx context.Context, tx pgx.Tx, gate *flowPassGate, line []record.LineEntry, wrote bool) error {
-	if gate.openings != nil {
-		if !wrote {
-			return nil
-		}
-		var err error
-		gate.openings, err = a.store.FlowOpeningsTx(ctx, tx, a.project)
-		return err
-	}
-	for _, entry := range line {
-		if entry.Kind == record.LineMemberRestart {
-			var err error
-			gate.openings, err = a.store.FlowOpeningsTx(ctx, tx, a.project)
-			return err
-		}
-	}
-	return nil
-}
-
-func (g *flowPassGate) opensRankedRestart(entry record.LineEntry) bool {
-	return g != nil && entry.Kind == record.LineMemberRestart && g.openings[entry.Issue.Key].Opens(entry.Issue, entry.Holds)
+	var err error
+	gate.openings, err = a.store.FlowOpeningsTx(ctx, tx, a.project)
+	return err
 }
 
 func (a *operation) promoteFlowOpportunity(ctx context.Context, tx pgx.Tx, released []string, refusal *intake.Refusal) ([]string, error) {
@@ -352,33 +263,6 @@ func (a *Admission) recordStartRefusal(ctx context.Context, tx pgx.Tx, gate pass
 			"other_holders", held.Capped, "cap", a.cap)
 	}
 	return nil
-}
-
-func (a *Admission) startRankedMember(ctx context.Context, tx pgx.Tx, gate *flowPassGate, issue record.Issue,
-	issues []record.Issue, facts record.LineFacts, now time.Time,
-) error {
-	root, found := record.IssueInLineRead(issues, facts, issue.Tree)
-	if !found {
-		return fmt.Errorf("restart member %s: tree root %s is missing from the admission line's read", issue.Key, issue.Tree)
-	}
-	return a.startMidPhaseMembers(ctx, tx, root, []record.Issue{issue}, facts.OwedRows, false, now, memberReturnPolicy{gate: gate, ranked: true})
-}
-
-func (a *Admission) deferFlowMemberRestart(ctx context.Context, tx pgx.Tx, policy memberReturnPolicy, root, member record.Issue,
-	owners []workflow.OpenStepWorker, runs map[claim.Token]record.RoleRun,
-) (bool, error) {
-	if policy.ranked || member.Key == root.Key {
-		return false, nil
-	}
-	if member.FlowRestartOwed {
-		return true, nil
-	}
-	if !policy.gate.ranksMemberRestart(member) || !slices.ContainsFunc(owners, func(owner workflow.OpenStepWorker) bool {
-		return workflow.StartFor(runs[owner.Token], root, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase)
-	}) {
-		return false, nil
-	}
-	return true, a.store.SetFlowRestartOwed(ctx, tx, member.Key, true)
 }
 
 func (a *Admission) FlowPendingVersion() uint64 {

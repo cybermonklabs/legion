@@ -286,3 +286,70 @@ func TestFlowConfirmedRenameSharesTheLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowReenteredMemberDoesNotStartAtLimit(t *testing.T) {
+	t.Parallel()
+	db, a, _, _ := flowReadmittedTree(t, rmMerging, true)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	before := issue(t, db, rmReopened)
+	openRootGate(t, db)
+	inTx(t, db, func(tx pgx.Tx) {
+		if err := a.store.PutRankState(t.Context(), tx, testProject,
+			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: fixedNow}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	applyUnsettled(t, db, "flow-proof", "readmitted-tree", intake.ProjectResumed{}, a.engine, a)
+	if got := openMemberFlowRun(t, db, rmReopened); got != 0 {
+		t.Fatalf("reentered member at the repository limit: got run %d, want no run", got)
+	}
+	if got := issue(t, db, rmReopened); got.Generation <= before.Generation || got.Phase != phase.Admitted {
+		t.Fatalf("reentered member: got generation %d in %s, want newer than %d in admitted", got.Generation, got.Phase, before.Generation)
+	}
+}
+
+func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.Pool, *Admission, string, int64) {
+	t.Helper()
+	const higher = "LEGION-752"
+	db := migratedPool(t)
+	a, _ := readmittedAdmission(t, 1)
+	readmittedTree(t, db, a, false)
+	var continued int64
+	if err := db.QueryRow(t.Context(), `insert into flow_runs(project,issue,began_at,began_by,delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number)
+		values ($1,$2,$3,'admission',$3,$4,$4,303) returning id`, testProject, rmAccepting, fixedNow.Add(-time.Hour), flowRepoA).Scan(&continued); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `insert into flow_runs(project,issue,began_at,began_by,ended_at,ended_by) values ($1,$2,$3,'admission',$4,'park')`,
+		testProject, dbMember, fixedNow.Add(-time.Hour), fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `insert into flow_boots(project,first_boot_at) values ($1,$2)`, testProject, fixedNow.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `insert into flow_unseeded(project,issue) values ($1,$2),($1,$3)`, testProject, rmRoot, rmActive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `update flow_runs set ended_at=$3, ended_by='park' where project=$1 and issue=$2`,
+		testProject, rmActive, fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	flowQueue(t, db, testProject, higher, flowRepoA, "0")
+	if _, err := db.Exec(t.Context(), `update issues set rank='1' where key=$1`, dbMember); err != nil {
+		t.Fatal(err)
+	}
+	a.cap = 8
+	if usesFlow {
+		flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
+	}
+	seedFixtureRank(t, db, a)
+	return db, a, higher, continued
+}
+
+func openMemberFlowRun(t *testing.T, db *pgxpool.Pool, key string) int64 {
+	t.Helper()
+	var id int64
+	if err := db.QueryRow(t.Context(), `select coalesce((select id from flow_runs where project=$1 and issue=$2 and ended_at is null),0)`, testProject, key).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}

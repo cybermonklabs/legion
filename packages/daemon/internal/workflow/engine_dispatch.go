@@ -223,7 +223,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		at := e.now()
-		id, err := e.store.OpenFlowRun(ctx, tx, issue, at, "resume", false)
+		id, err := e.store.OpenFlowRunID(ctx, tx, issue, at, "resume", false)
 		if err != nil {
 			return false, err
 		}

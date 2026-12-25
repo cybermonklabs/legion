@@ -51,7 +51,6 @@ type Issue struct {
 	ChildrenWait          *ChildrenWait
 	ChildrenWaitedAt      *time.Time
 	MembersOwed           bool
-	FlowRestartOwed       bool
 	TreeGeneration        uint64
 	ReadmittedGeneration  uint64
 	ReadmittedSeq         int64
