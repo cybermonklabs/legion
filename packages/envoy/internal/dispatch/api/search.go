@@ -1552,7 +1552,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	}
 	started := time.Now()
 	step := trace.start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, response.Results, parameters.trees)
+	err = s.readSearchDisplay(ctx, parameters.who, response.Results, parameters.trees)
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
@@ -1562,17 +1562,18 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	return response, nil
 }
 
-func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
+func (s *server) readSearchDisplay(ctx context.Context, who model.Actor, results []displaymodel.SearchResult, trees bool) error {
 	reader := s.readDisplayTrees(ctx, trees)
 	if s.beforeSearchAskStates != nil {
 		if err := s.beforeSearchAskStates(ctx); err != nil {
 			return err
 		}
 	}
-	if err := s.attachAskStates(ctx, s.deps.Store.Pool, results, reader); err != nil {
+	nameSearchHitDocuments(results)
+	if err := s.attachAskStates(ctx, s.deps.Store.Pool, who, results, reader); err != nil {
 		return err
 	}
-	if err := attachItemAuthors(ctx, s.deps.Store.Pool, results); err != nil {
+	if err := attachItemAuthors(ctx, s.deps.Store.Pool, who, results); err != nil {
 		return err
 	}
 	reader.resolve()

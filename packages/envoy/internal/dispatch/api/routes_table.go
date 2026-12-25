@@ -139,6 +139,8 @@ type routeDecl struct {
 
 	ID *idRoute
 
+	ResolvesQueryIDPrefix bool
+
 	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
