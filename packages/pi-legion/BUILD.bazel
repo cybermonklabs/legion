@@ -306,7 +306,33 @@ bun_test(
     size = "small",
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = _CONTROLLER_P0_TESTS,
+    bun_args = _CONTROLLER_P0_TESTS + [
+        "-t",
+        "'^(?!controller-p0 T37:)'",
+    ],
+    data = _GO_DATA + _RIG_BINARIES.values(),
+    deadline = 60,
+    env = _RIG_ENV,
+    git_index = "objects",
+    overlay = API_GENERATED,
+    script = None,
+    services = [
+        "nats_jetstream",
+        "postgres_bun",
+    ],
+    tags = ["x86_64"],
+    tools = _GO_TOOLS + ["postgresql"],
+)
+
+bun_test(
+    name = "bun_test_controller_p0_capture",
+    size = "small",
+    srcs = _CONTROLLER_P0_TESTS,
+    before = _LANES_BEFORE + "\n",
+    bun_args = _CONTROLLER_P0_TESTS + [
+        "-t",
+        "'^controller-p0 T37:'",
+    ],
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 60,
     env = _RIG_ENV,
