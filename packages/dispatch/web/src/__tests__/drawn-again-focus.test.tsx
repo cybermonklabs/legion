@@ -74,7 +74,7 @@ function askRow(): Element | null {
 function shellAt(
   at: string,
   reads: "asks" | "foot" | "threads",
-  holds: "agents" | "inbox" | "machines" | "settings" = "inbox"
+  holds: "agents" | "delivery" | "inbox" | "machines" | "priorities" | "settings" = "inbox"
 ): QueryClient {
   window.matchMedia = ((query: string) =>
     ({
@@ -310,4 +310,65 @@ test("a reply the reader opened in a record keeps its words and takes the focus 
     () => expect(document.activeElement, "the reply drawn again took no focus").toBe(field),
     { timeout: 5_000 }
   );
+});
+
+test("a control the reader moved to keeps the focus when the shell draws the page again", async () => {
+  shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, "threads", "priorities");
+
+  const reader = userEvent.setup();
+  await reader.click(await screen.findByRole("button", { name: THREADS_WORDS.new_thread }));
+  const field = (await screen.findByRole("textbox", {
+    name: THREADS_WORDS.message_box,
+  })) as HTMLTextAreaElement;
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  // The reader goes on to the composer's own recipient filter, as a press on it leaves the box.
+  const chosen = await screen.findByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+  await reader.click(chosen);
+  expect(document.activeElement, "the reader's move left the box for nothing").toBe(chosen);
+
+  await awayAndBack("/priorities");
+  await act(nextFrame);
+  await act(nextFrame);
+  await act(nextFrame);
+  expect(
+    document.activeElement,
+    "the page drawn again took the focus from the control the reader was on"
+  ).toBe(chosen);
+});
+
+test("a group the reader closed stays closed when the shell draws the page again", async () => {
+  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new#b-untied`, "foot", "delivery");
+
+  await screen.findByTestId("issue-column");
+  await act(nextFrame);
+  const group = await waitFor(() => {
+    const control = document.querySelector<HTMLElement>("[data-decisions-foot] button");
+    expect(control, "the view drew no foot").not.toBeNull();
+    return control as HTMLElement;
+  });
+  await waitFor(() =>
+    expect(
+      group.getAttribute("aria-expanded"),
+      "the address did not open the group its decision is behind"
+    ).toBe("true")
+  );
+  const reader = userEvent.setup();
+  await reader.click(group);
+  await waitFor(() =>
+    expect(group.getAttribute("aria-expanded"), "the reader's press did not close the group").toBe(
+      "false"
+    )
+  );
+
+  await awayAndBack("/delivery");
+  await act(nextFrame);
+  await act(nextFrame);
+  expect(
+    document.querySelector("[data-decisions-foot] button"),
+    "the shell drew another foot rather than the one it had"
+  ).toBe(group);
+  expect(
+    group.getAttribute("aria-expanded"),
+    "the page drawn again opened the group the reader had closed"
+  ).toBe("false");
 });

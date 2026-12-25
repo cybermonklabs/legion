@@ -231,22 +231,42 @@ export function DecisionsFilterBody({
   // of its own, since it places the focus where the reads leave it rather than scrolling to it.
   const landingActs = addressActs ?? opening;
   const drawnRows = useMemo(() => drawn.map((each) => each.node.id).join(" "), [drawn]);
-  const findRow = useCallback(
-    (id: string): HTMLElement | null => {
+  const entryOfAddress = useCallback(
+    (id: string) => {
       const restated = writeUps?.get(id);
       const entry =
         restated === undefined
           ? drawn.find((each) => each.node.id === id)
           : drawn.find((each) => restated.has(each.node.id));
-      if (entry === undefined) {
-        if (restated === undefined && partOf.get(id) === "agents") setFootShown(true);
-        return null;
-      }
+      return { entry, restated };
+    },
+    [drawn, writeUps]
+  );
+  const findRow = useCallback(
+    (id: string): HTMLElement | null => {
+      const { entry } = entryOfAddress(id);
+      if (entry === undefined) return null;
       if (entry.node.type === "reading" && writeUps === undefined) return null;
       return rowOf(body.current, entry.node.id);
     },
-    [drawn, partOf, writeUps]
+    [entryOfAddress, writeUps]
   );
+  // The agents' decisions are drawn behind the group the foot opens, so an address that names one
+  // of them opens that group. It is the reader's to close again, and a page drawn again keeps it
+  // as they left it: this reads the address, not the landing.
+  const shownFor = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (reveal === undefined) {
+      shownFor.current = undefined;
+      return;
+    }
+    if (shownFor.current === reveal) return;
+    const { entry, restated } = entryOfAddress(reveal);
+    if (entry !== undefined || restated !== undefined) return;
+    if (partOf.get(reveal) !== "agents") return;
+    shownFor.current = reveal;
+    setFootShown(true);
+  }, [entryOfAddress, partOf, reveal]);
   const placeRow = useCallback(
     (row: HTMLElement) => {
       focusForFollowing(landingActs.current?.signal, row);
