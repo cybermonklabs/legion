@@ -453,7 +453,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindBaseSettlement, OutboxKindBaseRecheck, OutboxKindBaseMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -481,6 +481,12 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	if got := LaneOf(OutboxKindGoalCheckDue); got != LaneDocuments {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindGoalCheckDue, got, LaneDocuments)
+	}
+	if OutboxKindGoalCheckDue.WaitsForRole() {
+		t.Errorf("%s waits for a role", OutboxKindGoalCheckDue)
 	}
 	if got := LaneOf(OutboxKindTaskAttestationRead); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindTaskAttestationRead, got, LaneLifecycle)
@@ -556,6 +562,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindWorkerEvent:              "",
 		OutboxKindGatewayClass:             "",
 		OutboxKindWaitDue:                  "every row",
+		OutboxKindGoalCheckDue:             "every row",
 		OutboxKindCoreOutage:               "",
 		OutboxKindCorePoint:                "",
 	}
@@ -1520,6 +1527,16 @@ func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
 		{"Read [notes](dispatch://agent/ses_a/artifact/notes-md).", "Read [notes](dispatch://agent/ses_a/artifact/notes-md)."},
 		{"Open https://example.test/next?to=dispatch://agent/ses_a now.", "Open https://example.test/next?to=dispatch://agent/ses_a now."},
 		{"`dispatch://agent/ses_a and <b title=\"dispatch://role/r\">", "`dispatch\\://agent/ses_a and <b title=\"dispatch\\://role/r\">"},
+		{"Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now.", `Ask [@O'Connor](dispatch\://person/o'connor@example.co.uk)now.`},
+		{"Ask [O'Connor](dispatch://person/o'connor@example.co.uk).", `Ask [O'Connor](dispatch\://person/o'connor@example.co.uk).`},
+		{"Bad [@O'Connor](dispatch://person/o'connor@example.co.uk.)", `Bad [@O'Connor](dispatch\://person/o'connor@example.co.uk.)`},
+		{"[@O'Connor](dispatch://person/o'connor@example.co.uk) and [@D'Arcy](dispatch://person/d'arcy@example.co.uk)",
+			`[@O'Connor](dispatch\://person/o'connor@example.co.uk) and [@D'Arcy](dispatch\://person/d'arcy@example.co.uk)`},
+		{"Ask dispatch://person/o'connor@example.co.uk now.", "Ask dispatch://person/o'connor@example.co.uk now."},
+		{"Ask [@O'Connor](dispatch://person/o'connor@example.co.uk \"x\").", "Ask [@O'Connor](dispatch://person/o'connor@example.co.uk \"x\")."},
+		{"Bad [@O'Connor](dispatch://person/o'connor@example.co.uk", "Bad [@O'Connor](dispatch://person/o'connor@example.co.uk"},
+		{"(ask [@Alice](dispatch://person/alice@example.com)'s)", `(ask [@Alice](dispatch\://person/alice@example.com)'s)`},
+		{"[@A](dispatch://person/alice@example.com's)", `[@A](dispatch\://person/alice@example.com's)`},
 	} {
 		marker := messageSeparator + MessageMarker(7)
 		if got := (MessagePost{Body: tc.body}).Posted(7); got != tc.want+marker {
@@ -1713,6 +1730,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
 		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
 		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
+		{Kind: GoalCheckNotice, Role: claim.RoleArchitect, GoalCheck: &NoticeGoalCheck{Opening: "LEGION-208:3:1000000"}},
 		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon did not delete the pod of LEGION-209 (pod pod-uid). No role process runs in this pod, so the pod's launcher read its workspace before the delete."},
 		{Kind: WorkspaceTakenNotice, Role: claim.RoleArchitect,
