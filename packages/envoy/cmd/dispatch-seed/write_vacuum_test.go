@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -61,21 +59,20 @@ func TestTheVacuumListsAMaintainedPartitionedTableAndNoneOfItsPartitions(t *test
 	if _, err := tx.Exec(ctx, `set local role `+role); err != nil {
 		t.Fatalf("set role %s: %v", role, err)
 	}
-	rows, err := tx.Query(ctx, vacuumedRelations)
+	relations, eachRelation, err := relationsToVacuum(ctx, tx)
 	if err != nil {
 		t.Fatalf("list the relations to vacuum as %s: %v", role, err)
 	}
-	listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[vacuumedRelation])
-	if err != nil {
-		t.Fatalf("list the relations to vacuum as %s: %v", role, err)
+	if !eachRelation {
+		t.Fatalf("as %s the seed would vacuum the whole database, want each relation it may maintain listed", role)
 	}
-	var tree []vacuumedRelation
-	for _, relation := range listed {
-		if strings.HasPrefix(relation.Name, "s.") {
+	var tree []string
+	for _, relation := range relations {
+		if strings.HasPrefix(relation, "s.") {
 			tree = append(tree, relation)
 		}
 	}
-	if want := []vacuumedRelation{{Name: "s.mid", Nameable: true}}; !slices.Equal(tree, want) {
+	if want := []string{"s.mid"}; !slices.Equal(tree, want) {
 		t.Fatalf("a role that may maintain s.mid, s.leaf1 and s.leaf2 and not s.root lists %v of the tree, want %v: the vacuum of s.mid takes s.leaf1 and s.leaf2", tree, want)
 	}
 }

@@ -122,20 +122,7 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	fixture, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the fixture's transaction: %v", err)
-	}
-	createReferenceProject(t, fixture, "CORE")
-	createReferenceIssue(t, fixture, "CORE-1", "CORE")
-	if err := fixture.Commit(ctx); err != nil {
-		t.Fatalf("commit the fixture: %v", err)
-	}
-	var id string
-	if err := database.Pool.QueryRow(ctx, markedItems[0].insert).Scan(&id); err != nil {
-		t.Fatalf("insert the comment: %v", err)
-	}
-	indexOwedItem(t, database, ItemComment, id, "the insert")
+	id := indexedComment(t, database)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -284,6 +271,26 @@ func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what 
 	if err != nil || !indexed {
 		t.Fatalf("index the %s owed a block index after %s = %v, %v; want it indexed", kind, what, indexed, err)
 	}
+}
+
+func indexedComment(t *testing.T, database *store.Store) string {
+	t.Helper()
+	ctx := context.Background()
+	fixture, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture's transaction: %v", err)
+	}
+	createReferenceProject(t, fixture, "CORE")
+	createReferenceIssue(t, fixture, "CORE-1", "CORE")
+	if err := fixture.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+	var id string
+	if err := database.Pool.QueryRow(ctx, markedItems[0].insert).Scan(&id); err != nil {
+		t.Fatalf("insert the comment: %v", err)
+	}
+	indexOwedItem(t, database, ItemComment, id, "the insert")
+	return id
 }
 
 func windowItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {

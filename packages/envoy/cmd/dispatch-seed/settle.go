@@ -270,15 +270,15 @@ type vacuumedRelation struct {
 	Nameable bool
 }
 
-func (r *seedRun) relationsToVacuum(ctx context.Context) ([]string, bool, error) {
+func relationsToVacuum(ctx context.Context, q store.Queryer) ([]string, bool, error) {
 	var version int
-	if err := r.database.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
+	if err := q.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
 		return nil, false, fmt.Errorf("read the server's version: %w", err)
 	}
 	if version < 170000 {
 		return nil, false, nil
 	}
-	rows, err := r.database.Pool.Query(ctx, vacuumedRelations)
+	rows, err := q.Query(ctx, vacuumedRelations)
 	if err != nil {
 		return nil, false, fmt.Errorf("list the relations to vacuum: %w", err)
 	}
@@ -297,7 +297,7 @@ func (r *seedRun) relationsToVacuum(ctx context.Context) ([]string, bool, error)
 }
 
 func (r *seedRun) vacuum(ctx context.Context) error {
-	relations, eachRelation, err := r.relationsToVacuum(ctx)
+	relations, eachRelation, err := relationsToVacuum(ctx, r.database.Pool)
 	if err != nil {
 		return err
 	}

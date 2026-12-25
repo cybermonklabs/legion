@@ -218,20 +218,7 @@ func TestTheBatchedWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *t
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	fixture, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the fixture's transaction: %v", err)
-	}
-	createReferenceProject(t, fixture, "CORE")
-	createReferenceIssue(t, fixture, "CORE-1", "CORE")
-	if err := fixture.Commit(ctx); err != nil {
-		t.Fatalf("commit the fixture: %v", err)
-	}
-	var comment string
-	if err := database.Pool.QueryRow(ctx, markedItems[0].insert).Scan(&comment); err != nil {
-		t.Fatalf("insert the comment: %v", err)
-	}
-	indexOwedItem(t, database, ItemComment, comment, "the insert")
+	comment := indexedComment(t, database)
 	seen := storetest.RecordStatementTimeouts(t, database, "embedding_window_states", "insert or update")
 
 	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
