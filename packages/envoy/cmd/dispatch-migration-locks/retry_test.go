@@ -24,13 +24,9 @@ type wantProof struct {
 	bound             time.Duration
 	logged            string
 	indexBuildTimeout time.Duration
-	budget            time.Duration // zero is proofMinBudget
+	budget            time.Duration
 }
 
-// provenRetry is result's one retry proof, held and ended as want says: at least three attempts and
-// every further one that the proof's own budget permits, each timed out in one phase, then the
-// runner's own budget refusal, a non-zero exit and a fresh process that completed on the same
-// database. Every other child ran under production's settings.
 func provenRetry(t *testing.T, result migrationResult, want wantProof) *runResult {
 	t.Helper()
 	if len(result.Report.Failures) > 0 {
@@ -88,7 +84,6 @@ func provenRetry(t *testing.T, result migrationResult, want wantProof) *runResul
 	return proof
 }
 
-// versionCommit is the audit's rows of the one transaction that recorded m in run.
 func versionCommit(t *testing.T, run *runResult, m pgmigrate.Migration) []auditRow {
 	t.Helper()
 	commits := slices.DeleteFunc(slices.Clone(run.Audit), func(a auditRow) bool { return a.Version != int64(m.Version) })
@@ -105,7 +100,6 @@ func holdsAt(commit []auditRow, relation relationInfo, mode string) bool {
 	return slices.ContainsFunc(commit, func(a auditRow) bool { return a.Relation == relation.OID && a.Mode == mode && a.Granted })
 }
 
-// waitedFor counts the run's transactions that were seen waiting for mode on the relation.
 func waitedFor(run *runResult, relation, mode string) int {
 	waited := map[string]bool{}
 	for _, tx := range run.Transactions {

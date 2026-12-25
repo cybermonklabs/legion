@@ -93,5 +93,8 @@ go_test(
 # keep
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch-migration-locks:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
 )

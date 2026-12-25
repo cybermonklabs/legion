@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// selection is the existing relations a migration touches, which are the ones that get sessions.
-// Whether a release uses one is not asked: a release builds table names at run time, so no reading
-// of its source can rule a table out.
 type selection struct {
 	Kept    []relationInfo
 	Created []string
@@ -26,9 +23,6 @@ func (s selection) names() map[string]bool {
 	return names
 }
 
-// selectRelations keeps each existing relation that the typed reader finds in statements or that the
-// discovery run was seen to lock, a lock on an index, a TOAST table or an owned sequence read as one
-// on its table.
 func selectRelations(statements []pgmigrate.StatementLock, observed map[string]bool, cat catalog) selection {
 	created := map[string]bool{}
 	for _, s := range statements {

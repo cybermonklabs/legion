@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// judgingShares is how many targets divide the added migrations; BUILD.bazel gives each target one.
 const judgingShares = 4
 
 // TestTheAddedMigrationsKeepTheirLocksInBounds is the job: it judges each forward migration that
@@ -20,8 +19,11 @@ func TestTheAddedMigrationsKeepTheirLocksInBounds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := testChecker(t, os.Stdout)
-			c.share, c.shares = share, judgingShares
+			c := &checker{out: os.Stdout, share: share, shares: judgingShares}
+			if share < len(ch.Added) {
+				c = testChecker(t, os.Stdout)
+				c.share, c.shares = share, judgingShares
+			}
 			passed, err := c.judgeChange(judgingContext(t), ch)
 			switch {
 			case err != nil:

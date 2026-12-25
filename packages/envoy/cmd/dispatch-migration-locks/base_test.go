@@ -36,7 +36,6 @@ func names(migrations []pgmigrate.Migration) []string {
 	return names
 }
 
-// twoAddedMigrations adds two migrations, the later version first, and deletes a base file.
 var twoAddedMigrations = []map[string]string{
 	files("20261207120000_gadget_widgets.up.sql", "set local lock_timeout = '500ms';\nalter table gadgets add column widget_id bigint;\n"),
 	files(
@@ -241,7 +240,6 @@ func TestADeadlineNamesEachMigrationItLeftUnjudged(t *testing.T) {
 		passed, err := c.judgeChange(ctx, ch)
 		answered <- answer{passed, err}
 	}()
-	// The quick one touches nothing and takes no proof; the slow one's proof takes seconds.
 	logtest.AwaitLogged(t, &out, "the quick migration's verdicts", "verdict "+quick+" "+ruleWriteBound+": pass")
 	ended := errors.New("this target's time ended")
 	cancel(ended)

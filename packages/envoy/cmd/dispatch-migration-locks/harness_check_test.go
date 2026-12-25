@@ -19,31 +19,22 @@ import (
 )
 
 const (
-	// proofMinBudget gives a migration under the runner's 5 s bound three attempts.
 	proofMinBudget         = 25 * time.Second
 	proofIndexBuildTimeout = time.Second
-	// proofMaxBound is the longest lock bound whose three attempts end inside CI's limit for one test
-	// beside the setup and the timed runs.
-	proofMaxBound = 10 * time.Second
-	// maxConcurrentProofs bounds the proofs that a target runs at once, beside its timed runs. A
-	// proof waits for nearly all of its time.
-	maxConcurrentProofs = 6
+	proofMaxBound          = 10 * time.Second
+	maxConcurrentProofs    = 6
 )
 
-// timedRuns is held by the one run whose verdicts time it: another beside it could stretch a hold or
-// a wait past its bound.
 var timedRuns sync.Mutex
 
 type checker struct {
-	applyBinary   string
-	runnerTimeout time.Duration
-	// productionBudget runs the retry proofs under production's budget.
+	applyBinary      string
+	runnerTimeout    time.Duration
 	productionBudget bool
 	list             everyPageList
 	server           *server
 	scratch          string
-	// share is this target's place among the shares targets that divide the added migrations.
-	share, shares int
+	share, shares    int
 
 	mu     sync.Mutex
 	out    io.Writer
@@ -81,10 +72,6 @@ func (c *checker) proofSlots() chan struct{} {
 
 const splitRemedy = "remedy: split the change, so that fewer migrations share this target's time"
 
-// judgeChange judges this target's share of the added migrations: each shares-th one from its place
-// on. It builds the base's schema, then the schema that each of its migrations starts from, one
-// after another, and then makes their runs. It answers whether each passed. It writes each verdict
-// as it is known, and at its end names each migration that it did not finish judging.
 func (c *checker) judgeChange(ctx context.Context, ch change) (passed bool, err error) {
 	if len(ch.Added) == 0 {
 		c.say("no forward migration added to the base's %d", len(ch.BaseMigrations))
@@ -155,10 +142,6 @@ func (c *checker) judgeChange(ctx context.Context, ch change) (passed bool, err 
 	return passed, nil
 }
 
-// startingSchemas makes the target of each of this target's added migrations up to the last: its set
-// and a database holding the schema that the base and every added migration before it make. Applying
-// one here stands for no verdict of it. Where one does not apply, the later ones have no schema to
-// start from, and unapplied names it.
 func (c *checker) startingSchemas(ctx context.Context, base string, ch change, last int) (targets []*target, unapplied string, err error) {
 	started := time.Now()
 	progress := c.server.nextName("progress")
@@ -215,8 +198,6 @@ func writeSet(scratch, name string, set fstest.MapFS) (string, error) {
 	return dir, nil
 }
 
-// buildBase brings an empty database to the base's schema as a fresh database starts: its newest
-// baseline, then each file that the baseline does not cover, in the runner's order.
 func (c *checker) buildBase(ctx context.Context, set fstest.MapFS, migrations []pgmigrate.Migration) (string, error) {
 	started := time.Now()
 	template := c.server.nextName("base")
@@ -290,7 +271,6 @@ type migrationResult struct {
 	Runs      []runResult
 }
 
-// judging is one migration while this target judges it. mu guards what its runs write.
 type judging struct {
 	target  *target
 	mu      sync.Mutex
@@ -328,8 +308,6 @@ func (c *checker) judgeMigration(ctx context.Context, t *target) migrationResult
 	return g.finish()
 }
 
-// startJudging reads what t's migration can lock, makes the run that shows what it does lock, and
-// starts its retry proof.
 func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 	g := &judging{target: t, facts: judgement{Migration: t.Migration.Name, RunnerTimeout: c.runnerTimeout, List: c.list}}
 	if err := c.readTarget(ctx, t); err != nil {
@@ -345,7 +323,6 @@ func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 	g.facts.Evidence = append(g.facts.Evidence, g.result.Selection.Lines...)
 	soFar := judge(g.facts)
 	for _, v := range soFar.verdicts() {
-		// A target that its deadline ends before the whole report has said what is wrong already.
 		for _, d := range v.Verdict.Failures {
 			c.say("already failed %s %s: %s %s: %s", t.Migration.Name, v.Rule, d.Relation, d.Mode, d.Detail)
 		}
@@ -376,8 +353,6 @@ func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 	return g
 }
 
-// runTables makes a run with a reader and a writer session, and one with none, on each table that
-// the migration touches.
 func (c *checker) runTables(ctx context.Context, g *judging) {
 	for _, table := range g.result.Selection.Kept {
 		g.record(c.timedRun(ctx, g.target, runOptions{Kind: "holder", Relation: table, Holders: []string{holdRead, holdWrite}, Probes: true, Policy: releaseAfterAttempt}))
@@ -385,7 +360,6 @@ func (c *checker) runTables(ctx context.Context, g *judging) {
 	}
 }
 
-// readTarget reads what t's migration can lock, from its statements and its starting schema.
 func (c *checker) readTarget(ctx context.Context, t *target) error {
 	conn, err := c.server.connect(ctx, t.Template, "application_name="+c.server.prefix+"_reader")
 	if err != nil {
@@ -416,9 +390,6 @@ func (c *checker) readTarget(ctx context.Context, t *target) error {
 	return nil
 }
 
-// proofBudget gives the runner three attempts under the longest lock bound in force for a request
-// of the migration: their pauses take 6 s and their diagnoses have 4 s. A concurrent index operation
-// has the proof's own bound.
 func proofBudget(t *target) time.Duration {
 	var longest time.Duration
 	if !t.Migration.NonTransactional {
@@ -433,8 +404,6 @@ func proofBudget(t *target) time.Duration {
 	return max(proofMinBudget, 3*longest+10*time.Second)
 }
 
-// refusedBound names the first request that the migration sends under a bound that no proof fits: one
-// above proofMaxBound, none at all, or one that the typed reader cannot tell.
 func refusedBound(t *target) string {
 	if t.Migration.NonTransactional {
 		return ""
@@ -478,9 +447,6 @@ func observedRelations(discovery runResult, cat catalog) map[string]bool {
 	return observed
 }
 
-// proofOptions chooses the retry proof's holder: the reader and the writer where they block the
-// migration, else one session whose lock does. A migration that touches no relation a session can
-// hold takes no proof, and the note says so.
 func (c *checker) proofOptions(t *target, result migrationResult) (*runOptions, string, error) {
 	proof := runOptions{Kind: "retry proof", ExpectRetries: true}
 	if !c.productionBudget {
@@ -538,8 +504,6 @@ func concurrentBuildTable(t *target) relationInfo {
 	return relationInfo{}
 }
 
-// pairBlocked is the first kept relation on which the discovery run held a lock of its own that a
-// writer's ROW EXCLUSIVE conflicts with. A lock on one of a table's indexes is none.
 func pairBlocked(t *target, result migrationResult) relationInfo {
 	for _, kept := range result.Selection.Kept {
 		if _, ok := holderStatement(holdWrite, kept); !ok || kept.Name == versionTable {

@@ -53,9 +53,6 @@ func (s *server) keepReplayRouter(router http.Handler) {
 
 type replayFollowUpsKey struct{}
 
-// replayFollowUp counts work a request starts on ctx and does not wait for, until the caller calls
-// the function it answers. The statements replay that ctx belongs to waits for that work before it
-// ends its recording. Work no replay started is counted nowhere.
 func replayFollowUp(ctx context.Context) (returned func()) {
 	followUps, _ := ctx.Value(replayFollowUpsKey{}).(*duty.Work)
 	if followUps == nil {

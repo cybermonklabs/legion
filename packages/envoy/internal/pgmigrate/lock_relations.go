@@ -52,7 +52,6 @@ func (r *RelationResolver) RelationsRead(ctx context.Context, sql string) (Relat
 	return result, nil
 }
 
-// rowOps are the operations a statement can perform on the rows of the relation it names.
 type rowOps int
 
 const (
@@ -63,17 +62,12 @@ const (
 	dropsRows
 )
 
-// keyReference is one foreign key: the table that holds it, the table it references, its delete
-// and update actions (pg_constraint.confdeltype and confupdtype) and its columns on each side. A
-// key found only in pending SQL has no columns, and an empty column name is unknown.
 type keyReference struct {
 	from, to, onDelete, onUpdate string
 	fromColumns, toColumns       []string
 }
 
 func readKeyReferences(ctx context.Context, q Querier) ([]keyReference, error) {
-	// pg_catalog.unnest: a visible user overload such as public.unnest(int[]) would make an
-	// unqualified call over the smallint key arrays ambiguous.
 	rows, err := q.Query(ctx, `select conrelid::regclass::text, confrelid::regclass::text, confdeltype::text, confupdtype::text,
 			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.conkey) with ordinality k(attnum, ord)
 				left join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord),

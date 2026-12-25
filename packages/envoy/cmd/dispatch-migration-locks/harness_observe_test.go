@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// pollInterval is how often a judged run is observed. A retry proof, whose run no verdict reads, is
-// observed often enough to see each attempt's wait.
 const (
 	pollInterval      = 10 * time.Millisecond
 	proofPollInterval = 50 * time.Millisecond

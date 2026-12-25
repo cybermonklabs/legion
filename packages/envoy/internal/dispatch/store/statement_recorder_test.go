@@ -94,8 +94,22 @@ func TestEveryPoolOfTheStoreRecordsARequestsStatements(t *testing.T) {
 		"compaction": {send: on(func() (execer, error) { return pool.Compaction() })},
 		"textTrees":  {send: on(func() (execer, error) { return pool.TextTrees() })},
 		"horizon":    {send: on(func() (execer, error) { return pool.Horizon() })},
+		"githubGraphQLBulk": {fixed: true, send: func(ctx context.Context, _ string) error {
+			release, err := pool.TakeGraphQLSlot(ctx, 1, true)
+			if err == nil {
+				release()
+			}
+			return err
+		}},
+		"githubGraphQLTargeted": {fixed: true, send: func(ctx context.Context, _ string) error {
+			release, err := pool.TakeGraphQLSlot(ctx, 1, false)
+			if err == nil {
+				release()
+			}
+			return err
+		}},
 		"registry": {fixed: true, send: func(ctx context.Context, _ string) error {
-			registration, err := processes.Register(ctx, pool, processes.Instance{SigningKeys: []string{"statement-recorder-key"}})
+			registration, err := processes.Register(ctx, pool, processes.Instance{SigningKeys: []string{"statement-recorder-key"}}, nil)
 			if err != nil {
 				return err
 			}

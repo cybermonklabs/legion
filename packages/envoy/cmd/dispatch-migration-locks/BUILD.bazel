@@ -14,10 +14,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The tests whose verdicts read time, by the target that runs them. cpu:16 is more than a runner has,
-# so Bazel runs each of these targets, and each judging target below, with no other action beside it.
-# At most eight may run alone: together they take at most 8 of the 20 minutes that CI's build and test
-# step has.
 # keep
 ALONE = {
     "controls_test": [
@@ -115,7 +111,6 @@ go_test(
     for name, tests in ALONE.items()
 ]
 
-# The job: each target judges its share of the migrations that the change adds to the base.
 # keep
 [
     go_test_part(
@@ -132,7 +127,6 @@ go_test(
     for share in range(1, 5)
 ]
 
-# The browser suite holds this list to the tables that every page reads.
 # keep
 exports_files(
     ["every_page_tables.json"],

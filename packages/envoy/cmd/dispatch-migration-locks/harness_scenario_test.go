@@ -23,16 +23,12 @@ import (
 
 const lockNotAvailable = "55P03"
 
-// observationWindow is how long a judged run's holders stay where the migration waits for nothing.
 const observationWindow = 5 * time.Second
 
 type releasePolicy int
 
 const (
-	// releaseAtExit keeps the holders until the runner exits: a retry proof's.
 	releaseAtExit releasePolicy = iota
-	// releaseAfterAttempt ends the holders once the migration's first wait has ended or the probes
-	// queued behind it are recorded: every rule reads one attempt.
 	releaseAfterAttempt
 	releaseAfterWait
 )
@@ -80,7 +76,6 @@ func (o runOptions) budget() time.Duration {
 	return cmp.Or(o.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
 }
 
-// keepsHolders reports whether the run's holders stay until its runner exits, which no verdict times.
 func (o runOptions) keepsHolders() bool { return len(o.Holders) > 0 && o.Policy == releaseAtExit }
 
 func (o runOptions) label() string {
@@ -121,7 +116,6 @@ func (c childRun) budget() time.Duration {
 	return cmp.Or(c.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
 }
 
-// settings names the runner's own settings in the child: production's, but for a retry proof's.
 func (c childRun) settings() string {
 	whose := "production's settings"
 	if c.IndexBuildTimeout != 0 || c.RetryBudget != 0 {

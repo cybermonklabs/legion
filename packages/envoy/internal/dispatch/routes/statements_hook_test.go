@@ -14,7 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -306,7 +308,17 @@ func TestTheStatementsHookAnswersOneRequestsRelations(t *testing.T) {
 // that took the hook's resolved caller would read none of it.
 func TestTheStatementsHookIncludesAuthenticationReads(t *testing.T) {
 	t.Parallel()
-	rig := newStatementsRig(t, nil)
+	entries := clocktest.New(time.Now())
+	cache := identity.NewCache(entries)
+	rig := newStatementsRig(t, func(options *AppContextOptions) {
+		options.IdentityCache = cache
+		options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: options.Sessions, Cache: cache}
+	})
+	router := rig.handler
+	rig.replayThrough(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entries.Advance(identity.IdentityCacheTTL)
+		router.ServeHTTP(w, r)
+	}))
 
 	t.Run("a_session_cookie", func(t *testing.T) {
 		requireRelations(t, "GET /api/v1/inbox", rig.replay(t, replayOf("/api/v1/inbox"), nil), "user_sessions")
@@ -350,7 +362,7 @@ func TestTheStatementsHookRecordsLiveSocketReplay(t *testing.T) {
 	const build = "/assets/index-statements-replay.js"
 	const dashboardBuild = "build-statements-replay"
 	if _, err := rig.database.Pool.Exec(context.Background(),
-		`insert into dashboard_builds (build, entry) values ($1, $2)`, dashboardBuild, build); err != nil {
+		`insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)`, dashboardBuild, build, store.OwnerLockProtocol); err != nil {
 		t.Fatalf("publish the replay's dashboard build: %v", err)
 	}
 	if _, err := rig.database.Pool.Exec(context.Background(), `

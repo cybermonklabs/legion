@@ -259,6 +259,17 @@ does a computed import outside a callback Playwright runs in the browser (`page.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
 `//packages/dispatch:e2e_every_page_tables` runs `e2e/every-page-tables.e2e.ts` alone, small so that CI runs it on each pull request that reaches it; no shard holds that file.
+The target uses this tree's `//packages/dispatch:web_dist` and prebuilt Dispatch server with an isolated PostgreSQL 18 database that the harness migrates and the row seeds.
+It runs one Chromium worker with no retries or `requires-userns` tag.
+The row discovers the requests shared by two pages at desktop and compact widths, checks them against a shell-only page, and replays each through `POST /api/v1/statements/_test/read`.
+The replay uses the discovering browser context's cookie, the dashboard origin, and the captured `Dispatch-Trees` and `Dispatch-Web-Build` headers.
+Its log maps each request to its relations; the `every-page requests` attachment retains the SQL, relations, refusals and cold/warm Inbox captures.
+An unlisted relation fails with its request and table name.
+Run this target alone from the repository root:
+
+```bash
+bazel test --config=ci //packages/dispatch:e2e_every_page_tables --nocache_test_results --test_output=streamed
+```
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a

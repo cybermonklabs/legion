@@ -601,6 +601,11 @@ _BUILT_DATA = [
     "//packages/envoy:dispatch_e2e_binaries",
 ]
 
+_BUILT_RUNFILES = {
+    "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+}
+
 _VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
 _HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
@@ -1126,17 +1131,15 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# The browser half of the migration lock check (packages/envoy/internal/dispatch/store/README.md),
-# small so that CI runs it before a merge.
 bun_script_test(
     name = "e2e_every_page_tables",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
     command = _BUILT + ["e2e/every-page-tables-run.sh"],
     data = _BUILT_DATA + [
         "e2e/every-page-tables.e2e.ts",
         "e2e/every-page-tables-run.sh",
         ":e2e_harness_data",
+        "//packages/contracts:dist",
         "//packages/envoy/cmd/dispatch-migration-locks:every_page_tables.json",
     ],
     deadline = 59,
@@ -1149,18 +1152,13 @@ bun_script_test(
         "exclusive-if-local",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS,
+    tools = _HOST_BROWSER_TOOLS + ["cc"],
 )
 
 _MULTIPROCESS_DATA = _BUILT_DATA + [
     ":e2e_harness_data",
     "//packages/contracts:dist",
 ]
-
-_BUILT_RUNFILES = {
-    "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-    "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
-}
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 

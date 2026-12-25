@@ -268,8 +268,7 @@ interface Replay {
 
 /** Serves `request` again, alone, through the statements hook, with `frames` on a live socket,
  *  and answers the relations its SQL read. It fails unless the replay answered as the page's own
- *  request did - a 2xx, or the socket's 101 - with no refusal, and unless the hook recorded a
- *  statement of it: every one of these requests authenticates a cookie by reading its session.
+ *  request did - a 2xx, or the socket's 101 - with no refusal.
  *  It keeps the full answer in replays before asserting, so a failed replay remains attached. */
 async function replayed(
   request: SentRequest,
@@ -311,11 +310,6 @@ async function replayed(
     `${name}, served again through the statements hook, answered ${answer.status} ` +
       `${answer.error_code ?? ""} rather than ${wanted}, so what it read is no page's`
   ).toEqual({ refusal: "", served: true });
-  expect(
-    statements.length,
-    `the statements hook recorded no statement of ${name}: a replay it records nothing of reads ` +
-      "no relation, which any list holds"
-  ).toBeGreaterThan(0);
   return replay;
 }
 

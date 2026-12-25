@@ -23,8 +23,6 @@ import (
 
 const requiredMajor = 18
 
-// server is the PostgreSQL server a test's databases are made on, each named under one prefix of
-// this invocation's own.
 type server struct {
 	mu      sync.Mutex
 	seq     atomic.Int64
@@ -91,8 +89,6 @@ func (s *server) databaseURL(database string, set ...string) string {
 	return u.String()
 }
 
-// create copies template, or makes an empty database where it names none, with JIT off:
-// compiling a query takes time that a wait's verdict would count.
 func (s *server) create(ctx context.Context, name, template string) error {
 	statement := "create database " + pgx.Identifier{name}.Sanitize() + " template " +
 		pgx.Identifier{cmp.Or(template, "template0")}.Sanitize() + " strategy file_copy"
@@ -118,8 +114,6 @@ func (s *server) drop(ctx context.Context, name string) error {
 	return nil
 }
 
-// retryInUse sends statement again while PostgreSQL still sees a session on the database it names or
-// copies: a session that this program closed can stay in pg_stat_activity for a moment.
 func (s *server) retryInUse(ctx context.Context, statement string) error {
 	for attempt := 1; ; attempt++ {
 		_, err := s.admin.Exec(ctx, statement)

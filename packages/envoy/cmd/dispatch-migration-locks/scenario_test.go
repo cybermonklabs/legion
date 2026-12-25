@@ -295,8 +295,6 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 			if !result.Report.passed() {
 				t.Fatalf("the migration whose effect locks the %s %s does not pass: %+v", effectKind, row.effect, result.Report)
 			}
-			// A sequence takes the writer's nextval, and a materialized view takes no writer. Neither
-			// blocks the effect, so the proof's holder is the one lock that does.
 			proof := provenRetry(t, result, wantProof{relation: row.effect, kind: row.kind, holders: []string{holdAccessExclusive}, phase: row.phase, bound: row.bound,
 				logged: row.logged, indexBuildTimeout: row.indexBuildTimeout})
 			if waited := waitedFor(proof, row.effect, row.mode); waited < proof.Retry.Attempts {

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// migrationLocksTestParallelism is above the CPU count because a parallel test here mostly waits,
-// for a retry proof's holders.
 const migrationLocksTestParallelism = 24
 
 func TestMain(m *testing.M) {
@@ -43,8 +41,6 @@ func TestMain(m *testing.M) {
 	}))
 }
 
-// verdictSpare is what a test keeps of its target's time after its last run, to report and to drop
-// its databases.
 const verdictSpare = 5 * time.Second
 
 func judgingContext(t *testing.T) context.Context {
@@ -62,7 +58,6 @@ func files(pairs ...string) map[string]string {
 	return m
 }
 
-// setOf lays files out as a set, each later map over the ones before it; an empty text removes a file.
 func setOf(files ...map[string]string) fstest.MapFS {
 	set := fstest.MapFS{}
 	for _, layer := range files {
@@ -77,7 +72,6 @@ func setOf(files ...map[string]string) fstest.MapFS {
 	return set
 }
 
-// baselineOver is a baseline that covers each named file of base and whose statements are sql.
 func baselineOver(base map[string]string, sql string, covers ...string) string {
 	covered := map[string]string{}
 	for _, name := range covers {
@@ -95,8 +89,6 @@ func baselineOver(base map[string]string, sql string, covers ...string) string {
 	return text.String() + sql
 }
 
-// baseFiles is the fixtures' base. Its baseline covers the files below it and makes the index
-// people_from_baseline, which none of them makes.
 var baseFiles = func() map[string]string {
 	base := files(
 		"1_people.up.sql", "create table people (email text primary key, member_kind text not null default 'full');\n",
@@ -122,7 +114,6 @@ func fixtureChange(t *testing.T, head ...map[string]string) change {
 	return ch
 }
 
-// sharedBase is a base's schema on a server handle of its own, built once for the tests that copy it.
 type sharedBase struct {
 	once     sync.Once
 	server   *server
@@ -132,7 +123,6 @@ type sharedBase struct {
 	err      error
 }
 
-// fixtureBase holds baseFiles, and controlBase the base of the controls.
 var fixtureBase, controlBase sharedBase
 
 func (b *sharedBase) close() error {
@@ -194,8 +184,6 @@ func applyBinary(t *testing.T) string {
 	return cmdtest.Build(t, "dispatch-migration-locks")
 }
 
-// productionBudgetVariable, set to 1, runs the retry proofs under production's three minutes. No
-// target sets it, since none may run that long.
 const productionBudgetVariable = "DISPATCH_MIGRATION_LOCKS_PRODUCTION_BUDGET"
 
 func checkerOn(t *testing.T, s *server, out io.Writer) *checker {
@@ -208,7 +196,6 @@ func checkerOn(t *testing.T, s *server, out io.Writer) *checker {
 		out: out, list: list, server: s, scratch: t.TempDir()}
 }
 
-// testChecker is a checker on a server handle of the test's own, whose databases go with the test.
 func testChecker(t *testing.T, out io.Writer) *checker {
 	t.Helper()
 	s, err := openServer(judgingContext(t), serverURL(t))
@@ -223,8 +210,6 @@ func testChecker(t *testing.T, out io.Writer) *checker {
 	return checkerOn(t, s, out)
 }
 
-// judgeAdded judges one migration added to the shared base after setupSQL, and answers with the
-// database that it was applied to once beside its judging.
 func judgeAdded(t *testing.T, file, sql, setupSQL string) (migrationResult, *checker, string, pgmigrate.Migration) {
 	t.Helper()
 	ctx := judgingContext(t)

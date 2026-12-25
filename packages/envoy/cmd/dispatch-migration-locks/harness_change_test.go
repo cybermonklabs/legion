@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// storeDir holds the migrations directory, from the repository root.
 const storeDir = "packages/envoy/internal/dispatch/store"
 
-// change is a base's migration files and the forward migrations a head adds to them, in the runner's
-// order. Base holds every file of the base, one that the head deletes included.
 type change struct {
 	Base           fstest.MapFS
 	BaseMigrations []pgmigrate.Migration
@@ -59,8 +56,6 @@ func readChange(base, head fs.FS) (change, error) {
 
 var errNoBase = errors.New("no change base: run the target with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS set, as bazel/change_base.bzl says")
 
-// stagedBase is the migration files of the commit that LEGION_BASE_SHA names, as
-// bazel/change_base.bzl stages them, or errNoBase where the run names no such commit.
 func stagedBase(getenv func(string) string) (fs.FS, error) {
 	state := getenv("DISPATCH_MIGRATION_BASE_STATE")
 	if state == "" {
@@ -77,7 +72,6 @@ func stagedBase(getenv func(string) string) (fs.FS, error) {
 	return os.DirFS(filepath.Join(filepath.Dir(file), "files", filepath.FromSlash(storeDir))), nil
 }
 
-// baseRequired reports whether a run with no change base fails, as one in CI does.
 func baseRequired(getenv func(string) string) bool {
 	return getenv("GITHUB_ACTIONS") == "true" || getenv("LEGION_BASE_REQUIRED") == "1"
 }

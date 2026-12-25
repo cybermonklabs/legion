@@ -58,9 +58,6 @@ func (h historical) read(t *testing.T) string {
 
 const controlBaseBefore = 20261203165018
 
-// controlBaseSet is every embedded migration below the question-map migration (controlBaseBefore)
-// except the files of the three originals' versions, on which the three original migrations run as
-// their authors wrote them (testdata/controls/provenance.md).
 func controlBaseSet(t *testing.T) fstest.MapFS {
 	t.Helper()
 	embedded := store.Migrations()
@@ -104,7 +101,6 @@ func holderRun(relation string) controlRun {
 	return controlRun{kind: "holder", relation: relation, holders: []string{holdRead, holdWrite}, policy: releaseAfterAttempt}
 }
 
-// exhaustedRun keeps its holders until the runner's retry budget, a proof's, ends the run.
 func exhaustedRun(relation string, holders ...string) controlRun {
 	return controlRun{kind: "holder", relation: relation, holders: holders, policy: releaseAtExit}
 }
@@ -113,8 +109,6 @@ func releasedAfterWait(relation string, after time.Duration, holders ...string) 
 	return controlRun{kind: "holder", relation: relation, holders: holders, policy: releaseAfterWait, releaseAfter: after}
 }
 
-// aloneRun has no probe, whose own time a hold that ends within 5 ms of the writer's bound would
-// decide.
 func aloneRun(relation string) controlRun {
 	return controlRun{kind: "discovery", relation: relation}
 }
@@ -738,10 +732,7 @@ func runControl(t *testing.T, name string) judged {
 }
 
 var (
-	// atABound are the rows whose hold or wait ends close to a bound, which load on the server could
-	// carry past it.
-	atABound = []string{"wait_400_hold_200", "hold_505"}
-	// exhausting are the rows whose holders stay through every attempt that a proof's budget permits.
+	atABound   = []string{"wait_400_hold_200", "hold_505"}
 	exhausting = []string{"held_while_waiting"}
 )
 

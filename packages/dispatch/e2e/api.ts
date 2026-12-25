@@ -7,7 +7,7 @@ import {
   type InboxThreadKind,
 } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
-import type { Cookie } from "@playwright/test";
+import type { APIRequestContext, Cookie } from "@playwright/test";
 import {
   type Body,
   type Op,
@@ -1201,6 +1201,24 @@ export function putIssueState(
 
 export function getMyState(login = "alice") {
   return get("/api/v1/me/state", {}, { login });
+}
+
+const STATEMENTS_HOOK = "/api/v1/statements/_test/read" satisfies PathsOf<"post">;
+
+export async function readRequestStatements(
+  client: APIRequestContext,
+  input: Body<typeof STATEMENTS_HOOK, "post">,
+  headers: Readonly<Record<string, string>> = {}
+): Promise<Result<typeof STATEMENTS_HOOK, "post">> {
+  const path = routeUrl(STATEMENTS_HOOK, {});
+  const response = await client.post(new URL(path, baseUrl).href, {
+    data: input,
+    headers: { ...headers, Origin: dashboardOrigin },
+  });
+  if (!response.ok()) {
+    throw new Error(`POST ${path} failed: ${response.status()} ${await response.text()}`);
+  }
+  return (await response.json()) as Result<typeof STATEMENTS_HOOK, "post">;
 }
 
 export function disconnectLiveSockets(options: ApiOptions = {}) {

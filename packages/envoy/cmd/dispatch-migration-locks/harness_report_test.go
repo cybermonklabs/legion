@@ -209,10 +209,8 @@ type judgement struct {
 	Transactions  []observedTransaction
 	Probes        []probeResult
 	Evidence      []string
-	// Failures are runs that failed, so evidence that no verdict can rest on. Refusals fail the
-	// migration beside its verdicts.
-	Failures []string
-	Refusals []string
+	Failures      []string
+	Refusals      []string
 }
 
 func judge(j judgement) report {
