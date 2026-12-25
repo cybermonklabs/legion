@@ -211,6 +211,37 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 	}
 }
 
+// A message whose apply Postgres ends with a deadlock (40P01) on each of its first six deliveries,
+// in a batch and then alone from its fifth (ciRepeatedDeliveries), is handed back each time, never
+// parked or acknowledged, and is applied once on the delivery after. Mutant: ApplyAlone parks a
+// deadlock (the message is parked poison on its fifth delivery; fails).
+func TestAMessageADeadlockEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
+	t.Parallel()
+	const deadlocks = ciRepeatedDeliveries + 1
+	var tries atomic.Int32
+	calls := &recordingCI{}
+	r := newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+		if msg.ID != "delivery-7" || tries.Add(1) > deadlocks {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected deadlock' using errcode = '40P01'; end $$`)
+		return err
+	}), ciRigOptions{})
+	r.rowsTable()
+	last := r.publishDeliveries(ciTestKind, 10)
+	r.start()
+	r.awaitAckFloor(last)
+	if parked, ok := r.parked(r.streamEpoch(), 7); ok {
+		t.Errorf("the message a deadlock ended %d times is parked as %+v, want it handed back until it applied", deadlocks, parked)
+	}
+	if rows := r.rows(); len(rows) != 10 {
+		t.Errorf("%d rows stored, want 10, the deadlocked message's among them", len(rows))
+	}
+	if got := tries.Load(); got != deadlocks+1 {
+		t.Errorf("the handler saw the deadlocked message %d times, want %d: %d deadlocks, then its apply", got, deadlocks+1, deadlocks)
+	}
+}
+
 func TestAMessageOfAKindWithNoHandlerIsParkedWithItsPayload(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.NewRegistry(), ciRigOptions{})

@@ -50,6 +50,7 @@ go_library(
 go_test(
     name = "cievents_test",
     srcs = [
+        "apply_lock_conflict_test.go",
         "apply_test.go",
         "changed_test.go",
         "copy_token_test.go",
