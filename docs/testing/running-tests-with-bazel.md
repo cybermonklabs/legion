@@ -26,7 +26,7 @@ The test wrapper then puts the declared runfiles first on `PATH`.
 An external test can inherit the caller's `PATH`, since Bazel does not reuse its result.
 In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.
 
-Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module.
+Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module, and the `floorreads` code rule to the daemon module too, since both read the notification stream.
 The daemon's PostgreSQL gate census and its tree-barrier census also run as per-package `nogo` analyzers (`pggatewalk`, `barriercensus`).
 `//packages/daemon/internal/platform/pg:pg_gate_walk_test` runs its PostgreSQL assertions and checks a receipt that depends on those package validations; `//packages/daemon/internal/daemon/barriercensus:barriercensus_test` checks the barrier census's receipt.
 Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).

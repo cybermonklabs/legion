@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The `floorreads` code rule reports, in Envoy's and the daemon's non-test Go files, a JetStream
+  stored-message read by subject or by `start_time` outside the floored readers
+  (`bus.Client.NextStoredMessageAbove`, `bus.Client.SequenceAt`, the CI copies purge, and the
+  daemon's intake `readAbove` and `sequenceAt`), and an allowlisted reader that holds no such read.
+  `ts_floor_reads_test` scans the TypeScript under each package's `src/` for the same reads.
+time: 2026-12-25T04:06:18Z
+custom:
+  Issue: INFRA-3663
