@@ -753,11 +753,12 @@ func (l *marksLoop) reanswer(ctx context.Context, s MarkStore, key []byte, job *
 }
 
 // answerApplied answers job's mark applied, once the partition lets it go (awaitAnswerable), with
-// the last copy below P and the handled position of each context registered below P: each the heads
-// view held registered when the mark was decided, and each it holds registered once the answer may
-// go whose mailbox holds a message below P, as a registration below P that the session hold held at
-// the decision does once drained. Part (2)'s batch bound settles it with no answer, and a read of
-// the heads view or a mailbox that fails sends none, for the owner's retry to decide.
+// the last mail copy below P and the handled position of each context registered below P: each the
+// heads view held registered when the mark was decided, and each it holds registered once the
+// answer may go whose mailbox holds a copy or its registration marker below P, as a registration
+// below P that the session hold held at the decision does once drained. Part (2)'s batch bound
+// settles it with no answer, and a read of the heads view or a mailbox that fails sends none, for
+// the owner's retry to decide.
 func (l *marksLoop) answerApplied(ctx context.Context, job *markJob, key []byte) {
 	p := l.p
 	if job.bound.Load() {
@@ -786,14 +787,14 @@ func (l *marksLoop) answerApplied(ctx context.Context, job *markJob, key []byte)
 	}
 	applied := &native.MarkApplied{P: job.src.Seq}
 	for _, k := range keys {
-		last, err := l.lastBelow(ctx, k, job.src.Position())
+		last, registered, err := l.lastBelow(ctx, k, job.src.Position())
 		if err != nil {
 			p.log.Warn("the owner could not read a context's last copy below a mark; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "context", k.Context, "error", err)
 			return
 		}
-		// A registration that takes effect stores its marker at its own source, so a context
-		// registered since the decision with nothing below P in its mailbox was registered above P.
-		if last == 0 && !decided[k] {
+		// A context registered since the decision whose mailbox shows no registration below P was
+		// registered above P.
+		if !registered && !decided[k] {
 			continue
 		}
 		var handled uint64
@@ -814,53 +815,61 @@ func (l *marksLoop) answerApplied(ctx context.Context, job *markJob, key []byte)
 	l.answer(ctx, job, key, native.MarkAnswer{Applied: applied})
 }
 
-// lastBelow is the mailbox sequence of key's last copy whose source is below p, 0 for none: the
-// last the partition stored since its activation, and for a context with none a leader read of the
-// newest message on its mailbox subject, taken where its source is below p, and otherwise a walk of
-// the subject from its first message, as after a restart that replays p with later copies stored.
-func (l *marksLoop) lastBelow(ctx context.Context, key protocol.ContextKey, p protocol.Position) (uint64, error) {
+// lastBelow is the mailbox sequence of key's last mail copy whose source is below p, 0 for none,
+// and whether key's mailbox shows it registered below p: such a copy, or its registration marker,
+// which a registration that takes effect stores at its own source. A marker is never the last
+// copy: the owner freezes the session once each context's handled mailbox_seq reaches it, and
+// nothing makes that position reach a marker. The copy is the last the partition stored since its
+// activation, and for a context with none a leader read of the newest message on its mailbox
+// subject, taken where it is a copy below p, and otherwise a walk of the subject from its first
+// message, as after a restart that replays p with later copies stored.
+func (l *marksLoop) lastBelow(ctx context.Context, key protocol.ContextKey, p protocol.Position) (last uint64, registered bool, err error) {
 	if seq, ok := l.ownCopyBelow(key, p); ok {
-		return seq, nil
+		return seq, true, nil
 	}
 	mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	client := l.p.client
 	newest, err := client.LastBySubject(ctx, native.MailboxStream, mailbox)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
-		return 0, nil
+		return 0, false, nil
 	case err != nil:
-		return 0, err
+		return 0, false, err
 	}
-	if below(newest, p) {
-		return newest.Sequence, nil
+	if marker, ok := below(newest, p); ok && marker == "" {
+		return newest.Sequence, true, nil
 	}
-	var last uint64
 	for seq := uint64(1); ; {
 		msg, err := client.NextBySubject(ctx, native.MailboxStream, mailbox, seq)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
-			return last, nil
+			return last, registered, nil
 		case err != nil:
-			return 0, err
+			return 0, false, err
 		}
-		if below(msg, p) {
-			last = msg.Sequence
+		switch marker, ok := below(msg, p); {
+		case !ok:
+		case marker == "":
+			last, registered = msg.Sequence, true
+		case marker == native.MarkerRegistration:
+			registered = true
 		}
 		seq = msg.Sequence + 1
 	}
 }
 
-// below reports whether msg is a copy whose source is below p, under p's stream identity.
-func below(msg bus.SubjectMessage, p protocol.Position) bool {
+// below reports whether msg names a source below p, under p's stream identity, with its marker
+// kind, "" for a mail copy: of the markers, only a registration marker names a source.
+func below(msg bus.SubjectMessage, p protocol.Position) (marker string, ok bool) {
 	h := nats.Header(msg.Header)
 	if h.Get(native.HeaderSourceStreamID) != p.StreamID {
-		return false
+		return "", false
 	}
 	seq, err := strconv.ParseUint(h.Get(native.HeaderSourceSeq), 10, 64)
-	return err == nil && seq < p.Seq
+	return h.Get(native.HeaderMarker), err == nil && seq < p.Seq
 }
 
 // answer stores a, job's mark's answer with its session and echo, on the owner's lane under the id

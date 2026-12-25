@@ -5,8 +5,8 @@ It must fail TestTheAnswerNeverRunsAheadOfTheHandledPosition, then TestMarksVMai
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go
-@@ -796,10 +796,7 @@
- 		if last == 0 && !decided[k] {
+@@ -797,10 +797,7 @@
+ 		if !registered && !decided[k] {
  			continue
  		}
 -		var handled uint64

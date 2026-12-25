@@ -7,7 +7,7 @@ It must fail TestApplyMarkAnswersEachContextsPositions/a_registration_below_P_he
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go
-@@ -766,11 +766,6 @@
+@@ -767,11 +767,6 @@
  	if err := l.awaitAnswerable(ctx, job.sid, job.src.Position()); err != nil || job.bound.Load() {
  		return
  	}
@@ -19,7 +19,7 @@ It must fail TestApplyMarkAnswersEachContextsPositions/a_registration_below_P_he
  	decided := map[protocol.ContextKey]bool{}
  	var keys []protocol.ContextKey
  	for _, c := range job.candidates {
-@@ -779,11 +774,6 @@
+@@ -780,11 +775,6 @@
  			keys = append(keys, c.key)
  		}
  	}
@@ -30,4 +30,4 @@ It must fail TestApplyMarkAnswersEachContextsPositions/a_registration_below_P_he
 -	}
  	applied := &native.MarkApplied{P: job.src.Seq}
  	for _, k := range keys {
- 		last, err := l.lastBelow(ctx, k, job.src.Position())
+ 		last, registered, err := l.lastBelow(ctx, k, job.src.Position())

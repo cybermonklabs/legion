@@ -10,6 +10,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
@@ -20,11 +22,14 @@ import (
 
 // A mark applies at its source P: the record stands with marked_at the source's stored time and
 // its copy holds it, and the applied answer names, for each context registered below P, the
-// mailbox sequence of its last copy below P, a context with several copies waiting among them, and
-// the handled position its positions reader holds, 0 with none written. A context whose
+// mailbox sequence of its last mail copy below P, a context with several copies waiting among them,
+// and the handled position its positions reader holds, 0 with none written. A context whose
 // registration below P the session hold holds when the mark is decided, since its topic's text
 // does not answer, is named too once the hold has drained, with its held copy as its last; a context
-// registered above P while the answer waits is not.
+// registered above P while the answer waits is not. A marker is never a context's last copy: a
+// context whose messages below P are its registration marker alone, or beside a gap marker, is
+// named with 0, and its gap marker stays in its mailbox; so is a context whose registration below P
+// the session hold holds at the decision with no copy below P.
 func TestApplyMarkAnswersEachContextsPositions(t *testing.T) {
 	t.Parallel()
 	t.Run("copies waiting in each context", func(t *testing.T) {
@@ -105,6 +110,82 @@ func TestApplyMarkAnswersEachContextsPositions(t *testing.T) {
 		want := []native.MarkAppliedContext{{Context: c.Ctx, LastBelowP: last}}
 		if answer.Applied == nil || answer.Applied.P != at || !slices.Equal(answer.Applied.Contexts, want) {
 			t.Fatalf("with %s registered above P, the mark at %d is answered %+v (applied %+v), want applied at %d with the context registered below it alone %+v", later.Ctx, at, answer, answer.Applied, at, want)
+		}
+	})
+
+	t.Run("a context whose only message below P is its registration marker", func(t *testing.T) {
+		t.Parallel()
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_marker_only", 0)
+		c := w.owned(t, sid, ctxN(1), 1)
+		w.startMarked(t, w.marksConfig("fanout-a", marksOn()))
+		w.awaitRegistrationMarker(t, c)
+		id, at := w.mark(t, sid, 1, 1)
+		answer := w.awaitAnswer(t, sid, id)
+		want := []native.MarkAppliedContext{{Context: c.Ctx}}
+		if answer.Applied == nil || answer.Applied.P != at || !slices.Equal(answer.Applied.Contexts, want) {
+			t.Fatalf("with %s's registration marker its one message below P, the mark at %d is answered %+v (applied %+v), want applied at %d with %+v", c.Ctx, at, answer, answer.Applied, at, want)
+		}
+	})
+
+	t.Run("a registration below P held when the mark is decided, with no copy below P", func(t *testing.T) {
+		t.Parallel()
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_held_marker_only", 0)
+		open := w.owned(t, sid, ctxN(1), 1)
+		p, proxy := w.startVia(t, w.boundConfig("fanout-a", marksOn(), 0), nil)
+		awaitGate(t, p)
+		w.awaitRegistrationMarker(t, open)
+		held := w.heads.ContextOf(sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, ctxN(2)), nativeaccounts.RigOwner, 1))
+		missing := fanouttest.NoMessageForKey(t, proxy, fanouttest.TopicKey(t, sid, held.Ctx, alpha), testnats.UntilReleased)
+		held.Register(alpha)
+		id, at := w.mark(t, sid, 1, 1)
+		w.awaitRecord(t, sid, 1)
+		w.requireNoAnswer(t, "while the registration below P is held", sid, id, time.Second)
+		missing.Release()
+		answer := w.awaitAnswer(t, sid, id)
+		want := byContext([]native.MarkAppliedContext{{Context: open.Ctx}, {Context: held.Ctx}})
+		if answer.Applied == nil || answer.Applied.P != at || !slices.Equal(answer.Applied.Contexts, want) {
+			t.Fatalf("once the hold drained the mark at %d is answered %+v (applied %+v), want applied at %d with each context registered below it and no copy below it %+v", at, answer, answer.Applied, at, want)
+		}
+		w.awaitRegistrationMarker(t, held)
+	})
+
+	t.Run("a context whose mail below P is withheld behind a gap marker", func(t *testing.T) {
+		t.Parallel()
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_gap_marker_only", 0)
+		// The scope of a session's second context names a project of its own, which the authority
+		// writer never reads, so a GitHub source it follows is withheld from it with a
+		// repository_withheld marker.
+		c := w.heads.ContextOf(sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, ctxN(2)), nativeaccounts.RigOwner, 1))
+		c.Register(contracts.GithubRepositoryPrefix("acme", "widget") + ".>")
+		w.startMarked(t, w.marksConfig("fanout-a", marksOn()))
+		w.awaitRegistrationMarker(t, c)
+		subject := contracts.GithubSubject("acme", "widget", "pr")
+		w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
+		gap := testwait.Until(t, "the repository_withheld marker in "+c.SID+"/"+c.Ctx+"'s mailbox", func() (uint64, bool) {
+			for _, msg := range w.messagesOn(t, native.MailboxStream, mailbox(t, c)) {
+				if natsgo.Header(msg.Header).Get(native.HeaderGapKind) == native.GapKindRepositoryWithheld {
+					return msg.Sequence, true
+				}
+			}
+			return 0, false
+		})
+		if got := w.mailboxCopies(t, c); len(got) != 0 {
+			t.Fatalf("%s's mailbox holds the copies %v beside its gap marker, want none", c.Ctx, got)
+		}
+		id, at := w.mark(t, sid, 1, 1)
+		answer := w.awaitAnswer(t, sid, id)
+		want := []native.MarkAppliedContext{{Context: c.Ctx}}
+		if answer.Applied == nil || answer.Applied.P != at || !slices.Equal(answer.Applied.Contexts, want) {
+			t.Fatalf("with markers alone below P in %s's mailbox, the mark at %d is answered %+v (applied %+v), want applied at %d with %+v", c.Ctx, at, answer, answer.Applied, at, want)
+		}
+		kept := slices.ContainsFunc(w.messagesOn(t, native.MailboxStream, mailbox(t, c)), func(msg bus.SubjectMessage) bool {
+			return msg.Sequence == gap && natsgo.Header(msg.Header).Get(native.HeaderGapKind) == native.GapKindRepositoryWithheld
+		})
+		if !kept {
+			t.Errorf("once the mark is answered %s's mailbox no longer holds its gap marker at %d, want it kept for the session's read on wake", c.Ctx, gap)
 		}
 	})
 }

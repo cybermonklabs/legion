@@ -7,14 +7,14 @@ bound as the service binds it":
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go
-@@ -765,9 +765,7 @@
+@@ -839,9 +839,7 @@
  	case err != nil:
- 		return 0, err
+ 		return 0, false, err
  	}
--	if below(newest, p) {
--		return newest.Sequence, nil
+-	if marker, ok := below(newest, p); ok && marker == "" {
+-		return newest.Sequence, true, nil
 -	}
-+	return newest.Sequence, nil
- 	var last uint64
++	return newest.Sequence, true, nil
  	for seq := uint64(1); ; {
  		msg, err := client.NextBySubject(ctx, native.MailboxStream, mailbox, seq)
+ 		switch {
