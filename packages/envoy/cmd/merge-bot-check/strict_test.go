@@ -962,6 +962,32 @@ func TestReadJUnitRequiresBoundQualifiedNames(t *testing.T) {
 	}
 }
 
+func TestReadJUnitSeparatesSuiteMetadataFromCaseOutcomes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, xml, reason string
+	}{
+		{"suite status", `<testsuite status="notrun"><testcase name="case"/></testsuite>`, "status"},
+		{"qualified suite-list result", `<testsuites xmlns:p="urn:fixture" p:result="suppressed"><testsuite><testcase name="case"/></testsuite></testsuites>`, "result"},
+		{"unknown suite attribute", `<testsuite outcome="notrun"><testcase name="case"/></testsuite>`, "outcome"},
+		{"invalid suite count", `<testsuite disabled="true"><testcase name="case"/></testsuite>`, "disabled"},
+		{"suite counts and an empty testcase", `<testsuites tests="1" skipped="0"><testsuite tests="1" disabled="0" errors="0" failures="0"><testcase name="case"/></testsuite></testsuites>`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cases, err := readJUnit([]byte(tc.xml))
+			if tc.reason != "" {
+				if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("read %+v, %v; want a gap naming %s", cases, err, tc.reason)
+				}
+				return
+			}
+			if err != nil || len(cases) != 1 || cases[0].Status != "PASSED" {
+				t.Fatalf("read %+v, %v; want the empty testcase to pass", cases, err)
+			}
+		})
+	}
+}
+
 func TestReadJUnitOutcomeNeedsKnownValue(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"status", "result"} {

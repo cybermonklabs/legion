@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -42,6 +43,11 @@ func Parse(raw []byte) ([]Case, error) {
 					return nil, errors.New("the report must contain one JUnit suite or suite list")
 				}
 				root = true
+			}
+			if name == "testsuite" || name == "testsuites" {
+				if err := validateSuiteOutcomes(element); err != nil {
+					return nil, err
+				}
 			}
 			if name != "testcase" {
 				parents = append(parents, name)
@@ -90,6 +96,24 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 // localName is the same decision for outcome attributes and child elements.
 // Prefixes and default namespaces have already been resolved by encoding/xml.
 func localName(name xml.Name) string { return strings.ToLower(name.Local) }
+
+func validateSuiteOutcomes(element xml.StartElement) error {
+	for _, attr := range element.Attr {
+		if namespaceDeclaration(attr.Name) {
+			continue
+		}
+		switch field := localName(attr.Name); field {
+		case "status", "result", "outcome", "state", "executed", "enabled":
+			return fmt.Errorf("JUnit <%s> has a testcase outcome attribute %q", element.Name.Local, field)
+		case "disabled", "skipped":
+			// Suites use these names for counts. Their values do not apply to individual cases.
+			if _, err := strconv.ParseUint(attr.Value, 10, 64); err != nil {
+				return fmt.Errorf("JUnit <%s> has an invalid %s count %q", element.Name.Local, field, attr.Value)
+			}
+		}
+	}
+	return nil
+}
 
 // suppression reports whether a supported testcase attribute says the case did
 // not run. An unknown attribute or outcome value leaves the testcase unreadable.
