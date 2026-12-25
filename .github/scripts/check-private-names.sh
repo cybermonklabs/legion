@@ -480,10 +480,9 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" is public-only (PRIVATE_NAME_PUBLIC_ONLY=yes). In Actions, the jobs that hold the"
   list_unchecked+=" list check it: .github/workflows/private-names.yaml over the head and text of a"
   list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
-  list_unchecked+=" job over the built site, the names jobs of release.yaml and release-envoy-listener.yaml"
-  list_unchecked+=" over their packages' changelog entries, release.yaml's pi_legion_names"
-  list_unchecked+=" job over the whole packed pi-legion package, and"
-  list_unchecked+=" release.yaml's claude_envoy_names job over the"
+  list_unchecked+=" job over the built site, the publish jobs in worker-image.yaml and release-envoy-listener.yaml"
+  list_unchecked+=" over their changelog entries, and worker-image.yaml's publish job over the whole packed pi-legion"
+  list_unchecked+=" package, the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
   list_unchecked+=" $by_hand_command"
@@ -534,28 +533,36 @@ if [ ${#targets[@]} -eq 0 ]; then
     echo "check-private-names: git ls-files failed, so the repository's files are unknown" >&2
     exit 2
   fi
-  sort -z -u "$matches" > "$paths"
+  LC_ALL=C sort -z -u "$matches" > "$paths"
+  entries=0
+  while IFS= read -r -d '' path; do
+    entries=$((entries + 1))
+    if [ -f "$path" ] && [ ! -L "$path" ]; then
+      for lockfile in "${lockfiles[@]}"; do
+        if [ "${path##*/}" = "$lockfile" ]; then continue 2; fi
+      done
+      printf '%s\0' "$path"
+    fi
+  done < "$paths" > "$files"
+  scanned="$entries files in the repository"
 else
-  if ! sanitized find "${targets[@]}" -print0 > "$paths"; then
+  # Path rules read every entry; content rules read regular files without following links.
+  if ! sanitized find "${targets[@]}" -print0 > "$paths" ||
+     ! sanitized find "${targets[@]}" -type f -print0 > "$matches"; then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
     exit 2
   fi
-fi
-entries=0
-regular=0
-while IFS= read -r -d '' path; do
-  entries=$((entries + 1))
-  if [ -f "$path" ] && [ ! -L "$path" ]; then
-    regular=$((regular + 1))
-    for lockfile in "${lockfiles[@]}"; do
-      if [ "${path##*/}" = "$lockfile" ]; then continue 2; fi
-    done
-    printf '%s\0' "$path"
+  regular=$(tr -cd '\000' < "$matches" | wc -c)
+  lock_patterns=()
+  for lockfile in "${lockfiles[@]}"; do
+    lock_patterns+=(-e "(^|/)${lockfile//./[.]}$")
+  done
+  status=0
+  LC_ALL=C sanitized grep -z -v -E "${lock_patterns[@]}" "$matches" > "$files" || status=$?
+  if [ "$status" -gt 1 ]; then
+    echo "check-private-names: could not select files to scan" >&2
+    exit 2
   fi
-done < "$paths" > "$files"
-if [ ${#targets[@]} -eq 0 ]; then
-  scanned="$entries files in the repository"
-else
   shown=()
   for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
@@ -570,6 +577,12 @@ run() {
     echo "check-private-names: the search with $1 failed (exit $status)" >&2
     exit 2
   fi
+}
+
+scan_files() {
+  # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
+  run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
+    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search "$@" -- < "$files"
 }
 
 # allowed <file> <match>: whether a committed rule's whole match names no private host: a reserved
@@ -596,9 +609,7 @@ search() {
   local label=$1 rule=$2 file rest
   shift 2
   : > "$matches"
-  # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
-  run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
-    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search -n -o -H -Z -I "$@" -- < "$files"
+  scan_files -n -o -H -Z -I "$@"
   while IFS= read -r -d '' file && IFS= read -r rest; do
     if [ "$rule" != term ]; then
       if allowed "$file" "${rest#*:}"; then continue; fi
@@ -619,6 +630,15 @@ search_paths() {
 }
 
 if [ "$rules" = all ]; then
+  if [ "$public_only" = yes ]; then
+    # Keep case-sensitive rules separate. The exact searches still report and allow each match.
+    folded=(-e "$repository_rule" -e "$company_rule" -e "$private_host_rule")
+    if [ "$bare_hosts" = yes ]; then folded+=(-e "$bare_host_rule"); fi
+    : > "$matches"
+    scan_files -l -Z -I -E -i "${folded[@]}"
+    scan_files -l -Z -I -E -e "$proper_noun_rule"
+    LC_ALL=C sort -z -u "$matches" > "$files"
+  fi
   search "$repository_label" repository_rule -E -i -e "$repository_rule"
   search "$company_label" company_rule -E -i -e "$company_rule"
   search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
