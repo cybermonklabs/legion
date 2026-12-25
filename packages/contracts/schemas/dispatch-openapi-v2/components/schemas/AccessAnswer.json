@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "closing": {
+      "description": "True while the project's switch to private is closing, when visibility still reads public; absent when false, so a reader takes an absent closing as false.",
+      "type": "boolean"
+    },
     "holder": {
       "type": "boolean"
     },
@@ -43,6 +47,11 @@
         "private"
       ],
       "type": "string"
+    },
+    "visibility_revision": {
+      "description": "An integer of microseconds that only rises: it rises at each write of the project's visibility or closing mark and at each Dispatch process's start, and never goes below one the same process answered for the project before the request's read, also after a restore of the database, apart from the stored first answer that a keyed write's repeat returns.",
+      "format": "int64",
+      "type": "integer"
     },
     "visible": {
       "type": "boolean"

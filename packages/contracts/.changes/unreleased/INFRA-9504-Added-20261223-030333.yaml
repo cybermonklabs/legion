@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents' `ProjectAccess` and `AccessAnswer` carry two optional
+  properties: `closing`, true while the project's switch to private is closing, when `visibility`
+  still reads `public`, and absent when false, so a reader takes an absent `closing` as false; and
+  `visibility_revision`, an integer of microseconds that only rises, at each write of the
+  project's visibility or closing mark and at each Dispatch process's start, and never goes below
+  one the same Dispatch process answered for the project before the request's read, apart from the
+  stored first answer that a keyed write's repeat returns. The routes that answer either schema
+  declare a new refusal, 503 `VISIBILITY_NOT_READY` with `Retry-After`, for a request that a
+  starting Dispatch process held 2 seconds without having raised every project's revision, or a
+  read held 2 seconds for a project's lock to raise its revision.
+time: 2026-12-23T03:03:33Z
+custom:
+    Issue: INFRA-9504

@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"PRIVATE_SWITCH_UNAVAILABLE in this release, before the write takes any lock or changes the project: a later release makes a project " +
 			"private. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). " +
 			"A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. " +
-			"Answers the project's access as the write left it.",
+			"Answers the project's access as the write left it. " + visibilityNotReadyNote,
 		Handler:     s.putProjectAccess,
 		Body:        requestBody{Kind: bodyJSON, Type: projectAccessInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},

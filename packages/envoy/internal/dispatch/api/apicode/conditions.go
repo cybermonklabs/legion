@@ -1100,6 +1100,9 @@ var (
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
 	RestrictedMemberOff = Condition{"restricted member not available"}
+	// VisibilityRaisePending is a request that waited its bound for the process's start raise of
+	// every project's visibility revision.
+	VisibilityRaisePending = Condition{"start raise of visibility revisions not finished"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.

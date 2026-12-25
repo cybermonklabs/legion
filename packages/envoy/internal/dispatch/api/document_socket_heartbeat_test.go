@@ -128,6 +128,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	mux := http.NewServeMux()
 	rig.served = register(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
+	awaitStartRaise(t, rig.served)
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))

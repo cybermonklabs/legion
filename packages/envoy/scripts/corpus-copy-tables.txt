@@ -1,5 +1,6 @@
 schema_migrations
 projects
+project_visibility_states optional
 issues
 artifacts
 artifact_versions

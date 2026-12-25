@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read whether the person ?person= names may see the project, with the project's owner, visibility and Slack channels and the person's member kind; with no person, visible is whether the project is public: the membership answer the secrets broker reads. Only a verified service-account token whose subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names reads it, of every project. When any service-account list is set, a service token not listed for this route is 401 UNAUTHORIZED. Other callers receive the same 404 PROJECT_NOT_FOUND as for an unknown project if they cannot see it, or 403 ACCESS_ACCOUNT_REQUIRED if they can.",
+    "description": "Read whether the person ?person= names may see the project, with the project's owner, visibility and Slack channels and the person's member kind; with no person, visible is whether the project is public: the membership answer the secrets broker reads. Only a verified service-account token whose subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names reads it, of every project. When any service-account list is set, a service token not listed for this route is 401 UNAUTHORIZED. Other callers receive the same 404 PROJECT_NOT_FOUND as for an unknown project if they cannot see it, or 403 ACCESS_ACCOUNT_REQUIRED if they can. While this process has not yet raised every project's visibility revision at its start, the request waits for that raise at most 2 seconds, and a read that raises the project's row above what this process answered before waits as long at most for the project's owner lock; past that it is 503 VISIBILITY_NOT_READY with Retry-After: 1, and a write writes nothing.",
     "operationId": "getApiV2ProjectsByKeyMembership",
     "parameters": [
       {
@@ -95,7 +95,8 @@
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "VISIBILITY_NOT_READY": 503
     }
   }
 }

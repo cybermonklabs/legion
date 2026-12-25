@@ -20,6 +20,18 @@
 // listed.go's, the same rule's direct arm read from the other side. Every SQL fragment this
 // package hands a statement, accessrule.PersonSeesProjectSQL among them, starts with Marker and its own
 // name, so a statement that binds one says so wherever its text is read.
+//
+// The visibility revision. Each project has one row of project_visibility_states, which holds its
+// closing mark and its visibility_revision, an integer of microseconds that only rises: the
+// database raises it above the row's last value and its own clock at each write of the project's
+// visibility or closing mark, whoever writes it (next_visibility_revision). A process answers a
+// project's visibility or closing mark with the revision that labels it, and never below the
+// highest revision it answered for the project before (ServedRevisions), also after a restore of
+// the database put the row back below it: an answer below that floor raises the row above it
+// first, under the project's owner lock, and reads the project again (ReadAtServedRevision,
+// RaiseWrittenAnswer). A new process remembers no answer, so it raises every project before it
+// answers one (RaiseEveryVisibilityRevision), and a raise that ends unfinished releases every
+// answer waiting on it (ServedRevisions.End).
 package access
 
 import (
