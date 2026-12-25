@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -46,7 +45,6 @@ const handOverRaceRoot, handOverRaceChild = "LEGION-1151", "LEGION-1152"
 func seedHandOverRace(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	ctx := context.Background()
-	until := time.Now()
 	parent := handOverRaceRoot
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: handOverRaceRoot, Repo: "acme/widgets", DefaultBranch: "main",

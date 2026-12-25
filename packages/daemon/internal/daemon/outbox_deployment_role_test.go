@@ -45,7 +45,6 @@ func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 	t.Run("a tmux workspace removal", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
-		until := time.Now().Add(-time.Minute)
 		issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
 			Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done"}
 		putOutboxIssue(t, pool, records, issue)

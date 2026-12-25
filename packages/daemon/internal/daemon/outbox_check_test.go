@@ -30,7 +30,6 @@ import (
 )
 
 func checkRoot() record.Issue {
-	until := time.Now().Add(time.Hour)
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
 }
 
@@ -200,7 +199,7 @@ func sameCheckFact(got, want intake.Fact, check record.ProductionCheck) bool {
 	return got == want
 }
 
-func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing.T) {
+func TestACheckStartResumesTheSuspendedImplementerUnderAClosedRoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -217,7 +216,7 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 		}}}
 
 	if err := runner.execute(ctx, checkStart(t, root, 1)); err != nil {
-		t.Fatalf("check start under the lingering root = %v, want the implementer resumed", err)
+		t.Fatalf("check start under the closed root = %v, want the implementer resumed", err)
 	}
 	got := machine.Claim()
 	if got.LastStartRow != 57 || len(rt.CallsOf("Resume")) != 1 {
@@ -226,6 +225,9 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 	if got.Pending == nil || got.Pending.ID != "outbox:57" || got.Pending.Phase != "" || got.Pending.Generation != 1 || !strings.HasPrefix(got.Pending.Task, "Production check of ") ||
 		got.Pending.LookID != checkLookID {
 		t.Fatalf("implementer's pending delivery = %+v, want the look's task under outbox:57 with no phase at generation 1, keeping the row's look id", got.Pending)
+	}
+	if after := readIssue(t, pool, root.Key); after == nil || after.Status != "done" || !after.TreeLeft() {
+		t.Fatalf("%s after the look's start = %+v, want it left done at phase done", root.Key, after)
 	}
 	if err := runner.execute(ctx, checkStart(t, root, 1)); err != nil {
 		t.Fatalf("the check start run again = %v, want its delivery accepted as the same", err)
@@ -339,7 +341,7 @@ func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root := checkRoot()
-	root.Phase, root.Status, root.LingerUntil = phase.Admitted, "todo", nil
+	root.Phase, root.Status = phase.Admitted, "todo"
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -363,7 +365,7 @@ func TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root := checkRoot()
-	root.Phase, root.Status, root.LingerUntil = phase.Verifying, workflow.PhaseStatus(phase.Verifying), nil
+	root.Phase, root.Status = phase.Verifying, workflow.PhaseStatus(phase.Verifying)
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -584,7 +586,7 @@ func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testi
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root := checkRoot()
-	root.Phase, root.Status, root.DispatchStatus, root.Generation, root.LingerUntil = phase.Admitted, "todo", "todo", 2, nil
+	root.Phase, root.Status, root.DispatchStatus, root.Generation = phase.Admitted, "todo", "todo", 2
 	putOutboxIssue(t, pool, records, root)
 	check := olderDaemonsCheck(root)
 	check.OpenedGeneration = 1
@@ -746,7 +748,7 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 				t.Fatalf("store the check's role %s: %v", tc.state, err)
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound)))
-			engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(records, workflow.Config{Project: "legion"}, quietLogger(), workflowtest.Core)
 			clock := now
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, project: "legion",
 				log: quietLogger(), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -857,7 +859,7 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 		}
 	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound)))
-	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion"}, quietLogger(), workflowtest.Core)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, project: "legion",
 		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
@@ -928,7 +930,7 @@ func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 	ctx := context.Background()
 	root := checkRoot()
 	putOutboxIssue(t, pool, records, root)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	first := openCheck(root, "a1b2c3d4")
@@ -974,7 +976,7 @@ func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.TreeCloseDue{Generation: 1}, now))
-			waiting := &outboxFactHandler{err: wait.Until(tc.at, "tree LEGION-208 lingers past its deadline; member LEGION-209's production check is open")}
+			waiting := &outboxFactHandler{err: wait.Until(tc.at, "tree LEGION-208 closes after member LEGION-209's open production check")}
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{waiting}, log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 			if err := runner.RunOnce(context.Background()); err != nil {
@@ -986,7 +988,7 @@ func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 			if err := pool.QueryRow(context.Background(), "select attempts, next_at, last_error from outbox where "+notStateRows).Scan(&attempts, &nextAt, &lastError); err != nil {
 				t.Fatalf("read the waiting row: %v", err)
 			}
-			if attempts != 1 || !nextAt.Equal(tc.want) || !strings.Contains(lastError, "production check is open") {
+			if attempts != 1 || !nextAt.Equal(tc.want) || !strings.Contains(lastError, "open production check") {
 				t.Fatalf("retry = attempts=%d next_at=%s error=%q, want one attempt due at %s", attempts, nextAt, lastError, tc.want)
 			}
 		})
@@ -1042,7 +1044,7 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	check := openCheck(root, "a1b2c3d4")
 	check.LookOpen, check.Role = false, claim.RoleTester
 	putProductionCheck(t, pool, records, check)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	orphan := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt.Add(-24 * time.Hour), Reason: "an earlier check's wake"}, time.Now())
@@ -1207,7 +1209,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 	t.Run("the testing task of a new run is left in place", func(t *testing.T) {
 		r := newLookRetirement(t)
 		running := r.root
-		running.Phase, running.Generation, running.Status, running.LingerUntil = phase.Testing, 2, "testing", nil
+		running.Phase, running.Generation, running.Status = phase.Testing, 2, "testing"
 		putOutboxIssue(t, r.pool, r.records, running)
 		testing := &supervise.Delivery{ID: "outbox:60", Task: "Test " + r.root.Key + ".", Phase: phase.Testing, Generation: 2, Entry: 1, QueuedAt: time.Now()}
 		machine := r.claimIn(supervise.StateIdle, testing, spent)

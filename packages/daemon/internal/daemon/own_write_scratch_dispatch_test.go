@@ -300,7 +300,6 @@ func waitsForAnEarlierWrite(err error) bool {
 func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
 	const root = "LEGION-900"
-	until := time.Now().UTC()
 	parent := root
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,

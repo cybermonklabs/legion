@@ -37,26 +37,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
-	keptPropertyRuns     = 30
-	keptPropertySteps    = 100
-	keptPropertyTest     = "TestKeptDecisionsReachTheCurrentArchitectOnce"
-	keptQuiesceBound     = 400
-	keptRoot             = "LEGION-1"
-	keptChild            = "LEGION-2"
-	keptChildPullRequest = 42
-	keptGrandchild       = "LEGION-3"
-	keptQueued           = "LEGION-4"
-	keptBlocker          = "LEGION-9"
-	keptTogether         = 3
-	keptCrashLapseSteps  = 3
+	keptPropertyRuns    = 30
+	keptPropertySteps   = 100
+	keptPropertyTest    = "TestKeptDecisionsReachTheCurrentArchitectOnce"
+	keptQuiesceBound    = 400
+	keptRoot            = "LEGION-1"
+	keptChild           = "LEGION-2"
+	keptGrandchild      = "LEGION-3"
+	keptQueued          = "LEGION-4"
+	keptBlocker         = "LEGION-9"
+	keptTogether        = 3
+	keptCrashLapseSteps = 3
 )
 
 type keptTelling struct {
@@ -423,15 +420,12 @@ type keptCounts struct {
 	endedByFailure       int
 	raced                int
 	together             int
-	handovers            int
-	handoversWithoutRun  int
 	orphans              int
 	adoptions            int
 	closes               int
+	stoppedCloses        int
 	streamed             int
 	foreign              int
-	mergeReadyParks      int
-	mergeReadyHandOvers  int
 	handedInPublish      int
 	handedBeforeConfirm  int
 	supersededTimeouts   int
@@ -449,15 +443,12 @@ func (c *keptCounts) add(other keptCounts) {
 	c.endedByFailure += other.endedByFailure
 	c.raced += other.raced
 	c.together += other.together
-	c.handovers += other.handovers
-	c.handoversWithoutRun += other.handoversWithoutRun
 	c.orphans += other.orphans
 	c.adoptions += other.adoptions
 	c.closes += other.closes
+	c.stoppedCloses += other.stoppedCloses
 	c.streamed += other.streamed
 	c.foreign += other.foreign
-	c.mergeReadyParks += other.mergeReadyParks
-	c.mergeReadyHandOvers += other.mergeReadyHandOvers
 	c.handedInPublish += other.handedInPublish
 	c.handedBeforeConfirm += other.handedBeforeConfirm
 	c.supersededTimeouts += other.supersededTimeouts
@@ -472,17 +463,16 @@ func (c *keptCounts) add(other keptCounts) {
 func (c keptCounts) String() string {
 	return fmt.Sprintf("%d launches refused, %d claim failures, %d starts relaunched a failed claim, "+
 		"%d catch-ups finished for an architect that will not hold its role again (%d of them a failed claim); "+
-		"%d publishes held open for an interleaving, %d steps ran rows at once, %d members handed over (%d without their run), "+
+		"%d publishes held open for an interleaving, %d steps ran rows at once, "+
 		"%d children orphaned by a person's todo, %d queued roots adopted, %d trees closed, "+
-		"%d parks left a merge-ready child behind a lingering root that is not done, of which %d members such a close handed over, "+
+		"%d due closes of a stopped tree that closed nothing, "+
 		"%d restarts met a streaming agent, %d foreign turns, %d receipt timeouts the re-hold queued no copy for, "+
 		"%d hand-overs inside a catch-up's publish, %d hand-overs between a held task and its confirmation; "+
 		"%d sends refused busy after a turn of the agent's own confirmed them, %d replayed refusals took a confirmation back, "+
 		"%d processes died in a task's turn; "+
 		"catch-up publishes answered: %d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed",
 		c.refusedLaunches, c.failedClaim, c.retriedFailed, c.endedCatchUps, c.endedByFailure,
-		c.raced, c.together, c.handovers, c.handoversWithoutRun, c.orphans, c.adoptions, c.closes,
-		c.mergeReadyParks, c.mergeReadyHandOvers,
+		c.raced, c.together, c.orphans, c.adoptions, c.closes, c.stoppedCloses,
 		c.streamed, c.foreign, c.supersededTimeouts, c.handedInPublish, c.handedBeforeConfirm,
 		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks,
 		c.publishes[keptDelivers], c.publishes[keptNoHolder], c.publishes[keptRefuses],
@@ -820,22 +810,10 @@ func (r *keptRun) enabled() []func() {
 	if r.root.issue.Status == "in_progress" && !r.root.issue.TreeLeft() && !r.spentHoldOn(r.root) {
 		ops = append(ops, r.park)
 	}
-	if record.OutOfWorkflow(r.root.issue.Status) && !r.root.issue.TreeLeft() {
-		ops = append(ops, r.todoWait)
-	}
 	if r.parkedOrWaiting() {
 		ops = append(ops, r.readmit)
 	}
 	reserved := r.reservesMembers()
-	if !reserved && r.handOverEnabled(r.child) {
-		ops = append(ops, r.handOverChild)
-		if r.handsOverEveryMember() {
-			ops = append(ops, r.handOverChildWithoutItsRun)
-		}
-	}
-	if !reserved && r.handOverEnabled(r.grandchild) {
-		ops = append(ops, r.handOverGrandchild)
-	}
 	if !reserved && r.orphanEnabled() {
 		ops = append(ops, r.orphanChild)
 	}
@@ -1072,56 +1050,21 @@ func keptOutcome(outcome record.RelayOutcome) string {
 
 const (
 	keptParkClosed = iota
-	keptParkOutright
-	keptParkOverAMergeReadyChild
+	keptParkStopped
 	keptParkModes
 )
 
 func (r *keptRun) park() {
-	mode := r.rng.IntN(keptParkModes)
-	if mode == keptParkOverAMergeReadyChild && r.child.handed {
-		mode = keptParkOutright
-	}
-	lingers := mode != keptParkOutright
 	status := "backlog"
-	if mode == keptParkClosed {
-		status = "done"
+	if r.rng.IntN(keptParkModes) == keptParkClosed {
+		status = record.DoneStatus
 	}
-	if mode == keptParkOverAMergeReadyChild {
-		r.awaitTheChildsMerge()
-	}
-	r.root.issue.Phase, r.root.issue.Status, r.root.issue.LingerUntil = phase.Done, status, nil
-	if lingers {
-		until := time.Now()
-		r.root.issue.LingerUntil = &until
-	}
+	r.root.issue.Phase, r.root.issue.Status = phase.Done, status
 	r.putRoot()
 	r.releaseSlot(keptRoot)
-	if !lingers {
-		r.closeTreeLifecycle(keptRoot)
-	}
 	r.enqueue(keptRoot, record.SuperviseRequest{Op: "end_session", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
 		Generation: r.root.issue.Generation, Reason: "the tree left the workflow"})
-	r.tracef("park status=%s lingers=%t merge-ready-child=%t generation=%d suspend-row=%d", r.root.issue.Status, lingers,
-		mode == keptParkOverAMergeReadyChild, r.root.issue.Generation, r.lastRow())
-}
-
-func (r *keptRun) awaitTheChildsMerge() {
-	r.child.issue.Phase = phase.Merging
-	r.putIssue(r.child.issue)
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: keptChild,
-			Repo: "acme/widgets", Number: keptChildPullRequest, Branch: "legion/" + keptChild, HeadSHA: "head", Failing: []string{}})
-	}); err != nil {
-		r.fatalf("record the open pull request %s awaits the merge of: %v", keptChild, err)
-	}
-	r.counts.mergeReadyParks++
-}
-
-func (r *keptRun) todoWait() {
-	r.root.issue.Status, r.root.issue.HandedOver, r.root.issue.LingerUntil = "todo", true, nil
-	r.putRoot()
-	r.tracef("todo-wait generation=%d waits=%t", r.root.issue.Generation, r.waitsForSlot())
+	r.tracef("park status=%s generation=%d suspend-row=%d", r.root.issue.Status, r.root.issue.Generation, r.lastRow())
 }
 
 func (r *keptRun) readmit() {
@@ -1133,7 +1076,7 @@ func (r *keptRun) readmit() {
 func (r *keptRun) readmitRoot() error {
 	r.root.issue.Generation++
 	r.root.issue.TreeGeneration = r.root.issue.Generation
-	r.root.issue.Status, r.root.issue.Phase, r.root.issue.LingerUntil = "in_progress", phase.Admitted, nil
+	r.root.issue.Status, r.root.issue.Phase = "in_progress", phase.Admitted
 	if err := putReadmittedRoot(r.ctx, r.pool, r.records, r.root.issue); err != nil {
 		return err
 	}
@@ -1162,18 +1105,6 @@ func (r *keptRun) takeSlot(key string) error {
 		}
 		return openTreeTx(ctx, tx, "LEGION", key)
 	})
-}
-
-func (r *keptRun) closeTreeLifecycle(key string) {
-	if err := store.TransactScoped(r.ctx, r.pool, "close a tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		lifecycle, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
-		if err != nil {
-			return err
-		}
-		return treelifecycle.ConfirmCleanup(ctx, tx, "legion", key, lifecycle.Epoch)
-	}); err != nil {
-		r.fatalf("close the tree lifecycle of %s: %v", key, err)
-	}
 }
 
 func (r *keptRun) releaseSlot(key string) {
@@ -1216,86 +1147,6 @@ func keptCount(kept *record.KeptDecisions) int {
 	return len(kept.Decisions)
 }
 
-func (r *keptRun) handOverEnabled(member *keptTree) bool {
-	if member.handed || !r.root.issue.TreeLeft() || r.closed[r.root.issue.Generation] || record.OutOfWorkflow(member.issue.Status) {
-		return false
-	}
-	return r.handsOverEveryMember() || (member.issue.Phase == phase.Merging && r.pullRequestOpen(member.key))
-}
-
-func (r *keptRun) handsOverEveryMember() bool {
-	return r.root.issue.TreeLeft() && r.root.issue.Status == "done"
-}
-
-func (r *keptRun) pullRequestOpen(key string) bool {
-	var pr *record.PullRequest
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pr, err = r.records.PullRequestOnBranch(r.ctx, tx, key, claim.IssueBranch(key))
-		return err
-	}); err != nil {
-		r.fatalf("read the pull request of %s: %v", key, err)
-	}
-	return pr != nil && pr.State == record.PullRequestOpen
-}
-
-func (r *keptRun) handOverChild() { r.handOverMember(r.child, keptRoot, true) }
-
-func (r *keptRun) handOverChildWithoutItsRun() {
-	r.child.issue.Phase = phase.Admitted
-	r.putIssue(r.child.issue)
-	r.mirror(keptChild, "in_progress", r.child.issue.LastDispatchSeq, keptBlocker)
-	r.handOverMember(r.child, keptRoot, false)
-}
-
-func (r *keptRun) handOverGrandchild() { r.handOverMember(r.grandchild, keptChild, true) }
-
-func (r *keptRun) handOverMember(member *keptTree, parent string, withRun bool) {
-	if err := r.handOverMemberErr(member, parent, withRun); err != nil {
-		r.fatalf("hand %s over: %v", member.key, err)
-	}
-}
-
-func (r *keptRun) handOverMemberErr(member *keptTree, parent string, withRun bool) error {
-	if err := r.closeTheTree(member); err != nil {
-		return err
-	}
-	if !withRun {
-		r.counts.handoversWithoutRun++
-	}
-	r.tracef("hand-over member=%s parent=%s with-run=%t tree=%s generation=%d status=%s phase=%s last-row=%d", member.key, parent,
-		withRun, member.issue.Tree, member.issue.Generation, member.issue.Status, member.issue.Phase, r.lastRow())
-	return nil
-}
-
-func (r *keptRun) applyHandOverEvent(member *keptTree, parent string) {
-	if err := r.applyHandOverEventErr(member, parent); err != nil {
-		r.fatalf("%v", err)
-	}
-}
-
-func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
-	seq := member.issue.LastDispatchSeq + 1
-	blocked := r.mirroredBlockers(member.key)
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
-		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Blockers: blocked, HandedOver: true,
-			DaemonActor: true},
-		r.engine, r.admission); err != nil {
-		return fmt.Errorf("apply the hand-over of %s: %w", member.key, err)
-	}
-	if err := r.readRank(); err != nil {
-		return err
-	}
-	carried := r.issueRecord(member.key)
-	if carried == nil || carried.Tree != member.key {
-		return fmt.Errorf("the handed-over member %s = %+v, want a tree of its own", member.key, carried)
-	}
-	member.issue, member.handed = *carried, true
-	r.roots = append(r.roots, member)
-	return nil
-}
-
 type keptHandOver struct {
 	what string
 	run  func() error
@@ -1303,14 +1154,6 @@ type keptHandOver struct {
 
 func (r *keptRun) handOvers() []keptHandOver {
 	var ops []keptHandOver
-	if r.handOverEnabled(r.child) {
-		ops = append(ops, keptHandOver{what: fmt.Sprintf("the hand-over of %s with its run", keptChild),
-			run: func() error { return r.handOverMemberErr(r.child, keptRoot, true) }})
-	}
-	if r.handOverEnabled(r.grandchild) {
-		ops = append(ops, keptHandOver{what: fmt.Sprintf("the hand-over of %s beside its parent", keptGrandchild),
-			run: func() error { return r.handOverMemberErr(r.grandchild, keptChild, true) }})
-	}
 	if r.orphanEnabled() {
 		ops = append(ops, keptHandOver{what: fmt.Sprintf("the person's todo that orphans %s", keptChild),
 			run: r.orphanChildErr})
@@ -1413,74 +1256,47 @@ func (r *keptRun) closeEnabled() bool {
 }
 
 func (r *keptRun) closeTree() {
-	if err := r.closeTheTree(nil); err != nil {
+	if err := r.closeTheTree(); err != nil {
 		r.fatalf("%v", err)
 	}
 }
 
-func (r *keptRun) closeTheTree(first *keptTree) error {
+func (r *keptRun) closeTheTree() error {
 	generation := r.root.issue.Generation
-	narrow := !r.handsOverEveryMember()
-	var mustHandOver []*keptTree
-	for _, member := range []*keptTree{r.child, r.grandchild} {
-		if r.handOverEnabled(member) {
-			mustHandOver = append(mustHandOver, member)
-		}
-	}
-	if first != nil && !slices.Contains(mustHandOver, first) {
-		return fmt.Errorf("the hand-over of %s at generation %d is none the close of %s would make", first.key, generation, keptRoot)
-	}
+	stopped := r.root.issue.TreeStopped()
 	r.closed[generation] = true
 	owed := r.owedOfTheClosingTree()
 	mark := r.closeLog.mark()
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
+	if _, err := intake.ApplyFact(r.ctx, r.pool, "tree-close", fmt.Sprintf("tree-close:%s:%d", keptRoot, generation),
 		intake.TreeCloseDue{Issue: keptRoot, Generation: generation}, r.engine, r.admission); err != nil {
-		return fmt.Errorf("expire the linger of %s at generation %d: %w", keptRoot, generation, err)
+		return fmt.Errorf("apply the due close of %s at generation %d: %w", keptRoot, generation, err)
 	}
 	if err := r.readRank(); err != nil {
-		return fmt.Errorf("rank the line after the linger ended: %w", err)
+		return fmt.Errorf("rank the line after the due close: %w", err)
 	}
 	logged := r.closeLog.since(mark)
+	r.tracef("close tree=%s generation=%d stopped=%t owed=%s", keptRoot, generation, stopped, keptElsewhere(owed))
+	if stopped {
+		r.counts.stoppedCloses++
+		if strings.Contains(logged, "workflow: the tree closed") {
+			return fmt.Errorf("the due close of %s at generation %d closed the tree, though its root stands in %s: a stopped tree stays "+
+				"stopped until a person moves it back\n\nthe close logged:\n%s", keptRoot, generation, r.root.issue.Status, logged)
+		}
+		return nil
+	}
 	r.counts.closes++
-	r.tracef("close tree=%s generation=%d owed=%s", keptRoot, generation, keptElsewhere(owed))
 	for _, ref := range owed {
 		if !strings.Contains(logged, ref) {
 			return fmt.Errorf("the close of %s said nothing of %s, which a person decided on an issue of that tree and nobody "+
-				"in it has been told: a tree closes for good, so its close names every decision it still owes, as the one it "+
-				"hands to a child's own tree or as one it leaves standing\n\nthe close logged:\n%s",
-				keptRoot, ref, logged)
+				"in it has been told: a tree closes for good, so its close names every decision it still owes"+
+				"\n\nthe close logged:\n%s", keptRoot, ref, logged)
 		}
 	}
-	order := []*keptTree{r.child, r.grandchild, r.queued}
-	if first != nil {
-		order = append([]*keptTree{first}, slices.DeleteFunc(order, func(member *keptTree) bool { return member == first })...)
-	}
-	for _, member := range order {
-		if member.handed || !r.handedOverByTheClose(member.key) {
-			continue
+	for _, member := range []*keptTree{r.child, r.grandchild, r.queued} {
+		if !member.handed && r.closeQueuedHandOver(member.key) {
+			return fmt.Errorf("the close of %s at generation %d queued a hand-over of %s: a close hands no child over",
+				keptRoot, generation, member.key)
 		}
-		parent := keptRoot
-		if member.key == keptGrandchild {
-			parent = keptChild
-		}
-		if err := r.applyHandOverEventErr(member, parent); err != nil {
-			return err
-		}
-		r.counts.handovers++
-		r.tracef("the close handed %s to Legion: tree=%s generation=%d phase=%s", member.key, member.issue.Tree,
-			member.issue.Generation, member.issue.Phase)
-	}
-	for _, member := range mustHandOver {
-		if r.handedOverByTheClose(member.key) {
-			continue
-		}
-		return fmt.Errorf("the close of %s at generation %d handed %s to nobody, though it stands at %s in status %s in the "+
-			"closing tree: this close took its claims and its workspace, and a root parked at %s arms no merge again, "+
-			"so a member the rule names is left with nothing that would ever run it and the decisions kept on it with it",
-			keptRoot, generation, member.key, member.issue.Phase, member.issue.Status, r.root.issue.Status)
-	}
-	if narrow && len(mustHandOver) > 0 {
-		r.counts.mergeReadyHandOvers += len(mustHandOver)
 	}
 	return nil
 }
@@ -1497,24 +1313,13 @@ func (r *keptRun) owedOfTheClosingTree() []string {
 	return refs
 }
 
-func (r *keptRun) handedOverByTheClose(key string) bool {
+func (r *keptRun) closeQueuedHandOver(key string) bool {
 	var queued bool
 	if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
 		and payload->>'kind' = $3)`, key, string(record.OutboxKindDispatchStatus), string(record.HandOverStatusRow)).Scan(&queued); err != nil {
-		r.fatalf("read whether the close handed %s to Legion: %v", key, err)
+		r.fatalf("read whether the close queued a hand-over of %s: %v", key, err)
 	}
 	return queued
-}
-
-func (r *keptRun) mirroredBlockers(key string) []string {
-	var blocked []string
-	if err := r.pool.QueryRow(r.ctx, "select blockers from dispatch_issues where key = $1", key).Scan(&blocked); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		r.fatalf("read what the mirror says %s waits on: %v", key, err)
-	}
-	return blocked
 }
 
 func (r *keptRun) runRow() {
@@ -2846,7 +2651,7 @@ func (r *keptRun) tell(telling keptTelling) {
 	}
 	switch {
 	case telling.prompt && !telling.hears:
-		r.fatalf("%s was told by %s while %s has no architect to hear it (parked, lingering, or waiting for its slot): a start task reaches an architect of the root's current run",
+		r.fatalf("%s was told by %s while %s has no architect to hear it (its tree stopped or closed, or it waits for its slot): a start task reaches an architect of the root's current run",
 			telling.ref, telling.how, telling.tree)
 	case !telling.prompt && telling.named != telling.root:
 		r.fatalf("%s was told by %s, which names generation %d, while %s stood at generation %d when the daemon decided to send it: "+
@@ -3102,8 +2907,6 @@ func (r *keptRun) rootGeneration(topic string) (uint64, bool, error) {
 	}
 	return generation, true, nil
 }
-
-func (r *keptRun) waitsForSlot() bool { return r.waitsForItsSlot(r.root) }
 
 func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
 	stored := r.issueRecord(tree.key)

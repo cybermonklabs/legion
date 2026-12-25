@@ -68,7 +68,6 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		payload = record.ReassertStatusWrite("in_progress", "done", shown.LastSeq)
 		shown.Status = "done"
 	case record.HandOverStatusRow:
-		until := time.Now().Add(-time.Hour)
 		parent := root
 		member.Tree, member.Parent = root, &parent
 		putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

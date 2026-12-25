@@ -77,11 +77,11 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		row    record.SuperviseRequest
-		linger bool
+		closed bool
 	}{
 		{name: "a start", row: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: "Build it."}},
 		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "end_session", Role: claim.RoleImplementer, Tree: "LEGION-777", Reason: "left tree"}},
-		{name: "a tree_close of its own lingering tree", row: record.SuperviseRequest{Op: "tree_close", Role: claim.RoleImplementer, Linger: 1}, linger: true},
+		{name: "a tree_close of its own closed tree", row: record.SuperviseRequest{Op: "tree_close", Role: claim.RoleImplementer, Linger: 1}, closed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -90,11 +90,10 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.linger {
-				lingered := issue
-				until := time.Now().Add(-time.Minute)
-				lingered.Phase, lingered.Status, lingered.LingerUntil = phase.Done, "done", &until
-				putOutboxIssue(t, runner.pool, runner.records, lingered)
+			if tc.closed {
+				left := issue
+				left.Phase, left.Status = phase.Done, "done"
+				putOutboxIssue(t, runner.pool, runner.records, left)
 			}
 			req := tc.row
 			req.Claim, req.Generation, req.Tree = foreign, issue.Generation, cmp.Or(tc.row.Tree, issue.Tree)
@@ -109,7 +108,7 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 			if spawns, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Stop"); len(spawns) > 0 || len(suspends) > 0 {
 				t.Errorf("the runtime was asked %d spawns and %d suspends, want none", len(spawns), len(suspends))
 			}
-			if tc.linger {
+			if tc.closed {
 				var started bool
 				if err := runner.pool.QueryRow(context.Background(), `select cleanup_started from tree_lifecycles where project = 'legion' and tree = $1`, issue.Key).Scan(&started); err != nil {
 					t.Fatalf("read the tree lifecycle of %s: %v", issue.Key, err)

@@ -701,7 +701,7 @@ func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing
 				t.Fatalf("the retry wrote at sequence %d, want the re-read's %d", client.at, reread.LastSeq)
 			}
 			if rows := outboxRowsOf(t, pool, tc.key); rows != 0 {
-				t.Fatalf("%d rows left for %s, want none: a linger would have queued its own", rows, tc.key)
+				t.Fatalf("%d rows left for %s, want none: the tree's leave would have queued rows of its own", rows, tc.key)
 			}
 		})
 	}
@@ -1064,7 +1064,6 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -1096,7 +1095,6 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -1114,7 +1112,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 
 	operatorClose := machine.Handle(context.Background(), supervise.RequestOperatorClose{Claim: token})
 	var refused *supervise.RefusedError
-	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when its linger expires") {
+	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when the workflow closes it") {
 		t.Fatalf("operator close = %v, want the workflow-tree refusal", operatorClose)
 	}
 	if got := machine.Claim().State; got != supervise.StateQueued || len(runtime.CallsOf("Release")) != 0 {

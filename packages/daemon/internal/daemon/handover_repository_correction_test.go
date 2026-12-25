@@ -38,7 +38,7 @@ func newHandOverCorrectionRig(t *testing.T) *handOverCorrectionRig {
 	t.Helper()
 	r := &handOverCorrectionRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: handOverCorrectionRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+		Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, "LEGION", quietLogger())
 	r.seed()
@@ -48,7 +48,6 @@ func newHandOverCorrectionRig(t *testing.T) *handOverCorrectionRig {
 func (r *handOverCorrectionRig) seed() {
 	r.t.Helper()
 	ctx := context.Background()
-	until := handOverCorrectionMoment
 	parent := handOverCorrectionRoot
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {

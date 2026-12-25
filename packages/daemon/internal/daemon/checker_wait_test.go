@@ -38,9 +38,9 @@ func TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) 
 	testWaitingProductionChecker(t, "done")
 }
 
-func TestALingeringProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
+func TestAClosedTreesProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
 	t.Parallel()
-	testWaitingProductionChecker(t, "lingering")
+	testWaitingProductionChecker(t, "closed")
 }
 
 func TestAVerifyingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
@@ -96,6 +96,10 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			ending := strings.TrimPrefix(issue.name, standing+"-")
 			checkerWaitStanding(t, rig, issue, standing)
 			first := checkerWaitOpen(t, rig, issue, 1)
+			if standing == "closed" {
+				read := readIssue(t, rig.pool, issue.key)
+				enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, issue.key, record.TreeCloseDue{Generation: read.Generation}, rig.clock.Now()))
+			}
 			var second record.ProductionCheck
 			if ending != "pending" {
 				second = checkerWaitOpen(t, rig, issue, 2)
@@ -226,10 +230,10 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				if turns := rig.agents.role(issue.key, string(issue.role)).Turns; len(turns)%2 != 0 {
 					t.Fatalf("%s has an unfinished role turn: %+v", issue.key, turns)
 				}
-				if strings.HasPrefix(issue.name, "lingering-") {
-					endLinger(t, rig.pool, issue.key, func(what string, cond func() bool) { idleRigEventually(t, what, cond) })
+				if strings.HasPrefix(issue.name, "closed-") {
+					bringTreeCloseDue(t, rig.pool, issue.key, func(what string, cond func() bool) { idleRigEventually(t, what, cond) })
 				}
-				if strings.HasPrefix(issue.name, "lingering-") || strings.HasPrefix(issue.name, "done-") {
+				if strings.HasPrefix(issue.name, "closed-") || strings.HasPrefix(issue.name, "done-") {
 					idleRigEventually(t, "closed-check tree cleanup of "+issue.key, func() bool {
 						checkerWaitEffectsDue(t, rig, issue.key)
 						c := checkerWaitClaim(t, rig, issue)
@@ -248,13 +252,8 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
 	t.Helper()
 	at, status := phase.Done, "done"
-	var until *time.Time
 	if standing == "verifying" {
 		at, status = phase.Verifying, "testing"
-	}
-	if standing == "lingering" {
-		value := r.clock.Now().Add(idleRigLinger)
-		until = &value
 	}
 	if issue.key == issue.tree {
 		r.board.show(issue.key, status)
@@ -267,12 +266,8 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	}
 	r.board.unreadChecks[issue.key] = standing == "verifying"
 	r.board.mu.Unlock()
-	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, linger_until = $4 where key = $1`, issue.key, string(at), status, until); err != nil {
+	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3 where key = $1`, issue.key, string(at), status); err != nil {
 		t.Fatal(err)
-	}
-	if until != nil {
-		read := readIssue(t, r.pool, issue.key)
-		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.TreeCloseDue{Generation: read.Generation}, *until))
 	}
 }
 
@@ -395,15 +390,14 @@ func checkerWaitUnchanged(t *testing.T, r *idleWakeRig, before record.Production
 		at, status = phase.Verifying, "testing"
 	}
 	got := readIssue(t, r.pool, before.Issue)
-	if got.Phase != at || got.Status != status || got.Generation != before.Generation || (got.LingerUntil != nil) != (standing == "lingering") ||
+	if got.Phase != at || got.Status != status || got.Generation != before.Generation || got.TreeLeft() != (standing == "closed") ||
 		!checkerWaitSameLifecycle(got, &stored) {
 		t.Fatalf("message changed the issue's lifecycle: %+v -> %+v", stored, *got)
 	}
 }
 
 func checkerWaitSameLifecycle(got, want *record.Issue) bool {
-	return got.Phase == want.Phase && got.Status == want.Status && got.Generation == want.Generation &&
-		sameInstant(got.LingerUntil, want.LingerUntil)
+	return got.Phase == want.Phase && got.Status == want.Status && got.Generation == want.Generation
 }
 
 func checkerWaitDue(t *testing.T, r *idleWakeRig, check record.ProductionCheck, kind string) {
@@ -423,7 +417,7 @@ func checkerWaitEffectsDue(t *testing.T, r *idleWakeRig, issue string) {
 	}
 	if _, err := r.pool.Exec(t.Context(), `update outbox set next_at = now()
 		where issue = $1 and attempts = 0 and lease_token = '' and next_at > now() and next_at <= $2
-		and kind not in ('check_wake', 'check_look', 'check_bound', 'linger_close')`, issue, clock.Now()); err != nil {
+		and kind not in ('check_wake', 'check_look', 'check_bound', 'tree_close_due')`, issue, clock.Now()); err != nil {
 		t.Fatalf("bring the immediate effects of %s due on the outbox's wall clock: %v", issue, err)
 	}
 }
@@ -579,11 +573,4 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 			c.ServingCheckLook.Look == queued.Looks && c.ServingCheckLook.OpenedAt.Equal(queued.OpenedAt)
 	})
 	return a, b
-}
-
-func sameInstant(got, want *time.Time) bool {
-	if got == nil || want == nil {
-		return got == nil && want == nil
-	}
-	return got.Equal(*want)
 }

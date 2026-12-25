@@ -335,18 +335,18 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		lingers bool
-		want    int
+		name   string
+		closed bool
+		want   int
 	}{
-		{name: "the root hears", lingers: false, want: 1},
-		{name: "the root lingers", lingers: true, want: 0},
+		{name: "the root hears", closed: false, want: 1},
+		{name: "the root's tree closed", closed: true, want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			noticeTree(t, pool, records, tc.lingers)
+			noticeTree(t, pool, records, tc.closed)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 			ask := "dispatch://LEGION-1/ask/ask-2"

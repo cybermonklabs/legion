@@ -58,7 +58,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	trees := outboxTreeStore(t, pool, rootKey)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
 	runner := &outbox{
@@ -109,15 +109,14 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("the step records queued %d ends of task a's step 1, stopped, %v; want one", ended, err)
 	}
 
-	until := start
-	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+	root.Phase, root.Status = phase.Done, "done"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		return records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
 	}); err != nil {
-		t.Fatalf("finish the root and fence the child's hand-over: %v", err)
+		t.Fatalf("finish the root and record the child's hand-over as an earlier release left it: %v", err)
 	}
 	apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
 	var carried *record.Issue
@@ -150,7 +149,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		launched = launched || (call.Spec.Claim == architect && call.Spec.Tree == childKey)
 	}
 	if !launched {
-		t.Fatalf("the new tree's architect never launched: the outbox did not run the hand-over's promotion, so this proves nothing of it")
+		t.Fatalf("the new tree's architect never launched: the outbox did not run the starts the hand-over queued, so this proves nothing of it")
 	}
 	if got := machine.Claim(); got.State != supervise.StateQueued ||
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {

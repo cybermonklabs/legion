@@ -188,10 +188,10 @@ func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 //nolint:paralleltest // each stop must act within podStopBound (a second) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from a row that does not wait.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		lingers bool
-		row     func(t *testing.T, r *podStopRig) record.OutboxRow
-		state   supervise.ClaimState
+		name       string
+		treeClosed bool
+		row        func(t *testing.T, r *podStopRig) record.OutboxRow
+		state      supervise.ClaimState
 	}{
 		{name: "the outbox's suspend row", state: supervise.StateQueued, row: testerSuspendRow},
 		{name: "the outbox's issue_close row", state: supervise.StateQueued,
@@ -199,7 +199,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 				return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "issue_close", Tree: pauseIssue, Role: claim.RoleTester,
 					Generation: 1}, time.Now())
 			}},
-		{name: "the outbox's tree_close row", lingers: true, state: supervise.StateQueued,
+		{name: "the outbox's tree_close row", treeClosed: true, state: supervise.StateQueued,
 			row: func(t *testing.T, _ *podStopRig) record.OutboxRow {
 				return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "tree_close", Tree: pauseIssue, Role: claim.RoleTester,
 					Generation: 1, Linger: 1}, time.Now())
@@ -207,11 +207,10 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := podIssueRecord()
-			if tc.lingers {
-				until := time.Now().Add(24 * time.Hour)
-				issue.Phase, issue.Status, issue.LingerUntil = phase.Done, "done", &until
+			if tc.treeClosed {
+				issue.Phase, issue.Status = phase.Done, "done"
 			}
-			r := newPodStopRig(t, issue, !tc.lingers)
+			r := newPodStopRig(t, issue, !tc.treeClosed)
 			pair := parkedBehindALoad(t, r.sup, r.rt, r.logs)
 
 			if err := runsPromptly(t, r.runner, tc.name, tc.row(t, r)); err != nil {

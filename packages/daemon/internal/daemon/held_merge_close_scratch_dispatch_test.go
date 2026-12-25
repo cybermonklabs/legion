@@ -208,7 +208,7 @@ func newScratchCloseRig(t *testing.T) *scratchCloseRig {
 	r := &scratchCloseRig{t: t, baseURL: baseURL, token: token, key: createScratchDispatchIssue(t, baseURL, dispatch.LegionLabel),
 		pool: isolatedOutboxPool(t), records: record.NewStore(), client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))}
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
+		ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 	return r
 }
 

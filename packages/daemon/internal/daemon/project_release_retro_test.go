@@ -42,20 +42,19 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	records := record.NewStore()
 	root, retro, closed := retroRunningTree(), retroClosedChild(), retroClosedChild()
 	closed.Key, closed.Title = "LEGION-210", "another child"
-	until := time.Now().Add(time.Hour)
 	queued := record.Issue{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-211", Title: "a root re-admitted inside its linger", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W",
+		Tree: "LEGION-211", Title: "a root re-admitted after its tree left the workflow", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W",
 		HandedOver: true}
-	lingering := record.Issue{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-212", Title: "a closed root that lingers", Phase: phase.Done, Generation: 1, Status: "done", Rank: "X"}
+	closedRoot := record.Issue{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-212", Title: "a closed root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "X"}
 	member := record.Issue{Key: "LEGION-213", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: lingering.Key, Parent: record.ParentOf(lingering.Key), Title: "a member of the root that lingers", Phase: phase.Implementing,
+		Tree: closedRoot.Key, Parent: record.ParentOf(closedRoot.Key), Title: "a member of the closed root", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "Y"}
 	orphan := record.Issue{Key: "LEGION-215", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-214", Parent: record.ParentOf("LEGION-214"), Title: "a member of a root the daemon keeps no record of",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "Z"}
-	putOutboxIssue(t, pool, records, lingering)
-	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree} {
+	putOutboxIssue(t, pool, records, closedRoot)
+	for _, tree := range []string{root.Tree, queued.Tree, closedRoot.Tree} {
 		openTree(t, pool, "LEGION", tree)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -163,7 +162,7 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			}
 			r.sup, r.runner.supervisor = restarted, restarted
 			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+				Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}

@@ -82,7 +82,6 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 		Project:              "LEGION",
 		Repositories:         testRepositories,
 		Steps:                config.DesignGateRootIssues.Steps(),
-		Linger:               time.Hour,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                r.clock.now,
@@ -205,7 +204,6 @@ func (r *lookEndsRig) seedChildCheckOf(opened time.Time, number int) (claim.Toke
 
 func (r *lookEndsRig) seedRootCheck(opened time.Time, number int) record.ProductionCheck {
 	r.t.Helper()
-	until := opened.Add(2 * time.Hour)
 	r.openTree(lookEndsRoot)
 	putOutboxIssue(r.t, r.pool, r.records, record.Issue{
 		Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

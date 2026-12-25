@@ -1123,20 +1123,19 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)
-	const open, parked, lingering = "LEGION-209", "LEGION-210", "LEGION-211"
-	until := time.Now().Add(time.Hour)
+	const open, parked, left = "LEGION-209", "LEGION-210", "LEGION-211"
 	for _, issue := range []record.Issue{
 		{Key: open, Tree: open, Project: "LEGION", Title: "open", Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "V", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 		{Key: parked, Tree: parked, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
 			Rank: "W", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
-		{Key: lingering, Tree: lingering, Project: "LEGION", Title: "lingering", Phase: phase.Done, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		{Key: left, Tree: left, Project: "LEGION", Title: "left", Phase: phase.Done, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "X", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	} {
 		putOutboxIssue(t, rig.pool, rig.records, issue)
 		openTree(t, rig.pool, "LEGION", issue.Key)
 	}
-	for _, key := range []string{open, parked, lingering} {
+	for _, key := range []string{open, parked, left} {
 		putOutboxGate(t, rig.pool, rig.records, record.OpenOnBasis(record.DesignGate{Issue: key, ArtifactID: "artifact-" + key, LatestVersion: 4},
 			basisOfAnotherProject("OTHR-1563", "artifact-1563", 3)))
 	}
@@ -1166,7 +1165,7 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 		tick.applyControllerTick(context.Background(), time.Now().Add(time.Duration(turn)*time.Second))
 	}
 	if got, want := seeds(), map[string]int{open: 1}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("gate seeds after three ticks with none run = %v, want %v: one for the running root's step, none for a root out of the workflow or lingering", got, want)
+		t.Fatalf("gate seeds after three ticks with none run = %v, want %v: one for the running root's step, none for a root out of the workflow or one whose tree left it", got, want)
 	}
 }
 

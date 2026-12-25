@@ -276,8 +276,8 @@ func TestRepositoryCorrectionFollowsAReadmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCorrectionRig(t)
 			r.move(2, "backlog", "acme/widgets")
-			if backlogged := r.issue(); !backlogged.TreeLeft() || backlogged.Repo != "acme/widgets" {
-				t.Fatalf("the root in the backlog = %#v, want its tree lingering out of the workflow on acme/widgets", backlogged)
+			if backlogged := r.issue(); !backlogged.TreeStopped() || backlogged.Repo != "acme/widgets" {
+				t.Fatalf("the root in the backlog = %#v, want its tree stopped out of the workflow on acme/widgets", backlogged)
 			}
 			tc.readmit(r)
 
@@ -286,9 +286,6 @@ func TestRepositoryCorrectionFollowsAReadmission(t *testing.T) {
 			if issue.Generation != correctionGeneration+1 || issue.Phase != phase.Admitted {
 				t.Fatalf("the re-admitted root is at generation %d in %s, want generation %d admitted: the re-admission is the daemon's own",
 					issue.Generation, issue.Phase, correctionGeneration+1)
-			}
-			if issue.LingerUntil != nil {
-				t.Fatalf("the re-admitted root lingers until %v, want a new generation that lingers for nothing", issue.LingerUntil)
 			}
 			if issue.LastDispatchSeq != 3 {
 				t.Fatalf("the record is at sequence %d, want the re-admission's 3", issue.LastDispatchSeq)

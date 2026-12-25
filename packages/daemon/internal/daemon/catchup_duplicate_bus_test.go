@@ -322,9 +322,8 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.openQuestion(live, "ask-"+live, 6)
 	liveReply := r.sessionReply(live, "ask-"+live, 9)
 
-	lingers := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
 	finished := r.rootAt(later, phase.Done)
-	finished.Status, finished.DispatchStatus, finished.LingerUntil, finished.LastDispatchSeq = "done", "done", &lingers, 6
+	finished.Status, finished.DispatchStatus, finished.LastDispatchSeq = "done", "done", 6
 	r.seedRoot(finished)
 	r.board.feed(later, 6)
 	confirmOutboxNeverMerged(t, r.st.Pool(), later)

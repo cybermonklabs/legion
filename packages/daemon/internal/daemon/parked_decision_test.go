@@ -33,13 +33,13 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 	t.Parallel()
 	carried := "a human approved LEGION-9's spec document at version 3, which opens the gate LEGION-1 carried; any READY it refused is released and any child waiting on it starts"
 	for _, tc := range []struct {
-		name    string
-		state   supervise.ClaimState
-		lingers bool
-		absent  bool
+		name       string
+		state      supervise.ClaimState
+		treeClosed bool
+		absent     bool
 	}{
 		{"the close suspended the architect", supervise.StateQueued, true, false},
-		{"the tree lingers before its architect's suspend ran", supervise.StateWorking, true, true},
+		{"the tree closed before its architect's suspend ran", supervise.StateWorking, true, true},
 		{"the architect's claim failed on a running tree", supervise.StateFailed, false, true},
 	} {
 		review := record.EventMark{Seq: 7, At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
@@ -55,7 +55,7 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				ctx := context.Background()
 				pool := isolatedOutboxPool(t)
 				records := record.NewStore()
-				noticeTree(t, pool, records, tc.lingers)
+				noticeTree(t, pool, records, tc.treeClosed)
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				architectClaim(t, sup, "LEGION-1", tc.state)
 				publisher := &holderPublisher{}
@@ -743,7 +743,6 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Done, Generation: 3, Status: "done",
 		Rank: "U", LastDispatchSeq: 5}
@@ -787,7 +786,7 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 		handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	row := mustOutboxRow(t, root.Key, record.TreeCloseDue{Generation: root.Generation}, time.Now())
 	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("close the tree at its linger's end: %v", err)
+		t.Fatalf("close the tree: %v", err)
 	}
 
 	want := []string{
@@ -800,19 +799,18 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	}
 	logged.Reset()
 	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("run the linger close again: %v", err)
+		t.Fatalf("run the tree close again: %v", err)
 	}
 	if got := owedDecisionsLogged(t, logged.Bytes()); len(got) != 0 {
-		t.Fatalf("the linger row run again logged %q, want nothing: the close committed once", got)
+		t.Fatalf("the tree close row run again logged %q, want nothing: the close committed once", got)
 	}
 }
 
-func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
+func TestAClosingTreeWarnsAboutTheDecisionsOfItsUnfinishedChildAndHandsNothingOver(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-218", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-218", Title: "Root", Phase: phase.Done, Generation: 3, Status: "done",
 		Rank: "U", LastDispatchSeq: 5}
@@ -855,54 +853,32 @@ func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 		handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	row := mustOutboxRow(t, rootKey, record.TreeCloseDue{Generation: root.Generation}, time.Now())
 	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("close the tree at its linger's end: %v", err)
+		t.Fatalf("close the tree: %v", err)
 	}
 
 	want := []string{
 		"WARN " + onTheRoot + " root=LEGION-218 issue=LEGION-218 where=kept for its issue's tree",
 		"WARN " + heldOnTheRoot + " root=LEGION-218 issue=LEGION-218 where=held by its architect's unconfirmed task",
+		"WARN " + onTheChild + " root=LEGION-218 issue=LEGION-219 where=kept for its issue's tree",
+		"WARN " + heldOnTheChild + " root=LEGION-218 issue=LEGION-219 where=held by its architect's unconfirmed task",
 		"WARN " + onTheGrandchild + " root=LEGION-218 issue=LEGION-220 where=kept for its issue's tree",
 		"WARN " + onTheParked + " root=LEGION-218 issue=LEGION-221 where=kept for its issue's tree",
 	}
 	if got := owedDecisionsLogged(t, logged.Bytes()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the close warned about %q, want only what it leaves standing: %q", got, want)
+		t.Fatalf("the close warned about %q, want every decision the tree still owes, its unfinished child's too: %q", got, want)
 	}
-	wantHanded := []string{
-		"INFO " + onTheChild + " root=LEGION-218 issue=LEGION-219 where=kept for its issue's tree",
-		"INFO " + heldOnTheChild + " root=LEGION-218 issue=LEGION-219 where=held by its architect's unconfirmed task",
+	if handed := handOverRows(t, pool); len(handed) != 0 {
+		t.Fatalf("the close queued hand-overs for %q, want none", handed)
 	}
-	if got := handedDecisionsLogged(t, logged.Bytes()); !reflect.DeepEqual(got, wantHanded) {
-		t.Fatalf("the close logged %q as handed over, want %q", got, wantHanded)
-	}
-	if handed := handOverRows(t, pool); !reflect.DeepEqual(handed, []string{childKey}) {
-		t.Fatalf("the close queued hand-overs for %q, want the one child still in the workflow", handed)
-	}
-}
-
-func handedDecisionsLogged(t *testing.T, logged []byte) []string {
-	t.Helper()
-	var lines []string
-	for _, line := range bytes.Split(bytes.TrimSpace(logged), []byte("\n")) {
-		if len(line) == 0 {
-			continue
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		fence, err := records.Handover(ctx, tx, childKey)
+		if err == nil && fence != nil {
+			t.Errorf("the close recorded the hand-over %+v of %s, want none", fence, childKey)
 		}
-		var entry struct {
-			Level string `json:"level"`
-			Msg   string `json:"msg"`
-			Ref   string `json:"ref"`
-			Root  string `json:"root"`
-			Issue string `json:"issue"`
-			Where string `json:"where"`
-		}
-		if err := json.Unmarshal(line, &entry); err != nil {
-			t.Fatalf("decode the log line %q: %v", line, err)
-		}
-		if !strings.Contains(entry.Msg, "goes to the architect of the child this close handed to Legion") {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("%s %s root=%s issue=%s where=%s", entry.Level, entry.Ref, entry.Root, entry.Issue, entry.Where))
+		return err
+	}); err != nil {
+		t.Fatalf("read the hand-over of %s: %v", childKey, err)
 	}
-	return lines
 }
 
 func handOverRows(t *testing.T, pool *store.Pool) []string {

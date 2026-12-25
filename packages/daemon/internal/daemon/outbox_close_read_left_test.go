@@ -78,7 +78,7 @@ func newCloseReadLeftRig(t *testing.T, clock func() time.Time) *closeReadLeftRig
 				r.duringRead()
 			}
 		}}
-	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour, Clock: clock}, quietLogger(), workflowtest.Core)
+	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
 	r.runner = &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, dispatch: r.board,
 		handlers: []intake.Handler{r.engine}, now: clock, log: jsonLogger(r.logs), hold: closeReadLeftHold,
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}

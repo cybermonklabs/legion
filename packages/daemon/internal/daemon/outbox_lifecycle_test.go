@@ -99,11 +99,11 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 
 	for range 2 {
 		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the generation-1 linger rows: %v", err)
+			t.Fatalf("run the generation-1 stop rows: %v", err)
 		}
 	}
 	if got := machine.Claim().State; got != supervise.StateReady {
-		t.Fatalf("generation 2's implementer is %s after generation 1's linger rows ran, want ready", got)
+		t.Fatalf("generation 2's implementer is %s after generation 1's stop rows ran, want ready", got)
 	}
 	if left := unfinishedSuperviseRows(t, pool); left != 0 {
 		t.Fatalf("unfinished supervise rows = %d, want generation 1's finished without acting", left)
@@ -179,7 +179,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -339,7 +339,7 @@ func TestAnIssuesCloseCutsTheWorkersTurn(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -377,8 +377,8 @@ func TestAnIssuesCloseCutsTheWorkersTurn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if closed == nil || closed.Phase != phase.Done || closed.OwnState != record.IssueDone || closed.LingerUntil == nil {
-			t.Errorf("the issue after the cut is %+v, want its close to stand: phase and own state done, its tree lingering", closed)
+		if closed == nil || closed.Phase != phase.Done || closed.OwnState != record.IssueDone || !closed.TreeLeft() {
+			t.Errorf("the issue after the cut is %+v, want its close to stand: phase and own state done, its tree left the workflow", closed)
 		}
 		return nil
 	}); err != nil {

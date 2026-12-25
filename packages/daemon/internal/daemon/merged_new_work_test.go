@@ -314,7 +314,7 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		t.Fatalf("register the architect: %v", err)
 	}
 
-	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", new(r.clock().Add(-time.Minute))
+	root.Phase, root.Status, root.DispatchStatus = phase.Done, "done", "done"
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, r.records, root, phase.Done); err != nil {
 			return err

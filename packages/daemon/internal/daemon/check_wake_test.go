@@ -108,7 +108,6 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	until := time.Now().Add(time.Hour)
 	opened := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	rig := &checkWakeRig{cfg: cfg, root: root, implementer: implementer, github: newCheckWakeGitHub(t),
 		rt: fake.NewRuntime(), built: &built{}, records: record.NewStore(), pool: pool, logs: &syncBuffer{}}

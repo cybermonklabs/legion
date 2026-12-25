@@ -150,7 +150,6 @@ func TestFlowClearedUnmergedPullRequestCanLaterDeliver(t *testing.T) {
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		issue := r.issue
 		issue.Generation++
-		issue.LingerUntil = nil
 		if _, err := seedIssueAt(ctx, tx, r.records, issue, phase.Implementing); err != nil {
 			return err
 		}
@@ -204,7 +203,6 @@ func (r *flowDeliveryRig) rejectReplayedMerge(first time.Time) {
 			return fmt.Errorf("clear generation: old pull request got %+v (%v), want no row", pr, err)
 		}
 		issue := r.issue
-		issue.LingerUntil = nil
 		issue.Generation++
 		if _, err := seedIssueAt(ctx, tx, r.records, issue, phase.Implementing); err != nil {
 			return err

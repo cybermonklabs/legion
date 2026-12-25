@@ -110,8 +110,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 				tester = start(child, claim.RoleTester, "Test it.")
 			}
 
-			until := time.Now().Add(-time.Minute)
-			root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+			root.Phase, root.Status = phase.Done, "done"
 			putOutboxIssue(t, pool, records, root)
 			if err := runner.execute(ctx, closeOf(root, claim.RoleArchitect)); err == nil {
 				t.Fatal("the first close finished its cleanup; want it to wait for the running claim or fail its delete")
@@ -120,7 +119,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 				t.Fatalf("architect after the reserving close = %s, want retired", got)
 			}
 
-			root.Generation, root.Phase, root.Status, root.LingerUntil = 2, phase.Planning, "in_progress", nil
+			root.Generation, root.Phase, root.Status = 2, phase.Planning, "in_progress"
 			putOutboxIssue(t, pool, records, root)
 			if opened, err := st.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 				t.Fatalf("re-admission before the cleanup confirmed = %+v, %v; want the reservation's wait", opened, err)
@@ -166,7 +165,6 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			st := outboxTreeStore(t, pool, "LEGION-208")
 			records := record.NewStore()
-			until := time.Now().Add(-time.Minute)
 			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
 			putOutboxIssue(t, pool, records, root)
 			parent := root.Key
@@ -233,7 +231,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 	}
 }
 
-func TestANeverOpenedTreesTreeCloseDuesFinishWithoutRetrying(t *testing.T) {
+func TestANeverOpenedTreesCloseRowsFinishWithoutRetrying(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -257,14 +255,14 @@ func TestANeverOpenedTreesTreeCloseDuesFinishWithoutRetrying(t *testing.T) {
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, handlers: []intake.Handler{engine, admission},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "done"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: slog.New(slog.NewJSONHandler(&logs, nil)),
 		acts:          outboxActs{},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Hour) },
 	}
 
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
-		t.Fatalf("apply the backlog: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "done", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed", Status: "done", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
+		t.Fatalf("apply the close: %v", err)
 	}
 	rows := func() (closes, all int) {
 		t.Helper()
@@ -274,10 +272,10 @@ func TestANeverOpenedTreesTreeCloseDuesFinishWithoutRetrying(t *testing.T) {
 		return closes, all
 	}
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the linger: %v", err)
+		t.Fatalf("run the tree's close: %v", err)
 	}
 	if closes, _ := rows(); closes != len(claim.Roles) {
-		t.Fatalf("the linger's expiry queued %d close rows, want one per role (%d)", closes, len(claim.Roles))
+		t.Fatalf("the tree's close queued %d close rows, want one per role (%d)", closes, len(claim.Roles))
 	}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the close rows: %v", err)
@@ -313,7 +311,7 @@ func newCarryFixture(t *testing.T, now time.Time, root, child record.Issue, root
 	trees := outboxTreeStore(t, pool, roots...)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	fixture := &carryFixture{ctx: ctx, pool: pool, records: records, trees: trees, sup: sup, rt: rt, engine: engine, admission: admission, clock: now}
 	fixture.runner = &outbox{
@@ -342,7 +340,7 @@ func (f *carryFixture) run(t *testing.T, what string, attempts int) {
 	}
 }
 
-func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
+func TestTheOldTreesStopsReachACarriedRoleItsLeaveMissed(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
 	for _, tc := range []struct {
@@ -350,14 +348,13 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 		op        record.SuperviseOp
 		repointed bool
 	}{
-		{name: "the linger's suspend", op: "end_session"},
-		{name: "the close at the linger's expiry", op: "tree_close"},
+		{name: "the old tree's suspend", op: "end_session"},
+		{name: "the old tree's close", op: "tree_close"},
 		{name: "the new tree's start", op: "start"},
 		{name: "a role its new tree re-pointed", op: "tree_close", repointed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := time.Now().UTC().Truncate(time.Second)
-			until := clock.Add(-time.Minute)
 			root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: rootKey, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A"}
 			carried := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -390,7 +387,7 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 				case "start":
 					payload.Tree, payload.Generation, payload.Phase, payload.Task = childKey, 2, phase.Planning, "Plan it."
 				default:
-					payload.Reason = "the tree of " + rootKey + " lingers"
+					payload.Reason = "the tree of " + rootKey + " left the workflow"
 				}
 				return mustOutboxRow(t, issue, payload, clock)
 			}
@@ -468,7 +465,6 @@ func TestAStartThatFindsAnAlreadySuspendedCarriedClaimDoesNotWakeAnOldTreeClose(
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	until := now.Add(-time.Minute)
 	root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: rootKey, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A"}
 	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -515,7 +511,6 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
-			until := now.Add(-time.Minute)
 			root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: rootKey, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A"}
 			child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -596,7 +591,7 @@ func TestAMoveStopsTheCarriedRoleNoStopRowOfItsOldTreeStillReaches(t *testing.T)
 		name      string
 		afterMove bool
 	}{
-		{name: "the linger's suspend superseded by the look's start"},
+		{name: "the old tree's suspend superseded by the look's start"},
 		{name: "the look's in-flight start brings the claim up after the move", afterMove: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -608,7 +603,6 @@ func TestAMoveStopsTheCarriedRoleNoStopRowOfItsOldTreeStillReaches(t *testing.T)
 func movedCarriedRole(t *testing.T, afterMove bool) {
 	const rootKey, childKey, blockerKey = "LEGION-207", "LEGION-208", "LEGION-300"
 	start := time.Now().UTC().Truncate(time.Second)
-	until := start.Add(time.Hour)
 	parent := rootKey
 	root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",
 		Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
@@ -638,15 +632,15 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 		tester := launchedClaim(t, sup, rootKey, childKey, claim.RoleTester)
 		machine, _ = sup.Machine(tester)
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "end_session", Tree: rootKey, Role: claim.RoleTester,
-			Generation: 1, Reason: "the tree of " + rootKey + " lingers"}, fixture.clock))
+			Generation: 1, Reason: "the tree of " + rootKey + " left the workflow"}, fixture.clock))
 		var suspendRow int64
 		if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, childKey).Scan(&suspendRow); err != nil {
-			t.Fatalf("read the linger's suspend row: %v", err)
+			t.Fatalf("read the old tree's suspend row: %v", err)
 		}
 		if err := machine.StartedBy(ctx, suspendRow+1, nil); err != nil {
 			t.Fatalf("record the look's start: %v", err)
 		}
-		run("the linger's suspend, superseded by the look's start")
+		run("the old tree's suspend, superseded by the look's start")
 		if got := machine.Claim(); got.State != supervise.StateReady || got.Tree != rootKey {
 			t.Fatalf("the tester after its superseded suspend = %s in %s; want it still ready in %s", got.State, got.Tree, rootKey)
 		}
@@ -672,9 +666,8 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	}
 	run("the carry's rows while the child waits on its blocker")
 
-	fixture.clock = until.Add(time.Minute)
-	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger-expired", intake.TreeCloseDue{Issue: rootKey, Generation: 1}, engine, admission); err != nil {
-		t.Fatalf("expire the old root's linger: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "outbox", "old-tree-close", intake.TreeCloseDue{Issue: rootKey, Generation: 1}, engine, admission); err != nil {
+		t.Fatalf("apply the old tree's close: %v", err)
 	}
 	run("the old tree's close")
 
@@ -687,7 +680,7 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	if live, err := trees.TreeLive(ctx, "legion", rootKey); err != nil || live {
 		var lastError string
 		_ = pool.QueryRow(ctx, `select coalesce(max(last_error), '') from outbox where issue = $1 and payload->>'op' = 'tree_close'`, rootKey).Scan(&lastError)
-		t.Errorf("the old tree's cleanup once its root's linger expired: live %t, %v, its close last waiting on %q; want it confirmed", live, err, lastError)
+		t.Errorf("the old tree's cleanup once its close ran: live %t, %v, its close last waiting on %q; want it confirmed", live, err, lastError)
 	}
 	for _, call := range append(rt.CallsOf("Spawn"), rt.CallsOf("Resume")...) {
 		if call.Spec.Tree == childKey {
@@ -714,8 +707,7 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	}
 	machine := launchedClaimAs(t, sup, root.Key, root.Key, claim.RoleImplementer, "ses-implementer-2", second)
 
-	until := time.Now().Add(-time.Minute)
-	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+	root.Phase, root.Status = phase.Done, "done"
 	putOutboxIssue(t, pool, records, root)
 	closeRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleImplementer, Claim: second, Generation: 1, Linger: 1}, time.Now())
 	if err := runner.execute(ctx, closeRow); err != nil {
@@ -735,7 +727,6 @@ func TestTheCloseRowsOfOneTreeReleaseItOnce(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
 		Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
 	putOutboxIssue(t, pool, records, root)
@@ -828,7 +819,6 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	until := now.Add(-time.Minute)
 	root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: rootKey, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A"}
 	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -886,8 +876,7 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 		return read
 	}
 
-	until := time.Now().Add(-time.Minute)
-	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+	root.Phase, root.Status = phase.Done, "done"
 	putOutboxIssue(t, pool, records, root)
 	rt.FailCleanupTree(errors.New("transient Sandbox delete failure"))
 	closeRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleArchitect, Generation: 3, Linger: 3}, time.Now())

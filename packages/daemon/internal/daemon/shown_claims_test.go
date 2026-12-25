@@ -16,33 +16,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestTheStateReadsOverClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
+func TestTheStateReadsOverClaimsOfOpenTreesAndOfClosedTreesStillCleaningUpOnly(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	r.src.now = func() time.Time { return now }
 	_, err := r.claims.Pool().Exec(ctx, `
-insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
- ('LEGION-99001', 'LEGION-99001', 'LEGION', 'open', 'implementing', 0, 'in_progress', '99001', 0, null),
- ('LEGION-99005', 'LEGION-99001', 'LEGION', 'closed child', 'done', 0, 'done', '99005', 0, null),
- ('LEGION-99002', 'LEGION-99002', 'LEGION', 'lingering', 'done', 0, 'done', '99002', 0, $1),
- ('LEGION-99003', 'LEGION-99003', 'LEGION', 'ended', 'done', 0, 'done', '99003', 0, $2),
- ('LEGION-99004', 'LEGION-99004', 'LEGION', 'boundary', 'done', 0, 'done', '99004', 0, $3)`, now.Add(time.Hour), now.Add(-time.Second), now)
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+ ('LEGION-99001', 'LEGION-99001', 'LEGION', 'open', 'implementing', 0, 'in_progress', '99001', 0),
+ ('LEGION-99005', 'LEGION-99001', 'LEGION', 'closed child', 'done', 0, 'done', '99005', 0),
+ ('LEGION-99002', 'LEGION-99002', 'LEGION', 'closing', 'done', 0, 'done', '99002', 0),
+ ('LEGION-99003', 'LEGION-99003', 'LEGION', 'cleaned up', 'done', 0, 'done', '99003', 0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.claims.Pool().Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at) values
+ ('legion', 'LEGION-99002', 1, 'workflow', false, null),
+ ('legion', 'LEGION-99003', 1, 'workflow', true, $1)`, now.Add(-time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = r.claims.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
  ('shown-open', 'legion', 'LEGION-99001', 'LEGION-99005', 'tester', 0, '', '', 'queued', 'the recorded failure', 'died', 0, 0, 0, 0),
- ('shown-lingering', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'queued', '', '', 0, 0, 0, 0),
- ('shown-ended', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'queued', '', '', 0, 0, 0, 0),
- ('shown-boundary', 'legion', 'LEGION-99004', 'LEGION-99004', 'tester', 0, '', '', 'queued', '', '', 0, 0, 0, 0)`)
+ ('shown-closing', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'queued', '', '', 0, 0, 0, 0),
+ ('shown-cleaned', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'queued', '', '', 0, 0, 0, 0)`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var over int
-	if err := r.claims.Pool().QueryRow(ctx, `select count(*) from claims where token like 'shown-%' and over`).Scan(&over); err != nil || over != 4 {
-		t.Fatalf("%d of the four claims are over (%v), want each: the fixture stands for over claims", over, err)
+	if err := r.claims.Pool().QueryRow(ctx, `select count(*) from claims where token like 'shown-%' and over`).Scan(&over); err != nil || over != 3 {
+		t.Fatalf("%d of the three claims are over (%v), want each: the fixture stands for over claims", over, err)
 	}
 	for name, read := range map[string]func(context.Context, pgx.Tx) (api.State, []supervise.Claim, error){"state": r.src.State, "observed": r.src.ObservedState} {
 		t.Run(name, func(t *testing.T) {
@@ -60,7 +64,7 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 			for _, c := range claims {
 				got[c.Token] = c
 			}
-			for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
+			for _, token := range []claim.Token{"shown-open", "shown-closing"} {
 				if _, ok := got[token]; !ok {
 					t.Errorf("missing %s", token)
 				}
@@ -68,10 +72,8 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 			if got["shown-open"].Failure != "the recorded failure" {
 				t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
 			}
-			for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
-				if _, ok := got[token]; ok {
-					t.Errorf("included %s after its linger ended", token)
-				}
+			if _, ok := got["shown-cleaned"]; ok {
+				t.Errorf("included shown-cleaned after its tree's cleanup confirmed")
 			}
 			for _, issue := range []string{"LEGION-99005", "LEGION-99002"} {
 				worker, ok := view.Issues[issue].Workers[claim.RoleTester]
@@ -83,10 +85,8 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 			if open == nil || open.Detail != "the recorded failure" {
 				t.Errorf("open tree's projected failure = %+v", open)
 			}
-			for _, issue := range []string{"LEGION-99003", "LEGION-99004"} {
-				if _, ok := view.Issues[issue].Workers[claim.RoleTester]; ok {
-					t.Errorf("%s view includes its ended tree's over tester", issue)
-				}
+			if _, ok := view.Issues["LEGION-99003"].Workers[claim.RoleTester]; ok {
+				t.Errorf("LEGION-99003 view includes the over tester of its cleaned-up tree")
 			}
 		})
 	}
@@ -129,14 +129,12 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	if !slices.Equal(all, paged) {
 		t.Errorf("paged list differs from unfiltered list: %v != %v", paged, all)
 	}
-	for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
+	for _, token := range []claim.Token{"shown-open", "shown-closing"} {
 		if !slices.Contains(all, token) {
 			t.Errorf("operator list omitted %s", token)
 		}
 	}
-	for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
-		if slices.Contains(all, token) {
-			t.Errorf("operator list included %s", token)
-		}
+	if slices.Contains(all, "shown-cleaned") {
+		t.Errorf("operator list included shown-cleaned")
 	}
 }

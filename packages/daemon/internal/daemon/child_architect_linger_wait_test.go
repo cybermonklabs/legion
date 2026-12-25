@@ -51,10 +51,9 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 		readmitted bool
 		says       string
 	}{
-		{"a lingering tree", func(root *record.Issue) {
-			until := time.Now().Add(time.Hour)
-			root.Phase, root.Status, root.LingerUntil = phase.Done, "backlog", &until
-		}, false, "outbox start of a member of a lingering tree; finished without acting"},
+		{"a stopped tree", func(root *record.Issue) {
+			root.Phase, root.Status = phase.Done, "backlog"
+		}, false, "outbox start of a member of a tree that left the workflow; finished without acting"},
 		{"a re-admitted root waiting in the line", func(root *record.Issue) {
 			root.Phase, root.Status = phase.Admitted, "todo"
 		}, true, "outbox news-only start reaches no claim; finished without acting"},
@@ -99,7 +98,7 @@ func parkTheRoot(rig *childArchitectRig) {
 		Title: "root", Rank: "U"})
 	rig.drain()
 	if _, found := rig.sup.Machine(mustClaimToken(rig.t, doorChild, claim.RoleArchitect)); found {
-		rig.t.Fatal("the lingering tree's child got an architect claim, want none created")
+		rig.t.Fatal("the stopped tree's child got an architect claim, want none created")
 	}
 	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Done {
 		rig.t.Fatalf("the child after its root's park stands at %s, want its run left by the stop", got.Phase)

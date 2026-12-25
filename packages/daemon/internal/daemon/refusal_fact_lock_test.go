@@ -27,7 +27,7 @@ func TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot(t *test
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	runner := lockProbeOutbox(pool, records)
-	lingerEndedTree(t, pool, records, "LEGION-208", "LEGION-209", false)
+	closedTreeWithHandOver(t, pool, records, "LEGION-208", "LEGION-209", false)
 	refusal := &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "no such issue"}
 	handOver := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-209",
 		record.HandOverStatusWrite("todo", "in_progress", "LEGION-208", 1), time.Now().UTC()))
@@ -85,8 +85,8 @@ func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testi
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	runner := lockProbeOutbox(pool, records)
-	lingerEndedTree(t, pool, records, "LEGION-208", "LEGION-209", false)
-	lingerEndedTree(t, pool, records, "LEGION-300", "LEGION-301", true)
+	closedTreeWithHandOver(t, pool, records, "LEGION-208", "LEGION-209", false)
+	closedTreeWithHandOver(t, pool, records, "LEGION-300", "LEGION-301", true)
 	live := record.HandOverStatusWrite("todo", "in_progress", "LEGION-208", 1)
 	liveRow := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-209", live, time.Now().UTC()))
 	cancelled := record.HandOverStatusWrite("todo", "in_progress", "LEGION-300", 1)
@@ -114,7 +114,7 @@ func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testi
 	select {
 	case got := <-checked:
 		if got.err != nil || !got.holds {
-			t.Fatalf("the check of LEGION-209's hand-over holds %t, %v; want true: its fence is LEGION-208's linger 1 and the root lingers at 1", got.holds, got.err)
+			t.Fatalf("the check of LEGION-209's hand-over holds %t, %v; want true: its fence is LEGION-208's generation 1 and the root left the workflow at 1", got.holds, got.err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check of LEGION-209's hand-over did not answer within 5s while a fact held the fact lock: it only reads, so it has no fact to wait for")
@@ -149,9 +149,8 @@ func lockProbeOutbox(pool *store.Pool, records record.Store) *outbox {
 	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
-func lingerEndedTree(t *testing.T, pool *store.Pool, records record.Store, root, member string, cancelled bool) {
+func closedTreeWithHandOver(t *testing.T, pool *store.Pool, records record.Store, root, member string, cancelled bool) {
 	t.Helper()
-	lingered := time.Now().Add(-time.Hour)
 	ended := record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U",
 		LastDispatchSeq: 1}
@@ -162,13 +161,13 @@ func lingerEndedTree(t *testing.T, pool *store.Pool, records record.Store, root,
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutHandover(context.Background(), tx, record.Handover{Issue: member, Tree: root, Generation: 1})
 	}); err != nil {
-		t.Fatalf("seed %s's fence on %s's linger: %v", member, root, err)
+		t.Fatalf("seed %s's fence on %s's close: %v", member, root, err)
 	}
 	if !cancelled {
 		return
 	}
 	readmitted := ended
-	readmitted.Generation, readmitted.LingerUntil, readmitted.Phase, readmitted.Status = 2, nil, phase.Admitted, "todo"
+	readmitted.Generation, readmitted.Phase, readmitted.Status = 2, phase.Admitted, "todo"
 	readmitted.DispatchStatus, readmitted.HandedOver, readmitted.LastDispatchSeq = "todo", true, 2
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, readmitted, readmitted.Phase); err != nil {

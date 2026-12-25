@@ -179,7 +179,7 @@ func (r *retroOutboxRig) wakeEngine() *workflow.Engine {
 		r.t.Fatalf("read the project's pod records: %v", err)
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Pods: pods}, quietLogger(), workflowtest.Core)
+		Pods: pods}, quietLogger(), workflowtest.Core)
 	r.runner.handlers = append(r.runner.handlers, engine)
 	return engine
 }
@@ -361,7 +361,7 @@ func TestARetroStartResumesTheSuspendedImplementerOfAClosedIssue(t *testing.T) {
 		issues func() []record.Issue
 	}{
 		{name: "a closed child of a tree the workflow runs", issues: func() []record.Issue { return []record.Issue{retroRunningTree(), retroClosedChild()} }},
-		{name: "a closed root whose tree lingers", issues: func() []record.Issue { return []record.Issue{checkRoot()} }},
+		{name: "a closed root whose tree left the workflow", issues: func() []record.Issue { return []record.Issue{checkRoot()} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issues := tc.issues()
@@ -729,11 +729,9 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	}
 }
 
-func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
+func TestARetroAfterTheTreesCloseReopensAndClosesTheTree(t *testing.T) {
 	t.Parallel()
-	until := time.Now().Add(-time.Minute)
 	root := checkRoot()
-	root.Status, root.LingerUntil = "backlog", &until
 	r := newRetroOutboxRig(t, []record.Issue{root})
 	podRecords, err := r.st.PodRecordsOf("LEGION")
 	if err != nil {
@@ -741,7 +739,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	}
 	clock := time.Now()
 	engine := workflow.New(r.records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Pods: podRecords, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
+		Pods: podRecords, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	r.runner.handlers = append(r.runner.handlers, engine)
 	machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateQueued)
 	architect, architectToken := r.claimOfSession(root, claim.RoleArchitect, supervise.StateQueued, retroArchitectSession)
@@ -755,7 +753,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	}
 
 	applyFact(t, r.pool, "outbox", "linger:LEGION-208:1", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}, engine)
-	drain("the linger's end")
+	drain("the tree's close")
 	for range 10 {
 		var left int
 		if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'tree_close'`).Scan(&left); err != nil {
@@ -770,19 +768,17 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 		drain("the close rows that waited")
 	}
 	if got, gotArchitect := machine.Claim().State, architect.Claim().State; got != supervise.StateQueued || gotArchitect != supervise.StateQueued {
-		t.Fatalf("the implementer and the architect after the linger's end = %s and %s, want both retired", got, gotArchitect)
+		t.Fatalf("the implementer and the architect after the tree's close = %s and %s, want both retired", got, gotArchitect)
 	}
 	if lc := r.lifecycle(root.Tree); !lc.CleanupStarted || lc.CleanupConfirmedAt.IsZero() || lc.Epoch != 1 {
-		t.Fatalf("the lifecycle after the linger's end = %+v, want epoch 1's cleanup confirmed", lc)
+		t.Fatalf("the lifecycle after the tree's close = %+v, want epoch 1's cleanup confirmed", lc)
 	}
-	removedAtLinger := r.removed.Load()
+	removedAtClose := r.removed.Load()
 
-	root.Status = "done"
-	putOutboxIssue(t, r.pool, r.records, root)
 	run := r.openRetroAfterClose(root, token)
 	const startRow = 1
 	if err := r.runner.execute(r.ctx, retroStart(t, root, claim.RoleImplementer, run, startRow)); err != nil {
-		t.Fatalf("the retro start in the tree past its linger = %v, want the lifecycle reopened and the implementer relaunched", err)
+		t.Fatalf("the retro start in the closed tree = %v, want the lifecycle reopened and the implementer relaunched", err)
 	}
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
 		t.Fatalf("the lifecycle after the retro's start = %+v, want epoch 2 open under the workflow", lc)
@@ -792,7 +788,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 			got.State, got.TreeEpoch, got.LastStartRow, startRow)
 	}
 	if got := r.provisioned.Load(); got != 1 {
-		t.Fatalf("the retro's start provisioned %d workspaces, want the one the linger removed, again", got)
+		t.Fatalf("the retro's start provisioned %d workspaces, want the one the tree's close removed, again", got)
 	}
 	relaunchedInItsSession(t, r.rt, token)
 	heldRetroTask(t, machine, startRow, root, run)
@@ -841,8 +837,8 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if lc := r.lifecycle(root.Tree); !lc.CleanupStarted || lc.CleanupConfirmedAt.IsZero() || lc.Epoch != 2 {
 		t.Fatalf("the lifecycle once the hour has passed = %+v, want epoch 2's cleanup confirmed", lc)
 	}
-	if got := r.removed.Load(); got <= removedAtLinger {
-		t.Fatalf("the tree's close removed no workspace (%d removals, %d at the linger's end), want the one the retro ran in removed", got, removedAtLinger)
+	if got := r.removed.Load(); got <= removedAtClose {
+		t.Fatalf("the tree's second close removed no workspace (%d removals, %d at its first close), want the one the retro ran in removed", got, removedAtClose)
 	}
 }
 
@@ -888,7 +884,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	if err := plannerMachine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -1013,8 +1009,8 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			}
 
 			confirmOutboxNeverMerged(t, r.pool, closed.Key)
-			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-				Linger: time.Hour}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+				quietLogger(), workflowtest.Core)
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
 				Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
 				t.Fatalf("apply the person's todo on %s: %v", closed.Key, err)
@@ -1043,7 +1039,7 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 	}
 }
 
-func TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld(t *testing.T) {
+func TestARetroWakeOfTheRootArchitectOfATreeThatLeftIsSentNotHeld(t *testing.T) {
 	t.Parallel()
 	root := checkRoot()
 	r := newRetroOutboxRig(t, []record.Issue{root})
@@ -1128,16 +1124,9 @@ func TestARetroWakeStartIsFencedOnTheHourAfterTheTreesLastRetroEnded(t *testing.
 			r.endRetroAfterCloseAt(root, run, time.Now().Add(-time.Hour-time.Minute), record.RetroOutcomePassed, record.RetroEndReport)
 			return root
 		}},
-		{name: "the tree is past its linger, its last retro ended a minute ago", acts: true, fence: func(r *retroOutboxRig, root record.Issue, run uint64) record.Issue {
-			r.endRetroAfterCloseAt(root, run, time.Now().Add(-time.Minute), record.RetroOutcomePassed, record.RetroEndReport)
-			until := time.Now().Add(-30 * time.Second)
-			root.LingerUntil = &until
-			putOutboxIssue(r.t, r.pool, r.records, root)
-			return root
-		}},
 		{name: "the tree runs again", fence: func(r *retroOutboxRig, root record.Issue, run uint64) record.Issue {
 			r.endRetroAfterCloseAt(root, run, time.Now().Add(-time.Minute), record.RetroOutcomeStopped, record.RetroEndTodo)
-			root.Phase, root.Status, root.LingerUntil = phase.Planning, "in_progress", nil
+			root.Phase, root.Status = phase.Planning, "in_progress"
 			putOutboxIssue(r.t, r.pool, r.records, root)
 			return root
 		}},
@@ -1233,10 +1222,10 @@ func TestARetroWakeTaskIsNotSentAtTheTreesReadmission(t *testing.T) {
 		t.Fatalf("the retro wake of %s's architect = %v, want the architect resumed", root.Key, err)
 	}
 	end := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "end_session", Tree: root.Tree, Role: claim.RoleArchitect,
-		Generation: root.Generation, Reason: "the tree of " + root.Key + " lingers"}, time.Now())
+		Generation: root.Generation, Reason: "the tree of " + root.Key + " left the workflow"}, time.Now())
 	end.ID = 80
 	if err := r.runner.execute(r.ctx, end); err != nil {
-		t.Fatalf("the linger's end of %s's architect = %v, want its session ended", root.Key, err)
+		t.Fatalf("the end of %s's architect's session = %v, want its session ended", root.Key, err)
 	}
 	if got := architect.Claim(); got.State != supervise.StateQueued || got.Pending == nil || got.Pending.Task != retroWakeTask {
 		t.Fatalf("the architect after its end = %s holding %+v, want it queued holding the wake's task", got.State, got.Pending)
@@ -1244,7 +1233,7 @@ func TestARetroWakeTaskIsNotSentAtTheTreesReadmission(t *testing.T) {
 	sent := len(r.promptsOf(token))
 
 	readmitted := root
-	readmitted.Phase, readmitted.Status, readmitted.Generation, readmitted.LingerUntil = phase.Planning, "in_progress", root.Generation+1, nil
+	readmitted.Phase, readmitted.Status, readmitted.Generation = phase.Planning, "in_progress", root.Generation+1
 	readmitOutboxRoot(t, r.pool, r.records, readmitted)
 	const readmissionTask = "Continue root. Issue: LEGION-208. The tree runs again."
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,

@@ -20,14 +20,14 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 		name          string
 		state         supervise.ClaimState
 		released      bool
-		lingers       bool
+		closed        bool
 		absent        bool
 		failedForward bool
 		controller    int
 	}{
 		{"its_architect_failed", supervise.StateFailed, false, false, true, false, 1},
-		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateQueued, false, true, true, false, 1},
-		{"its_tree_lingers_after_project_release", supervise.StateQueued, true, true, false, false, 1},
+		{"its_tree_closed_and_its_architect_stopped_with_it", supervise.StateQueued, false, true, true, false, 1},
+		{"its_tree_closed_after_project_release", supervise.StateQueued, true, true, false, false, 1},
 		{"failed_forward_after_project_release", supervise.StateQueued, true, true, false, true, 1},
 		{"control:_its_architect_holds_its_role", supervise.StateWorking, false, false, false, false, 0},
 	} {
@@ -35,7 +35,7 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			noticeTree(t, pool, records, tc.lingers)
+			noticeTree(t, pool, records, tc.closed)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			const oldSession = "ses_arch"
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)

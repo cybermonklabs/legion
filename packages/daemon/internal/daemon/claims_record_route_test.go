@@ -290,13 +290,13 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 	ctx := context.Background()
 	r := newObservedRig(t)
 	if _, err := r.pool.Exec(ctx, `insert into issues
-		(key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
+		(key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values
-		('LEGION-99010','LEGION-99010',null,'LEGION','open','implementing',1,'in_progress','1',0,null),
-		('LEGION-99011','LEGION-99010','LEGION-99010','LEGION','carried','done',1,'done','2',0,null),
-		('LEGION-99012','LEGION-99012',null,'LEGION','old','done',1,'done','3',0,$1),
-		('LEGION-99013','LEGION-99013',null,'LEGION','ended','done',1,'done','4',0,$1),
-		('LEGION-99014','LEGION-99014',null,'LEGION','operator issue','done',1,'done','5',0,$1)`, observedAt.Add(-time.Hour)); err != nil {
+		('LEGION-99010','LEGION-99010',null,'LEGION','open','implementing',1,'in_progress','1',0),
+		('LEGION-99011','LEGION-99010','LEGION-99010','LEGION','carried','done',1,'done','2',0),
+		('LEGION-99012','LEGION-99012',null,'LEGION','old','done',1,'done','3',0),
+		('LEGION-99013','LEGION-99013',null,'LEGION','ended','done',1,'done','4',0),
+		('LEGION-99014','LEGION-99014',null,'LEGION','operator issue','done',1,'done','5',0)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority)

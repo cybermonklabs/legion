@@ -120,7 +120,6 @@ func pauseStopRowReachesSecondClaim(t *testing.T) {
 
 func stopElsewhereReachesSecondClaim(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	until := now.Add(-time.Minute)
 	const oldRoot, issueKey = "LEGION-207", "LEGION-208"
 	root := record.Issue{Key: oldRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: oldRoot, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A"}
@@ -195,7 +194,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 	const root, child = "LEGION-207", "LEGION-209"
 	parent := root
@@ -251,7 +250,6 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	until := now.Add(2 * time.Hour)
 	const root, child = "LEGION-208", "LEGION-209"
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()

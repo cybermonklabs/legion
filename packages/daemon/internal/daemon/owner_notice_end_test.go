@@ -58,7 +58,7 @@ type endShape int
 
 const (
 	endAtOwn endShape = iota
-	endAtLingering
+	endAtClosedTree
 	endAtHeld
 	endAtUnroutable
 	endAtChild
@@ -83,9 +83,8 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	case endAtHeld:
 		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}
 		issues = []record.Issue{root}
-	case endAtLingering:
-		linger := time.Now().UTC().Add(time.Hour)
-		root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &linger
+	case endAtClosedTree:
+		root.Phase, root.Status = phase.Done, "done"
 		issues, key = []record.Issue{root, child}, child.Key
 	case endAtUnroutable:
 		child.Tree, child.Parent = "LEGION-900", new("LEGION-900")
@@ -163,7 +162,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				c.deliver(ownerStepOf("default", 1, len(noticeReholdDelays)), &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")})
 				return c.at
 			}},
-		{name: "(b) a copy whose architect stopped with its finished tree, reported after its row finished", shape: endAtLingering, starts: 1,
+		{name: "(b) a copy whose architect stopped with its finished tree, reported after its row finished", shape: endAtClosedTree, starts: 1,
 			end: func(c *endCase) time.Time {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
 				c.clock.advance(time.Hour)
@@ -177,7 +176,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 		{name: "(e) no holder, and the architect will not hold its role again", shape: endAtOwn, state: supervise.StateFailed, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)})},
 		{name: "(f) an issue with no architect", shape: endAtUnroutable, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(g) an architect stopped with its finished tree", shape: endAtLingering, starts: 1, end: endsAt(&outboxPublisher{})},
+		{name: "(g) an architect stopped with its finished tree", shape: endAtClosedTree, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "(h) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "(i) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",

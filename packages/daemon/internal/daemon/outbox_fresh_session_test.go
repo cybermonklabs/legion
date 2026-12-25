@@ -507,8 +507,7 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 			setup: func(t *testing.T, r *agentStartRig) record.OutboxRow {
 				putProductionCheck(t, r.runner.pool, r.runner.records, openCheck(r.issue, "a1b2c3d4"))
 				moved := r.issue
-				until := time.Now().Add(time.Hour)
-				moved.Phase, moved.Status, moved.LingerUntil = phase.Done, "done", &until
+				moved.Phase, moved.Status = phase.Done, "done"
 				putOutboxIssue(t, r.runner.pool, r.runner.records, moved)
 				look := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
 					Generation: 1, CheckLook: 1, LookID: checkLookID, Task: "Production check of " + r.issue.Key}, time.Now())

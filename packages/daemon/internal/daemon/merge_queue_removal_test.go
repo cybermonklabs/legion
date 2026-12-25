@@ -62,9 +62,9 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	leaves := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	failed := rig.seed(t, phase.Merging, supervise.StateFailed, true)
 	gated := rig.seed(t, phase.Merging, supervise.StateQueued, true)
-	lingering := rig.seedUnderSecondRoot(t, true)
+	leftTree := rig.seedUnderSecondRoot(t, true)
 	closed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	lingersLater := rig.seedUnderSecondRoot(t, false)
+	leavesLater := rig.seedUnderSecondRoot(t, false)
 	closedLater := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	outOfWorkflow := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	mergedRecord := rig.seed(t, phase.Merging, supervise.StateQueued, false)
@@ -223,8 +223,8 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.resumedOnce(t, issue)
 	})
 
-	t.Run("an issue whose tree lingers reads nothing", func(t *testing.T) {
-		rig.dropped(t, lingering, lingering.head, "lingers")
+	t.Run("an issue whose tree left the workflow reads nothing", func(t *testing.T) {
+		rig.dropped(t, leftTree, leftTree.head, "left the workflow")
 	})
 
 	t.Run("a pull request the record does not show open reads nothing", func(t *testing.T) {
@@ -232,8 +232,8 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.dropped(t, closed, closed.head, "the pull request is closed")
 	})
 
-	t.Run("a read queued before the tree lingers reads nothing", func(t *testing.T) {
-		rig.queuedBeforeItLeft(t, lingersLater, rig.closeTree, "lingers")
+	t.Run("a read queued before the tree leaves the workflow reads nothing", func(t *testing.T) {
+		rig.queuedBeforeItLeft(t, leavesLater, rig.closeTree, "left the workflow")
 	})
 
 	t.Run("a read queued before the record shows the pull request closed reads nothing", func(t *testing.T) {
@@ -487,7 +487,7 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	return r.track(issue)
 }
 
-func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIssue {
+func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, left bool) dequeueIssue {
 	t.Helper()
 	index := len(r.issues) + 1
 	key := r.cfg.Project + "-" + strconv.Itoa(index)
@@ -497,11 +497,11 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	merger.Tree = rootKey
 	issue.merger = merger.Token
 	issue.topic = notify.RoleTopicPrefix + string(issue.merger)
-	issue.resumedByBoot = !lingering
+	issue.resumedByBoot = !left
 
 	root := startedAgainIssue(r.cfg, rootKey, rootKey, phase.Merging)
-	if lingering {
-		root = closedAndLingering(root)
+	if left {
+		root = withTreeClosed(root)
 	}
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, root, merger)
 	putOutboxIssue(t, r.pool, r.records, startedAgainIssue(r.cfg, key, rootKey, phase.Merging))
@@ -513,9 +513,8 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	return r.track(issue)
 }
 
-func closedAndLingering(root record.Issue) record.Issue {
-	until := time.Now().Add(time.Hour)
-	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
+func withTreeClosed(root record.Issue) record.Issue {
+	root.Phase, root.Status, root.DispatchStatus = phase.Done, "done", "done"
 	return root
 }
 
@@ -529,7 +528,7 @@ func (r *dequeueRig) closeTree(t *testing.T, issue dequeueIssue) {
 	if root == nil {
 		t.Fatalf("the record holds no root %s for %s", member.Tree, issue.key)
 	}
-	putOutboxIssue(t, r.pool, r.records, closedAndLingering(*root))
+	putOutboxIssue(t, r.pool, r.records, withTreeClosed(*root))
 }
 
 func openPullRequest(issue dequeueIssue) record.PullRequest {

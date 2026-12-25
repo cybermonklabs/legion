@@ -50,7 +50,6 @@ func newWorkspaceRemovalRig(t *testing.T, issue record.Issue) *workspaceRemovalR
 
 func TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
-	until := time.Now().Add(-time.Minute)
 	done := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", Rank: "A"}
 	rig := newWorkspaceRemovalRig(t, done)

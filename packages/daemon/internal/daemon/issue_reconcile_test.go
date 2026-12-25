@@ -290,7 +290,6 @@ type reconcileView struct {
 	LastDispatchSeq int64
 	OwnState        record.IssueState
 	HandedOver      bool
-	Lingers         bool
 	Slot            bool
 }
 
@@ -303,7 +302,7 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 			return err
 		}
 		view = reconcileView{Phase: issue.Phase, Status: issue.Status, DispatchStatus: issue.DispatchStatus, LastDispatchSeq: issue.LastDispatchSeq,
-			OwnState: issue.OwnState, HandedOver: issue.HandedOver, Lingers: issue.LingerUntil != nil}
+			OwnState: issue.OwnState, HandedOver: issue.HandedOver}
 		slots, err := records.Slots(ctx, tx)
 		view.Slot = slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key })
 		return err

@@ -1439,7 +1439,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 		"reason": "The human decided no change is needed."}); status != http.StatusOK {
 		t.Fatalf("the close of %s with %s in icebox = %d %+v, want 200", admitted.Key, under.Key, status, refusal)
 	}
-	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done and lingering", func() bool {
+	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, its tree out of the workflow", func() bool {
 		closed := r.record(admitted.Key)
 		return closed.Status == record.DoneStatus && closed.Phase == phase.Done && closed.TreeLeft()
 	})

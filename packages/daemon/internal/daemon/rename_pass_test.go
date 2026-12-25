@@ -550,7 +550,6 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	const spelled = "Sjawhar/Legion"
 	root := record.Issue{Key: "LEGION-208", Repo: renameFrom, DefaultBranch: "main", GitHubRepo: renameFrom, Project: "LEGION", Tree: "LEGION-208",
 		Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}

@@ -85,8 +85,6 @@ func populatedRecord(s *seeding) {
 	}
 
 	merged := issue("LEGION-207", "LEGION-207", phase.Done, "done", "acme/widgets", 2, 3)
-	lingerUntil := at(22, 10, 10, 12)
-	merged.LingerUntil = &lingerUntil
 	merged.Resolved = record.Resolved{Priority: record.P2, From: "OTHER-5", Known: true}
 
 	root := issue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "acme/widgets", 3, 4)

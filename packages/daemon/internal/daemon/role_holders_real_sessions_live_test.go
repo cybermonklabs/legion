@@ -45,8 +45,6 @@ const rhrBulk = 50
 
 const rhrDoneBound = outboxLease + 15*time.Second
 
-const rhrR4Linger = time.Hour
-
 type rhrRun struct {
 	liveAgentProof
 	gate                 *rhrGatedRuntime
@@ -128,9 +126,6 @@ func newRHRRun(t *testing.T) *rhrRun {
 	case "", "owed", "r4", "landed", "stale":
 	default:
 		t.Fatalf("RH_MODE %q is none of \"\", owed, r4, landed, stale", r.mode)
-	}
-	if r.mode == "r4" {
-		r.cfg.Linger = rhrR4Linger
 	}
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {

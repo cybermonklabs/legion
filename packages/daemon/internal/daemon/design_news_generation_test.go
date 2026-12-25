@@ -184,7 +184,7 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 
 	r.statusEvent(pathRoot, record.DoneStatus)
 	if root := readIssue(t, r.pool, pathRoot); !root.TreeLeft() {
-		t.Fatalf("%s = %+v after a person closed it, want its tree lingering: the case's own premise", pathRoot, root)
+		t.Fatalf("%s = %+v after a person closed it, want its tree to have left the workflow: the case's own premise", pathRoot, root)
 	}
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, "todo")
@@ -210,7 +210,6 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
-	ended := time.Now().Add(-time.Hour)
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: 3,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})

@@ -155,7 +155,7 @@ func newGatePublishRig(t *testing.T, slots int, steps []record.DesignStep) *gate
 		steps: steps}
 	scoped := projectRecords{Store: records, project: gatePublishProject, gateSteps: steps, publishGates: true}
 	rig.engine = workflow.New(scoped, workflow.Config{Project: gatePublishProject, Repositories: testRepositories,
-		Steps: steps, Linger: time.Hour, Clock: rig.clock}, quietLogger(), workflowtest.Core)
+		Steps: steps, Clock: rig.clock}, quietLogger(), workflowtest.Core)
 	rig.admission = admit.New(scoped, rig.engine, slots, gatePublishProject, quietLogger())
 	rig.runner = &outbox{pool: pool, records: records, dispatch: rig.client, dispatchProject: gatePublishProject,
 		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock}
@@ -439,7 +439,6 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	r.wantPublished("a person's approval of the registered spec", r.published())
 
 	const old, child, oldCriteria, oldSpec = "LEGION-200", "LEGION-201", "artifact-old-criteria", "artifact-old-spec"
-	until := r.clock().Add(time.Hour)
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
@@ -550,7 +549,6 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 	t.Run("a re-admission clears every member of the tree that starts again", func(t *testing.T) {
 		const root, member, ungated = "LEGION-300", "LEGION-301", "LEGION-302"
 		r := newGatePublishRig(t, 3, gatePublishSteps)
-		until := r.clock().Add(time.Hour)
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: root, Tree: root, Phase: phase.Done,

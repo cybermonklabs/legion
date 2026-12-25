@@ -47,7 +47,7 @@ func TestFlowDeliveryFollowsRepositoryRenameWithoutRedelivery(t *testing.T) {
 			return err
 		}
 		issue.Generation++
-		issue.LingerUntil, issue.Status, issue.DispatchStatus = nil, "in_progress", "in_progress"
+		issue.Status, issue.DispatchStatus = "in_progress", "in_progress"
 		if _, err := seedIssueAt(ctx, tx, r.records, *issue, phase.Implementing); err != nil {
 			return err
 		}

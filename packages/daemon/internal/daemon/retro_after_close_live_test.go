@@ -38,13 +38,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
-	retroWait   = 20 * time.Second
-	retroPoll   = 50 * time.Millisecond
-	retroCap    = 12
-	retroLinger = 72 * time.Hour
+	retroWait = 20 * time.Second
+	retroPoll = 50 * time.Millisecond
+	retroCap  = 12
 )
 
 const (
@@ -103,11 +103,11 @@ func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
 	r.run("member-left-open", r.memberLeftOpen)
 	r.run("root-closed", r.rootClosed)
 	r.run("member-open-at-root-close", r.memberOpenAtRootClose)
-	r.run("todo-ends-lingering-trees-last-retro", r.todoEndsLingeringTreesLastRetro)
-	r.run("root-closed-in-linger", r.rootClosedInLinger)
+	r.run("todo-ends-closed-trees-last-retro", r.todoEndsClosedTreesLastRetro)
+	r.run("stopped-root-closed", r.stoppedRootClosed)
 	r.run("woken-root-stops", r.wokenRootStops)
-	r.run("expired-root-closed", r.expiredRootClosed)
-	r.run("past-linger-todo-reserves-cleanup", r.pastLingerTodoReservesCleanup)
+	r.run("triaged-root-closed", r.triagedRootClosed)
+	r.run("closed-tree-todo-reserves-cleanup", r.closedTreeTodoReservesCleanup)
 	if len(r.failed) > 0 {
 		t.Fatalf("%d steps did not hold: %s", len(r.failed), strings.Join(r.failed, ", "))
 	}
@@ -137,7 +137,6 @@ func newRetroLive(t *testing.T) *retroLive {
 	t.Cleanup(p.st.Close)
 	migrateTestStore(t, ctx, p.cfg.PostgresDSN, p.st)
 	p.cfg.AdmissionCap = retroCap
-	p.cfg.Linger = retroLinger
 	links := &linkedDispatch{board: p.board, links: map[string][]string{}}
 	front := httptest.NewServer(links)
 	t.Cleanup(front.Close)
@@ -677,7 +676,7 @@ func (r *retroLive) memberOpenAtRootClose() {
 	r.completesRetro(c, agent, taskMark{}, 4)
 }
 
-func (r *retroLive) todoEndsLingeringTreesLastRetro() {
+func (r *retroLive) todoEndsClosedTreesLastRetro() {
 	c := r.lastMember
 	if c == "" {
 		r.fail("member-left-open left no child")
@@ -691,19 +690,19 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	before := r.retrosEndedRows(r.tree)
 	r.awaitRetroEffects(r.tree)
 	r.root.flushTurnEffects()
-	r.until("due architect session ends and linger close effects of "+r.tree+" to finish", retroWait, func() bool {
+	r.until("due architect session ends and tree close effects of "+r.tree+" to finish", retroWait, func() bool {
 		var due bool
 		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from outbox
-			where issue = $1 and next_at <= now() and (kind = 'linger_close' or
+			where issue = $1 and next_at <= now() and (kind = 'tree_close_due' or
 			(kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'architect')))`, r.tree).Scan(&due); err != nil {
-			r.fail("read due architect session ends and linger close effects of %s: %v", r.tree, err)
+			r.fail("read due architect session ends and tree close effects of %s: %v", r.tree, err)
 		}
 		return !due
 	})
 	if held, stored := r.d.claim(token), storedClaimState(r.t, r.st.Pool(), token); !claimHeldIn(held, supervise.StateIdle, func() supervise.ClaimState { return stored }) {
 		r.fail("T's architect %s stands %s (inTurn %t), %s in the store, before the todo, want idle", token, held.State, held.InTurn, stored)
 	}
-	r.note("T's architect %s ended its turn and stands idle; read back: %s's retro after its close is the tree's last open one; %d linger_close row(s) with retrosEnded of %s",
+	r.note("T's architect %s ended its turn and stands idle; read back: %s's retro after its close is the tree's last open one; %d tree_close_due row(s) with retrosEnded of %s",
 		token, c, before, r.tree)
 	r.backlogThenTodo(c, r.tree, r.links.of(c), true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
@@ -711,18 +710,18 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return claimHeldIn(r.d.claim(token), supervise.StateQueued, nil) })
 	held := r.d.claim(token)
 	after := r.retrosEndedRows(r.tree)
-	r.note("read back: after the todo, T's architect stands %s (suspended); %d linger_close row(s) with retrosEnded of %s", held.State, after, r.tree)
+	r.note("read back: after the todo, T's architect stands %s (suspended); %d tree_close_due row(s) with retrosEnded of %s", held.State, after, r.tree)
 	if !stopped {
 		r.fail("T's architect %s stands %s after the todo ended its tree's last open retro, want it queued", token, held.State)
 	}
 	if after <= before {
-		r.fail("no linger_close row with retrosEnded of %s was queued by the todo (%d before, %d after)", r.tree, before, after)
+		r.fail("no tree_close_due row with retrosEnded of %s was queued by the todo (%d before, %d after)", r.tree, before, after)
 	}
 	r.root.end()
 }
 
-func (r *retroLive) rootClosedInLinger() {
-	r.parkedRootClosed(r.r2, "icebox", false)
+func (r *retroLive) stoppedRootClosed() {
+	r.parkedRootClosed(r.r2, "icebox", true)
 }
 
 func (r *retroLive) wokenRootStops() {
@@ -736,25 +735,25 @@ func (r *retroLive) wokenRootStops() {
 	woken.endTurn()
 	r.waitState(token, supervise.StateIdle)
 	var rows int
-	r.until("a linger_close row of "+r.r2+" carrying retrosEnded", retroWait, func() bool {
+	r.until("a tree_close_due row of "+r.r2+" carrying retrosEnded", retroWait, func() bool {
 		rows = r.retrosEndedRows(r.r2)
 		return rows > 0
 	})
 	var due time.Time
 	var endedText string
-	if err := r.st.Pool().QueryRow(context.Background(), `select next_at, payload->>'retrosEnded' from outbox where issue = $1 and kind = 'linger_close'
+	if err := r.st.Pool().QueryRow(context.Background(), `select next_at, payload->>'retrosEnded' from outbox where issue = $1 and kind = 'tree_close_due'
 		and payload->>'retrosEnded' is not null order by next_at limit 1`, r.r2).Scan(&due, &endedText); err != nil {
-		r.fail("read the due time and the retrosEnded of %s's linger_close row: %v", r.r2, err)
+		r.fail("read the due time and the retrosEnded of %s's tree_close_due row: %v", r.r2, err)
 	}
 	ended, err := time.Parse(time.RFC3339Nano, endedText)
 	if err != nil {
-		r.fail("%s's linger_close row carries retrosEnded %q, which is no time: %v", r.r2, endedText, err)
+		r.fail("%s's tree_close_due row carries retrosEnded %q, which is no time: %v", r.r2, endedText, err)
 	}
 	if after := due.Sub(ended); (after - time.Hour).Abs() > time.Second {
-		r.fail("%s's linger_close row is due %s, %s after the end it names (retrosEnded %s), want an hour after it, to within a second",
+		r.fail("%s's tree_close_due row is due %s, %s after the end it names (retrosEnded %s), want an hour after it, to within a second",
 			r.r2, due.UTC().Format(time.RFC3339Nano), after, endedText)
 	}
-	r.note("%s's architect %s ended its turn on the finding; read back: %d linger_close row(s) with retrosEnded queued, the first due %s (%s from now), %s after the end it names (%s)",
+	r.note("%s's architect %s ended its turn on the finding; read back: %d tree_close_due row(s) with retrosEnded queued, the first due %s (%s from now), %s after the end it names (%s)",
 		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second), due.Sub(ended).Round(time.Millisecond), endedText)
 	r.passHourAfterRetros(r.r2)
 	r.until(string(token)+" queued once the hour after its tree's last retro came due", retroWait*3, func() bool {
@@ -764,11 +763,11 @@ func (r *retroLive) wokenRootStops() {
 	r.note("read back: the daemon ended the session of %s (queued) once that row came due; %s stands %s", token, r.r2, r.d.state().Issues[r.r2].Phase)
 }
 
-func (r *retroLive) expiredRootClosed() {
-	r.parkedRootClosed(r.r3, "triage", true)
+func (r *retroLive) triagedRootClosed() {
+	r.parkedRootClosed(r.r3, "triage", false)
 }
 
-func (r *retroLive) pastLingerTodoReservesCleanup() {
+func (r *retroLive) closedTreeTodoReservesCleanup() {
 	root := r.r4
 	r.waitIssue(root+" in planning", root, func(i api.Issue) bool { return i.Phase == phase.Planning })
 	architect := r.register(root, root, claim.RoleArchitect)
@@ -783,55 +782,42 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	})
 	architect.end()
 	r.completesRetro(root, agent, mark, 4)
-	token := architect.token
-	endLinger(r.t, r.st.Pool(), root, func(what string, cond func() bool) { r.until(what, retroWait, cond) })
-	r.lingerEndRan(root)
-	r.until(root+"'s architect queued by its linger's end", retroWait*3, func() bool {
-		return claimHeldIn(r.d.claim(token), supervise.StateQueued, nil)
-	})
-	r.until("the due linger close of "+root+" to finish", retroWait, func() bool {
-		var due bool
-		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from outbox
-			where issue = $1 and kind = 'linger_close' and next_at <= now())`, root).Scan(&due); err != nil {
-			r.fail("read the due linger close of %s: %v", root, err)
-		}
-		return !due
-	})
+	r.treeCloseRan(root)
 	started, epoch := r.treeCleanup(root)
 	if started {
 		r.fail("%s reserved cleanup with a retro still open", root)
 	}
 	if _, open := r.retrosAfterClose(c); open != 1 {
-		r.fail("%s holds %d open retros after a close after %s's linger end, want 1", c, open, root)
+		r.fail("%s holds %d open retros after %s's tree close ran, want 1", c, open, root)
 	}
-	r.note("read back: %s's linger ended early with %s's retro after its close open: %s's architect retired; %s's lifecycle epoch %d, cleanup_started %v; %s's implementer stands %s",
+	r.note("read back: %s's tree close ran at its close with %s's retro after its close open: %s's architect retired; %s's lifecycle epoch %d, cleanup_started %v; %s's implementer stands %s",
 		root, c, root, root, epoch, started, c, r.d.claim(r.token(c, claim.RoleImplementer)).State)
 	r.backlogThenTodo(c, root, r.links.of(c), true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.note("a person labelled %s, set it to backlog and then back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
 	var rows int
-	r.until("a linger_close row of "+root+" carrying retrosEnded", retroWait, func() bool {
+	r.until("a tree_close_due row of "+root+" carrying retrosEnded", retroWait, func() bool {
 		rows = r.retrosEndedRows(root)
 		return rows > 0
 	})
 	r.passHourAfterRetros(root)
-	r.note("read back: %d linger_close row(s) with retrosEnded of %s queued; the hour after the end made to pass and the row brought due", rows, root)
+	r.note("read back: %d tree_close_due row(s) with retrosEnded of %s queued; the hour after the end made to pass and the row brought due", rows, root)
 	reserved := testwait.Holds(retroWait*3, retroPoll, func() bool { s, _ := r.treeCleanup(root); return s })
 	started, epoch = r.treeCleanup(root)
 	var closes int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'linger_close'`, root).Scan(&closes); err != nil {
-		r.fail("read the linger_close rows of %s: %v", root, err)
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'tree_close_due'`, root).Scan(&closes); err != nil {
+		r.fail("read the tree_close_due rows of %s: %v", root, err)
 	}
-	r.note("read back: after the hour, %s's lifecycle epoch %d, cleanup_started %v; %d linger_close row(s) of %s left queued", root, epoch, started, closes, root)
+	r.note("read back: after the hour, %s's lifecycle epoch %d, cleanup_started %v; %d tree_close_due row(s) of %s left queued", root, epoch, started, closes, root)
 	if !reserved {
 		r.fail("%s's tree cleanup was not reserved after the close owed the hour after its last retro's end came due", root)
 	}
 }
 
-func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
+func (r *retroLive) parkedRootClosed(root, status string, withArchitect bool) {
 	r.waitIssue(root+" in planning", root, func(i api.Issue) bool { return i.Phase == phase.Planning })
 	var architect *retroAgent
-	if !expired {
+	if withArchitect {
 		architect = r.register(root, root, claim.RoleArchitect)
 		r.note("registered and readied %s's architect as session %s", root, architect.session)
 	}
@@ -854,26 +840,12 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 		architectFile = r.d.claim(architect.token).SessionFile
 		architect.end()
 	}
-	epoch := r.lifecycleEpoch(root)
-	if expired {
-		endLinger(r.t, r.st.Pool(), root, func(what string, cond func() bool) { r.until(what, retroWait, cond) })
-		r.lingerEndRan(root)
-		r.until("every claim of "+root+" queued by its linger's end", retroWait*3, func() bool {
-			return claimHeldIn(r.d.claim(implementer.token), supervise.StateQueued, nil)
-		})
-		r.note("read back: %s's linger ended early (its linger_close row brought due), and its implementer's claim is retired with its session kept", root)
-	}
 	r.requireNoRetro(root, mark, "the move to "+status)
 	r.person(root, "done", "", true)
 	r.note("a person moved %s to %s, then closed it: issue.updated envelopes", root, status)
 	agent, task := r.retroTask(root, root, mark)
 	if kind := r.launchKind(agent.token); kind != "Resume" || r.launchOf(agent.token).ResumeSessionFile != file {
 		r.fail("the retro's agent of %s was launched by a %s of %q, want a Resume of its kept session file %q", root, kind, r.launchOf(agent.token).ResumeSessionFile, file)
-	}
-	if expired {
-		if after := r.lifecycleEpoch(root); after <= epoch {
-			r.fail("%s's lifecycle stands at epoch %d after the close, want it reopened above epoch %d for the retro", root, after, epoch)
-		}
 	}
 	r.requireTaskOnce(root, mark)
 	r.note("read back: one retro task went to %s, resumed in its kept session file %s: %s", agent.token, file, firstLine(task.Message))
@@ -1225,14 +1197,20 @@ func (r *retroLive) waitState(token claim.Token, state supervise.ClaimState) {
 	})
 }
 
-func (r *retroLive) lingerEndRan(root string) {
+func (r *retroLive) treeCloseRan(root string) {
 	r.t.Helper()
-	r.until("the linger_close row of "+root+" run", retroWait*3, func() bool {
-		var left int
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'linger_close'`, root).Scan(&left); err != nil {
-			r.fail("read the linger_close rows of %s: %v", root, err)
+	var generation int64
+	if err := r.st.Pool().QueryRow(context.Background(), `select generation from issues where key = $1`, root).Scan(&generation); err != nil {
+		r.fail("read the generation of %s: %v", root, err)
+	}
+	event := workflow.TreeCloseEventID(root, uint64(generation))
+	r.until("the tree_close_due row of "+root+" applied", retroWait*3, func() bool {
+		var applied bool
+		if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from processed_events where source = 'outbox' and event_id = $1)`,
+			event).Scan(&applied); err != nil {
+			r.fail("read whether the tree_close_due row of %s was applied: %v", root, err)
 		}
-		return left == 0
+		return applied
 	})
 }
 
@@ -1887,15 +1865,6 @@ func (r *retroLive) completesRetro(issue string, agent *retroAgent, mark taskMar
 	r.note("read back: the retro's completion by %s was answered 200; Dispatch's retro row of %s shows its start and its end passed, rated %d; it was given the one retro task", agent.token, issue, rating)
 }
 
-func (r *retroLive) lifecycleEpoch(root string) int64 {
-	r.t.Helper()
-	var epoch int64
-	if err := r.st.Pool().QueryRow(context.Background(), "select epoch from tree_lifecycles where tree = $1", root).Scan(&epoch); err != nil {
-		r.fail("read the lifecycle of %s: %v", root, err)
-	}
-	return epoch
-}
-
 func (r *retroLive) treeCleanup(root string) (bool, int64) {
 	r.t.Helper()
 	var started bool
@@ -1909,9 +1878,9 @@ func (r *retroLive) treeCleanup(root string) (bool, int64) {
 func (r *retroLive) retrosEndedRows(root string) int {
 	r.t.Helper()
 	var n int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'linger_close'
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'tree_close_due'
 		and payload->>'retrosEnded' is not null`, root).Scan(&n); err != nil {
-		r.fail("read the linger_close rows of %s: %v", root, err)
+		r.fail("read the tree_close_due rows of %s: %v", root, err)
 	}
 	return n
 }
@@ -1924,8 +1893,8 @@ func (r *retroLive) passHourAfterRetros(root string) {
 	}
 	if _, err := r.st.Pool().Exec(ctx, `update outbox set next_at = now(), payload = jsonb_set(payload, '{retrosEnded}',
 		to_jsonb(to_char(((payload->>'retrosEnded')::timestamptz - interval '61 minutes') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
-		where issue = $1 and kind = 'linger_close' and payload->>'retrosEnded' is not null`, root); err != nil {
-		r.fail("bring the linger_close rows of %s due: %v", root, err)
+		where issue = $1 and kind = 'tree_close_due' and payload->>'retrosEnded' is not null`, root); err != nil {
+		r.fail("bring the tree_close_due rows of %s due: %v", root, err)
 	}
 }
 

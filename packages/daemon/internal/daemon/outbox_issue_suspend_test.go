@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type issueProvisionTokens struct{}
@@ -86,7 +85,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	}
 	sup, stopRuntime := newSupervisorRuntime()
 	clock := time.Now()
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	newRunner := func(sup *supervisor) *outbox {
 		return &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
@@ -152,10 +151,10 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := api.mode(name); got != "deleted" {
-		t.Fatalf("Sandbox after linger cleanup = %s, want it still gone", got)
+		t.Fatalf("Sandbox after the tree's close = %s, want it still gone", got)
 	}
 	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || live {
-		t.Fatalf("tree after its linger cleanup is live = %t, %v; want its cleanup confirmed", live, err)
+		t.Fatalf("tree after its close is live = %t, %v; want its cleanup confirmed", live, err)
 	}
 }
 
@@ -222,8 +221,8 @@ func TestACloseDeletesAKeptVolumesSandbox(t *testing.T) {
 	}
 	t.Run("a close deletes a kept volume's Sandbox", func(t *testing.T) {
 		rig, api, name := overSandbox(t, true)
-		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour}, quietLogger(), workflowtest.Core)
+		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+			quietLogger(), workflowtest.Core)
 		rig.runner.handlers = []intake.Handler{engine}
 		if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
 			Key: rig.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
@@ -475,7 +474,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	base := time.Now()
 	clock := base
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, logger, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", logger)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st, tokens: outboxTokens{},
 		stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -725,39 +724,4 @@ func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.Supe
 		t.Fatalf("read the start rows of %s: %v", issue, err)
 	}
 	return starts
-}
-
-func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	ctx := context.Background()
-	root := checkRoot()
-	root.LingerUntil = nil
-	putOutboxIssue(t, pool, records, root)
-	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, _ := queuedImplementer(t, sup, root)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
-		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root.Key}, nil
-		}}}
-
-	row := checkStart(t, root, 1)
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("check start under a root that does not linger = %v, want the implementer started", err)
-	}
-	if got := machine.Claim(); got.LastStartRow != row.ID || len(rt.CallsOf("Resume")) != 1 {
-		t.Fatalf("implementer after the look's start = %s with last start %d and %d resumes, want it resumed by row %d",
-			got.State, got.LastStartRow, len(rt.CallsOf("Resume")), row.ID)
-	}
-	after := readIssue(t, pool, root.Key)
-	if after == nil {
-		t.Fatalf("%s is gone from the records after the look's start", root.Key)
-	}
-	if after.Status != "done" || after.TreeLeft() {
-		t.Fatalf("%s after the look's start = %q lingering until %v, want it left done under a tree that does not linger",
-			root.Key, after.Status, after.LingerUntil)
-	}
 }

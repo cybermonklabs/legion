@@ -108,7 +108,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		Reason: "a review asked for changes, while these Dispatch children of LEGION-186 were open: LEGION-187 (todo)", Since: releasedAt}
 	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
 	readingRoot := observedIssue("LEGION-198", "LEGION-198", "", "todo", phase.Done)
-	readingRoot.LingerUntil = &releasedAt
 	issues := []record.Issue{
 		observedIssue("LEGION-100", "LEGION-100", "", "done", phase.Done),
 		observedIssue("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted),

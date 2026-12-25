@@ -149,11 +149,10 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	}
 }
 
-func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
+func TestTheTreesStopWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(time.Hour)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done"}
 	putOutboxIssue(t, pool, records, root)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -167,10 +166,10 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now,
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "end_session", Tree: root.Tree, Role: claim.RoleArchitect,
-		Generation: 1, Reason: "the tree of LEGION-208 lingers"}, time.Now()))
+		Generation: 1, Reason: "the tree of LEGION-208 left the workflow"}, time.Now()))
 
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the linger's end: %v", err)
+		t.Fatalf("run the tree's stop: %v", err)
 	}
 	time.Sleep(3 * sup.deps.Timeouts.Stop)
 	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 || outboxRows(t, pool) != 1 {
@@ -182,7 +181,7 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the linger's end again after the turn: %v", err)
+		t.Fatalf("run the tree's stop again after the turn: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim().State; got != supervise.StateQueued || len(rt.CallsOf("Stop")) != 1 || outboxRows(t, pool) != 0 {
@@ -256,7 +255,6 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LastDispatchSeq: 5, HandedOver: true}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
@@ -310,8 +308,8 @@ func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
 	t.Parallel()
 	rt, sup, architect, implementer, readmit, _ := readmissionRig(t, func(sup *supervisor, token claim.Token) {
 		machine, _ := sup.Machine(token)
-		if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: token, Reason: "the tree of LEGION-208 lingers"}); err != nil {
-			t.Fatalf("the linger's end of %s: %v", token, err)
+		if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: token, Reason: "the tree of LEGION-208 left the workflow"}); err != nil {
+			t.Fatalf("the tree's stop of %s: %v", token, err)
 		}
 	})
 	readmit()

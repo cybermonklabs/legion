@@ -66,7 +66,7 @@ func TestAReassertLeavesItsRecordedIssueInTheWorkflow(t *testing.T) {
 				t.Errorf("recorded phase = %q, want %q unchanged", stored.Phase, phase.Implementing)
 			}
 			if rows := outboxRowsOf(t, pool, tc.key); rows != 0 {
-				t.Errorf("%d rows left for %s, want none: a linger would have queued its own", rows, tc.key)
+				t.Errorf("%d rows left for %s, want none: the tree's leave would have queued rows of its own", rows, tc.key)
 			}
 		})
 	}
@@ -77,7 +77,7 @@ func TestTheCloseEventTakesTheIssueOutAfterItsWriteWasRefused(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Linger: time.Hour, Clock: func() time.Time { return time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC) }}, quietLogger(), workflowtest.Core)
+		Clock: func() time.Time { return time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC) }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	ctx := context.Background()
 	const key = "LEGION-781"

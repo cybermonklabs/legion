@@ -35,7 +35,7 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 			apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 				Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
 		}},
-		{"the root's hand-over at its linger's expiry", true, func(apply func(string, intake.Fact)) {
+		{"a hand-over an earlier release recorded", true, func(apply func(string, intake.Fact)) {
 			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
 		}},
 	}
@@ -56,15 +56,11 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 }
 
 func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, carry func(apply func(id string, fact intake.Fact)), closeAsked bool) {
-	const stopTimeout, linger = 7 * time.Second, time.Hour
+	const stopTimeout = 7 * time.Second
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	start := time.Now().UTC().Truncate(time.Second)
-	until := start.Add(linger)
-	if handOver {
-		until = start
-	}
 	parent := rootKey
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
@@ -93,7 +89,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machineClock := &heldClock{at: start}
 	sup.deps.Clock, sup.deps.Timeouts.Stop, sup.deps.Store = machineClock, stopTimeout, trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
 	runner := &outbox{
@@ -125,7 +121,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 	if closeAsked {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "end_session", Tree: rootKey,
-			Role: claim.RoleImplementer, Generation: 1, Reason: "the tree of LEGION-207 lingers"}, clock))
+			Role: claim.RoleImplementer, Generation: 1, Reason: "the tree of LEGION-207 left the workflow"}, clock))
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the close's suspend: %v", err)
 		}
@@ -154,7 +150,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	var starts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts); err != nil || starts != 1 {
-		t.Fatalf("the carry's promotion queued %d starts of the implementer at generation 2, %v; want one", starts, err)
+		t.Fatalf("the carry queued %d starts of the implementer at generation 2, %v; want one", starts, err)
 	}
 
 	run("the carry's rows while the implementer's turn runs")

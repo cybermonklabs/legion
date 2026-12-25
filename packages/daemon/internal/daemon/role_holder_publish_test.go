@@ -349,12 +349,19 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
 	for _, issue := range []struct {
-		key    string
-		linger any
-	}{{"LEGION-2", nil}, {"LEGION-3", nil}, {"LEGION-6", r.clock().Add(time.Hour)}} {
+		key     string
+		closing bool
+	}{{"LEGION-2", false}, {"LEGION-3", false}, {"LEGION-6", true}} {
 		if _, err := r.pool.Exec(r.ctx, `insert into issues
-			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-			values ($1, $1, $2, 'done', 'done', 0, 'done', $1, 0, $3)`, issue.key, gatePublishProject, issue.linger); err != nil {
+			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $1, $2, 'done', 'done', 0, 'done', $1, 0)`, issue.key, gatePublishProject); err != nil {
+			t.Fatal(err)
+		}
+		if !issue.closing {
+			continue
+		}
+		if _, err := r.pool.Exec(r.ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`,
+			issue.key); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -47,8 +47,6 @@ const idleRigImage = "ghcr.io/example/worker@sha256:" + "aaaaaaaaaaaaaaaaaaaaaaa
 
 const idleRigTick = 250 * time.Millisecond
 
-const idleRigLinger = 72 * time.Hour
-
 const idleRigStopGrace = 60 * time.Second
 
 const idleRigFastPodLoadSettle = time.Millisecond
@@ -186,7 +184,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
 	apiSocket := takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port))
-	cfg.Linger = idleRigLinger
 	cfg.WorkerStopTimeout = idleRigStopGrace
 	idleRigSessionPassword(t, pool)
 	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{

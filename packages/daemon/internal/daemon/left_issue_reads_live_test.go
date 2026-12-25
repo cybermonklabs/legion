@@ -104,7 +104,6 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 	proof := newLiveProof(t, "scripts/e2e/left-issue-reads.sh")
 	proof.cfg.Project = "LR" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {ProductionCheck: claim.RoleTester}}
-	proof.cfg.Linger = time.Hour
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)

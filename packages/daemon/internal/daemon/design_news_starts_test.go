@@ -50,16 +50,16 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		state         supervise.ClaimState
-		given         int64
-		lingers, held bool
-		queued        bool
+		name       string
+		state      supervise.ClaimState
+		given      int64
+		left, held bool
+		queued     bool
 	}{
 		{name: "a live claim", state: supervise.StateIdle, given: 1, queued: true},
 		{name: "a claim owed its phase start", state: supervise.StateIdle, given: 0},
 		{name: "a failed claim", state: supervise.StateFailed, given: 1},
-		{name: "a lingering tree", state: supervise.StateIdle, given: 1, lingers: true},
+		{name: "a tree that left the workflow", state: supervise.StateIdle, given: 1, left: true},
 		{name: "an issue not at work", state: supervise.StateIdle, given: 1, held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -67,9 +67,8 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			root := r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			r.holder(reconcileRoot, claim.RoleReviewer, tc.state, tc.given)
-			if tc.lingers {
-				lingers := time.Now().Add(time.Hour)
-				root.LingerUntil = &lingers
+			if tc.left {
+				root.Phase = phase.Done
 				putOutboxIssue(t, r.pool, r.records, root)
 			}
 			if tc.held {
@@ -84,7 +83,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			if queued := len(starts) == 1; queued != tc.queued || len(starts) > 1 {
 				t.Fatalf("the news-only starts = %v, want one queued: %t", startsTo(starts), tc.queued)
 			}
-			if _, recorded := r.recorded(reconcilePair); recorded == (tc.lingers || tc.held) {
+			if _, recorded := r.recorded(reconcilePair); recorded == (tc.left || tc.held) {
 				t.Fatalf("the pair recorded = %t, want it recorded only where a member is owed it", recorded)
 			}
 

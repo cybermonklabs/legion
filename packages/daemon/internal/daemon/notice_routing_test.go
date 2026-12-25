@@ -132,13 +132,12 @@ func (p *holderPublisher) keptCopies() []outboxPublish {
 	return append([]outboxPublish(nil), p.kept...)
 }
 
-func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bool) record.Issue {
+func noticeTree(t *testing.T, pool *store.Pool, records record.Store, treeClosed bool) record.Issue {
 	t.Helper()
 	root, child := "LEGION-1", "LEGION-2"
 	rootIssue := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
-	if lingers {
-		until := time.Now().Add(time.Hour)
-		rootIssue.Phase, rootIssue.Status, rootIssue.LingerUntil = phase.Done, "done", &until
+	if treeClosed {
+		rootIssue.Phase, rootIssue.Status = phase.Done, "done"
 	}
 	putOutboxIssue(t, pool, records, rootIssue)
 	putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &root, Title: "Child", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
@@ -573,21 +572,21 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	basisEnded := record.Notice{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-208/spec",
 		Reason: "The approval request of LEGION-208's spec ended. LEGION-1 no longer waits for it."}
 	for _, tc := range []struct {
-		name    string
-		state   supervise.ClaimState
-		lingers bool
-		issue   string
-		notice  record.Notice
+		name       string
+		state      supervise.ClaimState
+		treeClosed bool
+		issue      string
+		notice     record.Notice
 	}{
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
-		{name: "the tree lingers before its architect's end_session ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
+		{name: "the tree closed before its architect's end_session ran", state: supervise.StateWorking, treeClosed: true, issue: "LEGION-2", notice: childClosed},
 		{name: "a basis notice with no architect claim", issue: "LEGION-1", notice: basisEnded},
 		{name: "a basis notice for a failed architect", state: supervise.StateFailed, issue: "LEGION-1", notice: basisEnded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			noticeTree(t, pool, records, tc.lingers)
+			noticeTree(t, pool, records, tc.treeClosed)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			if tc.state != "" {
 				architectClaim(t, sup, "LEGION-1", tc.state)
@@ -691,23 +690,23 @@ func TestANoticeForARootWhoseSessionEndedIsHeldUntilItHoldsItsRoleAgain(t *testi
 func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		session string
-		status  string
-		lingers bool
-		starts  bool
-		rows    int
+		name       string
+		session    string
+		status     string
+		treeClosed bool
+		starts     bool
+		rows       int
 	}{
 		{name: "its session ended", session: "ses-root", starts: true, rows: 2},
 		{name: "control: the root moved to backlog", session: "ses-root", status: "backlog", rows: 1},
 		{name: "control: an architect that never launched", rows: 1},
-		{name: "control: its tree lingers", session: "ses-root", lingers: true},
+		{name: "control: its tree closed", session: "ses-root", treeClosed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			noticeTree(t, pool, records, tc.lingers)
+			noticeTree(t, pool, records, tc.treeClosed)
 			if tc.status != "" {
 				root := readIssue(t, pool, "LEGION-1")
 				root.Status = tc.status
@@ -811,16 +810,16 @@ func exitedRootArchitect(t *testing.T, sup *supervisor) claim.Token {
 func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name            string
-		paused, lingers bool
-		leftWorkflow    bool
-		startQueued     bool
-		starts          bool
-		rows            int
+		name               string
+		paused, treeClosed bool
+		leftWorkflow       bool
+		startQueued        bool
+		starts             bool
+		rows               int
 	}{
 		{name: "its own exit", starts: true, rows: 2},
 		{name: "its own exit while the project is paused", paused: true, rows: 1},
-		{name: "its own exit in a lingering tree", lingers: true},
+		{name: "its own exit in a closed tree", treeClosed: true},
 		{name: "its own exit after the issue left the workflow", leftWorkflow: true, rows: 1},
 		{name: "its own exit while a start of the architect is queued", startQueued: true, rows: 2},
 	} {
@@ -828,7 +827,7 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			root := noticeTree(t, pool, records, tc.lingers)
+			root := noticeTree(t, pool, records, tc.treeClosed)
 			if tc.leftWorkflow {
 				root.Status = "backlog"
 				putOutboxIssue(t, pool, records, root)

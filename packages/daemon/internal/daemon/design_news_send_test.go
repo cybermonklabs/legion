@@ -454,7 +454,7 @@ func TestTheRootArchitectsSummarySentAfterTheGateClosedAgainTellsOwedMembersNoth
 	}
 }
 
-func TestALingeringTreesSummaryIsLeftWithNothingToSay(t *testing.T) {
+func TestTheSummaryOfATreeThatLeftTheWorkflowHasNothingToSay(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
 	var root *record.Issue
@@ -463,11 +463,10 @@ func TestALingeringTreesSummaryIsLeftWithNothingToSay(t *testing.T) {
 		root, err = r.records.Issue(r.ctx, tx, newsRoot)
 		return err
 	})
-	lingers := time.Now().Add(time.Hour)
-	root.LingerUntil = &lingers
+	root.Phase = phase.Done
 	putOutboxIssue(t, r.pool, r.records, *root)
 
 	if task, carried := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary()); task != "" || carried != nil {
-		t.Fatalf("the lingering tree's summary = %q carrying %+v, want nothing left to say", task, carried)
+		t.Fatalf("the summary of the tree that left the workflow = %q carrying %+v, want nothing left to say", task, carried)
 	}
 }

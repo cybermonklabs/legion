@@ -43,7 +43,7 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 		t.Fatalf("the architect's held task = %#v, want the start's task naming %s and %s", pending, onTheRoot, onTheChild)
 	}
 	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the lingering root's architect was prompted %#v, want the task held while nobody hears it", prompts)
+		t.Fatalf("the architect of the root waiting for its slot was prompted %#v, want the task held while nobody hears it", prompts)
 	}
 	held := keptDecisions(t, rig.pool, rig.records, heldTaskRoot)
 	if len(held) != 2 {
@@ -56,7 +56,7 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 		}
 	}
 
-	rig.linger()
+	rig.closeRoot()
 	rig.handOver()
 	if kept := keptDecisions(t, rig.pool, rig.records, heldTaskChild); len(kept) != 1 || kept[0].Ref != onTheChild {
 		t.Fatalf("the handed-over child keeps %s, want the one decision the held task named of it", keptRefs(kept))
@@ -97,7 +97,7 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 		t.Fatalf("the architect's held task = %#v, want the start's task naming %s", pending, onTheChild)
 	}
 
-	rig.linger()
+	rig.closeRoot()
 	rig.handOver()
 	if kept := keptDecisions(t, rig.pool, rig.records, heldTaskChild); len(kept) != 1 || kept[0].Ref != onTheChild {
 		t.Fatalf("the handed-over child keeps %s, want the one decision the held task named of it", keptRefs(kept))
@@ -367,14 +367,13 @@ func (r *heldTaskRig) decide(issue string) string {
 
 func (r *heldTaskRig) waitForSlot() {
 	r.t.Helper()
-	r.root.Status, r.root.HandedOver, r.root.LingerUntil = "todo", true, nil
+	r.root.Status, r.root.HandedOver = "todo", true
 	r.put(r.root)
 }
 
-func (r *heldTaskRig) linger() {
+func (r *heldTaskRig) closeRoot() {
 	r.t.Helper()
-	until := time.Now()
-	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Done, "done", &until
+	r.root.Phase, r.root.Status = phase.Done, "done"
 	r.put(r.root)
 }
 
@@ -382,7 +381,7 @@ func (r *heldTaskRig) readmit() {
 	r.t.Helper()
 	r.root.Generation++
 	r.root.TreeGeneration = r.root.Generation
-	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Admitted, "in_progress", nil
+	r.root.Phase, r.root.Status = phase.Admitted, "in_progress"
 	readmitOutboxRoot(r.t, r.pool, r.records, r.root)
 }
 

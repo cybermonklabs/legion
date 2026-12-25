@@ -31,11 +31,11 @@ import (
 const builderProject = "LEGION"
 
 const (
-	builderWaitingRoot   = "LEGION-2602"
-	builderLingeringRoot = "LEGION-2603"
-	builderMember        = "LEGION-2604"
-	builderTestingRoot   = "LEGION-2605"
-	builderPlanningRoot  = "LEGION-2606"
+	builderWaitingRoot  = "LEGION-2602"
+	builderLeftRoot     = "LEGION-2603"
+	builderMember       = "LEGION-2604"
+	builderTestingRoot  = "LEGION-2605"
+	builderPlanningRoot = "LEGION-2606"
 )
 
 type builderRig struct {
@@ -350,9 +350,8 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 
 func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
-	until := time.Now().Add(time.Hour)
-	root := record.Issue{Key: builderLingeringRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: builderProject, Tree: builderLingeringRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done",
+	root := record.Issue{Key: builderLeftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: builderProject, Tree: builderLeftRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done",
 		Rank: "U", LastDispatchSeq: 5, HandedOver: true}
 	parent := root.Key
 	r.put(root, record.Issue{Key: builderMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

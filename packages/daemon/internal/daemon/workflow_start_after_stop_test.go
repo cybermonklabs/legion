@@ -108,7 +108,6 @@ func startedAgainDaemonWithEvents(t *testing.T) (*store.Pool, config.Config, ove
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
 	events := &liveDispatch{t: t}
 	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project, events)
-	cfg.Linger = time.Hour
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
 	o.catchUpRetry = time.Millisecond
@@ -184,20 +183,19 @@ func seedSlottedMember(t *testing.T, dsn string, member record.Issue, worker sup
 	}
 }
 
-func lingerTree(t *testing.T, pool *store.Pool, records record.Store, key string) {
+func closeTreeRecord(t *testing.T, pool *store.Pool, records record.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		issue.Status, issue.DispatchStatus, issue.LingerUntil = "done", "done", &until
+		issue.Status, issue.DispatchStatus = "done", "done"
 		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Done)
 		return err
 	}); err != nil {
-		t.Fatalf("linger the tree of %s: %v", key, err)
+		t.Fatalf("close the tree of %s: %v", key, err)
 	}
 }
 
@@ -309,11 +307,11 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 		before := stopTheWorker(t, pool, rt, d, member, implementer)
 
-		lingerTree(t, pool, record.NewStore(), root)
+		closeTreeRecord(t, pool, record.NewStore(), root)
 		confirmOutboxNeverMerged(t, pool, root)
 		passed(t, pool, "after the tree closed")
 		if held := slotHolders(t, pool); !slices.Equal(held, []string{other}) {
-			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: a lingering tree's members give their slots back", held, other)
+			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: a closed tree's members give their slots back", held, other)
 		}
 
 		stored, eventID := events.storeNext(map[string]any{

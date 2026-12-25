@@ -186,9 +186,9 @@ func TestARetainedSessionBacklogIsAppliedWithoutAReversal(t *testing.T) {
 			if len(reversals) != 0 {
 				t.Fatalf("after the session's backlog: queued status reversals %v, want none", reversals)
 			}
-			if got.Status != "backlog" || got.Phase != phase.Done || got.LingerUntil == nil || got.Repo != "acme/widgets" {
-				t.Fatalf("after the session's backlog: status %s, phase %s, linger %v, repo %s; want backlog, done, a linger deadline and acme/widgets",
-					got.Status, got.Phase, got.LingerUntil, got.Repo)
+			if got.Status != "backlog" || got.Phase != phase.Done || !got.TreeStopped() || got.Repo != "acme/widgets" {
+				t.Fatalf("after the session's backlog: status %s, phase %s, repo %s; want backlog, done with its tree stopped, and acme/widgets",
+					got.Status, got.Phase, got.Repo)
 			}
 			if reads := client.readCount(); reads != 0 {
 				t.Fatalf("Dispatch was read %d times for a recorded issue, want none", reads)

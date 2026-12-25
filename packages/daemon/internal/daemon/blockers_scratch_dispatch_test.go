@@ -544,11 +544,14 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	})
 
 	setDispatchStatus(t, baseURL, free, "done")
-	state, body = settled(t, d, "hand "+child+" over as a root of its own once "+free+" closed", func(s api.State) bool {
-		return s.Issues[child].Tree == child
+	state, body = settled(t, d, "record "+free+" done once a person closed it", func(s api.State) bool {
+		return s.Issues[free].Phase == phase.Done
 	})
-	t.Logf("the state once %s closed and its tree finished, handing over %s, held in it on %s:\n%s", free, child, elsewhere, body)
-	checked(child, "once its finished tree handed it over", state, body)
+	t.Logf("the state once %s closed and its tree finished, %s held in it on %s:\n%s", free, child, elsewhere, body)
+	if got := state.Issues[child]; got.Tree != free {
+		t.Fatalf("%s stands in the tree of %s once %s closed; want it kept in the tree of %s: a close hands no child over\nstate %s",
+			child, got.Tree, free, free, body)
+	}
 
 	setDispatchStatus(t, baseURL, unlinked, "backlog")
 	setDispatchStatus(t, baseURL, unlinked, "todo")
@@ -578,7 +581,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return slices.Contains(s.Admission.Active, free) || (slices.Contains(s.Admission.Waiting, free) && named)
 	})
-	t.Logf("the state once %s, a tree that ran, was taken back after its linger while it waits on %s:\n%s", free, elsewhere, body)
+	t.Logf("the state once %s, a tree that ran, was taken back after it left the workflow while it waits on %s:\n%s", free, elsewhere, body)
 	if err := pool.QueryRow(t.Context(), `select blockers from dispatch_issues where key = $1`, free).Scan(&mirrored); err != nil {
 		t.Fatalf("read the daemon's mirror of %s: %v", free, err)
 	}
@@ -586,12 +589,12 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("the daemon mirrors %s as waiting on %v; want %s, the link Dispatch made before the todo\nstate %s", free, mirrored, elsewhere, body)
 	}
 	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Slot == nil {
-		t.Fatalf("Legion left %s out of a slot (active = %v, its slot %v) though it is a tree that ran, taken back after its linger, "+
+		t.Fatalf("Legion left %s out of a slot (active = %v, its slot %v) though it is a tree that ran, taken back after it left the workflow, "+
 			"which starts again whatever its links say: it checked the tree it takes back against %s\nstate %s",
 			free, state.Admission.Active, state.Issues[free].Slot, elsewhere, body)
 	}
 	if namedTakenBack != nil {
-		t.Fatalf("Legion named %s, a tree that ran and was taken back after its linger, in admission.blocked = %v\nstate %s",
+		t.Fatalf("Legion named %s, a tree that ran and was taken back after it left the workflow, in admission.blocked = %v\nstate %s",
 			free, namedTakenBack, body)
 	}
 	for _, key := range []string{child, unlinked} {

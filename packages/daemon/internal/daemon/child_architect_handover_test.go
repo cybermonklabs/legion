@@ -1,16 +1,22 @@
 package daemon
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
+func TestAHandOverAnEarlierReleaseRecordedKeepsTheChildsArchitectsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
@@ -33,14 +39,22 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 		Title: "root", Rank: "U", HandedOver: true})
 	rig.drain()
 	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != before.Session {
-		t.Fatalf("the child's architect while its tree lingers = %+v, want it suspended with its session", got)
+		t.Fatalf("the child's architect after its tree closed = %+v, want it queued with its session", got)
+	}
+	if len(rig.dispatch.handOvers) != 0 {
+		t.Fatalf("the root's close wrote the hand-overs %v, want none: a close hands no child over", rig.dispatch.handOvers)
 	}
 
 	called := len(rig.rt.Calls())
-	rig.apply("linger-end", intake.TreeCloseDue{Issue: doorRoot, Generation: 1})
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.records.PutHandover(ctx, tx, record.Handover{Issue: doorChild, Tree: doorRoot, Generation: 1})
+	}); err != nil {
+		t.Fatalf("record the hand-over of %s: %v", doorChild, err)
+	}
+	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, doorChild, record.HandOverStatusWrite("todo", started.Status, doorRoot, 1), time.Now()))
 	rig.drain()
 	if !slices.ContainsFunc(rig.dispatch.handOvers, func(written string) bool { return strings.HasPrefix(written, doorChild+" todo") }) {
-		t.Fatalf("the linger's end wrote the hand-overs %v, want %s handed to Legion as todo", rig.dispatch.handOvers, doorChild)
+		t.Fatalf("the recorded hand-over wrote %v, want %s handed to Legion as todo", rig.dispatch.handOvers, doorChild)
 	}
 	handed := readIssue(t, rig.pool, doorChild)
 	if handed.Tree != doorChild || handed.Generation <= started.Generation || handed.HandedOverFrom != "" {

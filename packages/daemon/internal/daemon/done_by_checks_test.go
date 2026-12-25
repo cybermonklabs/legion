@@ -610,12 +610,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	tester.endTurn()
 
 	r.awaitCloseReadApplied(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
-	r.awaitIssue(first, "the close", func(issue api.Issue) error {
-		if issue.Phase != phase.Done || issue.LingerUntil == nil {
-			return fmt.Errorf("it stands in %s, lingering until %v, want done with its tree lingering", issue.Phase, issue.LingerUntil)
-		}
-		return nil
-	})
+	r.awaitIssue(first, "the close", inPhase(phase.Done))
 	row := r.issueRow(first)
 	if row.ClosedOnChecksAt == nil {
 		t.Fatalf("%s closed with no closed_on_checks_at", first)

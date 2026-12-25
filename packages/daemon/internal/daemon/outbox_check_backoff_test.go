@@ -318,7 +318,6 @@ func productionLookHoldsAfterTreeCleanup(t *testing.T, retired bool) {
 	t.Helper()
 	r := newBuilderRig(t)
 	issue := checkRoot()
-	issue.LingerUntil = nil
 	r.put(issue)
 	r.openTree(issue.Key)
 	if retired {
@@ -422,7 +421,7 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 	issue := checkRoot()
 	check := openCheck(issue, "a1b2c3d4")
 	issue.Generation, issue.NextChange, issue.NextChangeFollows, issue.NextChangeFollowsRepo = 2, 2, check.Number, check.Repo
-	issue.Phase, issue.Status, issue.LingerUntil = phase.Reviewing, "needs_review", nil
+	issue.Phase, issue.Status = phase.Reviewing, "needs_review"
 	issue.Merge = record.Merge{Repo: check.Repo, Number: check.Number, SHA: check.MergeSHA,
 		Head: stepRecordsHead, Base: issue.DefaultBranch, MergedAt: check.OpenedAt.Add(-time.Hour)}
 	wait, err := json.Marshal(record.StoredWait{NextChange: &record.WaitChange{Generation: issue.Generation,
@@ -654,7 +653,6 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	t.Helper()
 	r := newBuilderRig(t)
 	issue := checkRoot()
-	issue.LingerUntil = nil
 	r.put(issue)
 	r.openTree(issue.Key)
 	r.sup.store = r.st
