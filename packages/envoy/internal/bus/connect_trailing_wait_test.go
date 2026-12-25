@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -111,13 +110,12 @@ func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	}
 }
 
-// handshakesUntilTheGiveUp gives each try of the client a connect timeout at the test's give-up in
-// place of connectTimeout: the bound of its TCP dial, its SOCKS5 negotiation and its NATS handshake
-// (connectTrying), which a loaded machine can pass, making one dial more than the row counts.
-// WithCredential is the client's one option that takes a nats.Option; the rows that take it reach
-// servers that ask for no credential.
+func withConnectTimeoutUntil(end clock.Deadline) DialOption {
+	return func(o *connectOpts) { o.connectTimeout = setWait{end: end} }
+}
+
 func handshakesUntilTheGiveUp(t *testing.T) DialOption {
-	return WithCredential(nats.Timeout(untilGiveUp(t)), nil)
+	return withConnectTimeoutUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }
 
 func closingDial(t *testing.T) *closingListener {

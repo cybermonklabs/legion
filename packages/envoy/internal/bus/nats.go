@@ -106,6 +106,7 @@ type connectOpts struct {
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
 	requestWait                 setWait
+	connectTimeout              setWait
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	startDeadline               clock.Deadline
 }
@@ -126,6 +127,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
+	}
+	if o.connectTimeout != (setWait{}) {
+		settings = append(settings, connectTimeoutLeft(o.connectTimeout))
 	}
 	if len(settings) == 1 {
 		return credential
@@ -324,10 +328,11 @@ func WithStartDeadline(end clock.Deadline) DialOption {
 // connectTries with no deadline. Its caller releases the context once the start has ended: a start
 // that connected holds nothing of it.
 func (o connectOpts) startDial() (context.Context, context.CancelFunc, int) {
+	ctx := withHandshakeLimit(context.Background(), o.connectTimeout)
 	if o.background || o.startDeadline.IsZero() {
-		return context.Background(), func() {}, connectTries
+		return ctx, func() {}, connectTries
 	}
-	ctx, cancel := o.startDeadline.WithTimeout(clock.Real(), context.Background(), 0)
+	ctx, cancel := o.startDeadline.WithTimeout(clock.Real(), ctx, 0)
 	return ctx, cancel, math.MaxInt
 }
 func WithReconnectWait(d time.Duration) DialOption {
@@ -501,6 +506,7 @@ type Client struct {
 	publishBoundClock       clock.Clock
 	dialClock               clock.Clock
 	requestWait             setWait
+	connectTimeout          setWait
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
 
@@ -686,6 +692,7 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
+		connectTimeout:              opts.connectTimeout,
 		connectedVersion:            opts.connectedVersion,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
@@ -1847,7 +1854,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			continue
 		}
 
-		nc, err := connectWithContext(ctx, newCallbackLines(c.log(), c.name), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
+		nc, err := connectWithContext(withHandshakeLimit(ctx, c.connectTimeout), newCallbackLines(c.log(), c.name), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
 		if err != nil {
 			return c.lostIfClosed(err, conn, true)
 		}
