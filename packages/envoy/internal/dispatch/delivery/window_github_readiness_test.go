@@ -443,6 +443,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h2","check_runs":[{"name":"ci-ok","id":300,"app_id":15368}]}`}
 	eventDone, control := make(chan error, 1), make(chan error, 1)
 	gate := storetest.NewStatementGate()
+	writerPool, writerPID := windowChecksConnection(t, pool, gate)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, "with checks as materialized")
 	}, func(ctx context.Context, _ *pgx.Conn) {
@@ -455,9 +456,8 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		for deadline.Err() == nil {
 			var waiting bool
 			err := pool.QueryRow(deadline, `select exists (select from pg_stat_activity
-				where datname=current_database() and pid<>pg_backend_pid() and state='active' and wait_event_type='Lock'
-				and query like 'select f.number, f.head_sha, v.observation%'
-				and cardinality(pg_blocking_pids(pid)) > 0)`).Scan(&waiting)
+				where datname=current_database() and wait_event_type='Lock' and $1::int = any(pg_blocking_pids(pid)))`,
+				int64(writerPID)).Scan(&waiting)
 			if err != nil || waiting {
 				control <- err
 				return
@@ -467,9 +467,8 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
-		control <- fmt.Errorf("event never waited for the sweep's facts row: %w", deadline.Err())
+		control <- fmt.Errorf("event never waited for the sweep: %w", deadline.Err())
 	})
-	writerPool, _ := windowChecksConnection(t, pool, gate)
 	writer := WindowReconcile{pool: writerPool}
 	parsed, err := settingRepo(repo)
 	if err != nil {

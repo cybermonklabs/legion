@@ -117,6 +117,10 @@ func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
 }
 
+func lockReadinessPull(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-pull:' || $1 || ':' || $2, 0))`, repo, strconv.Itoa(number))
+}
+
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {
 	if len(checks) == 0 {
 		return nil
