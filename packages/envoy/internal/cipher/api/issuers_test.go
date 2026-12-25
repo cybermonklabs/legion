@@ -164,6 +164,7 @@ func TestATokenLoginWhoseIssuerCannotBeReadSpendsNoAddressBucket(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 2},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 100},
+			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	for i := range 4 {
