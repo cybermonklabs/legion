@@ -322,6 +322,7 @@ func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg) *funcNode {
 	}
 	n := p.newFunc(t, nil)
 	n.fn, n.sig = fn, fn.Signature
+	n.takes = slices.DeleteFunc(p.typePkgs(receiverOf(fn)), func(taken *typedPkg) bool { return taken == t })
 	p.synth[key] = n
 	p.markFunc(t, fn)
 	p.setResults(n)

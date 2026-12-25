@@ -31,7 +31,7 @@ type funcNode struct {
 	outer   *funcNode
 	results []*node
 	tmpl    *template
-	// takes is each repository package, beside pkg, whose types an instance takes.
+	// takes is each repository package, beside pkg, whose types an instance or a wrapper takes.
 	takes []*typedPkg
 }
 
