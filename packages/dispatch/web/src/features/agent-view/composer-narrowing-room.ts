@@ -49,11 +49,21 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
         visual?.width !== visualWidth ||
         visual?.height !== visualHeight ||
         (Number.isFinite(nextMaximum) && (!Number.isFinite(maximum) || nextMaximum < maximum));
-      if (ended) stop();
+      if (ended) {
+        console.info(`WORKSPACE_GEOMETRY ended ${JSON.stringify({
+          inDocument: box.isConnected, pane: pane.getAttribute("data-pane"),
+          hidden: pane.closest("[hidden],[inert]") !== null,
+          width: [width, window.innerWidth], windowHeight: [windowHeight, window.innerHeight],
+          visualWidth: [visualWidth, visual?.width], visualHeight: [visualHeight, visual?.height],
+          maximum: [maximum, nextMaximum], inlineMin: box.style.minHeight,
+        })}`);
+        stop();
+      }
       return ended;
     },
   });
   const release = () => {
+    console.info(`WORKSPACE_GEOMETRY release ${new Error().stack}`);
     stop();
     floor.release();
   };
@@ -65,9 +75,11 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
     });
   };
   floor.hold(input, height);
+  console.info(`WORKSPACE_GEOMETRY hold ${JSON.stringify({ height, inlineMin: input.style.minHeight })}`);
   return {
     release,
     commit: (caused) => {
+      console.info(`WORKSPACE_GEOMETRY commit ${JSON.stringify({ caused, released, inlineMin: input.style.minHeight })}`);
       if (released || listening !== undefined) return;
       if (caused) {
         release();

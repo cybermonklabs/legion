@@ -1297,6 +1297,9 @@ test("a wrapping draft keeps a populated transcript still when another tab remov
   context,
   page,
 }) => {
+  page.on("console", (message) => {
+    if (message.text().startsWith("WORKSPACE_GEOMETRY ")) console.info(message.text());
+  });
   const [first, second] = ["Workspace 1", "Workspace 2"].map((name) => ({
     id: crypto.randomUUID(),
     name,
@@ -1384,6 +1387,24 @@ test("a wrapping draft keeps a populated transcript still when another tab remov
       await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
     ).toBe(true);
     const before = await settledValue("the wrapping draft's retained scroll offsets", offsets);
+    const readGeometry = (stage: "before" | "after") =>
+      thread.evaluate((viewport, at) => {
+        const pane = viewport.closest("[data-pane=left]");
+        const box = pane?.querySelector<HTMLTextAreaElement>("textarea[data-agent-message]");
+        if (!box) throw new Error("probe could not see the retained composer");
+        return {
+          at,
+          scrollTop: viewport.scrollTop,
+          scrollHeight: viewport.scrollHeight,
+          clientHeight: viewport.clientHeight,
+          boxHeight: box.getBoundingClientRect().height,
+          boxWidth: box.clientWidth,
+          inlineMin: box.style.minHeight,
+          computedMin: getComputedStyle(box).minHeight,
+          viewport: [window.innerWidth, window.innerHeight],
+        };
+      }, stage);
+    console.info("WORKSPACE_GEOMETRY wrap", await readGeometry("before"));
 
     await showInOther.click();
     await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
@@ -1400,6 +1421,7 @@ test("a wrapping draft keeps a populated transcript still when another tab remov
       await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
     ).toBe(true);
     await expect(turns).toHaveCount(40);
+    console.info("WORKSPACE_GEOMETRY wrap", await readGeometry("after"));
     await expectStillOnBody(
       page,
       offsets,
@@ -1429,6 +1451,9 @@ test("an empty composer keeps a populated transcript still when another tab remo
   context,
   page,
 }) => {
+  page.on("console", (message) => {
+    if (message.text().startsWith("WORKSPACE_GEOMETRY ")) console.info(message.text());
+  });
   const [first, second] = await seedWorkspaceAgents(2);
   await seedFocusTranscript(
     first.id,
@@ -1480,7 +1505,13 @@ test("an empty composer keeps a populated transcript still when another tab remo
           node.clientWidth -
           Number.parseFloat(style.paddingLeft) -
           Number.parseFloat(style.paddingRight);
-        return measure.measureText(text).width <= room;
+        const textWidth = measure.measureText(text).width;
+        console.info(`WORKSPACE_GEOMETRY hint ${JSON.stringify({
+          font: measure.font, fontSize: style.fontSize, lineHeight: style.lineHeight,
+          room, textWidth, screen: window.innerWidth, textLength: text.length,
+          paneWidth: node.closest("[data-pane=left]")?.getBoundingClientRect().width,
+        })}`);
+        return textWidth <= room;
       }, hint);
     const emptyHeight = await settledValue("the empty composer's height", inputHeight);
     expect(await hintFits(), "the whole hint must not fit in the split pane").toBe(false);
