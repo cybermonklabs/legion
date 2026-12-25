@@ -28,15 +28,8 @@ go_library(
 `
 }
 
-// The bazel_format fixture: on a tree of the head's own files (@registry_head_bazel, tree.tar),
-// with the head's MODULE.bazel, MODULE.bazel.lock, .bazelversion and root BUILD.bazel, a map with
-// bazel_format moves a package the test adds to the tools module out of internal/, where Gazelle
-// writes a go_library's visibility public. The move's head is as its author commits it, with that
-// visibility, which the head's //:gazelle writes and the kind transform does not. With the sealed
-// nested Bazel of the head's module graph and the declared buildozer and buildifier, the declared
-// comparison regenerates the head, and that Bazel downloads nothing; the same comparison with git
-// alone on PATH refuses the map with no-bazel-tool.
 func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *testing.T) {
+	target := fixtureRegistryTarget(t, registryFormatTarget)
 	if os.Getenv("TEST_SRCDIR") == "" {
 		t.Skip("run //tools/moves/registry:registry_format_test, which gives this test the head's tree and the sealed Bazel, buildozer and buildifier of its module graph")
 	}
@@ -70,7 +63,7 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := compareProjected(t, out, "head")
+	report, err := compareProjectedTargets(t, out, "head", target)
 	if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{m.ID}) {
 		t.Fatalf("declared comparison of the bazel_format map = %+v, %v; want %s regenerated", report, err, m.ID)
 	}
@@ -88,7 +81,7 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	report, err = compareProjected(t, out, "head")
+	report, err = compareProjectedTarget(t, out, "head", target)
 	var refusal *refuse.Refusal
 	if err != nil || len(report.Problems) != 1 || !errors.As(report.Problems[0], &refusal) || refusal.Kind != "no-bazel-tool" || refusal.Subject != "bazel" {
 		t.Fatalf("declared comparison of the bazel_format map with git alone on PATH = %+v, %v; want one no-bazel-tool refusal naming bazel", report, err)

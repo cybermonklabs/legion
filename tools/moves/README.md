@@ -87,7 +87,10 @@ In a jj workspace, it uses the name and email from jj for the merge commit.
 It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
-The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`. Only the bridge's reinstall test runs `bun install`, from declared download inputs. Routine split and join fixtures run as Bazel-built executables. Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
+The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`.
+Only the bridge's reinstall test runs `bun install`, from declared download inputs.
+Routine split and join fixtures run as Bazel-built executables.
+Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
 
 ## The map
 
@@ -689,7 +692,9 @@ It requires each Gazelle diff to be empty and `bazel mod tidy` to change neither
 It requires each moved package to keep its target names, its libraries to take the root's internal visibility and a fresh Gazelle run to give it the same names, and `model` to keep its rules.
 It requires the derived targets, and the `go_test_part` targets among them that the build test leaves out, to be the ones `native_clock_targets.bzl` lists, and the action's two trees to be the pinned carried commits', naming the first path of the output that differs.
 It requires no target of the build test's closure to carry `no-sandbox`, `requires-network` or `local`, which Bazel copies into the target's actions (`:native_clock_tagged`, a `genquery` of that closure).
-It reads the compatibility patch and fails on a changed line that names a folded module's path or a carried label, a changed `module`, `replace` or `tool` line of a module file, a changed line of a BUILD or `.bzl` file that sets or passes `name`, `visibility` or `default_visibility`, and any file that is not a BUILD, module, `.bzl` or Go file.
+It classifies both paths of each compatibility-patch entry, including metadata-only renames, copies, mode changes and empty-file changes.
+Both paths must name BUILD, module, `.bzl` or Go files; binary content whose changed lines cannot be checked is refused.
+It fails on a changed line that names a folded module's path or a carried label, a changed `module`, `replace` or `tool` line of a module file, or a changed line of a BUILD or `.bzl` file that sets or passes `name`, `visibility` or `default_visibility`.
 
 The carried commits are pushed once to a tag of this repository, `fixtures/native-clock-carried-<n>`: the map commit on the fixture's head, and the output on it.
 `@native_clock_carried` is the output commit, fetched as GitHub's archive of it, held to its SHA-256 and its tree.
@@ -727,6 +732,8 @@ Each target checks the maps sent to the label that Bazel runs it as (`TEST_TARGE
 `//tools/moves/registry:registry_fold_test` checks each other `module_merge` map, and runs the fold's fixtures; it declares their module trees.
 `//tools/moves/registry:registry_test` checks every other map, and that no map `main` has merged was edited, and runs every other test of the package; it declares none of those tools or trees.
 `TestRegistryTargetsTestEveryMap` requires each kind of map, with and without `bazel_format`, to go to the one target that declares what its check runs.
+The ordinary-map, fold and formatter fixtures each check a nonempty comparison under their own `TEST_TARGET` and both other labels.
+Only the assigned label selects the fixture's map; either other label selects none.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.

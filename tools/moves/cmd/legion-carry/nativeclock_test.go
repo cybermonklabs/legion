@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -72,12 +73,6 @@ type nativeClockResult struct {
 	Derivation string                        `json:"derivation"`
 }
 
-// TestNativeClockCarry is NativeClockCarry, the build action of
-// //tools/moves/cmd/legion-carry:native_clock_carried (tools/moves/README.md, "Native clock proof"). On
-// the whole tree of cybermonklabs/legion#6877's head with its compatibility patch, with that tree's own
-// Bazel, which reads no network, the built CLI applies the root-module map and the move of the clock
-// closure. The action writes the trees it made and what that tree's own module graph says of them; the
-// small tests below read both.
 func TestNativeClockCarry(t *testing.T) {
 	runfiles, missing := map[string]string{}, []string{}
 	for _, input := range nativeClockInputs {
@@ -381,10 +376,6 @@ func nativeClockLeavesOut(dir string, targets []string) ([]string, error) {
 	return left, nil
 }
 
-// native_clock_build_test leaves out a go_test_part only where it compiles its base's archive again: a
-// part that sets only run attributes, whose base the build test builds and sets no compile attribute
-// that its parts do not take. A part with gc_goopts or gotags of its own, a part of a base that sets
-// gotags, and a part whose base is not built are built.
 func TestNativeClockLeftOutParts(t *testing.T) {
 	dir := t.TempDir()
 	testrepo.Write(t, dir, map[string]string{"pkg/BUILD.bazel": `go_test(name = "pkg_test", srcs = ["a_test.go"], embed = [":pkg"], deps = ["//dep"], gc_goopts = ["-N"], size = "small")
@@ -420,7 +411,6 @@ func nativeClockRequireNoDownload(t *testing.T, cache string, cached []string) {
 	t.Logf("the nested Bazel downloaded nothing: its repository cache holds the %d files it was given", len(cached))
 }
 
-// Without each input, NativeClockCarry fails naming it.
 func TestNativeClockPrerequisites(t *testing.T) {
 	// Under a shard, the shard's variables would shard the child too, and its shard may not hold
 	// TestNativeClockCarry.
@@ -453,9 +443,6 @@ func nativeClockRunfile(t *testing.T, variable string) string {
 	return filepath.Join(os.Getenv("TEST_SRCDIR"), value)
 }
 
-// The carried fixture's trees are the pinned carried commits' (fixtures/native-clock-carried-<n>),
-// whose head main's graph builds; when the carry's output changes, the test names the first path of
-// the output that differs from the pin.
 func TestNativeClockCarriedIsPinned(t *testing.T) {
 	carried, pin, files := nativeClockRunfile(t, nativeClockCarried), nativeClockRunfile(t, nativeClockPin), nativeClockRunfile(t, nativeClockPinFiles)
 	pinned := map[string]string{}
@@ -505,12 +492,6 @@ func nativeClockFirstDifference(lsTree, lsFiles string) string {
 	return "no path"
 }
 
-// What the carried tree's own module graph says of it, recorded by NativeClockCarry: Gazelle's diff of
-// the whole tree is empty at each stage; bazel mod tidy changes no module file (MODULE.bazel and the
-// module files it includes; the lock it rewrites too is not compared); each moved package keeps its
-// target names, its libraries take the root's internal visibility and a fresh Gazelle run gives it the
-// same names; untouched model keeps its rules; and the targets the move reaches, and the parts among
-// them that the build test leaves out (nativeClockLeavesOut), are the ones native_clock_targets.bzl lists.
 func TestNativeClockResults(t *testing.T) {
 	results, targets := nativeClockRunfile(t, nativeClockResults), nativeClockRunfile(t, nativeClockTargets)
 	var r nativeClockResult
@@ -577,9 +558,6 @@ func TestNativeClockResults(t *testing.T) {
 	}
 }
 
-// No target of the build test's closure carries no-sandbox, requires-network or local, which Bazel
-// copies into its actions (genquery :native_clock_tagged), so that build runs every carried action in
-// the sandbox with no network.
 func TestNativeClockBuildIsSandboxed(t *testing.T) {
 	tagged := nativeClockRunfile(t, nativeClockTagged)
 	for _, label := range strings.Fields(testrepo.Read(t, filepath.Dir(tagged), filepath.Base(tagged))) {
@@ -587,73 +565,537 @@ func TestNativeClockBuildIsSandboxed(t *testing.T) {
 	}
 }
 
-// The compatibility patch changes no line that names a folded module's path or a carried label, no
-// module, replace or tool line of a module file, and no line of a BUILD or .bzl file that sets or
-// passes name, visibility or default_visibility; and it touches only BUILD, module, .bzl and Go files.
 func TestNativeClockCompatibilityPatch(t *testing.T) {
 	patch := nativeClockRunfile(t, nativeClockPatch)
 	for _, problem := range nativeClockPatchProblems(testrepo.Read(t, filepath.Dir(patch), filepath.Base(patch))) {
 		t.Errorf("native_clock_compatibility.diff: %s", problem)
 	}
+
+	hunk := func(file, body string) string {
+		oldLines, newLines := 0, 0
+		for line := range strings.Lines(body) {
+			if line[0] != '+' {
+				oldLines++
+			}
+			if line[0] != '-' {
+				newLines++
+			}
+		}
+		return fmt.Sprintf("diff --git a/%s b/%s\nindex 1234567..89abcde 100644\n--- a/%s\n+++ b/%s\n@@ -1,%d +1,%d @@\n%s",
+			file, file, file, file, oldLines, newLines, body)
+	}
+	metadata := func(from, to, headers string) string {
+		return fmt.Sprintf("diff --git a/%s b/%s\n%s", from, to, headers)
+	}
+	for _, tc := range []struct {
+		name, diff string
+		allowed    bool
+	}{
+		{
+			name: "README rename",
+			diff: metadata("README.md", "GUIDE.md", "similarity index 100%\nrename from README.md\nrename to GUIDE.md\n"),
+		},
+		{
+			name: "README executable mode",
+			diff: metadata("README.md", "README.md", "old mode 100644\nnew mode 100755\n"),
+		},
+		{
+			name: "rename forbidden source only",
+			diff: metadata("README.md", "helper.go", "similarity index 100%\nrename from README.md\nrename to helper.go\n"),
+		},
+		{
+			name: "rename forbidden destination only",
+			diff: metadata("helper.go", "README.md", "similarity index 100%\nrename from helper.go\nrename to README.md\n"),
+		},
+		{
+			name: "copy forbidden source only",
+			diff: metadata("README.md", "helper.go", "similarity index 100%\ncopy from README.md\ncopy to helper.go\n"),
+		},
+		{
+			name: "copy forbidden destination only",
+			diff: metadata("helper.go", "README.md", "similarity index 100%\ncopy from helper.go\ncopy to README.md\n"),
+		},
+		{
+			name: "quoted forbidden source",
+			diff: "diff --git \"a/docs/read\\tme.md\" b/helper.go\nsimilarity index 100%\nrename from \"docs/read\\tme.md\"\nrename to helper.go\n",
+		},
+		{
+			name: "quoted forbidden destination",
+			diff: "diff --git a/helper.go \"b/docs/read\\042me.md\"\nsimilarity index 100%\ncopy from helper.go\ncopy to \"docs/read\\042me.md\"\n",
+		},
+		{
+			name:    "Go executable mode",
+			diff:    metadata("helper.go", "helper.go", "old mode 100644\nnew mode 100755\n"),
+			allowed: true,
+		},
+		{
+			name:    "BUILD executable mode",
+			diff:    metadata("BUILD.bazel", "BUILD.bazel", "old mode 100644\nnew mode 100755\n"),
+			allowed: true,
+		},
+		{
+			name:    "Go rename",
+			diff:    metadata("old.go", "new.go", "similarity index 100%\nrename from old.go\nrename to new.go\n"),
+			allowed: true,
+		},
+		{
+			name:    "Go copy",
+			diff:    metadata("old.go", "new.go", "similarity index 100%\ncopy from old.go\ncopy to new.go\n"),
+			allowed: true,
+		},
+		{
+			name:    "carried BUILD rename needs identity review",
+			diff:    metadata("packages/envoy/internal/clock/BUILD.bazel", "packages/envoy/internal/clockx/BUILD.bazel", "similarity index 100%\nrename from packages/envoy/internal/clock/BUILD.bazel\nrename to packages/envoy/internal/clockx/BUILD.bazel\n"),
+			allowed: true,
+		},
+		{
+			name: "carried BUILD renamed to forbidden kind",
+			diff: metadata("packages/envoy/internal/clock/BUILD.bazel", "packages/envoy/internal/clockx/README.md", "similarity index 100%\nrename from packages/envoy/internal/clock/BUILD.bazel\nrename to packages/envoy/internal/clockx/README.md\n"),
+		},
+		{
+			name: "forbidden kind renamed to carried BUILD",
+			diff: metadata("packages/envoy/internal/clock/README.md", "packages/envoy/internal/clockx/BUILD.bazel", "similarity index 100%\nrename from packages/envoy/internal/clock/README.md\nrename to packages/envoy/internal/clockx/BUILD.bazel\n"),
+		},
+		{
+			name:    "quoted Go rename",
+			diff:    "diff --git \"a/old\\tname.go\" \"b/new\\042name.go\"\nsimilarity index 100%\nrename from \"old\\tname.go\"\nrename to \"new\\042name.go\"\n",
+			allowed: true,
+		},
+		{
+			name:    "spaces in metadata paths",
+			diff:    metadata("old name.go", "new name.go", "similarity index 100%\nrename from old name.go\nrename to new name.go\n"),
+			allowed: true,
+		},
+		{
+			name:    "diff separator in path",
+			diff:    metadata("dir b/nested/helper.go", "dir b/nested/helper.go", "old mode 100644\nnew mode 100755\n"),
+			allowed: true,
+		},
+		{
+			name:    "quoted Go text",
+			diff:    "diff --git \"a/helper\\tname.go\" \"b/helper\\tname.go\"\nindex 1234567..89abcde 100644\n--- \"a/helper\\tname.go\"\n+++ \"b/helper\\tname.go\"\n@@ -1 +1 @@\n-import _ \"example.com/outside/old\"\n+import _ \"example.com/outside/new\"\n",
+			allowed: true,
+		},
+		{
+			name: "quoted forbidden text",
+			diff: "diff --git \"a/read\\tme.md\" \"b/read\\tme.md\"\nindex 1234567..89abcde 100644\n--- \"a/read\\tme.md\"\n+++ \"b/read\\tme.md\"\n@@ -1 +1 @@\n-old\n+new\n",
+		},
+		{
+			name: "rename source BUILD identity hunk",
+			diff: metadata("BUILD.bazel", "helper.go", "similarity index 80%\nrename from BUILD.bazel\nrename to helper.go\nindex 1234567..89abcde 100644\n--- a/BUILD.bazel\n+++ b/helper.go\n@@ -1,4 +1,4 @@\n shared one\n shared two\n shared three\n-name = \"old\"\n+package helper\n"),
+		},
+		{
+			name: "rename destination BUILD identity hunk",
+			diff: metadata("helper.go", "BUILD.bazel", "similarity index 80%\nrename from helper.go\nrename to BUILD.bazel\nindex 1234567..89abcde 100644\n--- a/helper.go\n+++ b/BUILD.bazel\n@@ -1,4 +1,4 @@\n shared one\n shared two\n shared three\n-package helper\n+name = \"new\"\n"),
+		},
+		{
+			name:    "Go rename with outside import hunk",
+			diff:    metadata("old.go", "new.go", "similarity index 80%\nrename from old.go\nrename to new.go\nindex 1234567..89abcde 100644\n--- a/old.go\n+++ b/new.go\n@@ -1,4 +1,4 @@\n package helper\n \n // dependency\n-import _ \"example.com/outside/old\"\n+import _ \"example.com/outside/new\"\n"),
+			allowed: true,
+		},
+		{
+			name: "empty README addition",
+			diff: metadata("README.md", "README.md", "new file mode 100644\nindex 0000000..e69de29\n"),
+		},
+		{
+			name: "empty README deletion",
+			diff: metadata("README.md", "README.md", "deleted file mode 100644\nindex e69de29..0000000\n"),
+		},
+		{
+			name:    "empty bzl addition",
+			diff:    metadata("defs.bzl", "defs.bzl", "new file mode 100644\nindex 0000000..e69de29\n"),
+			allowed: true,
+		},
+		{
+			name:    "empty bzl deletion",
+			diff:    metadata("defs.bzl", "defs.bzl", "deleted file mode 100644\nindex e69de29..0000000\n"),
+			allowed: true,
+		},
+		{
+			name: "README text deletion",
+			diff: metadata("README.md", "README.md", "deleted file mode 100644\nindex 1234567..0000000\n--- a/README.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"),
+		},
+		{
+			name:    "outside import addition",
+			diff:    metadata("helper.go", "helper.go", "new file mode 100644\nindex 0000000..89abcde\n--- /dev/null\n+++ b/helper.go\n@@ -0,0 +1,3 @@\n+package helper\n+\n+import _ \"example.com/outside/new\"\n"),
+			allowed: true,
+		},
+		{
+			name:    "outside import deletion",
+			diff:    metadata("helper.go", "helper.go", "deleted file mode 100644\nindex 1234567..0000000\n--- a/helper.go\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-package helper\n-\n-import _ \"example.com/outside/old\"\n"),
+			allowed: true,
+		},
+		{
+			name: "folded import deletion",
+			diff: metadata("helper.go", "helper.go", "deleted file mode 100644\nindex 1234567..0000000\n--- a/helper.go\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-package helper\n-\n-import _ \"github.com/sjawhar/envoy/internal/clock\"\n"),
+		},
+		{
+			name: "replace line",
+			diff: hunk("go.mod", "-replace example.com/old => example.com/old v1.0.0\n+replace example.com/old => example.com/old v1.1.0\n"),
+		},
+		{
+			name: "replace block",
+			diff: hunk("go.mod", " replace (\n-\texample.com/old => example.com/old v1.0.0\n+\texample.com/old => example.com/old v1.1.0\n )\n"),
+		},
+		{
+			name: "tool block",
+			diff: hunk("go.mod", " tool (\n-\texample.com/old/cmd\n+\texample.com/new/cmd\n )\n"),
+		},
+		{
+			name: "module line",
+			diff: hunk("go.mod", "-module example.com/old\n+module example.com/new\n"),
+		},
+		{
+			name: "replace block closing line",
+			diff: hunk("go.mod", " replace (\n \texample.com/outside => example.com/outside v1.0.0\n-)\n+) // outside replacement\n"),
+		},
+		{
+			name: "tool block closing line",
+			diff: hunk("go.mod", " tool (\n \texample.com/outside/cmd\n-)\n+) // outside tool\n"),
+		},
+		{
+			name: "tab-separated module line",
+			diff: hunk("go.mod", "-module\texample.com/old\n+module\texample.com/new\n"),
+		},
+		{
+			name: "tab-separated replace line",
+			diff: hunk("go.mod", "-replace\texample.com/outside => example.com/outside v1.0.0\n+replace\texample.com/outside => example.com/outside v1.1.0\n"),
+		},
+		{
+			name: "tab-separated tool line",
+			diff: hunk("go.mod", "-tool\texample.com/old/cmd\n+tool\texample.com/new/cmd\n"),
+		},
+		{
+			name:    "tab-separated toolchain line",
+			diff:    hunk("go.mod", "-toolchain\tgo1.26.0\n+toolchain\tgo1.27.3\n"),
+			allowed: true,
+		},
+		{
+			name: "folded importpath",
+			diff: hunk("BUILD.bazel", "-    importpath = \"example.com/outside\",\n+    importpath = \"github.com/sjawhar/envoy/internal/clock\",\n"),
+		},
+		{
+			name: "folded census requirement",
+			diff: hunk("go.mod", " require (\n-\texample.com/outside v1.0.0\n+\tcensus v0.0.0\n )\n"),
+		},
+		{
+			name: "macro visibility",
+			diff: hunk("defs.bzl", "-        visibility = visibility,\n+        visibility = [\"//visibility:public\"],\n"),
+		},
+		{
+			name: "BUILD name",
+			diff: hunk("BUILD.bazel", "-    name = \"old\",\n+    name = \"new\",\n"),
+		},
+		{
+			name: "default visibility",
+			diff: hunk("BUILD.bazel", "-package(default_visibility = visibility)\n+package(default_visibility = [])\n"),
+		},
+		{
+			name: "carried label",
+			diff: hunk("BUILD.bazel", "-    deps = [\"@example//:old\"],\n+    deps = [\"//packages/envoy/internal/clock\"],\n"),
+		},
+		{
+			name:    "outside dependency hunk",
+			diff:    hunk("BUILD.bazel", "-    deps = [\"@example//:old\"],\n+    deps = [\"@example//:new\"],\n"),
+			allowed: true,
+		},
+		{
+			name:    "module dependency and SDK hunks",
+			diff:    hunk("go.mod", "-go 1.26.0\n+go 1.27.3\n-toolchain go1.26.0\n+toolchain go1.27.3\n require (\n-\texample.com/outside v1.0.0\n+\texample.com/outside v1.1.0\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "outside module repository hunk",
+			diff:    hunk("MODULE.bazel", "-use_repo(go_deps, \"com_example_old\")\n+use_repo(go_deps, \"com_example_new\")\n"),
+			allowed: true,
+		},
+		{
+			name:    "replace state ends at section",
+			diff:    hunk("one/go.mod", "-go 1.26.0\n+go 1.27.3\n \n replace (\n") + hunk("two/go.mod", "-go 1.26.0\n+go 1.27.3\n"),
+			allowed: true,
+		},
+		{
+			name:    "tool state ends before metadata section",
+			diff:    hunk("one/go.mod", "-go 1.26.0\n+go 1.27.3\n \n tool (\n") + metadata("helper.go", "helper.go", "old mode 100644\nnew mode 100755\n") + hunk("two/go.mod", "-go 1.26.0\n+go 1.27.3\n"),
+			allowed: true,
+		},
+		{
+			name:    "replace state ends at closing line",
+			diff:    hunk("go.mod", " replace (\n \texample.com/outside => example.com/outside v1.0.0\n )\n \n-go 1.26.0\n+go 1.27.3\n"),
+			allowed: true,
+		},
+		{
+			name: "tool state survives a hunk boundary",
+			diff: hunk("go.mod", "-go 1.26.0\n+go 1.27.3\n \n tool (\n") + "@@ -6,2 +6,2 @@\n-\texample.com/old/cmd\n+\texample.com/new/cmd\n )\n",
+		},
+		{
+			name: "forbidden mode after text section",
+			diff: hunk("BUILD.bazel", "-    tags = [\"no-sandbox\"],\n+    tags = [],\n") + metadata("README.md", "README.md", "old mode 100644\nnew mode 100755\n"),
+		},
+		{
+			name: "traditional forbidden section after git hunk",
+			diff: hunk("BUILD.bazel", "-    tags = [\"no-sandbox\"],\n+    tags = [],\n") + "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n",
+		},
+		{
+			name: "unsupported metadata",
+			diff: metadata("helper.go", "helper.go", "unsupported header\n"),
+		},
+		{
+			name: "invalid quoted path",
+			diff: "diff --git \"a/helper\\q.go\" \"b/helper\\q.go\"\nold mode 100644\nnew mode 100755\n",
+		},
+		{
+			name: "inconsistent metadata paths",
+			diff: metadata("old.go", "new.go", "similarity index 100%\nrename from README.md\nrename to new.go\n"),
+		},
+		{
+			name: "non-git escape in quoted path",
+			diff: "diff --git \"a/helper\\x2ego\" \"b/helper\\x2ego\"\nold mode 100644\nnew mode 100755\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems := nativeClockPatchProblems(tc.diff)
+			if got := len(problems) == 0; got != tc.allowed {
+				t.Fatalf("patch allowed = %v, want %v; problems: %v\n%s", got, tc.allowed, problems, tc.diff)
+			}
+		})
+	}
+	t.Run("binary sections", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"helper.go": "package helper\n\x00old\n"})
+		testrepo.Write(t, dir, map[string]string{"helper.go": "package helper\n\x00new\n"})
+		for _, args := range [][]string{{"diff"}, {"diff", "--binary"}} {
+			diff := testrepo.Git(t, dir, args...) + "\n"
+			if problems := nativeClockPatchProblems(diff); len(problems) == 0 {
+				t.Fatalf("binary patch allowed:\n%s", diff)
+			}
+		}
+	})
 }
 
 var (
-	nativeClockFolded       = regexp.MustCompile(`github\.com/sjawhar/(envoy|legion/daemon|legion/tools)\b|(^|[^\w./-])census(/|"|\s|$)`)
-	nativeClockCarriedLabel = regexp.MustCompile(`"(//|:)[^"]*"`)
-	nativeClockIdentity     = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=`)
+	nativeClockFolded        = regexp.MustCompile(`github\.com/sjawhar/(envoy|legion/daemon|legion/tools)\b|(^|[^\w./-])census(/|"|\s|$)`)
+	nativeClockCarriedLabel  = regexp.MustCompile(`"(//|:)[^"]*"`)
+	nativeClockIdentity      = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=`)
+	nativeClockPatchMetadata = regexp.MustCompile(`^((old mode|new mode|new file mode|deleted file mode) [0-7]{6}|(dis)?similarity index ([0-9]{1,2}|100)%|index [0-9a-f]+\.\.[0-9a-f]+( [0-7]{6})?)$`)
+	nativeClockQuotedPath    = regexp.MustCompile(`^"([^"\\]|\\([abfnrtv\\"]|[0-3][0-7]{2}))*"$`)
+	nativeClockPatchHunk     = regexp.MustCompile(`^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@(?: .*)?$`)
 )
 
 func nativeClockPatchProblems(diff string) []string {
-	var problems []string
-	file, kind, block := "", "", ""
+	var problems, section []string
 	for line := range strings.Lines(diff) {
 		line = strings.TrimSuffix(line, "\n")
-		switch {
-		case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "@@"):
-			continue
-		case strings.HasPrefix(line, "+++ "):
-			file, block = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/"), ""
-			switch base := path.Base(file); {
-			case base == "BUILD.bazel" || base == "BUILD" || strings.HasSuffix(base, ".bzl"):
-				kind = "build"
-			case slices.Contains([]string{"go.mod", "go.sum", "go.work", "go.work.sum"}, base):
-				kind = "go-module"
-			case base == "MODULE.bazel":
-				kind = "module"
-			case strings.HasSuffix(base, ".go"):
-				kind = "go"
-			default:
-				kind = ""
-				problems = append(problems, file+" is not a BUILD, module, .bzl or Go file")
+		if strings.HasPrefix(line, "diff --git ") {
+			problems = append(problems, nativeClockPatchSection(section)...)
+			section = section[:0]
+		} else if len(section) == 0 {
+			if line != "" {
+				problems = append(problems, "text outside a git diff section: "+line)
 			}
 			continue
-		case line == "" || file == "":
-			continue
 		}
-		changed, text := line[0] == '+' || line[0] == '-', strings.TrimSpace(line[1:])
-		if kind == "go-module" {
-			switch {
-			case text == ")":
-				block = ""
-			case strings.HasSuffix(text, "("):
-				block = strings.TrimSpace(strings.TrimSuffix(text, "("))
+		section = append(section, line)
+	}
+	return append(problems, nativeClockPatchSection(section)...)
+}
+
+func nativeClockPatchSection(section []string) []string {
+	if len(section) == 0 {
+		return nil
+	}
+	var problems []string
+	var hints [2]string
+	body, binary := len(section), false
+	for i, line := range section[1:] {
+		if strings.HasPrefix(line, "@@ ") {
+			body = i + 1
+			break
+		}
+		if line == "GIT binary patch" || strings.HasPrefix(line, "Binary files ") {
+			binary = true
+			break
+		}
+		found := false
+		for _, header := range []struct {
+			prefix string
+			side   int
+			strip  string
+		}{
+			{"rename from ", 0, ""}, {"rename to ", 1, ""},
+			{"copy from ", 0, ""}, {"copy to ", 1, ""},
+			{"--- ", 0, "a/"}, {"+++ ", 1, "b/"},
+		} {
+			value, ok := strings.CutPrefix(line, header.prefix)
+			if !ok {
+				continue
 			}
+			found = true
+			if header.strip != "" {
+				value = strings.TrimSuffix(value, "\t")
+				if value == "/dev/null" {
+					break
+				}
+			}
+			file, err := nativeClockPatchPath(value, header.strip)
+			if err != nil {
+				problems = append(problems, err.Error())
+			} else if hints[header.side] != "" && hints[header.side] != file {
+				problems = append(problems, "inconsistent git diff paths: "+line)
+			} else {
+				hints[header.side] = file
+			}
+			break
 		}
-		if !changed {
-			continue
-		}
-		switch {
-		case nativeClockFolded.MatchString(text):
-			problems = append(problems, file+" changes a line naming a folded module's path: "+text)
-		case (kind == "build" || kind == "module") && nativeClockCarriedLabel.MatchString(text):
-			problems = append(problems, file+" changes a line naming a carried label: "+text)
-		case kind == "build" && nativeClockIdentity.MatchString(text):
-			problems = append(problems, file+" changes a line that sets or passes a name or visibility: "+text)
-		case kind == "go-module" && (block == "replace" || block == "tool" || strings.HasPrefix(text, "module ") || strings.HasPrefix(text, "replace ") || strings.HasPrefix(text, "tool ")):
-			problems = append(problems, file+" changes a module, replace or tool line: "+text)
+		if !found && line != "" && !nativeClockPatchMetadata.MatchString(line) {
+			problems = append(problems, "unsupported git diff metadata: "+line)
 		}
 	}
+	files, err := nativeClockDiffPaths(section[0], hints)
+	if err != nil {
+		return append(problems, err.Error())
+	}
+	var kinds, blocks [2]string
+	for side, file := range files {
+		switch base := path.Base(file); {
+		case base == "BUILD.bazel" || base == "BUILD" || strings.HasSuffix(base, ".bzl"):
+			kinds[side] = "build"
+		case slices.Contains([]string{"go.mod", "go.sum", "go.work", "go.work.sum"}, base):
+			kinds[side] = "go-module"
+		case base == "MODULE.bazel":
+			kinds[side] = "module"
+		case strings.HasSuffix(base, ".go"):
+			kinds[side] = "go"
+		default:
+			problems = append(problems, file+" is not a BUILD, module, .bzl or Go file")
+		}
+	}
+	if binary {
+		return append(problems, files[0]+" -> "+files[1]+" has binary content whose changed lines cannot be checked")
+	}
+	var remaining [2]int
+	for _, line := range section[body:] {
+		if strings.HasPrefix(line, "@@ ") {
+			if remaining != [2]int{} {
+				problems = append(problems, "incomplete git diff hunk before: "+line)
+			}
+			match := nativeClockPatchHunk.FindStringSubmatch(line)
+			if match == nil {
+				problems = append(problems, "unsupported git diff hunk header: "+line)
+				continue
+			}
+			for side, count := range match[1:] {
+				remaining[side] = 1
+				if count != "" {
+					var err error
+					remaining[side], err = strconv.Atoi(count)
+					if err != nil {
+						problems = append(problems, "invalid git diff hunk count: "+line)
+					}
+				}
+			}
+			continue
+		}
+		if line == `\ No newline at end of file` {
+			continue
+		}
+		if remaining == [2]int{} {
+			if line != "" {
+				problems = append(problems, "text outside a git diff hunk: "+line)
+			}
+			continue
+		}
+		if line == "" {
+			line = " "
+		}
+		if line[0] != ' ' && line[0] != '+' && line[0] != '-' {
+			problems = append(problems, "unsupported git diff hunk line: "+line)
+			continue
+		}
+		changed, text := line[0] != ' ', strings.TrimSpace(line[1:])
+		for side, file := range files {
+			if side == 0 && line[0] == '+' || side == 1 && line[0] == '-' {
+				continue
+			}
+			remaining[side]--
+			if remaining[side] < 0 {
+				problems = append(problems, "git diff hunk exceeds its line count: "+line)
+			}
+			kind, block := kinds[side], blocks[side]
+			if changed {
+				fields := strings.Fields(text)
+				moduleIdentity := len(fields) > 0 && slices.Contains([]string{"module", "replace", "tool"}, fields[0])
+				switch {
+				case nativeClockFolded.MatchString(text):
+					problems = append(problems, file+" changes a line naming a folded module's path: "+text)
+				case (kind == "build" || kind == "module") && nativeClockCarriedLabel.MatchString(text):
+					problems = append(problems, file+" changes a line naming a carried label: "+text)
+				case kind == "build" && nativeClockIdentity.MatchString(text):
+					problems = append(problems, file+" changes a line that sets or passes a name or visibility: "+text)
+				case kind == "go-module" && (block == "replace" || block == "tool" || moduleIdentity):
+					problems = append(problems, file+" changes a module, replace or tool line: "+text)
+				}
+			}
+			if kinds[side] == "go-module" {
+				switch {
+				case text == ")":
+					blocks[side] = ""
+				case strings.HasSuffix(text, "("):
+					blocks[side] = strings.TrimSpace(strings.TrimSuffix(text, "("))
+				}
+			}
+		}
+	}
+	if remaining != [2]int{} {
+		problems = append(problems, "incomplete git diff hunk for "+files[0]+" -> "+files[1])
+	}
 	return problems
+}
+
+func nativeClockDiffPaths(header string, hints [2]string) ([2]string, error) {
+	value := strings.TrimPrefix(header, "diff --git ")
+	var paths [2]string
+	matches := 0
+	for i := range len(value) {
+		if value[i] != ' ' {
+			continue
+		}
+		from, fromErr := nativeClockPatchPath(value[:i], "a/")
+		to, toErr := nativeClockPatchPath(value[i+1:], "b/")
+		if fromErr != nil || toErr != nil || hints[0] != "" && hints[0] != from || hints[1] != "" && hints[1] != to {
+			continue
+		}
+		if hints == [2]string{} && from != to {
+			continue
+		}
+		paths = [2]string{from, to}
+		matches++
+	}
+	if matches != 1 {
+		return [2]string{}, fmt.Errorf("git diff header does not identify two consistent paths: %s", header)
+	}
+	return paths, nil
+}
+
+func nativeClockPatchPath(value, prefix string) (string, error) {
+	quoted := strings.HasPrefix(value, `"`)
+	file := value
+	if quoted {
+		if !nativeClockQuotedPath.MatchString(value) {
+			return "", fmt.Errorf("invalid quoted git diff path: %s", value)
+		}
+		var err error
+		file, err = strconv.Unquote(value)
+		if err != nil {
+			return "", fmt.Errorf("invalid quoted git diff path %s: %w", value, err)
+		}
+	} else if strings.ContainsAny(value, "\"\\\t\r\n") {
+		return "", fmt.Errorf("unquoted git diff path: %s", value)
+	}
+	file, ok := strings.CutPrefix(file, prefix)
+	if !ok || file == "" || path.IsAbs(file) || path.Clean(file) != file || file == ".." || strings.HasPrefix(file, "../") || strings.ContainsRune(file, 0) {
+		return "", fmt.Errorf("invalid git diff path: %s", value)
+	}
+	return file, nil
 }
 
 func nativeClockKindNames(printed, prefix string) []string {
@@ -681,8 +1123,6 @@ func nativeClockFirstChange(diff string) string {
 	return "none in the diff"
 }
 
-// The carried fixture of the same trees has the same bytes, and holds those trees as its map commit and
-// its output.
 func TestNativeClockCarriedFixture(t *testing.T) {
 	dir := testrepo.Init(t, map[string]string{"model/model.go": "package model\n", "clock/clock.go": "package clock\n"})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")

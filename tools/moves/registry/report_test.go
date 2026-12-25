@@ -269,6 +269,45 @@ func projectInputs(t *testing.T, projector, dir, mode, base, head string) (strin
 
 func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
 	t.Helper()
+	return compareProjectedTarget(t, out, mode, "")
+}
+
+func compareProjectedTarget(t *testing.T, out, mode, target string) (check.Report, error) {
+	t.Helper()
+	repo, entries := projectedComparison(t, out, mode)
+	return compareDeclared(testrepo.Context(t.Context()), repo, entries, target)
+}
+
+func fixtureRegistryTarget(t *testing.T, assigned string) string {
+	t.Helper()
+	target := strings.TrimLeft(os.Getenv("TEST_TARGET"), "@")
+	if target != assigned {
+		t.Fatalf("fixture runs as %q (TEST_TARGET), want %s; set TEST_TARGET to that label for a direct go test", target, assigned)
+	}
+	return target
+}
+
+func compareProjectedTargets(t *testing.T, out, mode, target string) (check.Report, error) {
+	t.Helper()
+	repo, entries := projectedComparison(t, out, mode)
+	ctx := testrepo.Context(t.Context())
+	report, err := compareDeclared(ctx, repo, entries, target)
+	t.Logf("%s selected registry maps %v", target, report.Moves)
+	for _, other := range registryTargets {
+		if other == target {
+			continue
+		}
+		filtered, filterErr := compareDeclared(ctx, repo, entries, other)
+		t.Logf("%s selected registry maps %v", other, filtered.Moves)
+		if filterErr != nil || len(filtered.Problems) != 0 || len(filtered.Moves) != 0 {
+			t.Fatalf("declared comparison under %s = %+v, %v; want no selected maps or problems", other, filtered, filterErr)
+		}
+	}
+	return report, err
+}
+
+func projectedComparison(t *testing.T, out, mode string) (*gitx.Repo, []comparison) {
+	t.Helper()
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
 	if data.State != "base" || data.Mode != mode || data.Entries == nil {
 		t.Fatalf("selector returned state %q and mode %q, want a %s comparison", data.State, data.Mode, mode)
@@ -277,7 +316,7 @@ func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
 	if data.ObjectFormat != "" {
 		repo = loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
 	}
-	return compareDeclared(testrepo.Context(t.Context()), repo, data.Entries, "")
+	return repo, data.Entries
 }
 
 func matchDeclared(t *testing.T, projector, dir, mode, base, head string, native check.Report, nativeErr error) {

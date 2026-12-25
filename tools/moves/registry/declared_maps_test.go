@@ -38,11 +38,8 @@ func foldSum(t *testing.T, name string) string {
 
 const foldID = "20261222120000-fold"
 
-// A map's patches are diffs against the kind's transform of patches_base, here a main commit older
-// than the entry's base. The declared comparison reads patches_base from the projector's tree pack
-// alone, which holds that commit but not its history, and the same comparison over a pack of the
-// entry's two trees refuses the map.
 func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
+	target := fixtureRegistryTarget(t, registryTestTarget)
 	projector := fixtureProjector(t)
 	ctx := testrepo.Context(t.Context())
 	fixtureGo(t, "")
@@ -75,7 +72,7 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := compareProjected(t, out, "head")
+	report, err := compareProjectedTargets(t, out, "head", target)
 	if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{asksMoveID}) {
 		t.Fatalf("declared comparison of the patches map = %+v, %v; want %s regenerated", report, err, asksMoveID)
 	}
@@ -145,16 +142,8 @@ func TestDeclaredRegistryRefusesAPatchesBaseOffMain(t *testing.T) {
 	}
 }
 
-// A module_merge fold of a module that requires golang.org/x/tools, whose tests import
-// github.com/google/go-cmp: the fold's go mod tidy reads go-cmp, which the head's go.sum names and
-// the fold's root go.mod does not require. The map also patches the fold, against its transform of
-// patches_base, where the module required golang.org/x/mod v0.40.0 alone, so making the patch's
-// preimages tidies that older fold too. Both trees hold the module in a workspace. The projector
-// writes the go.sum and go.work.sum files that name the module versions those folds can read, the
-// declared module tree holds every version they name, and the declared comparison makes both folds
-// offline from it. The same comparison fails, naming the module, with go-cmp left out of the module
-// cache, and again with golang.org/x/mod v0.40.0 left out.
 func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
+	target := fixtureRegistryTarget(t, registryFoldTarget)
 	projector := fixtureProjector(t)
 	ctx := testrepo.Context(t.Context())
 	modules := fixtureModules(t)
@@ -219,7 +208,7 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 			t.Errorf("the module tree holds a zip of golang.org/x/text %s, which no h1: line pins", version)
 		}
 	}
-	report, err := compareProjected(t, out, "head")
+	report, err := compareProjectedTargets(t, out, "head", target)
 	if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{foldID}) {
 		t.Fatalf("declared comparison of the fold = %+v, %v; want %s regenerated", report, err, foldID)
 	}
@@ -253,9 +242,6 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	}
 }
 
-// A fold of a module with no requirement: neither the folded module nor the head's root module has
-// a go.sum, so the projector writes no go.sum, @registry_inputs//:modules is the empty file, and the
-// fold tidies with no module source at all.
 func TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules(t *testing.T) {
 	projector := fixtureProjector(t)
 	ctx := testrepo.Context(t.Context())
