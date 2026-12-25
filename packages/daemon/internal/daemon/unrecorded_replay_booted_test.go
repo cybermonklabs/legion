@@ -152,11 +152,11 @@ func (b *replayBoot) serveWorkflow(w http.ResponseWriter, req *http.Request, iss
 	snapshot := dispatch.WorkflowSnapshot{
 		Issue: issue, Project: b.cfg.Project, Revision: entry.seq, Status: entry.status, Open: entry.status != "done",
 		Labeled: entry.handed, Repository: &repository,
-		Approval: dispatch.WorkflowApprovalBasis{Required: true, Cited: []dispatch.WorkflowApprovalInput{}, Revision: entry.seq},
+		Approval:  dispatch.WorkflowApprovalBasis{Required: true, Cited: []dispatch.WorkflowApprovalInput{}, Revision: entry.seq},
 		Admission: dispatch.WorkflowAdmission{Rank: &entry.rank, BlockedBy: []string{}},
 		Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(issue, 1), Generation: 1, Source: "default", Group: "owner",
 			Tasks: []dispatch.WorkflowTask{task}},
-		Tasks: []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: task.ID, Role: task.Role, ReadinessRevision: entry.seq}},
+		Tasks:    []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: task.ID, Role: task.Role, ReadinessRevision: entry.seq}},
 		Children: []dispatch.WorkflowChild{}, Asks: []dispatch.WorkflowAsk{}, Attempts: []dispatch.WorkflowAttempt{},
 		FailureRounds: []dispatch.WorkflowFailureRound{}, Checks: []dispatch.WorkflowCheckSet{}, PullRequests: []dispatch.WorkflowPull{},
 		Defects: []dispatch.WorkflowDefect{}, CIFailures: []dispatch.WorkflowCIFailure{},
