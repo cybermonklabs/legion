@@ -36,7 +36,6 @@ export interface ScenarioDocument {
   checks: { name: string; passed: boolean; observed: string }[];
   rawSocket: SocketEvidence;
   bReplay?: SocketEvidence;
-  updateRange: UpdateRange | null;
   writeReceipts: string[];
   storage: "PENDING" | "NOT_RUN";
 }
@@ -162,11 +161,6 @@ function readDocument(
     );
     return { name: check.name, passed: check.passed, observed: check.observed };
   });
-  const updateRange = readUpdateRange(value.updateRange);
-  requireEvidence(
-    value.updateRange === null || updateRange !== null,
-    `the ${path} document has no valid update-range observation`
-  );
   const { writeReceipts } = value;
   requireEvidence(
     Array.isArray(writeReceipts) &&
@@ -189,7 +183,6 @@ function readDocument(
     ...(value.bReplay === undefined
       ? {}
       : { bReplay: readSocket(value.bReplay, `the ${path} B replay observation is invalid`) }),
-    updateRange,
     writeReceipts,
     storage,
   };
@@ -199,7 +192,7 @@ export function isUpdateVersion(value: unknown): value is string {
   return matches(value, /^[1-9][0-9]{0,18}$/u) && BigInt(value) <= 9223372036854775807n;
 }
 
-export function readUpdateRange(value: unknown): UpdateRange | null {
+function readUpdateRange(value: unknown): UpdateRange | null {
   if (
     !record(value) ||
     !isUpdateVersion(value.first) ||

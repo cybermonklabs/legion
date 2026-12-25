@@ -11,56 +11,21 @@ import {
 import { prepareSafeDeleteRun } from "./production-delete-preflight";
 import {
   readScenario,
-  readUpdateRange,
   record,
   stagingSmokeRecord,
   UnknownEvidence,
 } from "./production-read-evidence";
 
-async function witnessUpdates(
-  origin: string,
-  bearer: string,
-  artifactId: string,
-  compact: boolean,
-  lastWriteReceipt: string | undefined
-) {
-  const artifact = `/api/v1/artifacts/${artifactId}`;
-  const request = (path: string, method: "GET" | "POST") => {
-    const url = new URL(path, origin);
-    if (url.origin !== origin)
-      throw new ScenarioSetupError("History witness requested another origin");
-    return fetch(url, {
-      method,
-      headers: { Authorization: `Bearer ${bearer}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    }).catch(() => undefined);
-  };
-  async function range() {
-    const response = await request(`${artifact}/text?update_range=true`, "GET");
-    if (response?.status !== 200) return null;
-    const answer = (await response.json().catch(() => undefined)) as
-      | { update_range?: unknown }
-      | undefined;
-    return readUpdateRange(answer?.update_range);
+async function compactDocument(origin: string, bearer: string, artifactId: string) {
+  const response = await fetch(new URL(`/api/v1/artifacts/${artifactId}/_test/compact`, origin), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${bearer}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (response.status !== 204) {
+    throw new ScenarioSetupError(`The test compaction hook returned HTTP ${response.status}`);
   }
-  const before = await range();
-  if (!compact) return { updateRange: before, compaction: undefined };
-  const folded =
-    before?.first === "1" && before.first !== before.last && before.last === lastWriteReceipt
-      ? await request(`${artifact}/_test/compact`, "POST")
-      : undefined;
-  const after = folded?.status === 204 ? await range() : null;
-  const passed =
-    before !== null && after !== null && after.first === before.last && after.last === before.last;
-  return {
-    updateRange: passed ? after : null,
-    compaction: {
-      name: "compaction folded the stored update range into its final row",
-      passed,
-      observed: `${before ? `${before.first}..${before.last}` : "no range"}; HTTP ${folded?.status ?? "not sent"}; ${after ? `${after.first}..${after.last}` : "no range"}`,
-    },
-  };
 }
 
 test("records the page and CLI delete scenarios for the storage read", async ({ browser }) => {
@@ -96,17 +61,18 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
     );
     let revoked: number | undefined;
     const documents = await runSafeDeleteScenario(browser, context, async (document) => {
-      if (mode === "staging")
-        return { ...document, updateRange: null, storage: "NOT_RUN" as const };
-      const { updateRange, compaction } = await witnessUpdates(
-        context.origin,
-        context.bearer,
-        document.artifactId,
-        compact,
-        document.writeReceipts.at(-1)
-      );
-      if (compaction) document.checks.push(compaction);
-      return { ...document, updateRange };
+      if (compact) {
+        if (document.writeReceipts.length < 2) {
+          throw new ScenarioSetupError("The compaction case did not write multiple updates");
+        }
+        await compactDocument(context.origin, context.bearer, document.artifactId);
+        document.checks.push({
+          name: "compaction hook accepted",
+          passed: true,
+          observed: "HTTP 204",
+        });
+      }
+      return { ...document, storage: mode === "staging" ? ("NOT_RUN" as const) : document.storage };
     }).finally(async () => {
       revoked = await revoke?.();
     });

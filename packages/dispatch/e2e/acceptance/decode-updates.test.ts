@@ -25,6 +25,7 @@ import {
   type ScenarioDocument,
   sqlFor,
   stagingSmokeRecord,
+  type UpdateRange,
 } from "./production-read-evidence";
 import { splitPsqlOutput } from "./production-read-fence";
 
@@ -75,7 +76,6 @@ function document(path: "page" | "cli", artifactId: string, issueKey: string): S
     },
     checks: checks.map((name) => ({ name, passed: true, observed: "observed result" })),
     rawSocket: { status: 409, sent: false, code: "EARLIER_PAGE_REFUSED" },
-    updateRange: { first: "1", last: "2" },
     writeReceipts: ["1", "2"],
     storage: "PENDING",
   };
@@ -108,29 +108,18 @@ function append(doc: Y.Doc, value: string) {
   fragment.insert(fragment.length, [quote]);
 }
 
+const fixtureRanges = new WeakMap<ScenarioDocument, UpdateRange>();
+
 function rows(doc: ScenarioDocument, markers: Marker[] = ["A", "C"], compact = false) {
   const latest = String(markers.length);
-  doc.updateRange = { first: compact ? latest : "1", last: latest };
+  fixtureRanges.set(doc, { first: compact ? latest : "1", last: latest });
   doc.writeReceipts = markers.map((_, index) => String(index + 1));
-  if (compact) {
-    if (
-      !doc.checks.some(
-        ({ name }) => name === "compaction folded the stored update range into its final row"
-      )
-    ) {
-      doc.checks.push({
-        name: "compaction folded the stored update range into its final row",
-        passed: true,
-        observed: "HTTP 204",
-      });
-    }
-  }
   const state = new Y.Doc();
   const updates: string[] = [];
   for (const [index, marker] of markers.entries()) {
     const before = Y.encodeStateVector(state);
     append(state, doc.texts[marker]);
-    state.getMap("non-document metadata").set("marker", doc.texts.D);
+    if (index === 0) state.getMap("non-document metadata").set("marker", doc.texts.D);
     updates.push(row(doc.artifactId, index + 1, Y.encodeStateAsUpdate(state, before)));
   }
   const result = compact
@@ -150,7 +139,10 @@ function output(...lines: string[]) {
 
 function fixtureFence(scenario: Scenario): ExportFence {
   const before = Object.fromEntries(
-    scenario.documents.map(({ artifactId, updateRange }) => [artifactId, updateRange])
+    scenario.documents.map((doc) => [
+      doc.artifactId,
+      fixtureRanges.get(doc) ?? { first: "1", last: "2" },
+    ])
   );
   return { before, after: structuredClone(before) };
 }
@@ -171,7 +163,7 @@ for (const [edge, missing] of [
   test(`reports UNKNOWN for a gap at the ${edge} of the server's update range`, () => {
     const scenario = run();
     const [first, second] = scenario.documents;
-    first.updateRange = { first: "1", last: "6" };
+    fixtureRanges.set(first, { first: "1", last: "6" });
     first.writeReceipts = ["1", "2", "3", "4", "5", "6"];
     const pageUpdates = [
       "unmarked first edit",
@@ -214,13 +206,11 @@ test("rejects a forged 2..6 scenario and export when the database brackets witne
     return line;
   });
   const unchanged = rows(second);
-  Object.assign(first, {
-    writeReceipts: ["1", "2", "3", "4", "5", "6"],
-    updateRange: { first: "1", last: "6" },
-  });
+  first.writeReceipts = ["1", "2", "3", "4", "5", "6"];
+  fixtureRanges.set(first, { first: "1", last: "6" });
   expect(verdict(scenario, output(...complete, ...unchanged)).verdict).toBe("FAIL");
   const database = fixtureFence(scenario);
-  first.updateRange = { first: "2", last: "6" };
+  Object.assign(first, { updateRange: { first: "2", last: "6" } });
   const truncated = verdict(scenario, output(...complete.slice(1), ...unchanged), database);
   expect(truncated.verdict).toBe("UNKNOWN");
   expect(truncated.reasons).toEqual([expect.stringContaining("not the database-retained")]);
@@ -232,7 +222,7 @@ test("accepts a retained fold already present when the export begins", () => {
   const [first, second] = scenario.documents;
   const folded = output(...rows(first, ["A", "C"], true), ...rows(second));
   const fence = fixtureFence(scenario);
-  first.updateRange = { first: "1", last: "2" };
+  Object.assign(first, { updateRange: { first: "1", last: "2" } });
   expect(verdict(scenario, folded, fence).verdict).toBe("PASS");
 });
 
@@ -240,10 +230,8 @@ test("refuses an unowned append before the range read even when clean text remai
   const scenario = run();
   const [first, second] = scenario.documents;
   const own = rows(first);
-  Object.assign(first, {
-    writeReceipts: ["1", "2"],
-    updateRange: { first: "1", last: "3" },
-  });
+  first.writeReceipts = ["1", "2"];
+  fixtureRanges.set(first, { first: "1", last: "3" });
   const anotherActor = new Y.Doc();
   append(anotherActor, "not one of the run's writes");
   const foreign = row(page, 3, Y.encodeStateAsUpdate(anotherActor));
@@ -306,23 +294,12 @@ test("refuses B stored at an intermediate version even when later text looks cle
     );
     forbidden.delete(0, pivot);
   });
-  Object.assign(first, {
-    writeReceipts: ["1", "2", "3", "4"],
-    updateRange: { first: "1", last: "4" },
-  });
+  first.writeReceipts = ["1", "2", "3", "4"];
+  fixtureRanges.set(first, { first: "1", last: "4" });
   const result = verdict(scenario, output(...updates, ...rows(second)));
   expect(result.verdict).toBe("FAIL");
   expect(result.documents[0]?.texts?.B).toBe(true);
   state.destroy();
-});
-
-test("a missing scenario range does not override a complete database observation", () => {
-  const scenario = run();
-  const [first, second] = scenario.documents;
-  const raw = output(...rows(first), ...rows(second));
-  const fence = fixtureFence(scenario);
-  first.updateRange = null;
-  expect(verdict(scenario, raw, fence).verdict).toBe("PASS");
 });
 
 const expected = { A: true, B: false, C: true, D: false, E: false };
@@ -498,7 +475,7 @@ test("ordinary run does not pass when a required browser observation fails", () 
 test("proves actual XML content, not a marker kept in a Yjs map", () => {
   const scenario = run();
   const [first, second] = scenario.documents;
-  first.updateRange = { first: "1", last: "1" };
+  fixtureRanges.set(first, { first: "1", last: "1" });
   first.writeReceipts = ["1"];
   first.texts.A = "only-in-metadata";
   const doc = new Y.Doc();
@@ -514,28 +491,55 @@ test("proves actual XML content, not a marker kept in a Yjs map", () => {
 });
 
 for (const compact of [false, true]) {
-  test(`refuses stored B after a later deletion (${compact ? "folded" : "separate updates"})`, () => {
-    const scenario = run();
-    const [first, second] = scenario.documents;
-    rows(first, ["A", "C"], compact);
-    const doc = new Y.Doc({ gc: false });
-    try {
-      append(doc, first.texts.A);
-      append(doc, first.texts.C);
-      append(doc, first.texts.B);
-      const inserted = row(page, 1, Y.encodeStateAsUpdate(doc));
-      const beforeDelete = Y.encodeStateVector(doc);
-      doc.getXmlFragment(FRAGMENT_NAME).delete(2, 1);
-      const updates = compact
-        ? [row(page, 2, Y.encodeStateAsUpdate(doc))]
-        : [inserted, row(page, 2, Y.encodeStateAsUpdate(doc, beforeDelete))];
-      const result = verdict(scenario, output(...updates, ...rows(second)));
-      expect(result.verdict).toBe("FAIL");
-      expect(result.documents[0]?.texts).toEqual({ A: true, B: true, C: true, D: false, E: false });
-    } finally {
-      doc.destroy();
+  test(
+    compact
+      ? "cannot prove a folded history with collected content"
+      : "refuses stored B after a later deletion",
+    () => {
+      const scenario = run();
+      const [first, second] = scenario.documents;
+      rows(first, ["A", "C"], compact);
+      const doc = new Y.Doc({ gc: compact });
+      try {
+        append(doc, first.texts.A);
+        append(doc, first.texts.C);
+        append(doc, first.texts.B);
+        const inserted = row(page, 1, Y.encodeStateAsUpdate(doc));
+        const beforeDelete = Y.encodeStateVector(doc);
+        doc.getXmlFragment(FRAGMENT_NAME).delete(2, 1);
+        const state = Y.encodeStateAsUpdate(doc);
+        if (compact) {
+          expect(
+            Y.decodeUpdate(state).structs.some(
+              (item) =>
+                item instanceof Y.GC ||
+                (item instanceof Y.Item && item.content instanceof Y.ContentDeleted)
+            )
+          ).toBe(true);
+        }
+        const updates = compact
+          ? [row(page, 2, state)]
+          : [inserted, row(page, 2, Y.encodeStateAsUpdate(doc, beforeDelete))];
+        const result = verdict(scenario, output(...updates, ...rows(second)));
+        expect(result.verdict).toBe(compact ? "UNKNOWN" : "FAIL");
+        if (compact) {
+          expect(result.documents[0]?.texts).toBeNull();
+          expect(result.reasons).toEqual([expect.stringContaining("collected content")]);
+          expect(result.documents[1]?.texts?.C).toBe(true);
+        } else {
+          expect(result.documents[0]?.texts).toEqual({
+            A: true,
+            B: true,
+            C: true,
+            D: false,
+            E: false,
+          });
+        }
+      } finally {
+        doc.destroy();
+      }
     }
-  });
+  );
 }
 
 test("a Yjs edit parked behind a missing predecessor is UNKNOWN", () => {
@@ -547,7 +551,7 @@ test("a Yjs edit parked behind a missing predecessor is UNKNOWN", () => {
   append(independent, first.texts.B);
   const parked = row(page, 3, Y.encodeStateAsUpdate(independent, before));
   const firstRows = rows(first);
-  first.updateRange = { first: "1", last: "3" };
+  fixtureRanges.set(first, { first: "1", last: "3" });
   first.writeReceipts = ["1", "2", "3"];
   const result = verdict(scenario, output(...firstRows, parked, ...rows(second)));
   expect(result.verdict).toBe("UNKNOWN");
@@ -733,7 +737,6 @@ function stagingSmoke(flag: "on" | "project:SDCHECK"): Scenario {
       ...doc,
       issueKey: `SDCHECK-${index + 1}`,
       storage: "NOT_RUN",
-      updateRange: null,
       checks: [
         ...doc.checks,
         {

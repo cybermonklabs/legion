@@ -32,8 +32,6 @@ var _ = declareRoute(routeDecl{
 		"A marked document answers 404 on the socket upgrade for pages that support document deletion. " +
 		"document_delete is true when marked deletion and restore are enabled for the document's project. It does not report the caller's permissions. " +
 		"Every successful text response includes document_delete, but older servers can omit it. Neither field is included in the /api/v2 rows that include the text. " +
-		"With ?update_range=true the live response includes update_range: {first, last}, the lowest and highest stored document update versions as decimal strings. " +
-		"It is omitted when there are no stored updates, document_delete is false, or the request reads at a historical cut. " +
 		"With ?blocks=true the answer carries the document's blocks as well, each as GET /api/v1/artifacts/{id}/blocks reports it, " +
 		"rendered from the one tree the markdown and the token come from, so their byte ranges index the markdown served: " +
 		"a listing read this way cannot be split by another session's write." +
@@ -47,7 +45,7 @@ var _ = declareRoute(routeDecl{
 	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactTextNotFound, NotFoundMessage: textNotFoundMessage},
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route answers the markdown and the document token of the document's newest version at the cut, in the form the request reads with or without Dispatch-Asks: 1, its asks with each ask's state and answer as the ask's newest event at the cut gives them, and with ?blocks=true the blocks of that version. " + asOfTypelessVersionAtACut, WriteNote: docsCompactionNote},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: artifactTextWithUpdateRange{}, Params: artifactTextAsOfQuery{},
+		Status: http.StatusOK, Response: artifactText{}, Params: artifactTextAsOfQuery{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: outsideSchemaText{}}},
 	},
 	VariesOnAsks: true,

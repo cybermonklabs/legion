@@ -210,10 +210,8 @@ func TestDocumentWriteReceiptsNameOnlyCommittedUpdatesOfTheRequest(t *testing.T)
 
 func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 	t.Parallel()
-	flag := documentDeleteOn(t)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		testHooks: true, documentTestHooks: true, settle: time.Hour,
-		documentDeleteFile: flag,
 	})
 	issue := createArtifactIssue(t, handler)
 	document := createIssueDocument(t, handler, issue.Key, "notes.md", "The first paragraph.\n")
@@ -226,28 +224,6 @@ func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 	}
 	seedExec(t, database, "make the project private to its owner",
 		`update projects set owner = 'alice', visibility = 'private' where key = 'TEST'`)
-	textPath := "/api/v1/artifacts/" + document.ID + "/text"
-	rangePath := textPath + "?update_range=true"
-	wantUpdateRange := func(what string, response *httptest.ResponseRecorder, first, last string) {
-		t.Helper()
-		requireTaken(t, what, response, http.StatusOK)
-		body := decodeBody[map[string]json.RawMessage](t, response)
-		raw, present := body["update_range"]
-		if first == "" {
-			if present {
-				t.Fatalf("%s: update_range = %s, want it omitted", what, raw)
-			}
-			return
-		}
-		var bounds map[string]string
-		if err := json.Unmarshal(raw, &bounds); err != nil || len(bounds) != 2 || bounds["first"] != first || bounds["last"] != last {
-			t.Fatalf("%s: update_range = %s (%v), want first %q and last %q", what, raw, err, first, last)
-		}
-	}
-	requireTaken(t, "history is not public",
-		dispatchRequest(t, handler, http.MethodGet, rangePath, nil, ""), http.StatusUnauthorized)
-	requireTaken(t, "history is not visible outside the project",
-		dispatchRequest(t, handler, http.MethodGet, rangePath, nil, "bob"), http.StatusNotFound)
 	path := "/api/v1/artifacts/" + document.ID + "/_test/compact"
 	requireTaken(t, "a caller without a credential",
 		dispatchRequest(t, handler, http.MethodPost, path, nil, ""), http.StatusUnauthorized)
@@ -265,16 +241,6 @@ func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 	}, "alice")
 	requireTaken(t, "mint the project-scoped writer", minted, http.StatusCreated)
 	writer := decodeBody[agentTokenResponse](t, minted)
-	wantUpdateRange("a plain text read", agentRequest(t, handler, http.MethodGet, textPath, nil, writer.Token), "", "")
-	wantUpdateRange("a text read by slug", agentRequest(t, handler, http.MethodGet,
-		"/api/v1/issues/"+issue.Key+"/artifacts/"+document.Slug+"/text?update_range=true", nil, writer.Token), "", "")
-	writeFlagForDocumentTest(t, flag, "project:OTHER")
-	wantUpdateRange("a text read with document delete off for the project",
-		agentRequest(t, handler, http.MethodGet, rangePath, nil, writer.Token), "", "")
-	writeFlagForDocumentTest(t, flag, "project:TEST")
-	last := strconv.Itoa(before)
-	wantUpdateRange("read the stored history before compaction",
-		agentRequest(t, handler, http.MethodGet, rangePath, nil, writer.Token), "1", last)
 	request := newDispatchRequest(t, http.MethodPost, path, nil, "")
 	request.Header.Set("Authorization", "Bearer "+writer.Token)
 	request.Header.Set(contracts.IdempotencyKeyHeader, "not a request key")
@@ -288,8 +254,6 @@ func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 	if got := strings.TrimSpace(storedDocumentText(t, database, document.ID)); got != want {
 		t.Fatalf("text decoded from the compacted row = %q, want %q", got, want)
 	}
-	wantUpdateRange("read the stored history after compaction",
-		agentRequest(t, handler, http.MethodGet, rangePath, nil, writer.Token), last, last)
 	requireTaken(t, "compact an already folded document through the v2 hook",
 		dispatchRequest(t, handler, http.MethodPost, "/api/v2/_test/artifacts/"+document.ID+"/compact", nil, "alice"),
 		http.StatusNoContent)

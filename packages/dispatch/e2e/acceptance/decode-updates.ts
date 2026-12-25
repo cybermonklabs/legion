@@ -19,6 +19,7 @@ import {
   type ScenarioDocument,
   scenarioIn,
   UnknownEvidence,
+  type UpdateRange,
 } from "./production-read-evidence";
 import { splitPsqlOutput } from "./production-read-fence";
 
@@ -30,7 +31,7 @@ interface DocumentReading {
   checkpoint: boolean;
   ceiling: string | null;
   texts: Record<Marker, boolean> | null;
-  updateRange: ScenarioDocument["updateRange"];
+  updateRange: UpdateRange | null;
   failures: string[];
 }
 interface Reading {
@@ -234,6 +235,18 @@ export function decodeEvidence(scenario: Scenario, stdout: string, fence: Export
 
     const document = new Y.Doc({ gc: false });
     try {
+      const first = updates[0];
+      if (before.first !== "1" && first !== undefined) {
+        const { structs } = Y.decodeUpdate(first);
+        requireEvidence(
+          !structs.some(
+            (item) =>
+              item instanceof Y.GC ||
+              (item instanceof Y.Item && item.content instanceof Y.ContentDeleted)
+          ),
+          "the first retained fold has collected content; earlier text cannot be checked"
+        );
+      }
       const fragment = document.getXmlFragment(FRAGMENT_NAME);
       const texts: string[] = [];
       const forbidden = { B: false, D: false, E: false };

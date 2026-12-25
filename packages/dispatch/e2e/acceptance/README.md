@@ -50,6 +50,7 @@ It must end at the run's last acknowledged write, with no extra versions.
 It checks B, D and E after each decoded update and A and C at the end.
 It reports unknown if a bound is missing or changes, a row in the retained range is absent from the export, a history is empty, or a checkpoint exists.
 The check proves what the database holds in one consistent read. A row missing from PostgreSQL itself, which looks the same as a legitimate fold, is outside what it can see.
+A retained fold that contains garbage-collected content gives `UNKNOWN`: PostgreSQL no longer holds the earlier text needed to prove it was never stored.
 
 For a staging smoke, set `DISPATCH_CHECK_MODE=staging`, `DISPATCH_CHECK_PROJECT=SDCHECK`, and `DISPATCH_URL` to staging.
 Use a staging personal bearer. Set `DISPATCH_CHECK_KUBE_CONTEXT=none` to skip the Kubernetes read; evidence then records that it was skipped.
