@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,13 +21,18 @@ func openTreeIssue(key, tree string, at phase.Phase, rank string) record.Issue {
 		GitHubRepo: "acme/widgets", LastDispatchSeq: catchUpHandout}
 }
 
-func TestTheBootsCatchUpHoldsTheSlottedRootAndNotTheRootThatNeverRan(t *testing.T) {
+func TestTheBootsCatchUpHoldsEveryAdmittedRootWithOrWithoutASlot(t *testing.T) {
 	t.Parallel()
 	pool, w := catchUpRig(t, &awaitingDispatch{}, 2)
+	lingering := openTreeIssue("CAPTURE-600", "CAPTURE-600", phase.Admitted, "E")
+	until := catchUpClock().Add(time.Hour)
+	lingering.LingerUntil = &until
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, issue := range []record.Issue{
 			openTreeIssue("CAPTURE-200", "CAPTURE-200", phase.Admitted, "A"),
 			openTreeIssue("CAPTURE-400", "CAPTURE-400", phase.Admitted, "C"),
+			openTreeIssue("CAPTURE-500", "CAPTURE-500", phase.Implementing, "D"),
+			lingering,
 		} {
 			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 				return err
@@ -43,9 +49,9 @@ func TestTheBootsCatchUpHoldsTheSlottedRootAndNotTheRootThatNeverRan(t *testing.
 
 	held := w.admission.CatchUpHeld()
 	slices.Sort(held)
-	want := []string{"CAPTURE-200"}
+	want := []string{"CAPTURE-200", "CAPTURE-400"}
 	if !reflect.DeepEqual(held, want) {
-		t.Fatalf("the boot holds %v, want %v: the root that holds a slot — and not the root that never ran",
-			held, want)
+		t.Fatalf("the boot holds %v, want %v: each admitted root, the one with a slot and the one without — "+
+			"and neither the root at work nor the lingering root", held, want)
 	}
 }

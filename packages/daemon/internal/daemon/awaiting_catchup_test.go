@@ -888,24 +888,64 @@ func TestTheFirstBootAfterTheUpgradeReplaysNothing(t *testing.T) {
 	})
 }
 
-func TestTheCatchUpReadsNoRootThatLeftTheWorkflow(t *testing.T) {
+func TestTheCatchUpReadsAnAdmittedRootThatLeftTheWorkflowButNotALingeringOne(t *testing.T) {
 	t.Parallel()
 	cursor := catchUpHandout
-	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 9},
-		events: []json.RawMessage{askOpened(7, "ask-q1")}}
-	pool, w := catchUpRig(t, client, 1)
-	slottedCapture(t, pool, &cursor)
+	until := catchUpClock().Add(time.Hour)
+	for _, tc := range []struct {
+		name   string
+		linger *time.Time
+		want   []int64
+	}{
+		{"admitted", nil, []int64{cursor}},
+		{"lingering", &until, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 9},
+				events: []json.RawMessage{askOpened(7, "ask-q1")}}
+			pool, w := catchUpRig(t, client, 1)
+			slottedCapture(t, pool, &cursor)
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				parked := captureRoot(phase.Admitted, nil)
+				parked.Status, parked.DispatchStatus = "backlog", "backlog"
+				parked.LingerUntil = tc.linger
+				return recordtest.WriteIssue(ctx, tx, records, parked)
+			})
+			if err := bootCatchUp(t, w); err != nil {
+				t.Fatalf("catch up: %v", err)
+			}
+			if !slices.Equal(client.afters, tc.want) {
+				t.Fatalf("event log read after %v, want %v: an admitted root out of the workflow is read, a lingering one is not",
+					client.afters, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheBootCatchesUpAnAdmittedRootThatHoldsNoSlot(t *testing.T) {
+	t.Parallel()
+	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 9}, events: []json.RawMessage{askOpened(9, "ask-q")}}
+	pool, w := catchUpRig(t, client, 0)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		parked := captureRoot(phase.Admitted, nil)
-		parked.Status, parked.DispatchStatus = "backlog", "backlog"
-		return recordtest.WriteIssue(ctx, tx, records, parked)
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
+			return err
+		}
+		return records.StartHandout(ctx, tx, "CAPTURE-100")
 	})
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("catch up: %v", err)
 	}
-	if len(client.afters) != 0 {
-		t.Fatalf("event log read after %v, want no read: the root has left the workflow", client.afters)
+	if want := []int64{catchUpHandout}; !slices.Equal(client.afters, want) {
+		t.Fatalf("event log read after %v, want %v: a root admitted with no slot is caught up from its last handout", client.afters, want)
 	}
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		cursor, set, err := records.CaughtUpSeq(ctx, tx, "CAPTURE-100")
+		if err != nil || !set || cursor != 9 {
+			t.Fatalf("catch-up cursor = %d (set %t, %v), want 9", cursor, set, err)
+		}
+		return nil
+	})
 }
 
 func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
