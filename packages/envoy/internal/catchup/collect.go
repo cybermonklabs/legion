@@ -1495,11 +1495,11 @@ func indexKind(pattern bool) string {
 // message reads as none, one answer of the leader's index of that one subject. That answer lists
 // nothing, reaches through by its last sequence, which the server reads before the index, and does not
 // contradict h. An index that lists nothing while the stream still holds the record of the
-// registration that h names has lost the subject; so has one that lists nothing under a head key
-// written less than the stream's age ago, whose record is still held or has not landed yet, and which
-// names no sequence until its registration is confirmed. A stale answer can only fail the proof. The
-// stream's identity, read last, must still be identity, since a restore between gives its sequences to
-// another stream.
+// registration that h names has lost the subject (registrationLeft); so has one that lists nothing
+// under a head key written less than the stream's age ago, whose record is still held or has not
+// landed yet, and which names no sequence until its registration is confirmed. A stale answer can only
+// fail the proof. The stream's identity, read last, must still be identity, since a restore between
+// gives its sequences to another stream.
 func (s *Service) recordsEnded(ctx context.Context, conn *bus.Client, h head, identity string, through uint64, subject string, from uint64) error {
 	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	empty, filter := errors.Is(err, bus.ErrNoMessage), ""
@@ -1538,27 +1538,25 @@ func (s *Service) recordsEnded(ctx context.Context, conn *bus.Client, h head, id
 	if age := s.hooks.serverTimeOf(after.ServerTime).Sub(h.at); age < after.MaxAge {
 		return fmt.Errorf("%s read as none from %d, and the subject index lists none of it, %s after its head key's last write, under the %s that %s keeps a record: %w", subject, from, age, after.MaxAge, bus.Stream, errYoungHeadUnlisted)
 	}
-	held, err := h.registrationHeld(after)
-	if err != nil {
-		return err
-	}
-	if held != 0 {
-		return fmt.Errorf("%s read as none from %d, and the subject index lists none of it, while %s from %d still holds its registration's record at %d: %w", subject, from, bus.Stream, after.FirstSequence, held, errReadMissPersisting)
+	if err := h.registrationLeft(after); err != nil {
+		return fmt.Errorf("%s read as none from %d, and the subject index lists none of it: %w", subject, from, err)
 	}
 	return nil
 }
 
-// registrationHeld is the sequence of the record of h's registration, as its confirmation or its
-// witness names it, where notifications still holds that sequence, and 0 where it holds none: records
-// leave ENVOY_NOTIFICATIONS by age alone, oldest first, so it holds each one from its first sequence
-// on. A sequence that a restore of the stream cut names no record of the stream as it is now.
-func (h head) registrationHeld(notifications bus.StreamStatus) (uint64, error) {
+// registrationLeft is nil where the record of h's registration, as its confirmation or its witness
+// names it, has left notifications, and else an errReadMissPersisting: records leave
+// ENVOY_NOTIFICATIONS by age alone, oldest first, so it holds each one from its first sequence on. A
+// sequence that a restore of the stream cut names no record of the stream as it is now, but the
+// record lands again after that restore, so it has left only once the first message stored after the
+// restore has.
+func (h head) registrationLeft(notifications bus.StreamStatus) error {
 	if h.value == nil {
-		return 0, nil
+		return nil
 	}
 	chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	var named []native.ContextRetirementPair
 	if pair := h.value.Registration.ContextRetirementPair; pair != nil {
@@ -1568,11 +1566,16 @@ func (h head) registrationHeld(notifications bus.StreamStatus) (uint64, error) {
 		named = append(named, witness.ContextRetirementPair)
 	}
 	for _, pair := range named {
-		if seq, reached := contextstate.MapPair(chain, resolutionHistory(chain), pair.Stream, pair.Seq); reached && seq == pair.Seq && seq >= notifications.FirstSequence {
-			return seq, nil
+		mapped, reached := contextstate.MapPair(chain, resolutionHistory(chain), pair.Stream, pair.Seq)
+		switch {
+		case !reached:
+		case mapped == pair.Seq && mapped >= notifications.FirstSequence:
+			return fmt.Errorf("%s from %d still holds its registration's record at %d: %w", bus.Stream, notifications.FirstSequence, mapped, errReadMissPersisting)
+		case mapped < pair.Seq && mapped+1 >= notifications.FirstSequence:
+			return fmt.Errorf("%s from %d still holds the messages stored after the restore through %d that cut its registration's record at %d: %w", bus.Stream, notifications.FirstSequence, mapped, pair.Seq, errReadMissPersisting)
 		}
 	}
-	return 0, nil
+	return nil
 }
 
 // retirementSearchStart is where the search for the record of a retirement under the registration

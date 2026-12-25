@@ -2,12 +2,14 @@ package catchup
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -314,5 +316,84 @@ func TestTheFirstRecordAtOrAboveAPositionIsFoundByHalving(t *testing.T) {
 		if reads > 16 {
 			t.Errorf("the search for revision %d among %d records made %d reads, want at most 16", revision, held, reads)
 		}
+	}
+}
+
+// The record after a gap counts as a later change's only where the decision takes it so: not one of
+// the head's own commit, of an earlier change, of a change that the visible chain does not order, or
+// one that an earlier epoch's source stored after the restore of ENVOY_NOTIFICATIONS that ended it.
+func TestARecordReplacesARetirementOnlyWhereTheDecisionTakesItSo(t *testing.T) {
+	t.Parallel()
+	bucketRestore := []listenerwire.RecoveryLink{{To: "bucket-2", Epoch: 2, ReplacedStreamID: "bucket-1", StartedAt: decisionHour(5)}}
+	for _, row := range []struct {
+		name   string
+		reads  recordedReads
+		record sourcedRecord
+		want   bool
+	}{
+		{"a later change of the same bucket", recordedReads{commit: commitPosition{"bucket-1", 10}}, changeRecord(7, 1, 11, 1, "bucket-1"), true},
+		{"a change of the bucket restored since", recordedReads{commit: commitPosition{"bucket-1", 10}, bucket: bucketRestore, source: 2}, changeRecord(7, 2, 9, 6, "bucket-2"), true},
+		{"the head's own commit", recordedReads{commit: commitPosition{"bucket-1", 10}}, changeRecord(7, 1, 10, 1, "bucket-1"), false},
+		{"an earlier change", recordedReads{commit: commitPosition{"bucket-1", 10}}, changeRecord(7, 1, 9, -1, "bucket-1"), false},
+		{"a change the chain does not order", recordedReads{commit: commitPosition{"bucket-0", 10}, bucket: bucketRestore, source: 2}, changeRecord(7, 1, 11, 1, "bucket-1"), false},
+		{
+			"a later change stored late",
+			recordedReads{commit: commitPosition{"bucket-1", 10}, notifications: []listenerwire.RecoveryLink{{To: "notifications-2", RestoredThrough: 6}}, source: 2},
+			changeRecord(7, 1, 11, 1, "bucket-1"), false,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := row.reads.reads(t).replacedBy(row.record); got != row.want {
+				t.Errorf("replacedBy(%+v) = %t, want %t", row.record, got, row.want)
+			}
+		})
+	}
+}
+
+// The record of the registration that a head names has left ENVOY_NOTIFICATIONS once the stream
+// begins after it. Where a restore cut that record, it lands again, so it has left only once the
+// stream begins after the first sequence stored since the restore, and not while none is.
+func TestARegistrationsRecordHasLeftOnlyWithEachPlaceItCanLandAt(t *testing.T) {
+	t.Parallel()
+	const registeredAt = 40
+	pair := func(identity string) *native.ContextRetirementPair {
+		digest, err := native.RegistrationStream(identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &native.ContextRetirementPair{Stream: digest, Seq: registeredAt}
+	}
+	for _, row := range []struct {
+		name            string
+		restoredThrough uint64
+		first, last     uint64
+		left            bool
+	}{
+		{"held", 0, 40, 60, false},
+		{"aged out", 0, 41, 60, true},
+		{"kept by a restore and held", 50, 40, 60, false},
+		{"kept by a restore and aged out", 50, 41, 60, true},
+		{"cut by a restore with nothing stored after it", 30, 31, 30, false},
+		{"cut by a restore whose first message after it is held", 30, 31, 60, false},
+		{"cut by a restore that is no longer recent", 30, 32, 60, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			status := bus.StreamStatus{ID: "notifications-1", FirstSequence: row.first, LastSequence: row.last}
+			if row.restoredThrough != 0 {
+				record, err := listenerwire.EncodeCatchup(listenerwire.CatchupRecoveryRecord{RecoveryID: "restore", PreviousStreamID: "notifications-1", StreamID: "notifications-2", RestoredThrough: row.restoredThrough})
+				if err != nil {
+					t.Fatal(err)
+				}
+				status.ID, status.Metadata = "notifications-2", map[string]string{listenerwire.CatchupRecoveryMetadataPrefix + "notifications-2": string(record)}
+			}
+			h := head{value: &listenerwire.CatchupContextHead{}}
+			h.value.Registration.ContextRetirementPair = pair("notifications-1")
+			err := h.registrationLeft(status)
+			if row.left != (err == nil) || err != nil && !errors.Is(err, errReadMissPersisting) {
+				t.Errorf("registrationLeft from %d = %v, want it left %t, and else a persisting miss", row.first, err, row.left)
+			}
+		})
 	}
 }

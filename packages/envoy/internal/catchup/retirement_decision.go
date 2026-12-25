@@ -155,6 +155,10 @@ func (h sourceHistory) compareRecord(r sourcedRecord, commit commitPosition) (or
 	return cmp.Or(cmp.Compare(held, began), cmp.Compare(r.revision, commit.revision)), placed && known
 }
 
+func (h sourceHistory) sourced(record headRecord) sourcedRecord {
+	return sourcedRecord{seq: record.seq, revision: record.revision, epoch: epochOfHash(record.epoch, h.source), at: record.at, head: record.value}
+}
+
 func (h sourceHistory) begunByBucket(epoch uint64) bool {
 	return slices.ContainsFunc(h.restores, func(r listenerwire.RecoveryLink) bool { return r.Epoch == epoch })
 }
@@ -199,6 +203,13 @@ func (r retirementReads) changed() error {
 		return errHeadMoved
 	}
 	return nil
+}
+
+// replacedBy reports whether record, which holds a head, is of a change that decideRetirement takes to
+// have replaced the head.
+func (r retirementReads) replacedBy(record sourcedRecord) bool {
+	order, known := r.history.compareCommits(commitOf(record.head.Change.Identity, record.revision), commitOf(r.change, r.headRevision))
+	return known && order > 0 && !r.history.storedLate(record)
 }
 
 func (r retirementReads) passedHead() bool {
@@ -397,7 +408,9 @@ func (p *collectionPass) readRetirement(ctx context.Context, conn *bus.Client, a
 	}
 
 	if notifications.LastSequence != 0 {
-		records, err := p.headSubjectRecords(ctx, conn, a.h, subject, prefix, notifications, retirementSearchStart(history, a.h.value.Registration))
+		records, err := p.headSubjectRecords(ctx, conn, a.h, subject, prefix, notifications, retirementSearchStart(history, a.h.value.Registration), func(record headRecord) bool {
+			return reads.replacedBy(reads.history.sourced(record))
+		})
 		switch {
 		case errors.Is(err, errYoungHeadUnlisted):
 			reads.unlisted = err
@@ -431,7 +444,7 @@ func (p *collectionPass) readRetirement(ctx context.Context, conn *bus.Client, a
 func (s *Service) readSource(ctx context.Context, conn *bus.Client, r *retirementReads, prefix string, records []headRecord) error {
 	h := r.history
 	for _, record := range records {
-		r.records = append(r.records, sourcedRecord{seq: record.seq, revision: record.revision, epoch: epochOfHash(record.epoch, h.source), at: record.at, head: record.value})
+		r.records = append(r.records, h.sourced(record))
 	}
 	commit := commitOf(r.change, r.headRevision)
 	var err error
@@ -477,7 +490,12 @@ func epochOfHash(hash string, source uint64) uint64 {
 	return 0
 }
 
-func (p *collectionPass) headSubjectRecords(ctx context.Context, conn *bus.Client, h head, subject, prefix string, through bus.StreamStatus, from uint64) ([]headRecord, error) {
+// A source that was stopped stores only the newest of the writes it missed, so the record of a later
+// change can name a revision that the stream never held. replaced says which records are of a later
+// change than h's and count for the decision, and a gap before one of those is no miss: from there on
+// only h's own record can date h, and a gap that hides that record leaves h standing longer. A gap
+// before any other record can hide the one that decides.
+func (p *collectionPass) headSubjectRecords(ctx context.Context, conn *bus.Client, h head, subject, prefix string, through bus.StreamStatus, from uint64, replaced func(headRecord) bool) ([]headRecord, error) {
 	s := p.c.s
 	var records []headRecord
 	last := headRecord{seq: from - 1}
@@ -490,9 +508,10 @@ func (p *collectionPass) headSubjectRecords(ctx context.Context, conn *bus.Clien
 			return records, s.recordsEnded(ctx, conn, h, through.ID, through.LastSequence, subject, last.seq+1)
 		}
 		if !followsRecord(last, len(records) != 0, record) {
-			passed, err := s.readPassedOver(ctx, conn, subject, prefix, last, record)
-			if err != nil {
-				return nil, err
+			passed, err := s.passedOver(ctx, conn, subject, prefix, last, record)
+			unmet := (*unmetBackPointer)(nil)
+			if skipped := errors.As(err, &unmet) && unmet.between == 0 && replaced(record); err != nil && !skipped {
+				return nil, s.countUnmet(err)
 			}
 			records = append(records, passed...)
 		}
