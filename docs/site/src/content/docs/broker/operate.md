@@ -575,6 +575,8 @@ boots and still serves every other type. The policy loader reads the setting as 
 rule: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
 service among its `requesters`.
 
+Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token profiles that must call IAM as another service account. It takes whitespace-separated `PROFILE=account` entries. The profile must name a target in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from that target. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other profiles still use the broker's default Google credentials. The broker never returns the source token.
+
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated
 `<SECRET NAME>=<key version>` entries:
@@ -1748,8 +1750,8 @@ the traded token: a `GET`, or with `--method POST`, `PUT`, `PATCH` or `DELETE` a
 refuses `github-actions` (exit 2), as it refuses `kubernetes`, since the broker mints no launcher
 credential for a workflow run.
 
-No setting turns on a read trade. Every trade the exchange takes but a job entry's may ask for
-the scope `read` (`scope=read`), and its token keeps the identity the same trade would have had
+No setting turns on a read trade. An ordinary exchange may ask for the scope `read` (`scope=read`), except when trading a job entry or the actor pilot.
+Its token keeps the identity the same trade would have had
 and writes nothing ([Concepts](/legion/broker/concepts/#sessions-and-enrollment)). Such a trade may name a cut
 (`as_of`), an RFC 3339 time with at most six fractional digits, no later than the trade. The broker
 refuses each of these with `400 invalid_request`, naming what is wrong:
@@ -2018,6 +2020,29 @@ That file is per user: change `BROKER_GOOGLE_OIDC_AUDIENCE` on a deployed broker
 with removing `agent-secrets/machine/google-exchange-audience` from each user's state directory
 (`$XDG_STATE_HOME`, else `~/.local/state`) on each machine whose `agent-secrets` has used its own
 identity.
+
+## Bind the actor pilot
+
+Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
+The value `subject` is the account ID in Google's signed `sub` claim.
+Give the registrar a service login.
+The setting names what the registrar may grant the dedicated account: the person and one project, for one fixed session.
+Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
+Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
+The broker refuses a pane session registration or a pane's trade for the pilot account, also when a registration row already exists.
+If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
+
+The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation`, `thumbprint` and the grant: `person`, `project_scope` and `projects`.
+The grant must be the setting's person and project, with `project_scope` `named`. The broker refuses a grant of another person, another or a second project, or another scope with `403 ACTOR_GRANT_BEYOND_AUTHORITY`.
+The binding stores the grant, and each token that the binding issues or renews carries that grant.
+The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
+The answer carries `binding_id`, `owner` and `binding_generation`.
+To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
+
+To end a generation, the registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with that actor UID, session and generation. The broker refuses future mints and marks the issued tokens inactive.
+End the live binding before changing the configured actor UID, account, session, registrar or owner. The end request must match the live binding while the current settings still name it.
+A change of the configured person or project does not change a live binding's grant. To change the grant, end the binding and register the next generation.
+Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
 
 ## Registered-session delegation
 
@@ -2897,6 +2922,39 @@ gets one until the broker is rolled forward again.
   forge a record, so its access control is part of the broker's. Whoever can tag (or annotate) a
   secret under the namespace decides who gets it, so that write access is part of the broker's too.
 
+## The airlock's TLS port
+
+An Agent Substrate actor reaches the airlock's proxy through its egress gateway, which passes the
+broker only as TLS with a matching server name. For it, the broker binds a second proxy port that
+takes proxy requests inside TLS (TLS 1.2 or later, HTTP/1.1 only), beside the cleartext port that
+`BROKER_AIRLOCK_PROXY_URL` names, which stays as it is.
+
+| Setting | What it is |
+| --- | --- |
+| `BROKER_AIRLOCK_TLS_LISTEN_ADDR` | The TLS port's `host:port`. It may not share a port with the edge ([The edge](#the-edge-device-login-from-outside-the-private-network)). |
+| `BROKER_AIRLOCK_TLS_CERT_FILE` | The PEM certificate chain the port presents, for the name the actors' clients dial and verify. |
+| `BROKER_AIRLOCK_TLS_KEY_FILE` | The PEM private key of that certificate. |
+
+The three are set together or not at all, and only on a broker whose profiles file gives the
+airlock a proxy port; otherwise the boot is refused. A certificate or key that cannot be read
+refuses the boot too. The broker reads the pair once, at start, so it serves a renewed certificate
+only after a restart: renew it, then roll the pods, before the old one ends.
+
+The port serves the same grants as the cleartext port but carries only bound hosts, and only as
+tunnels: a `CONNECT` to a host no grant of the enrollment binds, and every plain-HTTP request, is
+refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host
+and port other than the ones its grant binds), before anything is dialled. So the actor's egress policy
+stays its only allowlist, and a client that proxies through this port reaches through it only
+grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)). An actor names the port to
+`agent-secrets` in `CIPHER_AIRLOCK_TLS_URL`: `https://`, the name the certificate carries, and the
+port. A command released behind the airlock then proxies through it directly. curl verifies its
+certificate by the airlock's roots alone, the ones the release carries. git verifies it by those and
+by libcurl's built-in CA directory (the machine's roots, `/etc/ssl/certs` on Debian), since git has
+no proxy CA directory setting; a Go program by those, its own trusted roots and its CA directories
+(`/etc/ssl/certs`, or `SSL_CERT_DIR`), since Go has one root set for the proxy and the origin. So
+sign the certificate with the airlock's authority. A client that cannot use a TLS proxy, such as
+Python's `urllib` or GNU Wget, cannot use the port.
+
 ## The edge: device login from outside the private network
 
 A person outside the deployment's private network, with no way onto it, logs a machine in through
@@ -2915,7 +2973,7 @@ launcher credential the approval mints works as any other.
 
 | Setting | What it is |
 | --- | --- |
-| `BROKER_EDGE_LISTEN_ADDR` | The edge's `host:port`, such as `0.0.0.0:13383`, with its port written as a number. That number may not be the port of `BROKER_LISTEN_ADDR`, `BROKER_METRICS_LISTEN_ADDR` or `BROKER_AIRLOCK_LISTEN_ADDR`, each read as the bind reads it, so `013382` is `13382`: the boot is refused naming both settings. Unset, the broker has no edge and binds nothing for one. |
+| `BROKER_EDGE_LISTEN_ADDR` | The edge's `host:port`, such as `0.0.0.0:13383`, with its port written as a number. That number may not be the port of `BROKER_LISTEN_ADDR`, `BROKER_METRICS_LISTEN_ADDR`, `BROKER_AIRLOCK_LISTEN_ADDR` or `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, each read as the bind reads it, so `013382` is `13382`: the boot is refused naming both settings. Unset, the broker has no edge and binds nothing for one. |
 | `BROKER_EDGE_URL` | The broker's address as the edge's callers reach it, an absolute URL with no path, whose origin is not `BROKER_PUBLIC_URL`'s. The two are compared as a DPoP proof's `htu` is, the scheme and the host in any case and the scheme's default port the same as none, so `https://secrets.example:443` is refused beside `https://secrets.example`. A login made at the edge signs its request object for this audience, and every DPoP proof sent there names this URL and the path, so a proof or request object made for one port is refused at the other. |
 | `BROKER_EDGE_MACHINE_LOGIN_URL` | The page the person types the code into, which a device authorization at the edge answers as its `verification_uri` in place of `BROKER_MACHINE_LOGIN_URL`: a page the person can reach from outside. |
 | `BROKER_SIGNIN_WORKSPACE_DOMAINS` | Optional: the other domains the Workspace owns beside `BROKER_SIGNIN_DOMAIN`, separated by commas. |
@@ -3571,7 +3629,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `oidc: discover the issuer; retrying in the background, and what needs it answers 503 meanwhile issuer=<issuer URL> error=…` | At ERROR, at most once a minute for each issuer: the background read of a cluster's issuer failed. The broker tries again with a wait that doubles from 1 second to 30 seconds, and reads the issuer at most once in 5 seconds. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer cannot be read name=<name> url=<issuer URL> error=…` | At WARN: the broker answered a token of an issuer it had read `503 ISSUER_UNAVAILABLE` with `Retry-After`, because the token names a key that the broker does not hold and the issuer's key set cannot be read. `error` names the key set it could not read. The broker writes this line once, not once for each token, until the issuer can be read again. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer that could not be read, as the startup's `read=false` line or the line above said, when it can be read again: a token of it verifies, the token exchange reads a key of it, or the background read of an issuer the startup could not read succeeds, whichever comes first. From then the broker checks that issuer's tokens. |
-| `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after); the edge, where the deployment has one (the line below); and the metrics port. |
+| `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after), and its TLS port, where the deployment has one (`airlock TLS proxy listening addr=<host:port>`, after that); the edge, where the deployment has one (the line below); and the metrics port. |
 | `proxy certificate authority source=pool pool=<pool> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. |
 | `proxy intermediate serial=<hex> names=<names> not_before=<time> not_after=<time> self_signed=<bool>` | At INFO, once for each certificate the proxy signs with: the mounted one at startup, and each intermediate a pod on a pool takes, the first and each renewal. `names` are its name constraints, the names it may sign a leaf for and the names under them, space-separated, and empty for a certificate that has none. The pool also lists each intermediate it issued, by this serial. |
 | `proxy intermediate renewal serial=<hex> at=<time>` | At INFO, on a pod on a pool, right after each `proxy intermediate` line of an intermediate it takes: the moment it will ask for the next, while it holds the intermediate of this serial. That is `renew_before` before that intermediate's end (2 days), or 5 minutes after the pod took it where that is later. `at` is in UTC, RFC 3339, with a fraction of a second where the moment has one. |

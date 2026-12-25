@@ -3,6 +3,8 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 
 import type { AgentToken } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
+import { FixedTimestamp, Timestamp } from "../../components/list/age";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import {
   TableBody,
   TableCell,
@@ -19,8 +21,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { relativeTimeLabel } from "../refs/relative-time";
-import { Timestamp } from "../refs/Timestamp";
 import { tokenPrefix } from "./AgentTokenDialogs";
 import { daysLeftLabel, expiryState, fullDate, readExpiry, shortDate } from "./agent-token-expiry";
 import { heldScopes, ScopeLabels } from "./agent-token-scopes";
@@ -44,9 +44,9 @@ function ExpiryCell({ live, now, token }: { live: boolean; now: number; token: A
   const state = expiryState(token.expires_at, now);
   const soon = live && state === "soon";
   return (
-    <time
+    <FixedTimestamp
+      at={token.expires_at}
       className={soon ? inlineWarningText : undefined}
-      dateTime={token.expires_at}
       title={at.toLocaleString()}
     >
       {state === "expired"
@@ -54,16 +54,16 @@ function ExpiryCell({ live, now, token }: { live: boolean; now: number; token: A
         : soon
           ? `${shortDate(at)} · ${daysLeftLabel(at, now)}`
           : fullDate(at)}
-    </time>
+    </FixedTimestamp>
   );
 }
 
 function ShortTime({ at, now }: { at: string; now: number }): ReactNode {
   const date = new Date(at);
   return (
-    <time className={textSecondaryOnSurface} dateTime={at} title={date.toLocaleString()}>
+    <FixedTimestamp at={at} className={textSecondaryOnSurface} title={date.toLocaleString()}>
       {relativeTimeLabel(date, now, "short")}
-    </time>
+    </FixedTimestamp>
   );
 }
 
@@ -90,13 +90,13 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
   ) : at === undefined ? null : (
     <>
       Expires{" "}
-      <time
+      <FixedTimestamp
+        at={token.expires_at}
         className={soon ? inlineWarningText : textSecondaryOnSurface}
-        dateTime={token.expires_at}
         title={at.toLocaleString()}
       >
         {soon ? <DaysLeft at={at} now={now} /> : shortDate(at)}
-      </time>
+      </FixedTimestamp>
     </>
   );
   return (
