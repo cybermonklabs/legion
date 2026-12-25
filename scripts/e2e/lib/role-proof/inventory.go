@@ -45,6 +45,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -202,6 +203,20 @@ func (a *activity) end() {
 	if peak := peakResident(); peak != "" {
 		a.r.progress("phase=%s event=memory unit=%q vmhwm=%s", a.phase, a.unit, peak)
 	}
+}
+
+// memoryLimit is the limit of the cgroup the run is in, as cgroup v2's memory.max gives it, so a
+// run's peak resident memory can be read beside the limit of the Job it ran in.
+func memoryLimit() string {
+	data, err := os.ReadFile("/sys/fs/cgroup/memory.max")
+	if err != nil {
+		return "unknown"
+	}
+	limit := strings.TrimSpace(string(data))
+	if n, err := strconv.ParseInt(limit, 10, 64); err == nil {
+		return fmt.Sprintf("%dkB", n/1024)
+	}
+	return limit
 }
 
 func peakResident() string {
@@ -390,7 +405,7 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	for _, phase := range phaseNames {
 		phases = append(phases, fmt.Sprintf("%s %s (base %s)", phase, seconds(r.phases[phase]), seconds(r.basePhases[phase])))
 	}
-	r.progress("phases: %s; peak resident %s", strings.Join(phases, ", "), cmp.Or(peakResident(), "unknown"))
+	r.progress("phases: %s; peak resident %s, of a memory limit of %s", strings.Join(phases, ", "), cmp.Or(peakResident(), "unknown"), memoryLimit())
 	rep.Consumers, rep.Deliveries = r.engineInventory(present)
 	if rep.Edges == nil {
 		rep.Edges = []edge{}

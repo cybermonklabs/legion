@@ -24,6 +24,7 @@ type state struct {
 	sites      map[*node][]*callSite
 	recvSites  map[*node][]*callSite
 	escs       map[*node][]escapeTo
+	quiets     map[*node][]*quietEdge
 	ifaceSites map[string][]*callSite
 	rtypes     map[types.Type]bool
 	byMethod   map[string][]types.Type
@@ -172,6 +173,7 @@ func newState(b *binary, parent *state) *state {
 		sites:      map[*node][]*callSite{},
 		recvSites:  map[*node][]*callSite{},
 		escs:       map[*node][]escapeTo{},
+		quiets:     map[*node][]*quietEdge{},
 		ifaceSites: map[string][]*callSite{},
 		rtypes:     map[types.Type]bool{},
 		byMethod:   map[string][]types.Type{},
@@ -382,6 +384,9 @@ func (s *state) activate(fn *funcNode) {
 	}
 	for _, src := range t.escapes {
 		s.addEscape(src, escapeTo{holder: fn})
+	}
+	for i := range t.quiets {
+		s.addQuiet(&t.quiets[i])
 	}
 	for _, r := range t.retypes {
 		s.addEscape(r.src, escapeTo{holder: fn, iface: r.iface})
@@ -986,6 +991,43 @@ func (s *state) escapeArgs(site *callSite, to escapeTo) {
 	}
 }
 
+func (s *state) addQuiet(q *quietEdge) {
+	for _, src := range q.from {
+		if src.obj != nil {
+			s.quietObject(src.obj, q)
+			continue
+		}
+		s.quiets[src.node] = append(s.quiets[src.node], q)
+		for _, o := range s.objects(src.node) {
+			s.quietObject(o, q)
+		}
+	}
+}
+
+// quietObject is what a value of error, context.Context or fmt.Stringer that holds o carries into
+// a location the walk follows for its socket values alone: a socket value as itself, nothing for
+// a value code outside the repository made or a dynamic type that carries nothing, and otherwise a
+// value the walk cannot see.
+func (s *state) quietObject(o *object, q *quietEdge) {
+	var why string
+	switch {
+	case o.socketLike():
+		s.add(q.to, o)
+		return
+	case o.kind == objMade, o.kind == objType && !s.p.carries(o.typ):
+		return
+	case o.kind == objType:
+		why = fmt.Sprintf("%s, whose dynamic type %s can hold a function, a NATS value or a socket", q.text, types.TypeString(o.typ, nil))
+	case o.kind == objUnknown:
+		why = fmt.Sprintf("%s, which holds a value the walk cannot see", q.text)
+	default:
+		why = fmt.Sprintf("%s, whose dynamic value is a function", q.text)
+	}
+	u := s.p.unknown(q.pos, place{}, "%s", why)
+	s.add(q.to, u)
+	s.addUnseenSocket(q.to, u)
+}
+
 func (s *state) addEscape(src source, to escapeTo) {
 	if src.obj != nil {
 		s.escape(src.obj, to)
@@ -1085,6 +1127,9 @@ func (s *state) solve() {
 			}
 			for _, to := range l.escs[w.n] {
 				s.escape(w.o, to)
+			}
+			for _, q := range l.quiets[w.n] {
+				s.quietObject(w.o, q)
 			}
 			if w.o.kind == objType {
 				for _, site := range l.recvSites[w.n] {

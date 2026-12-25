@@ -593,6 +593,7 @@ func (b *binary) seed() *state {
 			}
 		}
 	}
+	b.checkSeed(seed)
 	for _, fn := range b.state.order {
 		for _, c := range p.template(fn).convs {
 			if held.holdsInterface(c.iface) && !p.repoInterface(c.iface) {
@@ -611,6 +612,83 @@ func (b *binary) seed() *state {
 	seed.settle()
 	b.seedState = seed
 	return seed
+}
+
+// checkSeed stops the run where the seed lacks an object that the binary's fixpoint holds at a
+// shared location: a package-level variable of a repository package the binary links, and each
+// field, element, map key and channel element of a type that a value in a shared location can
+// have, through its declared type and through each dynamic type the binary's fixpoint holds there.
+// It finds those locations by its own walk, not by held's, so a location held misses is caught. A
+// test's or a layer's state starts on the seed and only adds to it, so it holds them too.
+func (b *binary) checkSeed(seed *state) {
+	p := b.p
+	seenType := map[types.Type]bool{}
+	seenNode := map[*node]bool{}
+	var nodes []*node
+	var addType func(t types.Type)
+	addNode := func(n *node) {
+		if n == nil || seenNode[n] {
+			return
+		}
+		seenNode[n] = true
+		nodes = append(nodes, n)
+	}
+	addElem := func(t types.Type) {
+		addNode(p.elemNodeOf(p.intern(t)))
+		addType(t)
+	}
+	addType = func(t types.Type) {
+		if t == nil {
+			return
+		}
+		if t = p.intern(t); seenType[t] {
+			return
+		}
+		seenType[t] = true
+		switch u := t.Underlying().(type) {
+		case *types.Pointer:
+			addType(u.Elem())
+		case *types.Struct:
+			for i := range u.NumFields() {
+				f := p.field(t, i)
+				addNode(p.varNodeOf(f))
+				addType(f.Type())
+			}
+		case *types.Slice:
+			addElem(u.Elem())
+		case *types.Array:
+			addElem(u.Elem())
+		case *types.Map:
+			addElem(u.Key())
+			addElem(u.Elem())
+		case *types.Chan:
+			addElem(u.Elem())
+		}
+	}
+	for _, t := range b.pkgs {
+		scope := t.types.Scope()
+		for _, name := range scope.Names() {
+			if v, ok := scope.Lookup(name).(*types.Var); ok {
+				addNode(p.varNodeOf(v))
+				addType(v.Type())
+			}
+		}
+	}
+	for i := 0; i < len(nodes); i++ {
+		n := nodes[i]
+		for _, o := range b.state.objects(n) {
+			if o.kind == objType {
+				addType(o.typ)
+			}
+		}
+	}
+	for _, n := range nodes {
+		for _, o := range b.state.objects(n) {
+			if !seed.has(n, o) {
+				defect("the seed of %s lacks %s at %s, which the binary's fixpoint holds there", b.id, p.objectText(o), p.nodeText(n))
+			}
+		}
+	}
 }
 
 // held is the shared package state of the binary: the types of the package-level variables of
@@ -701,6 +779,8 @@ func (b *binary) couldHoldSocket(t types.Type) bool {
 	}
 	if iface, ok := t.Underlying().(*types.Interface); ok {
 		holds = slices.ContainsFunc(b.sockets, func(st types.Type) bool { return types.Implements(st, iface) })
+	} else {
+		holds = slices.ContainsFunc(b.sockets, func(st types.Type) bool { return types.Identical(st, t) })
 	}
 	b.holdersMu.Lock()
 	b.holders[t] = holds

@@ -392,14 +392,14 @@ func (g *generator) posOr(pos token.Pos, v ssa.Value) token.Pos {
 // changed is the one rule for a value that changes type: a conversion, a change of interface, a
 // value put in an interface, a type assertion or a slicing. Each part the walk follows reaches the
 // new value. A value the walk follows on both sides keeps its sources; a struct's fields, located
-// by field, are copied field by field, both ways through a pointer; a value that leaves for a type
-// the walk does not follow is handed to code outside the repository, and an interface value's
-// dynamic types are converted to the interface it enters; and a value that comes from a type the
-// walk does not follow, or out of an interface by an assertion, is a value the walk cannot see,
-// except that a value of error, context.Context or fmt.Stringer is never a socket value, so one
-// that enters a type the walk follows for its socket values alone carries nothing.
-// The parts of any other value keep their locations, which are keyed by field, element type,
-// variable or place, so the new value reads them where the old one did.
+// by field, are copied field by field, both ways through a pointer; an interface value that enters
+// an interface the repository does not declare has its dynamic types converted to it; a value
+// that leaves for a type the walk does not follow is handed to code outside the repository; a
+// value that comes from a type the walk does not follow, or out of an interface by an assertion, is
+// a value the walk cannot see; and a value of error, context.Context or fmt.Stringer that enters a
+// type the walk follows for its socket values alone carries what quietValue says. The parts of any
+// other value keep their locations, which are keyed by field, element, map key or channel element
+// type, variable or pointee, so the new value reads them where the old one did.
 func (g *generator) changed(v ssa.Value) []source {
 	x := changedFrom(v)
 	from, to := x.Type(), v.Type()
@@ -422,14 +422,30 @@ func (g *generator) changed(v ssa.Value) []source {
 	}
 	g.convertedFields(from, to, pos)
 	switch tf, tt := g.p.tracked(from), g.p.tracked(to); {
+	case tf && tt && quiet(from) && !g.p.follows(to):
+		return g.quietValue(src, from, to, pos, v)
 	case tf && tt:
+		if types.IsInterface(from) && !g.p.repoInterface(to) {
+			g.retype(src, to)
+		}
 		return src
 	case tf:
 		g.leaves(src, to)
-	case tt && !g.emptyByConstruction(x) && (g.p.follows(to) || !quiet(from)):
+	case tt && !g.emptyByConstruction(x):
 		return g.unseen(pos, place{}, to, "a value of %s, a type the walk does not follow, converted to %s (SSA %s)", types.TypeString(from, nil), types.TypeString(to, nil), ssaShape(v))
 	}
 	return nil
+}
+
+// quietValue is a value of error, context.Context or fmt.Stringer that enters a type the walk
+// follows for its socket values alone. Such a value is never a socket value, so it carries nothing
+// there unless the fixpoint holds for it a value the walk cannot see or a dynamic type that
+// carries: then it is a value the walk cannot see. A value code outside the repository made
+// carries nothing the walk could follow.
+func (g *generator) quietValue(src []source, from, to types.Type, pos token.Pos, v ssa.Value) []source {
+	n := g.p.readNode(to)
+	g.t().quiets = append(g.t().quiets, quietEdge{from: src, to: n, pos: pos, text: fmt.Sprintf("a value of %s converted to %s (SSA %s)", types.TypeString(from, nil), types.TypeString(to, nil), ssaShape(v))})
+	return nodeSource(n)
 }
 
 // changedFrom is the operand of a value that changes type, and nil for any other value.
@@ -460,12 +476,18 @@ func changedFrom(v ssa.Value) ssa.Value {
 // as a conversion to it does, and any other type takes the value itself.
 func (g *generator) leaves(src []source, to types.Type) {
 	if types.IsInterface(to) {
-		for _, s := range src {
-			g.t().retypes = append(g.t().retypes, retype{src: s, iface: to})
-		}
+		g.retype(src, to)
 		return
 	}
 	g.t().escapes = append(g.t().escapes, src...)
+}
+
+// retype converts each dynamic type an interface value holds to to, an interface the repository
+// does not declare that the value enters, since code outside may call its methods there.
+func (g *generator) retype(src []source, to types.Type) {
+	for _, s := range src {
+		g.t().retypes = append(g.t().retypes, retype{src: s, iface: to})
+	}
 }
 
 func (g *generator) asserted(ta *ssa.TypeAssert, src []source) []source {
@@ -477,10 +499,10 @@ func (g *generator) asserted(ta *ssa.TypeAssert, src []source) []source {
 	if n := g.p.elemNode(elem); n != nil {
 		g.flowAll(g.unseen(ta.Pos(), place{}, elem, "elements of %s's container", why), n)
 	}
+	if types.IsInterface(ta.AssertedType) && !g.p.repoInterface(ta.AssertedType) {
+		g.retype(src, ta.AssertedType)
+	}
 	if !g.p.tracked(ta.AssertedType) {
-		if types.IsInterface(ta.AssertedType) {
-			g.leaves(src, ta.AssertedType)
-		}
 		return nil
 	}
 	return g.unseen(ta.Pos(), place{}, ta.AssertedType, "%s", why)
@@ -599,7 +621,7 @@ func (g *generator) globalRead(v *types.Var, pos token.Pos) []source {
 	if !g.p.inRepo(v.Pkg()) {
 		n := g.p.varNode(v)
 		from := g.p.made(nil, nil)
-		if !isFunc(v.Type()) && socketPackage(v.Pkg().Path()) {
+		if !isFunc(v.Type()) && !quiet(v.Type()) && socketPackage(v.Pkg().Path()) {
 			from = g.p.socket(v.Pkg().Name() + "." + v.Name())
 		}
 		g.t().flows = append(g.t().flows, flow{from: source{obj: from}, to: n})
@@ -672,7 +694,7 @@ func (g *generator) bound(m *types.Func, t types.Type, recv []source) *object {
 }
 
 func (g *generator) typed(srcs []source, t, target types.Type) []source {
-	if !convertible(t, target) || !g.p.repoInterface(target) {
+	if !convertible(t, target) || !g.p.repoInterface(target) && !quiet(target) {
 		return srcs
 	}
 	return append(slices.Clone(srcs), source{obj: g.p.typeObj(t)})
@@ -993,7 +1015,7 @@ func (g *generator) callExpr(instr ssa.CallInstruction) *ast.CallExpr {
 			}
 		}
 		if fn := rootOf(g.fn); fn.Synthetic != "" && fn.Origin() == nil {
-			at := fn.Pos()
+			at := syntheticPos(fn)
 			name := syntheticName(fn)
 			return &ast.CallExpr{Fun: &ast.Ident{Name: name, NamePos: at}, Lparen: at, Rparen: at}
 		}

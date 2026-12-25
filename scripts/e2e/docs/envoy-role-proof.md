@@ -188,10 +188,10 @@ A socket value is:
 
 - a field read from a socket value, such as `resp.Body`;
 
-- a value whose source the walk cannot see (see "The reach of a test"), or the result of a call that does not resolve, where its type is an interface that `net.Conn`, one of `net`'s connection types, `*tls.Conn`, `*http.Transport`, `io.ReadWriteCloser` or `http.ResponseWriter` implements and the test binary links that type's package, such as `io.Writer`, `io.Reader` or `any`.
+- a value whose source the walk cannot see (see "The reach of a test"), or the result of a call that does not resolve, where its type is one of `net.Conn`, `net`'s connection types, `*tls.Conn`, `*http.Transport`, `io.ReadWriteCloser` or `http.ResponseWriter`, or an interface that one of them implements, such as `io.Writer`, `io.Reader` or `any`, and the test binary links that type's package.
 
 A NATS connection that is not in-process is a socket value too where a value of a type none of the NATS client's holds it, such as an `io.Closer`; a value of a NATS type is judged by the NATS rules above.
-A value of `error`, `context.Context` or `fmt.Stringer` is never a socket value.
+A value of `error`, `context.Context` or `fmt.Stringer` is never a socket value, but where its dynamic type can hold a function, a NATS value or a socket, or the walk cannot see it, it is a value the walk cannot see once it is converted to a type the walk follows for its socket values (see "The reach of a test").
 Such a call is listed as `<call> takes a socket value: <its source>`, where the source is `the result of <operation> at <file:line>`, the variable, such as `http.DefaultTransport`, `the NATS connection made at <file:line>`, or `a value the walk cannot see: <why>`.
 A call that is a socket operation already is listed once, as that.
 
@@ -319,11 +319,11 @@ The binary's progress line names its layers, the bodies they held, the most aliv
 The tables of locations and values they still fill are shared under locks, and the answers are taken in the tests' order, so a run gives the same bytes as one that takes the tests one at a time.
 
 The fixpoint runs over calls, stores and conversions together, until no location gains a value.
-It follows every value of three kinds of type: functions, the NATS client's types, and interfaces the repository declares.
+It follows every value of four kinds of type: functions, the NATS client's types, interfaces the repository declares, and `error`, `context.Context` and `fmt.Stringer`, whose locations hold the dynamic types of their values.
 An interface the repository declares is an interface type declared in a repository package, or one written with no name that has methods, none of them an unexported method of a package outside the repository; which package declares an exported method is no part of a type's identity, so identical types, such as `interface{ io.Closer }` and `interface{ Close() error }`, are judged alike.
 Of every other interface but `error`, `context.Context` and `fmt.Stringer`, and of each pointer to a struct type declared outside the repository, it follows the socket values (see "clock") alone: a location of such a type holds socket values and NATS connections and nothing else.
 Its locations are each variable, parameter and result; each struct field, one location for that field of every value of the struct type; one location for each element or key type, by type identity as `types.Identical` reads it, so a parameter name or an alias makes no second location, shared by the elements of every slice, array, map and channel and the keys of every map of that type, so aliasing, `copy`, `slices.Clone`, a comma-ok lookup and passing a container to a callee hide no value; and each call's results.
-Its values are a function or method, a function literal, a value code outside the repository made (by the call that made it), a NATS connection (by its `Connect` call), the dynamic type of a value converted to an interface the repository declares, a value the walk cannot see, with why, and a socket value, with where it comes from.
+Its values are a function or method, a function literal, a value code outside the repository made (by the call that made it), a NATS connection (by its `Connect` call), the dynamic type of a value converted to an interface the repository declares or to `error`, `context.Context` or `fmt.Stringer`, a value the walk cannot see, with why, and a socket value, with where it comes from.
 
 A call resolves through these rules, and through nothing else:
 
@@ -341,6 +341,7 @@ A call resolves through these rules, and through nothing else:
   A wrapper of a method promoted onto a type declared outside the repository is not entered: the call is classified as the method it wraps.
   A method expression is SSA's thunk of the method, and a method value of a repository type or of an interface is SSA's bound method; each is entered as any body is, the thunk with its first argument as the receiver and the bound method with the value it was taken from, so `io.Writer.Write` reaches the `Write` of each value its first argument holds.
   A wrapper, thunk or bound method has the package that declares its receiver's named type, or the package whose code names it where that type is an interface or has no name, and is named `<type>.<method>, promoted through an embedded field`, `<type>.<method> as a method expression` or `<type>.<method> as a method value`.
+  It has no syntax, so a call in it is placed at the declaration of that named type, which both ends of a range hold while they hold the type, and named by that name.
   A method of the standard library or the NATS client reached this way is classified as a call outside the repository.
 
 - A value made outside the repository: the result of a call of a function outside it, a variable or a field of a package outside it, and a method value of a method outside it.
@@ -353,7 +354,9 @@ A method value of an interface the repository declares, taken from such a value 
 Any other value of a type the walk follows that none of these rules gives a source does not resolve either: its reason is `a value no rule of the walk gives a source (SSA <kind>)`, such as `(SSA call of the builtin recover)` for what `recover` returns.
 A value that holds nothing by construction takes no such reason: a nil constant, an address, whose target's values the location of its variable, field or element holds, a new map, channel or slice, and a value converted, sliced or selected from one of these.
 A value converted to a type the walk follows from one it does not, such as `unsafe.Pointer` converted to a pointer or `error` to an interface the repository declares, does not resolve: `a value of <type>, a type the walk does not follow, converted to <type> (SSA <kind>)`.
-A value of `error`, `context.Context` or `fmt.Stringer` converted to a type the walk follows for its socket values alone holds nothing, since it is never a socket value.
+A value of `error`, `context.Context` or `fmt.Stringer` converted to a type the walk follows for its socket values alone holds a socket value it held, nothing for a value code outside the repository made or a dynamic type that carries nothing, and otherwise does not resolve: `a value of <type> converted to <type> (SSA <kind>)`, then `, whose dynamic type <type> can hold a function, a NATS value or a socket`, `, which holds a value the walk cannot see` or `, whose dynamic value is a function`.
+A type carries where it, or one of its fields, elements, map keys, channel elements or pointees, is a function, a NATS type, an interface or a type the walk follows for its socket values.
+No value of a type the walk does not follow holds anything outside a location: each part of it is read from the location of its field, element, map key or channel element type, or variable, and a value read through a pointer the walk cannot place does not resolve, so a conversion that changes no type the walk follows moves nothing the walk could lose.
 A type assertion, a map index and a receive in the comma-ok form give their value as the single-value form does, and each result of a call passed as all of another call's arguments, `f(g())`, is an argument of its own.
 A type's tag, a socket value and a NATS connection are no callee.
 A call through a function value that holds no value the walk can see reaches no callee and does not resolve either, and neither does a call of a method of an interface the repository declares on a value that holds no dynamic type the walk can see, though other types' methods are its callees; each takes its candidates (see "Against the base") as any call that does not resolve does.
@@ -366,7 +369,7 @@ Where these rules are silent, the inventory reads code as follows:
 - A call through an interface the repository does not declare, such as `context.Context`, `io.Writer`, `error` or `testing.TB`, is a call into code outside the repository: a socket operation where the clock row names it, as `net.Conn`'s methods, and otherwise one the walk does not enter.
   It reaches that method of each type the reach converts to an interface too, so no repository type hides behind such an interface.
   A value of a repository type converted to an interface declared outside the repository has each method that interface names join the reach from the body that converts it, since code outside may call them, with a function-typed receiver holding the converted value.
-  An interface value changed or asserted to an interface the walk does not follow, such as `error`, converts each dynamic type it holds that implements that interface the same way, and any other value converted to a type the walk does not follow is handed to code outside the repository.
+  An interface value changed or asserted to an interface the repository does not declare, such as `error` or `io.Writer`, converts each dynamic type it holds that implements that interface the same way, and any other value converted to a type the walk does not follow is handed to code outside the repository.
 
 - A function or method handed to code outside the repository joins the reach from the body that hands it out, and the call graph has an edge from that body to it: an argument of a call of code outside, an element of such an argument, a value stored in a variable or a field of a package outside the repository, and an argument of a call of a function value made outside.
   So a goroutine, a deferred call and a `t.Run` or `t.Cleanup` callback run where they are handed out.
@@ -377,6 +380,7 @@ Where these rules are silent, the inventory reads code as follows:
 - Another test or `TestMain` can leave a value in a package-level variable.
   The binary's fixpoint holds the stores of every body that can run in the binary, so a walk sees such a value.
   A test's own fixpoint starts from what the binary's fixpoint found a package-level variable holds, and what it found the fields, elements and keys of the values it holds hold, through pointers, struct fields and containers, for each value of those struct, element and key types and of each dynamic type the binary's fixpoint found an interface value among them holds.
+  Before any test's own fixpoint runs, the runner finds those locations again by a walk of its own and checks that the state every test starts from holds each value the binary's fixpoint holds in each of them; a value it lacks is a fault of the runner, and the run stops with exit 2 and a `runner defect:` line.
   A value of an interface the repository declares carries its dynamic type with it; for an interface with methods declared outside the repository that such a value holds, each type converted to it in the binary's reach is one that a call of that interface's methods in the test's own fixpoint reaches.
 
 Each piece of evidence is `file:line: <what>`, with ` in <function>` where the declaration that holds it is not the test; an unresolved call is `file:line: <call>: <why>`.
@@ -393,7 +397,7 @@ Long phases report progress every 15 seconds; the runtime line records the toolc
 For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, for each SSA build the bodies and repository packages built (`ssa <listing>: N bodies of M repository packages`), and for each test binary the roots and bodies its fixpoint reaches and how many of the calls it reaches reach no callee (`; N calls reach no callee`), the tests walked and selected and the per-test fixpoints run, each with its time, and how many body reads the tests took from the seed and how many they made themselves (`body reads taken from the seed N, made in the tests M`).
 Each phase-end line is followed by the process's peak resident size so far (`event=memory ... vmhwm=`), and each per-test fixpoint's start and end lines name the worker that runs it.
 The line before the last, `calls the binaries' fixpoints reach that reach no callee: N (base M)`, counts the calls the binaries' fixpoints reach that reach no callee, at the head and at the base.
-Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check`, `ssa` (each listing's SSA build, with the indexing of each body and its constraints), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints` (the time each binary's walks, and then its per-test fixpoints, took running at once), and then the process's peak resident size (`; peak resident N`).
+Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check`, `ssa` (each listing's SSA build, with the indexing of each body and its constraints), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints` (the time each binary's walks, and then its per-test fixpoints, took running at once), and then the process's peak resident size and the memory limit of the cgroup it runs in, from cgroup v2's `memory.max` (`; peak resident N, of a memory limit of M`, where M is `unknown` if no such file can be read and `max` if there is no limit).
 Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
 
 ### Against the base
@@ -434,6 +438,7 @@ Each piece of evidence has one key for each bubble that reaches it, each callee 
 The rows count the occurrences of each key at the head and at the base.
 A clock occurrence is one bubble start and one call site; any other occurrence is one call site.
 A test's key counts the occurrences in that test's evidence.
+The instances of one generic function share its call sites, so a key counts a site once however many instances reach it, and an instance whose callee or reason differs at a site gives a key of its own there.
 A binary's key counts, at each end, the occurrences in that binary's own reach alone.
 A piece fails its row where the head holds more occurrences of one of its keys than the base.
 A new piece, one with a key the base did not read or holds no occurrence of, is written as before, with no counts.

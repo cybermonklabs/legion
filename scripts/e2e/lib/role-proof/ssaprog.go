@@ -63,6 +63,7 @@ func newProgram(l *listing) *program {
 		objects:     map[objKey]*object{},
 		typeObjs:    map[types.Type]*object{},
 		carriers:    map[types.Type]bool{},
+		carry:       map[types.Type]bool{},
 		implemented: map[implKey]bool{},
 	}
 	p.ids.SetHasher(typeutil.MakeHasher())

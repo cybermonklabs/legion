@@ -83,6 +83,16 @@ func (n *funcNode) name(fset *token.FileSet) string {
 	return n.describe(fset)
 }
 
+// syntheticPos places a call in SSA's thunk, bound method or promotion wrapper, which has no syntax,
+// at the declaration of the named type it is a method of, which both ends of a range hold while
+// they hold that type, and else at the declaration of the method it wraps.
+func syntheticPos(fn *ssa.Function) token.Pos {
+	if named, ok := types.Unalias(derefType(receiverOf(fn))).(*types.Named); ok && named.Obj().Pos().IsValid() {
+		return named.Obj().Pos()
+	}
+	return fn.Pos()
+}
+
 // syntheticName names SSA's thunk, bound method or promotion wrapper by the type it is a method
 // of, so a method expression W.Error of error's Error promoted onto W reads as W's.
 func syntheticName(fn *ssa.Function) string {
@@ -144,6 +154,34 @@ type object struct {
 
 func (o *object) socketLike() bool { return o.kind == objSocket || o.kind == objConn }
 
+func (p *program) objectText(o *object) string {
+	switch o.kind {
+	case objFunc:
+		return o.fn.FullName()
+	case objLit:
+		return o.lit.name(p.fset)
+	case objMade:
+		return "a value code outside the repository made"
+	case objConn:
+		return "a NATS connection"
+	case objType:
+		return "the dynamic type " + types.TypeString(o.typ, nil)
+	}
+	return o.why
+}
+
+func (p *program) nodeText(n *node) string {
+	switch {
+	case n.v != nil && n.v.IsField():
+		return "the field " + n.v.Name() + " (" + p.placeText(varPlace(n.v)) + ")"
+	case n.v != nil:
+		return "the variable " + n.v.Name() + " (" + p.placeText(varPlace(n.v)) + ")"
+	case n.elem:
+		return p.placeText(place{kind: placeElement, t: n.typ})
+	}
+	return "a location of " + types.TypeString(n.typ, nil)
+}
+
 type objKey struct {
 	kind objKind
 	fn   *types.Func
@@ -201,10 +239,20 @@ type template struct {
 	starts    []*types.Func
 	escapes   []source
 	retypes   []retype
+	quiets    []quietEdge
 	items     []item
 	writes    []write
 	unseen    []unseenRead
 	stores    []*node
+}
+
+// quietEdge is a value of error, context.Context or fmt.Stringer that enters to, a location of a
+// type the walk follows for its socket values alone.
+type quietEdge struct {
+	from []source
+	to   *node
+	pos  token.Pos
+	text string
 }
 
 // retype is an interface value that enters an interface the walk does not follow.
@@ -301,6 +349,7 @@ type program struct {
 	objects     map[objKey]*object
 	typeObjs    map[types.Type]*object
 	carriers    map[types.Type]bool
+	carry       map[types.Type]bool
 	implemented map[implKey]bool
 	sockets     []socketDecl
 	altered     []*funcNode
@@ -837,8 +886,11 @@ func (p *program) repoInterface(t types.Type) bool {
 	return true
 }
 
+// follows is whether a location of t holds every value the walk can see: a function, a NATS value,
+// a repository interface, and error, context.Context or fmt.Stringer, whose locations hold the
+// dynamic types their values have so that a conversion out of one can tell what it carries.
 func (p *program) follows(t types.Type) bool {
-	return isFunc(t) || isNATS(t) || p.repoInterface(t)
+	return isFunc(t) || isNATS(t) || p.repoInterface(t) || quiet(t)
 }
 
 func (p *program) tracked(t types.Type) bool {
@@ -871,6 +923,45 @@ func (p *program) carriesSocket(t types.Type) bool {
 	p.carriers[t] = carries
 	p.memoMu.Unlock()
 	return carries
+}
+
+// carries is whether a value of t can hold, as itself or in its fields, elements, map keys, channel
+// elements or pointees, a function, a NATS value or a socket. A value of an interface can have any
+// dynamic type, so an interface carries.
+func (p *program) carries(t types.Type) bool {
+	return cached(&p.memoMu, p.carry, p.intern(t), func() bool { return p.carriesIn(t, map[types.Type]bool{}) })
+}
+
+func (p *program) carriesIn(t types.Type, seen map[types.Type]bool) bool {
+	t = p.intern(t)
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	if isNATS(t) || p.carriesSocket(t) {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Signature, *types.Interface:
+		return true
+	case *types.Pointer:
+		return p.carriesIn(u.Elem(), seen)
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if p.carriesIn(u.Field(i).Type(), seen) {
+				return true
+			}
+		}
+	case *types.Slice:
+		return p.carriesIn(u.Elem(), seen)
+	case *types.Array:
+		return p.carriesIn(u.Elem(), seen)
+	case *types.Chan:
+		return p.carriesIn(u.Elem(), seen)
+	case *types.Map:
+		return p.carriesIn(u.Key(), seen) || p.carriesIn(u.Elem(), seen)
+	}
+	return false
 }
 
 func quiet(t types.Type) bool {
