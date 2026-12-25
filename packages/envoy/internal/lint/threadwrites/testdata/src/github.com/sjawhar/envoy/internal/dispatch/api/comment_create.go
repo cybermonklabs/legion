@@ -32,8 +32,8 @@ func readComments(t tx) {
 	t.Exec("update asks set state = 'open' where id = $1; select answer = $2", "a", "b") // allowed: the answer is set by no update of asks
 }
 
-// pendingAsk inserts an ask outside any function, with no entry.
-var pendingAsk = "insert into asks (id) values ($1)" // want `^threadwrites: api/comment_create\.go#\(package level\) insert asks writes into a thread, and`
+// pendingAsk inserts an ask outside any function, with no entry: its site is the variable's name.
+var pendingAsk = "insert into asks (id) values ($1)" // want `^threadwrites: api/comment_create\.go#pendingAsk insert asks writes into a thread, and`
 
 // forwardComment writes a comment through queueCommentRow, with no entry.
 func forwardComment(t tx) {
