@@ -17,11 +17,46 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+type documentDeleteRequestFlagKey struct{}
+
 func (s *server) documentDeleteFlag() deleteflag.Flag {
 	return deleteflag.Read(s.deps.DocumentDeleteFile)
+}
+
+func (s *server) markedDeleteAllowsCaller(r *http.Request, flag deleteflag.Flag, actor model.Actor, human bool) (*http.Request, bool) {
+	switch flag.String() {
+	case "on":
+		return r, true
+	case "off", "invalid":
+		return r, false
+	}
+	r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+	r, seen, resolved, err := s.requestViewerOf(r)
+	if err != nil || !resolved {
+		return r, false
+	}
+	if viewerSeesEveryRow(seen) {
+		seen = *model.ServerViewer
+	}
+	canonicalizeUUIDPath(r, "id")
+	id := r.PathValue("id")
+	if mentions.IsIDPrefix(id) {
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
+		id, err = s.wholeID(r.Context(), "artifact", refs.Scope{}, id, actor.Recorded(), viewer)
+		if err != nil || id == "" {
+			return r, false
+		}
+	}
+	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, id)
+	if err != nil || !flag.Allows(project) || !viewerReads(seen, project) {
+		return r, false
+	}
+	r.SetPathValue("id", id)
+	return r, true
 }
 
 func (s *server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +68,7 @@ func (s *server) deleteArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteArtifactRequest(w http.ResponseWriter, r *http.Request, legacyBody bool) {
-	flag := s.documentDeleteFlag()
+	flag, _ := r.Context().Value(documentDeleteRequestFlagKey{}).(deleteflag.Flag)
 	bounded, cancel := boundedTransaction(r.Context())
 	defer cancel()
 	r = r.WithContext(bounded)

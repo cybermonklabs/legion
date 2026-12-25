@@ -16,7 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusNoContent},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
-		IDs: v2DocumentIDs(),
+		IDs:              v2DocumentIDs(),
+		OAuthScopes:      v2PersonScope,
+		OAuthAlternative: documentDeleteRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal, notDeletableRefusal, issueClosedRefusal,
 			{Condition: apicode.ArtifactRemovalWithoutPersonScope, Code: apicode.OAuthScopeRequired},
