@@ -11,7 +11,7 @@ func prName(repo string, number int64) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }
 
-const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no CI settlement of it is recorded"
+const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no check run of it is stored"
 
 func stuckMergeStateWords(pr PullRequest, outcome mergeOutcome) string {
 	held := ""

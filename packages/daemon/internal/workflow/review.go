@@ -1059,7 +1059,7 @@ func (r round) stuckAs(other round) bool {
 		r.cause == other.cause && r.head == other.head
 }
 
-const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no CI settlement of it is recorded"
+const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no check run of it is stored"
 
 func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome) string {
 	held := ""

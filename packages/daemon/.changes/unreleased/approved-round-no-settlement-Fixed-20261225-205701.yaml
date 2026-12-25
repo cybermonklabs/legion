@@ -5,8 +5,8 @@ body: >-
   commit status still running, now counts as the head's checks having concluded, where the round
   used to wait for check runs that a settlement records. The round still waits while a check runs,
   while GitHub has not computed whether the head merges, while a review is asked for, and on a read
-  older than the merge state. A stuck-round notice for such a head says that no settlement of it is
-  recorded.
+  older than the merge state. A stuck-round notice for such a head says that no check run of it is
+  stored.
 time: 2026-12-25T20:57:01Z
 custom:
     Issue: approved-round-no-settlement

@@ -148,8 +148,8 @@ func TestAReadThatFindsTheChecksConcludedEndsAnApprovedRoundNoSettlementReached(
 		}
 		told := reviewStuckNotices(t, pool)
 		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub holds 1 review request(s) open") ||
-			!strings.HasSuffix(told[0].Reason, "found no check of it running, and no CI settlement of it is recorded") {
-			t.Fatalf("review-stuck notices %+v, want one naming the open review request and the missing settlement", told)
+			!strings.HasSuffix(told[0].Reason, "found no check of it running, and no check run of it is stored") {
+			t.Fatalf("review-stuck notices %+v, want one naming the open review request and no stored check run", told)
 		}
 	})
 }
