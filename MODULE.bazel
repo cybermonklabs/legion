@@ -446,7 +446,7 @@ change_base(
     name = "dispatch_contract_base",
     archive = True,
     paths = ["packages/envoy/"],
-    suffixes = [".go", ".sql"],
+    suffixes = [".go", ".sql", "go.mod"],
 )
 
 change_base(

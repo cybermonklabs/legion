@@ -16,44 +16,45 @@ const (
 
 type typeName struct{ pkg, name string }
 
-type argumentKind uint8
+type ArgumentKind uint8
 
 const (
-	statementArg argumentKind = iota
-	identifierArg
-	batchArg
+	StatementArgument ArgumentKind = iota
+	IdentifierArgument
+	BatchArgument
 )
 
-type watchedArg struct {
-	kind  argumentKind
-	index int
+type ExecutionArgument struct {
+	Kind ArgumentKind
+	// Index excludes a method receiver; free functions count all explicit arguments.
+	Index int
 }
 
-var runners = map[string]watchedArg{
-	"Exec": {statementArg, 1}, "Query": {statementArg, 1}, "QueryRow": {statementArg, 1},
-	"SendBatch": {batchArg, 1}, "CopyFrom": {identifierArg, 1},
+var runners = map[string]ExecutionArgument{
+	"Exec": {StatementArgument, 1}, "Query": {StatementArgument, 1}, "QueryRow": {StatementArgument, 1},
+	"SendBatch": {BatchArgument, 1}, "CopyFrom": {IdentifierArgument, 1},
 }
 
-var watchedTypes = map[typeName]map[string]watchedArg{
+var watchedTypes = map[typeName]map[string]ExecutionArgument{
 	{storePath, "Pool"}:       runners,
-	{storePath, "WriteBatch"}: {"Queue": {statementArg, 1}, "QueueBuilt": {statementArg, 1}, "QueueLockWait": {statementArg, 1}},
-	{pgxPath, "Tx"}:           {"Prepare": {statementArg, 2}},
-	{pgxPath, "Conn"}:         {"Prepare": {statementArg, 2}},
-	{pgxPath, "Batch"}:        {"Queue": {statementArg, 0}},
+	{storePath, "WriteBatch"}: {"Queue": {StatementArgument, 1}, "QueueBuilt": {StatementArgument, 1}, "QueueLockWait": {StatementArgument, 1}},
+	{pgxPath, "Tx"}:           {"Prepare": {StatementArgument, 2}},
+	{pgxPath, "Conn"}:         {"Prepare": {StatementArgument, 2}},
+	{pgxPath, "Batch"}:        {"Queue": {StatementArgument, 0}},
 	{poolPath, "Pool"}:        runners,
 	{poolPath, "Conn"}:        runners,
-	{pgconnPath, "Batch"}:     {"ExecParams": {statementArg, 0}},
+	{pgconnPath, "Batch"}:     {"ExecParams": {StatementArgument, 0}},
 	{pgconnPath, "PgConn"}: {
-		"Exec":       {statementArg, 1},
-		"ExecParams": {statementArg, 1},
-		"Prepare":    {statementArg, 2},
-		"CopyFrom":   {statementArg, 2},
-		"CopyTo":     {statementArg, 2},
-		"ExecBatch":  {batchArg, 1},
+		"Exec":       {StatementArgument, 1},
+		"ExecParams": {StatementArgument, 1},
+		"Prepare":    {StatementArgument, 2},
+		"CopyFrom":   {StatementArgument, 2},
+		"CopyTo":     {StatementArgument, 2},
+		"ExecBatch":  {BatchArgument, 1},
 	},
 	{pgconnPath, "Pipeline"}: {
-		"SendQueryParams": {statementArg, 0},
-		"SendPrepare":     {statementArg, 1},
+		"SendQueryParams": {StatementArgument, 0},
+		"SendPrepare":     {StatementArgument, 1},
 	},
 }
 
@@ -68,7 +69,21 @@ func qualifiedType(typ types.Type) typeName {
 	return typeName{}
 }
 
-func watchedMethod(recv types.Type, name string, sig *types.Signature) (watchedArg, bool) {
+// Execution requires compiler-resolved function identity, not a method name alone.
+// Interface receivers retain their selected identity; concrete promoted methods use
+// their declaring receiver. Callers account for method-expression or SSA receiver offsets.
+func Execution(fn *types.Func, recv types.Type) (ExecutionArgument, bool) {
+	if fn == nil {
+		return ExecutionArgument{}, false
+	}
+	sig := fn.Signature()
+	if sig.Recv() == nil {
+		return ExecutionArgument{StatementArgument, 2}, fn.Pkg() != nil && fn.Pkg().Path() == storePath && (fn.Name() == "QueueExec" || fn.Name() == "QueueLockWait")
+	}
+	if recv == nil || !types.IsInterface(recv) {
+		recv = sig.Recv().Type()
+	}
+	name := fn.Name()
 	id := qualifiedType(recv)
 	if arg, ok := watchedTypes[id][name]; ok {
 		return arg, true
@@ -79,7 +94,7 @@ func watchedMethod(recv types.Type, name string, sig *types.Signature) (watchedA
 	}
 	if !types.IsInterface(recv) || (name != "Exec" && name != "Query" && name != "QueryRow") ||
 		!sig.Variadic() || sig.Params().Len() != 3 {
-		return watchedArg{}, false
+		return ExecutionArgument{}, false
 	}
 	param := sig.Params()
 	_, contextNamed := types.Unalias(param.At(0).Type()).(*types.Named)
@@ -87,41 +102,29 @@ func watchedMethod(recv types.Type, name string, sig *types.Signature) (watchedA
 	if contextNamed && qualifiedType(param.At(0).Type()) == (typeName{"context", "Context"}) &&
 		types.Identical(param.At(1).Type(), types.Typ[types.String]) &&
 		slice && types.Identical(args.Elem(), types.Universe.Lookup("any").Type()) {
-		return watchedArg{statementArg, 1}, true
+		return ExecutionArgument{StatementArgument, 1}, true
 	}
-	return watchedArg{}, false
+	return ExecutionArgument{}, false
 }
 
-func watchedCall(info *types.Info, call *ast.CallExpr) (watchedArg, bool) {
+func watchedCall(info *types.Info, call *ast.CallExpr) (ExecutionArgument, bool) {
 	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
 		if selection := info.Selections[sel]; selection != nil {
 			return watchedSelection(selection)
 		}
 	}
-	fn, ok := typeutil.Callee(info, call).(*types.Func)
-	if !ok {
-		return watchedArg{}, false
-	}
-	sig := fn.Signature()
-	if sig.Recv() == nil {
-		return watchedArg{statementArg, 2}, fn.Pkg() != nil && fn.Pkg().Path() == storePath && (fn.Name() == "QueueExec" || fn.Name() == "QueueLockWait")
-	}
-	return watchedMethod(sig.Recv().Type(), fn.Name(), sig)
+	fn, _ := typeutil.Callee(info, call).(*types.Func)
+	return Execution(fn, nil)
 }
 
-func watchedSelection(selection *types.Selection) (watchedArg, bool) {
+func watchedSelection(selection *types.Selection) (ExecutionArgument, bool) {
 	if selection == nil || selection.Kind() == types.FieldVal {
-		return watchedArg{}, false
+		return ExecutionArgument{}, false
 	}
 	fn := selection.Obj().(*types.Func)
-	sig := fn.Signature()
-	recv := sig.Recv().Type()
-	if types.IsInterface(selection.Recv()) {
-		recv = selection.Recv()
-	}
-	arg, ok := watchedMethod(recv, fn.Name(), sig)
+	arg, ok := Execution(fn, selection.Recv())
 	if selection.Kind() == types.MethodExpr {
-		arg.index++
+		arg.Index++
 	}
 	return arg, ok
 }

@@ -21,6 +21,9 @@ func ReadMigrationEffects(stmt *pg.Node, source string) (MigrationEffects, error
 	writes, calls, objects := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	visitTree := func(tree protoreflect.Message) error {
 		return sqltree.Walk(tree, func(node protoreflect.Message) error {
+			if err := sqltree.CheckDropBehavior(node); err != nil {
+				return err
+			}
 			message := node.Interface()
 			switch n := message.(type) {
 			case *pg.AlterTableStmt:

@@ -134,16 +134,25 @@ func TestReadTarSourcesReadsAChangeBaseArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer := tar.NewWriter(file)
-	data := []byte("package store\nconst q = `select label from entries`\n")
-	if err := writer.WriteHeader(&tar.Header{
-		Name: "./packages/envoy/internal/dispatch/store/read.go",
-		Mode: 0o644,
-		Size: int64(len(data)),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.Write(data); err != nil {
-		t.Fatal(err)
+	for _, entry := range []struct {
+		name, body string
+	}{
+		{"./packages/envoy/go.mod", "module example.com/older-envoy\n"},
+		{"./packages/envoy/infra/go.mod", "module example.com/older-envoy/infra\n"},
+		{"./packages/envoy/internal/dispatch/store/read.go", "package store\nconst q = `select label from entries`\n"},
+		{"./packages/envoy/internal/dispatch/store/read_test.go", "package store\nconst q = `select unused from entries`\n"},
+	} {
+		data := []byte(entry.body)
+		if err := writer.WriteHeader(&tar.Header{
+			Name: entry.name,
+			Mode: 0o644,
+			Size: int64(len(data)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
@@ -154,6 +163,15 @@ func TestReadTarSourcesReadsAChangeBaseArchive(t *testing.T) {
 	got, err := ReadTarSources(archivePath)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := got["packages/envoy/go.mod"]; !ok {
+		t.Fatalf("ReadTarSources omitted packages/envoy/go.mod: keys=%v", got)
+	}
+	if _, ok := got["packages/envoy/infra/go.mod"]; ok {
+		t.Fatalf("ReadTarSources kept packages/envoy/infra/go.mod")
+	}
+	if _, ok := got["packages/envoy/internal/dispatch/store/read_test.go"]; ok {
+		t.Fatalf("ReadTarSources kept test file")
 	}
 	uses, err := SourceUses(got, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
 	if err != nil || len(uses) != 1 || uses[0].Source != "packages/envoy/internal/dispatch/store/read.go" {

@@ -103,8 +103,8 @@ func CheckReport(report Report, pinned Snapshot, baseFiles, pinnedFiles fs.FS) (
 	return refused, nil
 }
 
-// ReadTarSources loads non-test Go and SQL files under packages/envoy from a tar archive, whose
-// names may start with ./ as those of change_base's files.tar do.
+// ReadTarSources keeps the module identity beside the non-test Go and SQL source of an earlier
+// build. Import resolution must use that build's module, not the checker's current module.
 func ReadTarSources(archivePath string) (fstest.MapFS, error) {
 	file, err := os.Open(archivePath)
 	if err != nil {
@@ -128,7 +128,7 @@ func ReadTarSources(archivePath string) (fstest.MapFS, error) {
 		if !strings.HasPrefix(name, "packages/envoy/") {
 			continue
 		}
-		if !strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, ".sql") {
+		if !strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, ".sql") && name != "packages/envoy/go.mod" {
 			continue
 		}
 		if strings.HasSuffix(name, "_test.go") || strings.Contains(name, "/testdata/") || strings.HasPrefix(name, "packages/envoy/infra/") {
