@@ -1,10 +1,13 @@
 import { removeChromiumNetlinkLibrary } from "./chromium-network";
-import { stopStacks } from "./harness-pool";
+import { previousPgTemplateVariable } from "./cross-build-channel";
 import { stacksVariable } from "./harness-ports";
 import { runPassed } from "./run-outcome";
 
 export default async function globalTeardown(): Promise<void> {
-  await stopStacks(!runPassed() || process.env.DISPATCH_E2E_KEEP_LOGS === "1");
+  if (!process.env[previousPgTemplateVariable]) {
+    const { stopStacks } = await import("./harness-pool");
+    await stopStacks(!runPassed() || process.env.DISPATCH_E2E_KEEP_LOGS === "1");
+  }
   delete process.env[stacksVariable];
   removeChromiumNetlinkLibrary();
 }

@@ -18,6 +18,7 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
@@ -128,6 +129,7 @@ import {
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
+  type APIResponse,
   type Browser,
   type BrowserContext,
   expect,
@@ -235,7 +237,12 @@ async function pageWritable(
 
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
+test.describe.configure({ timeout: 24_000 });
+
 test.beforeEach(async () => {
+  if (process.env.DISPATCH_E2E_PREVIOUS_PG_TEMPLATE) {
+    console.error(`startup phase ${Date.now() / 1000} browser row entered`);
+  }
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
 
@@ -359,7 +366,6 @@ for (const pageProcess of dispatchProcesses) {
   test(`a page of ${builds[pageProcess]} works against the server of ${builds[server]}`, async ({
     browser,
   }) => {
-    test.setTimeout(120_000);
     const on = { process: server };
     await createProject({ key: "XB", name: "Cross build" }, on);
     const issue = await createIssue(
@@ -608,7 +614,6 @@ async function storedClients(artifactId: string): Promise<Set<number>> {
 test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a writer holds the document's lock, and its saved rows are applied`, async ({
   browser,
 }) => {
-  test.setTimeout(150_000);
   const onA = { process: "a" } as const;
   await createProject({ key: "XBL", name: "Cross build lock" }, onA);
   const issue = await createIssue(
@@ -716,7 +721,6 @@ for (const pageProcess of ["b", "a"] as const) {
   test(`a kept write a page of ${pageProcess.toUpperCase()} kept while Dispatch was unreachable lands once from a page of ${other.toUpperCase()} after a reload in the same tab`, async ({
     browser,
   }) => {
-    test.setTimeout(120_000);
     const on = { process: other };
     await createProject({ key: "XB", name: "Cross build" }, on);
     const issue = await createIssue({ project: "XB", title: "A kept write" }, on);
@@ -868,7 +872,6 @@ for (const pageProcess of ["b", "a"] as const) {
 test("a tab of a retired build keeps its refused write and its drafts through the reload Dispatch asks for, into build A", async ({
   browser,
 }) => {
-  test.setTimeout(150_000);
   const skipped = noRetiredTabOfB();
   if (skipped !== undefined) console.log(skipped);
   test.skip(skipped !== undefined, skipped);
@@ -1175,7 +1178,6 @@ async function watchReads(
 test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b} is answered no route for the comment's body, saves nothing over another session's body, and keeps the edit in the editor`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
   const { comment, issue } = await seedCommentEdit("b", "A comment edit with no body route");
@@ -1256,7 +1258,6 @@ test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b
 test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sent by a page of ${builds.a} reloaded in the same tab, which shows it beside the body, and a page of ${builds.b} reloaded after it finds the record as it wrote it and makes the edit`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
   const { comment, issue } = await seedCommentEdit("b", "A comment edit kept unsent");
@@ -1403,7 +1404,6 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
 test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stored it, its answer lost, is ended as made by a page of ${builds.a} reloaded in the same tab, which sends nothing`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
   const { comment, issue } = await seedCommentEdit("b", "A comment edit stored, its answer lost");
@@ -1543,7 +1543,6 @@ async function keptBodySaves(page: Page, path: string): Promise<unknown[]> {
 test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in the Pending changes of a page of ${builds.b} reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of ${builds.a} reloaded after it sends the save held to the ETag the edit was made against`, async ({
   browser,
 }) => {
-  test.setTimeout(180_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
   if (dropsKeptHeaders !== undefined) console.log(dropsKeptHeaders);
@@ -1558,6 +1557,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
   const context = await splitContext(browser, "a", "a");
   try {
     const page = await context.newPage();
+    await page.clock.install();
     page.on("dialog", (dialog) => void dialog.accept());
     const entry = page.locator('head > script[type="module"][src^="/assets/"]');
     const saves = watchBodySaves(page, bodyPath);
@@ -1584,6 +1584,8 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await expect(save).toBeVisible();
     await field.fill(commentBodies.edit);
     await save.click();
+    await expect.poll(() => saves.length, "the page retried its blocked save").toBeGreaterThan(1);
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     const stop = card.getByRole("button", { name: "Stop trying" });
     await expect(stop).toBeVisible({ timeout: SEND_DEADLINE_MS + expectTimeout });
     await stop.click();
@@ -1730,7 +1732,6 @@ for (const [ends, typedBefore, typedAfter] of [
   test(`a comment edit (e): a save of an edit ${ends} a page of ${builds.a} kept unsent is made by a page of ${builds.b} reloaded in the same tab, as typed less its ends, each block keeping its id`, async ({
     browser,
   }) => {
-    test.setTimeout(120_000);
     if (noBodySaveTakeUp !== undefined) console.log(noBodySaveTakeUp);
     test.skip(noBodySaveTakeUp !== undefined, noBodySaveTakeUp);
     const on = { process: "a" as const };
@@ -1908,11 +1909,12 @@ const savedEditText = "Written before the edits.";
 
 async function savedEditDocuments(
   title: string,
-  names: readonly string[]
+  names: readonly string[],
+  project = "XB"
 ): Promise<SavedEditDocument[]> {
   const onA = { process: "a" } as const;
-  await createProject({ key: "XB", name: "Cross build" }, onA);
-  const issue = await createIssue({ project: "XB", title }, onA);
+  await createProject({ key: project, name: "Cross build" }, onA);
+  const issue = await createIssue({ project, title }, onA);
   const made: SavedEditDocument[] = [];
   for (const name of names) {
     const { artifact } = await createIssueArtifact(
@@ -1959,7 +1961,6 @@ const controlClients = [4_000_000_001, 4_000_000_002] as const;
 test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a document removed under the server of ${builds.a} and shows that server's sentence, where the same step under its own server deletes them`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   const [control, removed] = await savedEditDocuments("Saved edits of a removed document", [
@@ -2016,7 +2017,6 @@ async function hideFromAlice(key: string): Promise<void> {
 test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits of a document whose project the server of ${builds.a} hides from its person, which answers its text read as it answers an id no document has`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits of a hidden document", [
@@ -2092,7 +2092,6 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
 test(`saved edits (c-pages, the root's test): neither the restore nor the read-only prune of a page of ${builds.b} deletes an edit a page of ${builds.a} typed on another browser's edit that failed to store, and a page of ${builds.a} shows it after a reload`, async ({
   browser,
 }) => {
-  test.setTimeout(240_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits through a rollout", ["Rollout notes"]);
@@ -2321,7 +2320,6 @@ function reportResidual(residual: "R-1" | "R-2" | "R-4", words: string, noResult
 test(`residual R-1: a page of ${builds.b} admitted read-only by the server of ${builds.a} prunes the rows of its own key that change nothing`, async ({
   browser,
 }) => {
-  test.setTimeout(180_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   await residualPass(browser, "R-1", true, "readonly", "pruned");
@@ -2345,7 +2343,6 @@ function documentAdmissions(page: Page): string[] {
 test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${builds.a} drops the rows of its own key whose text the document already holds`, async ({
   browser,
 }) => {
-  test.setTimeout(180_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   await residualPass(browser, "R-2", false, "read-write", "dropped");
@@ -2356,7 +2353,6 @@ test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${b
 test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOUND by the server of ${builds.b} keeps its saved edits and shows them in the removed-document view`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits under the older server", [
@@ -2391,7 +2387,6 @@ test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOU
 test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 deletes the rows saved in its own key and none a page of ${builds.a} saved, which a page of ${builds.a} lists once A serves again`, async ({
   browser,
 }) => {
-  test.setTimeout(150_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits through a rollback", ["Rollback notes"]);
@@ -2458,7 +2453,6 @@ function failedRegion(page: Page): Locator {
 test(`a page of ${builds.a} against the server of ${builds.b} reads its references as their targets' names`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const on = { process: "b" } as const;
   await createProject({ key: "XF", name: "Cross build references" }, on);
   const named = await createIssue(
@@ -2494,7 +2488,6 @@ test(`a page of ${builds.a} against the server of ${builds.b} reads its referenc
 test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed, whose restores it was asked for and whose check state it settled, with no failed region`, async ({
   browser,
 }) => {
-  test.setTimeout(150_000);
   if (noRollbackBuild !== undefined) console.log(noRollbackBuild);
   test.skip(noRollbackBuild !== undefined, noRollbackBuild);
   const stoppedB =
@@ -2645,7 +2638,6 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
 test(`saved edits (login): bob is shown none of the edits alice saved on a page of ${builds.a}, which stay stored, and is shown the edit a page of ${builds.b} saved, which names no login`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits of two people", ["Shared notes"]);
@@ -2836,7 +2828,6 @@ function heldBeforeStored(
 test("safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E", async ({
   browser,
 }) => {
-  test.setTimeout(180_000);
   await skipWithoutTheHoldOnB();
   const id = await crossProcessDocument("Held append");
   const writer = await syncedProbe(browser, "a", id, capableSocket);
@@ -2920,7 +2911,6 @@ test("safe delete: store across processes: held append: no socket on B receives 
 test("safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails", async ({
   browser,
 }) => {
-  test.setTimeout(180_000);
   await skipWithoutTheHoldOnB();
   const id = await crossProcessDocument("Receipt on B");
   const replayer = await syncedProbe(browser, "b", id, capableSocket);
@@ -3129,6 +3119,10 @@ function answered(answers: readonly { status: number; code?: string }[]): string
   return answers.map(({ code, status }) => `${status} ${code ?? "(no code)"}`);
 }
 
+async function ageEarlierPageReads(page: Page): Promise<void> {
+  await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31_000);
+}
+
 // SLOW(>=2s): a page of B loads, types and queues an edit while offline, B stops, the document is
 async function returningTab(browser: Browser, restored: boolean): Promise<void> {
   skipFor(noEarlierPageOfB);
@@ -3142,11 +3136,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
   const queued = { a: `Queued by A ${randomUUID()}`, b: `Queued by B ${randomUUID()}` };
   const typed = { a: "Typed on A offline.", b: "Typed on B offline." };
   const contexts: Record<"a" | "b", BrowserContext | undefined> = { a: undefined, b: undefined };
+  const needsBAlone = !(await pageWritable("b", "b"));
   try {
-    await stopProcess("a");
+    if (needsBAlone) await stopProcess("a");
     contexts.b = await splitContext(browser, "b", "b");
     const named = watchCapability(contexts.b);
     const older = await contexts.b.newPage();
+    await older.clock.install();
     const olderEdits = await watchRoutedAnswers(older, "POST", editsPath);
     const olderReads = await watchRoutedAnswers(older, "GET", textPath);
     const olderDown = await outage(older, `**${editsPath}`, "POST");
@@ -3157,14 +3153,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await expectEarlierPage(older, named);
     await expect(connectedDot(older)).toHaveText("connected");
     await expect(documentEditor(older)).toHaveAttribute("contenteditable", "true");
-    const loadedAt = Date.now();
     olderTransport.hold();
     await olderTransport.sever();
     const olderRows = await typedRows(older, document.id, typed.b);
     await contexts.b.setOffline(true);
     expect(named, "what B's tab sent that named the capability").toEqual([]);
     await stopProcess("b");
-    await startProcess("a");
+    if (needsBAlone) await startProcess("a");
 
     let newer: { page: Page; key: string; release: () => Promise<number> } | undefined;
     let newerRows: StoredEditRow[] = [];
@@ -3190,7 +3185,7 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await deleteDocument({ process: "a" }, document.id);
     if (restored) await restoreDocument({ process: "a" }, document.id);
     await setHandshake("passthrough");
-    await older.waitForTimeout(Math.max(0, loadedAt + 31_000 - Date.now()));
+    await ageEarlierPageReads(older);
     const returnedAt = Date.now();
     olderDown.end();
     await contexts.b.setOffline(false);
@@ -3290,21 +3285,18 @@ async function typedRows(page: Page, id: string, text: string): Promise<StoredEd
 test(`safe delete: flag and capability: returning tab: a page of ${builds.b} that comes back after a delete and a restore is refused its socket and its queued edit 409 EARLIER_PAGE_REFUSED and keeps its saved rows, and a page of ${builds.a} is refused its count-0 edit DOCUMENT_DELETED_SINCE_READ and keeps it`, async ({
   browser,
 }) => {
-  test.setTimeout(240_000);
   await returningTab(browser, true);
 });
 
 test(`safe delete: flag and capability: deleted on return: a page of ${builds.b} that comes back to a deleted document reads 410 ARTIFACT_DELETED, is refused its queued edit and keeps its saved rows`, async ({
   browser,
 }) => {
-  test.setTimeout(240_000);
   await returningTab(browser, false);
 });
 
 test(`safe delete: flag and capability: count 0: what a page of ${builds.b} types into a document never deleted is stored`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   skipFor(noEarlierPageOfB);
   skipFor(
     (await pageWritable("b", "a"))
@@ -3335,7 +3327,6 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
 test(`safe delete: flag and capability: other callers: a page of ${builds.a} and a request with no page build store what they write to a restored document at count 1, and are refused DOCUMENT_DELETED_SINCE_READ at count 0`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const writable = await pageWritable("a", "a");
   const [document] = await savedEditDocuments("A restored document", ["Restored notes"]);
   if (document === undefined) throw new Error("one document");
@@ -3419,7 +3410,6 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
 test("safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const onA = { process: "a" } as const;
   await createProject({ key: "XU", name: "Cross build events" }, onA);
   const issue = await createIssue(
@@ -3543,7 +3533,7 @@ function typedRun(text: string, typed: string): number {
 
 async function onlineAndFocused(page: Page): Promise<void> {
   await page.context().setOffline(true);
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() => !navigator.onLine);
   await page.context().setOffline(false);
   await page.evaluate(() => {
     document.dispatchEvent(new Event("visibilitychange"));
@@ -3551,49 +3541,75 @@ async function onlineAndFocused(page: Page): Promise<void> {
   });
 }
 
-// SLOW(>=2s): a page of B types for over a minute: each of the delete and the restore waits until
-test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
-  browser,
-}) => {
-  test.setTimeout(300_000);
+async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<void> {
+  test.setTimeout(40_000);
   skipFor(noEarlierPageOfB);
   skipFor(
     (await pageWritable("b", "a"))
       ? undefined
       : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
   );
-  const [document] = await savedEditDocuments("An earlier page typing through a delete", [
-    "Typed notes",
-  ]);
+  const [document] = await savedEditDocuments(
+    "An earlier page typing through a delete",
+    ["Typed notes"],
+    staleReconnect ? "XC" : "XB"
+  );
   if (document === undefined) throw new Error("one document");
   const issueKey = document.path.split("/")[2] ?? "";
   const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?(\\?|$)`, "u");
   const context = await splitContext(browser, "b", "a");
   const named = watchCapability(context);
+  const page = await context.newPage();
   let typist: { stop(): Promise<Typed> } | undefined;
   try {
-    const page = await openWritable(context, document);
+    await page.clock.install();
+    const transport = staleReconnect ? await documentTransport(page) : undefined;
+    const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
+    const textReads: { at: number; status: number }[] = [];
+    if (staleReconnect) {
+      let beforeDeleteText: APIResponse | undefined;
+      await page.route(textRead, async (route) => {
+        if (beforeDeleteText === undefined) {
+          beforeDeleteText = await route.fetch();
+          expect(beforeDeleteText.status(), "the original document text read").toBe(200);
+        }
+        await route.fulfill({ response: beforeDeleteText });
+      });
+    } else {
+      page.on("response", (answer) => {
+        if (answer.request().method() === "GET" && textRead.test(answer.url())) {
+          textReads.push({ at: Date.now(), status: answer.status() });
+        }
+      });
+    }
+    await page.goto(document.path);
+    await expect(documentEditor(page)).toContainText(document.shows);
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
     await expectEarlierPage(page, named);
-    const listReadsAt: number[] = [Date.now()];
+    const listReadsAt: number[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (request.method() === "GET" && listRead.test(`${url.pathname}${url.search}`)) {
         listReadsAt.push(Date.now());
       }
     });
-    const listsStale = async () => {
-      for (let wait = 1; wait > 0; wait = (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()) {
-        await page.waitForTimeout(Math.max(1, wait));
-      }
-    };
+    const documentSockets = async () =>
+      (await socketsProxied()).filter((socket) =>
+        socket.path.startsWith(`/ws/doc/${document.id}?`)
+      );
     const documentCloses = async () =>
-      (await socketsProxied())
-        .filter((socket) => socket.path.startsWith(`/ws/doc/${document.id}?`))
-        .flatMap((socket) => (socket.closed === undefined ? [] : [socket.closed.code]));
+      (await documentSockets()).flatMap((socket) =>
+        socket.closed === undefined ? [] : [socket.closed.code]
+      );
     typist = typeSteadily(page, 10);
+    await expect
+      .poll(() => storedText(document.id), {
+        message: "Dispatch has stored typing before the delete",
+      })
+      .toMatch(/\nabc/u);
     const readsAfter: string[][] = [];
     const meet = async (change: () => Promise<void>, what: string): Promise<number> => {
-      await listsStale();
       await change();
       const changedAt = Date.now();
       await page.waitForTimeout(2_000);
@@ -3601,28 +3617,74 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
         (await documentCloses()).filter((code) => code === 4409 || code === 4410),
         "no 4409 and no 4410 close"
       ).toEqual([]);
-      await listsStale();
+      await ageEarlierPageReads(page);
       const mark = (await proxiedRequests()).length;
       const eventsAt = Date.now();
       await onlineAndFocused(page);
-      for (const end = Date.now() + 45_000; Date.now() < end; await sleep(250)) {
-        if ((listReadsAt.at(-1) ?? 0) >= eventsAt) break;
-      }
+      await expect
+        .poll(() => listReadsAt.at(-1) ?? 0, {
+          message: `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`,
+          timeout: 14_000,
+        })
+        .toBeGreaterThanOrEqual(eventsAt);
       readsAfter.push(
         (await proxiedRequests())
           .slice(mark)
           .filter((read) => read.method === "GET")
           .map((read) => read.path)
       );
-      skipFor(
-        (listReadsAt.at(-1) ?? 0) >= eventsAt
-          ? undefined
-          : `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`
-      );
       return changedAt;
     };
+    transport?.hold();
     const deletedAt = await meet(() => deleteDocument({ process: "a" }, document.id), "delete");
-    await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    const socketsDuringDelete = async () =>
+      (await documentSockets()).filter(
+        ({ openedAt, upstream }) => upstream === "a" && openedAt >= deletedAt
+      );
+    if (!staleReconnect) {
+      await expect
+        .poll(
+          async () => {
+            const read = textReads.some(({ at, status }) => at >= deletedAt && status === 410);
+            if (read && (await socketsDuringDelete()).length > 0) return true;
+            await page.clock.fastForward(RECONNECT_SPREAD_MS);
+            return false;
+          },
+          { message: "the earlier tab reads 410 from A and retries its socket before the restore" }
+        )
+        .toBe(true);
+    }
+    const trafficWhileDeleted = {
+      sockets: await socketsDuringDelete(),
+      textReads: textReads.filter(({ at }) => at >= deletedAt),
+    };
+    const restoredAt = await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    await transport?.release();
+    const staleSockets = async () =>
+      (await documentSockets()).filter(
+        ({ openedAt, path, upstream }) =>
+          upstream === "a" &&
+          openedAt >= restoredAt &&
+          (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
+      );
+    if (staleReconnect) {
+      await expect
+        .poll(
+          async () => {
+            if ((await staleSockets()).length > 0) return true;
+            await page.clock.fastForward(RECONNECT_SPREAD_MS);
+            return false;
+          },
+          { message: "Dispatch A sees a count-0 socket after the restore", timeout: 12_000 }
+        )
+        .toBe(true);
+    } else {
+      await expect
+        .poll(() => textReads.some(({ at, status }) => at >= restoredAt && status === 200), {
+          message: "the earlier tab reads fresh text from Dispatch A after the restore",
+        })
+        .toBe(true);
+    }
     await page.waitForTimeout(3_000);
     const typed = await typist.stop();
     typist = undefined;
@@ -3650,10 +3712,17 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       keptRun,
       pressed: typed.pressed.length,
       readsAfter,
+      staleReconnect,
       rows: rows.length,
       shown: typed.shown,
+      staleSocketsAfterRestore: (await staleSockets()).map(({ path, closed }) => ({
+        closed,
+        path,
+      })),
       storedRun,
       typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
+      textReadsAfterRestore: textReads.filter(({ at }) => at >= restoredAt),
+      trafficWhileDeleted,
     };
     console.log(`safe delete: earlier page keeps its rows: ${JSON.stringify(record)}`);
     test.info().annotations.push({ description: JSON.stringify(record), type: "what it typed" });
@@ -3675,6 +3744,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       "doc_updates holds nothing that the page typed after the delete"
     ).toBeLessThanOrEqual(beforeDelete);
 
+    if (staleReconnect) await page.unroute(textRead);
     await pinContext(context, "a", "a");
     await page.reload();
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
@@ -3689,4 +3759,18 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     await typist?.stop().catch(() => undefined);
     await context.close();
   }
+}
+
+// SLOW(>=2s): keep typing while Dispatch acts on the delete and on the restore.
+test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
+  browser,
+}) => {
+  await earlierInput(browser, false);
+});
+
+// SLOW(>=2s): try the stale socket with the actual earlier text response during the same events.
+test("safe delete: earlier page keeps its rows: stale count-0 reconnect after restore stores no typing from after the delete", async ({
+  browser,
+}) => {
+  await earlierInput(browser, true);
 });
