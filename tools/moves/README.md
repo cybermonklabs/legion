@@ -196,6 +196,7 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
   It runs with `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off` and `-trimpath` added to `GOFLAGS`, so a Go splitter builds from what the machine already has and downloads nothing.
+  A Go splitter imports only the standard library, since CI's map test builds it with the standard library alone (see the map test below).
 
 - `joiner`, which a map may leave out, is the command that joins a split back into the shared file.
   It runs as `splitter` runs, from the same copy of the registry directory and with the same environment.
@@ -690,8 +691,17 @@ Bazel uses the Go software development kit selected by `go.work` to collect the 
 For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that names no commit the checkout holds is left out, and the test refuses the map.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
+The test runs each added map's `splitter` and `joiner` as the carry runs them, as written, from a `GOCACHE` seeded with the prebuilt standard library that the target declares (`//bazel/tools:go_stdlib_trimpath_cache`, a `-trimpath` build of all of it) and with `CGO_ENABLED=0`, so a `go run` command compiles only the map's own files, unless the command as written asks for more: one with `-a` rebuilds the standard library.
+It runs them offline, with the standard library alone, so a map's programs import the standard library only.
+Before it runs a map, the test reads the imports of every `.go` file in the map's registry directory, and it refuses the map for any other import (cgo's `"C"`, a module, or a vendored or locally replaced dependency), naming each such import with its file and line.
+It refuses a map with a `.go` file that does not parse too, naming the parse error.
+It also refuses a map whose registry directory holds an entry that is not a regular file (a symbolic link or a submodule), naming its path, and a map whose `splitter` or `joiner` is a `go` command with an `-overlay` flag anywhere in it, naming the command, since go would then compile files whose imports the test does not read.
+The test reads `-overlay` only where the command's program is `go`: a command that runs go through another program, such as `env GOFLAGS=-overlay=o.json go run split.go` or `sh -c`, is not read.
+It runs none of a refused map's commands.
+Before any map runs, the test checks with `go list` that every public standard-library package loads and that the seeded `GOCACHE` serves it and its dependencies, and otherwise fails, naming the first package that does not load or is stale and why, since each `go run` would then fail or compile the standard library.
 The test reads these declared inputs in the sandbox, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
+The registry unit tests, which make maps of their own, run apart from the map test, as `//tools/moves/registry:registry_fixtures_test`.
 
 ## Take `main` forward in a move
 

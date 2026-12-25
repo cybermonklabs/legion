@@ -277,7 +277,7 @@ func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
 	if data.ObjectFormat != "" {
 		repo = loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
 	}
-	return compareDeclared(testrepo.Context(t.Context()), repo, data.Entries)
+	return compareDeclared(testrepo.Context(t.Context()), t.Logf, repo, data.Entries)
 }
 
 func matchDeclared(t *testing.T, projector, dir, mode, base, head string, native check.Report, nativeErr error) {
@@ -307,78 +307,5 @@ func matchDeclared(t *testing.T, projector, dir, mode, base, head string, native
 			continue
 		}
 		t.Errorf("declared problem %d = %v; native = %v", i+1, actual, want)
-	}
-}
-
-func childTest(t *testing.T, run string, env ...string) (string, error) {
-	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), self, "-test.run="+run, "-test.v", "-test.count=1")
-	inputs := []string{"CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_BASE_SHA=", "REGISTRY_HEAD_SHA=", "TEST_SRCDIR=", "GO_TEST_RUN_FROM_BAZEL="}
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
-		return slices.ContainsFunc(inputs, func(input string) bool { return strings.HasPrefix(variable, input) })
-	}), env...)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-func TestRegistryMovesWithNoBase(t *testing.T) {
-	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
-	for _, tool := range []string{"git", "jj"} {
-		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\necho \"$0 $*\" >> \"$STAND_IN_LOG\"\nexit 1\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	standIns := []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "STAND_IN_LOG=" + log}
-	runs := func() string {
-		raw, err := os.ReadFile(log)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
-		return string(raw)
-	}
-	for _, event := range [][]string{nil, {"REGISTRY_MODE=merged-range", "REGISTRY_BASE_SHA=0123456789abcdef0123456789abcdef01234567", "REGISTRY_HEAD_SHA=89abcdef0123456789abcdef0123456789abcdef"}} {
-		out, err := childTest(t, "^TestRegistryMoves$", append(append(standIns, event...), "CI_COMPARISON_KIND=none")...)
-		if err != nil || !strings.Contains(out, "--- SKIP: TestRegistryMoves ") || !strings.Contains(out, "this run has no base (CI_COMPARISON_KIND=none)") {
-			t.Fatalf("TestRegistryMoves with no base and %q = %v, want a skip naming the missing base:\n%s", event, err, out)
-		}
-		if got := runs(); got != "" {
-			t.Fatalf("TestRegistryMoves with no base and %q ran git or jj:\n%s", event, got)
-		}
-	}
-	if out, err := childTest(t, "^TestRegistryMoves$", standIns...); err == nil || runs() == "" {
-		t.Fatalf("TestRegistryMoves with no fact = %v and ran no stand-in, so the stand-ins prove nothing:\n%s", err, out)
-	}
-	for _, kind := range []string{"commit", "", "NONE"} {
-		out, err := childTest(t, "^TestRegistryMoves$", append(standIns, "CI_COMPARISON_KIND="+kind)...)
-		if err == nil || !strings.Contains(out, "--- FAIL: TestRegistryMoves ") || !strings.Contains(out, "CI_COMPARISON_KIND is \""+kind+"\"") {
-			t.Errorf("TestRegistryMoves with CI_COMPARISON_KIND %q = %v, want a failure naming it:\n%s", kind, err, out)
-		}
-	}
-}
-
-func TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase(t *testing.T) {
-	for _, tc := range []struct {
-		state, contents, result, reason string
-	}{
-		{"none", `{"state": "none"}`, "SKIP", "this run has no base"},
-		{"unset", `{"state": "unset"}`, "FAIL", "Bazel registry test requires LEGION_BASE_SHA"},
-		{"unreadable", "", "FAIL", "comparison.json:"},
-	} {
-		t.Run(tc.state, func(t *testing.T) {
-			dir := t.TempDir()
-			if tc.contents != "" {
-				if err := os.WriteFile(filepath.Join(dir, "comparison.json"), []byte(tc.contents), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			out, err := childTest(t, "^TestRegistryMoves$", "TEST_SRCDIR="+dir, "LEGION_REGISTRY_COMPARISON=comparison.json")
-			if (err != nil) != (tc.result == "FAIL") || !strings.Contains(out, "--- "+tc.result+": TestRegistryMoves ") || !strings.Contains(out, tc.reason) {
-				t.Fatalf("declared comparison %s = %v, want %s naming %q:\n%s", tc.state, err, tc.result, tc.reason, out)
-			}
-		})
 	}
 }

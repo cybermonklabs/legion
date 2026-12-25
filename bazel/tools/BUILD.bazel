@@ -53,6 +53,12 @@ go_stdlib_cache(
     visibility = ["//tools/moves:__subpackages__"],
 )
 
+go_stdlib_cache(
+    name = "go_stdlib_trimpath_cache",
+    trimpath = True,
+    visibility = ["//tools/moves/registry:__pkg__"],
+)
+
 go_sdk_command(
     name = "gofmt",
     command = "cmd/gofmt",
