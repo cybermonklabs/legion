@@ -469,8 +469,8 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 
 				tick(t, pool, admission, "tick")
 
-				if line, want := waitingLine(t, pool, testProject), []string{"LEGION-8", "LEGION-9", "LEGION-80"}; !reflect.DeepEqual(line, want) {
-					t.Fatalf("the waiting line is %v, want %v: the %s and the %s P0 issue by their rank, ahead of the P1 root ranked first",
+				if line, want := waitingLine(t, pool, testProject), []string{"LEGION-2", "LEGION-8", "LEGION-9", "LEGION-1", "LEGION-80"}; !reflect.DeepEqual(line, want) {
+					t.Fatalf("the waiting line is %v, want %v: the %s and the %s P0 issue by their rank, ahead of the P1 root ranked first, behind the P0 row LEGION-2 holds",
 						line, want, first.name, second.name)
 				}
 			})
@@ -516,8 +516,9 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 				if !holdsSlot(t, pool, "LEGION-80") {
 					t.Fatal("LEGION-80, at P2, holds no slot: the cap had a row free, so this case does not show the bound alone held LEGION-9")
 				}
-				if line := waitingLine(t, pool, testProject); len(line) == 0 || line[0] != "LEGION-9" {
-					t.Fatalf("the waiting line is %v, want LEGION-9 first: a P0 issue at the bound waits first", line)
+				want := []string{"LEGION-2", "LEGION-9", "LEGION-1", "LEGION-80"}
+				if line := waitingLine(t, pool, testProject); !reflect.DeepEqual(line, want) {
+					t.Fatalf("the waiting line is %v, want %v: a P0 issue at the bound waits ahead of every P1, behind the row the %s P0 holder has", line, want, holding.name)
 				}
 			})
 		}

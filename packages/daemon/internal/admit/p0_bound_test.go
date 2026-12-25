@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,17 +23,37 @@ func p0BoundChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 	}
 }
 
-func p0Line(t *testing.T, pool *pgxpool.Pool, held, waiting int) []string {
-	t.Helper()
-	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	for i := range held {
-		p0Holder(t, pool, "LEGION-"+string(rune('2'+i)), "B"+string(rune('a'+i)), record.P0)
+const (
+	p0P1Holder = "LEGION-1"
+	p0P1Queued = "LEGION-80"
+)
+
+func p0P0Holders(held int) []string {
+	keys := make([]string, held)
+	for i := range keys {
+		keys[i] = "LEGION-" + string(rune('2'+i))
 	}
-	p0Queued(t, pool, "LEGION-80", "C", record.P1, nil)
+	return keys
+}
+
+func p0P0Waiting(waiting int) []string {
 	keys := make([]string, waiting)
 	for i := range keys {
 		keys[i] = "LEGION-9" + string(rune('0'+i))
-		p0Queued(t, pool, keys[i], "D"+string(rune('a'+i)), record.P0, nil)
+	}
+	return keys
+}
+
+func p0Line(t *testing.T, pool *pgxpool.Pool, held, waiting int) []string {
+	t.Helper()
+	p0Holder(t, pool, p0P1Holder, "A", record.P1)
+	for i, key := range p0P0Holders(held) {
+		p0Holder(t, pool, key, "B"+string(rune('a'+i)), record.P0)
+	}
+	p0Queued(t, pool, p0P1Queued, "C", record.P1, nil)
+	keys := p0P0Waiting(waiting)
+	for i, key := range keys {
+		p0Queued(t, pool, key, "D"+string(rune('a'+i)), record.P0, nil)
 	}
 	return keys
 }
@@ -77,8 +98,10 @@ func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T
 	if holdsSlot(t, pool, waiting[0]) {
 		t.Fatalf("%s holds a slot with two P0 holders at a bound of 2", waiting[0])
 	}
-	if line := waitingLine(t, pool, testProject); len(line) == 0 || line[0] != waiting[0] {
-		t.Fatalf("the waiting line is %v, want %s first: a P0 issue at the bound waits first in the line", line, waiting[0])
+	want := append(p0P0Holders(2), waiting...)
+	want = append(want, p0P1Holder, p0P1Queued)
+	if line := waitingLine(t, pool, testProject); !reflect.DeepEqual(line, want) {
+		t.Fatalf("the waiting line is %v, want %v: a P0 issue at the bound waits ahead of every P1, behind the P0 rows held", line, want)
 	}
 	refusals := loggedAs(t, &logged, p0BoundRefusalMessage)
 	if len(refusals) != 1 || refusals[0]["issue"] != waiting[0] || refusals[0]["p0_bound"] != float64(2) || refusals[0]["p0_holders"] != float64(2) {
