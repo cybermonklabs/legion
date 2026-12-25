@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 4deb51d72..e063e2b58 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1742,7 +1742,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
+     }
+     const changed = payloadStrings(event, "changed");
+     const targets: RefreshTarget[] = [{ queryKey: userStateQuery().queryKey }];
+-    if (changed === undefined || changed.includes("pinned")) {
++    if (changed === undefined) {
+       targets.push({ exact: true, queryKey: pinnedKey });
+     }
+     if (changed?.includes("snoozed") === true) {

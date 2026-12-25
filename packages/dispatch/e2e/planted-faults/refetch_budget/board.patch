@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/api/query-refresh.ts b/packages/dispatch/web/src/api/query-refresh.ts
+index e617803d9..b249a7199 100644
+--- a/packages/dispatch/web/src/api/query-refresh.ts
++++ b/packages/dispatch/web/src/api/query-refresh.ts
+@@ -319,9 +319,11 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): void {
+   const lastRead = Math.max(started ?? -Infinity, state.settled.get(hash) ?? -Infinity);
+   // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
++  const interval =
++    query.queryKey[0] === "issues" && query.queryKey[1] === "board" ? 100 : MIN_REFETCH_INTERVAL_MS;
+   const wait = Math.min(
+-    MIN_REFETCH_INTERVAL_MS,
+-    Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
++    interval,
++    Math.max(0, lastRead + interval - Date.now())
+   );
+   if (wait > 0) {
+     driveAfter(state, queryClient, hash, wait);
+     return;

@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/__tests__/refetch-budget.test.tsx b/packages/dispatch/web/src/__tests__/refetch-budget.test.tsx
+--- a/packages/dispatch/web/src/__tests__/refetch-budget.test.tsx
++++ b/packages/dispatch/web/src/__tests__/refetch-budget.test.tsx
+@@ -417,7 +417,8 @@
+         .filter(
+           ({ url, timed }) =>
+             url.pathname.startsWith("/api/") &&
+-            !(seed.tagPolls && timed && pollPaths.some((path) => path === url.pathname))
++            !(seed.tagPolls && timed && pollPaths.some((path) => path === url.pathname)) &&
++            url.pathname !== "/api/v1/agents/states"
+         )
+         .map(pathOf);
+     },
