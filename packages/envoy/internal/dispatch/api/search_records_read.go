@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,33 +30,6 @@ func realCallerSQL(alias string) string {
 		clauses = append(clauses, "starts_with("+alias+".client, "+store.QuoteLiteral(prefix)+")")
 	}
 	return "(" + strings.Join(clauses, " or ") + ")"
-}
-
-func searchRecordSeenSQL(alias, viewerParam string) string {
-	open := access.OpenClause(viewerParam)
-	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
-	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
-		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
-	everyProject := access.EveryProjectClause(viewerParam)
-	caller, kind := alias+".caller_id", alias+".caller_kind"
-	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
-	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
-	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)`
-	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
-	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
-		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
-		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
-		else ` + open + ` end)
-	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) or ` + everyProject + `)
-	and (case
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
-			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
-			else ` + ownSession + ` end
-		when ` + open + ` then true
-		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + ownPerson + `
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + ` then
-			` + ownPerson + ` and not (` + service + ` or ` + resultsWriter + `)
-		else false end))`
 }
 
 var searchRecordsList = listBounds{Default: 100, Max: 500}
@@ -227,8 +199,8 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
 	var reached bool
 	if err := s.deps.Store.Pool.QueryRow(r.Context(),
-		`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
-		after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached); err != nil {
+		`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid))`,
+		after.at, after.id).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest search record: %w", err)
 	}
 	if !reached {
@@ -246,8 +218,7 @@ var searchRecordsKept = `r.searched_at >= $1::timestamptz
 	and ($6::boolean is null or r.keywords_only = $6)
 	and ($7::text is null or r.fallback_reason is not distinct from nullif($7, 'none'))
 	and ($8::text is null or r.status = $8)
-	and (not $9::boolean or ` + realCallerSQL("r") + `)
-	and ` + searchRecordSeenSQL("r", "$16")
+	and (not $9::boolean or ` + realCallerSQL("r") + `)`
 
 func searchRecordsPage(direction string) string {
 	return `
@@ -286,16 +257,16 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 	if before != nil {
 		beforeAt, beforeID = &before.at, &before.id
 	}
+	records := []searchRecordRead{}
+	var total int
 	rows, err := s.deps.Store.Pool.Query(ctx, statement,
 		query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
 		query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
-		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
+		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the search records: %w", err)
 	}
 	defer rows.Close()
-	records := []searchRecordRead{}
-	var total int
 	for rows.Next() {
 		var row searchRecordRow
 		if err := rows.Scan(append([]any{&total}, row.targets()...)...); err != nil {

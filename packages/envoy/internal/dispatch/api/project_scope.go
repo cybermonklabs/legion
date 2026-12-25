@@ -69,6 +69,8 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfMessage, true
 	case projectPathResult:
 		return s.projectOfCheckResult, true
+	case projectPathHandoff:
+		return s.projectOfHandoff, true
 	case projectPathMarkedDocument:
 		return s.projectOfMarkedDocument, true
 	}
@@ -83,11 +85,11 @@ func projectPathOf(pattern string) projectPath {
 		}
 	}
 	switch {
-	case addresses(pattern, "/issues/{key}"):
+	case addresses(pattern, "/issues/{key}"), addresses(pattern, "/me/issues/{key}"):
 		return projectPathIssue
 	case addresses(pattern, "/projects/{key}"):
 		return projectPathProject
-	case addresses(pattern, "/artifacts/{id}"):
+	case addresses(pattern, "/artifacts/{id}"), addresses(pattern, "/me/documents/{id}/read"):
 		return projectPathArtifact
 	case addresses(pattern, "/asks/{id}"):
 		return projectPathAsk
@@ -97,8 +99,10 @@ func projectPathOf(pattern string) projectPath {
 		return projectPathMessage
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
-		return projectPathSession
+	case addresses(pattern, "/handoffs/{id}"):
+		return projectPathHandoff
+	case addresses(pattern, "/broadcasts/{id}"):
+		return projectPathBroadcast
 	}
 	return projectPathNone
 }
@@ -216,6 +220,16 @@ func messageProject(ctx context.Context, q queryer, id string) (string, bool, er
 		left join projects p on p.key = i.project_key
 		where m.id = $1
 	`, id))
+}
+
+func (s *server) projectOfHandoff(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	return scanProjectKey(q.QueryRow(ctx, `
+		select i.project_key, p.visibility = 'private'
+		from handoffs h
+		join issues i on i.key = h.issue_key
+		join projects p on p.key = i.project_key
+		where h.id = $1
+	`, r.PathValue("id")))
 }
 
 func (s *server) projectOfCheckResult(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {

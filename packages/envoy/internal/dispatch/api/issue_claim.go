@@ -509,7 +509,7 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		actor, err = bearerSessionActor(r, actor, input.Actor)
+		actor, err = s.bearerSessionActor(r, actor, input.Actor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

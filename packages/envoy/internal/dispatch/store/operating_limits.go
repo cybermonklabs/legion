@@ -3,7 +3,8 @@ package store
 import "github.com/sjawhar/envoy/oplimit"
 
 var _ = oplimit.Declare(
-	oplimit.Count("sharedPoolSize", sharedPoolSize, "Maximum number of connections one Dispatch process opens in the shared Postgres pool that serves requests."),
+	oplimit.Count("requestPoolSize", requestPoolSize, "Maximum number of connections one Dispatch process opens in the request Postgres pool, on which each request's statements run as dispatch_app under its caller's viewer."),
+	oplimit.Count("systemPoolSize", systemPoolSize, "Maximum number of connections one Dispatch process opens in the system Postgres pool, on which the server's own work runs as the tables' owner."),
 	oplimit.Count("2 * githubGraphQLLanePoolSize", 2*githubGraphQLLanePoolSize, "Combined number of Postgres connections reserved for GitHub GraphQL slots. Bulk and targeted reads have separate pools of equal size."),
 	oplimit.Count("RoomsPoolSize", RoomsPoolSize, "Maximum number of connections in the pool that loads documents into rooms."),
 	oplimit.Count("roomAppendsPoolSize", roomAppendsPoolSize, "Maximum number of connections in the pool that saves document edits from browsers."),
@@ -16,8 +17,8 @@ var _ = oplimit.Declare(
 	oplimit.Count("textTreePoolSize", textTreePoolSize, "Maximum number of connections in the pool that reads stored texts and writes their display trees during the background fill."),
 	oplimit.Count("registryPoolSize", registryPoolSize, "Maximum number of connections in the pool a process uses to register and stamp its row in the registry of live server processes."),
 	oplimit.Count("horizonPoolSize", horizonPoolSize, "Maximum number of connections in the pool that reads, diagnoses stalls in, and records the event log's safe horizon."),
-	oplimit.Count("ListenerConnections", ListenerConnections, "Maximum number of listener connections one Dispatch process can hold at once outside the shared Postgres pool in production. The delivery hub and event stream relay hold connections only while they have subscribers."),
-	oplimit.Count("HNSWFreezeConnections", HNSWFreezeConnections, "Maximum number of direct per-pass HNSW freeze connections, separate from the lease and shared request pools and unscaled at every test budget."),
+	oplimit.Count("ListenerConnections", ListenerConnections, "Maximum number of listener connections one Dispatch process can hold at once outside the request and system Postgres pools in production. The delivery hub and event stream relay hold connections only while they have subscribers."),
+	oplimit.Count("HNSWFreezeConnections", HNSWFreezeConnections, "Maximum number of direct per-pass HNSW freeze connections, separate from the lease, request and system pools and unscaled at every test budget."),
 	oplimit.Count("ConnectionsPerProcess", ConnectionsPerProcess, "Maximum number of Postgres backends one Dispatch process opens. The total includes every pool, the health retirement allowance, the direct HNSW freeze connection and the most listener connections the process can hold at once."),
 	oplimit.Count("2 * ConnectionsPerProcess", 2*ConnectionsPerProcess, "Combined number of Postgres connections when two Dispatch processes each reach their connection ceiling."),
 	oplimit.Count("ListenerConnections - 1", ListenerConnections-1, "Maximum number of connections that can wait for Postgres notifications at once. The total excludes the connection that sends cursor notifications."),

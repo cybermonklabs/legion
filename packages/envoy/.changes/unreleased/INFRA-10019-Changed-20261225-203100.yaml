@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch enforces stored row protection for conversations, document versions, session metadata, events, search records, and project and Legion metadata. Conversation posts and file versions keep their own writers' protection, quoted text requires access to its sources, and cached answers and event validators are scoped to their current readers. Session names no longer grant access to another writer's content.
+time: 2026-12-25T20:31:00Z
+custom:
+  Issue: INFRA-10019

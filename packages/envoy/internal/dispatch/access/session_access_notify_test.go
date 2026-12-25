@@ -6,10 +6,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
+func TestATokensTieAndCanonicalUseAnnounceThemselves(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	for _, statement := range []string{
@@ -64,16 +65,18 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 	}
 	silent("a tie a row already holds")
 
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PUB"}); err != nil {
-		t.Fatalf("record a public project's reach: %v", err)
+	use := store.SessionUse{Session: "ses_token", Person: "carol@example.com", Projects: []string{"PUB"}}
+	if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
+		t.Fatal(err)
 	}
-	silent("a list naming only a public project")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV", "PUB"}); err != nil {
-		t.Fatalf("record a private project's reach: %v", err)
+	announced("the session's canonical first use")
+	if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
+		t.Fatal(err)
 	}
-	announced("the session's first reach of PRIV")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV"}); err != nil {
-		t.Fatalf("record PRIV's reach again: %v", err)
+	silent("unchanged canonical credential metadata")
+	use.Projects = []string{"PRIV", "PUB"}
+	if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
+		t.Fatal(err)
 	}
-	silent("a reach a row already holds")
+	announced("the session's wider credential")
 }

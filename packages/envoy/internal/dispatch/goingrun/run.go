@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -37,6 +39,22 @@ var (
 	ErrNotLatest = errors.New("continue the conversation from its newest run")
 	ErrNotEnded  = errors.New("the run has not ended")
 )
+
+// HiddenRow reports whether err is row security's refusal of a row the caller may not reach.
+// The reads and writes here answer such a row as one the record does not hold, so a reader
+// cannot tell a run hidden from it apart from a run that was never recorded.
+func HiddenRow(err error) bool {
+	refused := store.ReadSQLState(err).PgError()
+	return refused != nil && refused.Code == pgerrcode.InsufficientPrivilege &&
+		strings.Contains(refused.Message, "row-level security policy")
+}
+
+func hiddenAsMissing(err error) error {
+	if HiddenRow(err) {
+		return pgx.ErrNoRows
+	}
+	return err
+}
 
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	return store.ExecLockWait(ctx, tx, personLock, login)
@@ -174,14 +192,15 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 
 // Read returns a run only to its owner, while its conversation is still in the retention window.
 func Read(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
-	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
+	run, err := scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
+	return run, hiddenAsMissing(err)
 }
 
 // ReadContext returns saved hints for the model-input resolver, not for a run response.
 func ReadContext(ctx context.Context, q store.Queryer, id, login string) (*Context, error) {
 	var chip []byte
 	if err := q.QueryRow(ctx, `select r.context from going_runs r where `+visibleRun, id, login, kept.Seconds()).Scan(&chip); err != nil {
-		return nil, err
+		return nil, hiddenAsMissing(err)
 	}
 	var hints *Context
 	if chip != nil {
