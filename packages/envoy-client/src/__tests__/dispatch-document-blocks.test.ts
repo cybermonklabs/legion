@@ -154,6 +154,17 @@ describe("readDocumentBlocks", () => {
     expect(requests).toEqual([ISSUE_READ, "/api/v1/issues/DSP-1/artifacts?include_deleted=true"]);
   });
 
+  test("two missing document selectors let the block reader report not-found", async () => {
+    const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
+    const { fetchImpl, requests } = dispatch();
+    const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
+    const target = { ref: `dispatch://DSP-1/artifact/${id}`, artifact: id };
+
+    await expect(readDocumentBlocks(client, target, context)).resolves.toBe("not-found");
+    expect(requests).toContain(ISSUE_READ);
+    expect(requests.filter((path) => /\/(?:text|blocks)(?:\?|$)/.test(path))).toEqual([]);
+  });
+
   test("a project with no document of that name has none: a first upload", async () => {
     const { fetchImpl } = dispatch((path) =>
       path === "/api/v1/projects/CORE/artifacts?unlinked=true" ? json([]) : undefined

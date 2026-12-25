@@ -234,6 +234,7 @@ export interface CommandContext extends SessionContext {
   readonly owner: Owner | null;
   documentOwner(): Owner;
   resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
+  readonly checkDocumentSelectors: (() => Promise<ResolvedArtifact>) | undefined;
   issue(): string;
   postWithPictures(
     text: string,

@@ -155,6 +155,7 @@ If the setting or count changes in another way and the new setting allows deleti
 If the new setting disallows deletion, the dialog shows the refusal instead.
 An earlier send without a count also needs fresh confirmation if the current count is above zero.
 If the check fails, the page reports that it could not check and sends nothing more.
+If the page sent a delete but could not confirm the result, it shows an unconfirmed notice.
 If the dialog closes but the document view stays open, the unconfirmed notice can stay beside **Delete**.
 When you leave the document view, the browser keeps an unconfirmed delete under **Pending changes**, even after a reload.
 The notice tells you to check the issue's **Artifacts** tab or the project's **Documents** list.

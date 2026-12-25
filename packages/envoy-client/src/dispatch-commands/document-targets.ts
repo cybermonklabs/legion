@@ -4,7 +4,7 @@ import type { AsOfRead, DispatchClient, DocumentRead } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner, type ParsedDispatchRef } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
-import { ownerConflictProblems, resolveOwnerArguments } from "./check";
+import { ownerConflictProblems, refForOwner, resolveOwnerArguments } from "./check";
 import {
   type DispatchCallCheckInput,
   type OwnerResolution,
@@ -348,6 +348,43 @@ export interface DocumentTargets {
   readonly owner: Owner | null;
   documentOwner(): Owner;
   resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
+  readonly checkDocumentSelectors: (() => Promise<ResolvedArtifact>) | undefined;
+}
+
+function foundSelector(
+  result: PromiseSettledResult<ResolvedArtifact>
+): ResolvedArtifact | undefined {
+  if (result.status === "fulfilled") return result.value;
+  if (result.reason instanceof DocumentNotFoundError) return undefined;
+  throw result.reason;
+}
+
+function selectorOutcome(document: ResolvedArtifact | undefined): string {
+  const artifact = document?.artifact;
+  return artifact === undefined ? "names no document" : `names ${artifact.name} (${artifact.id})`;
+}
+
+async function agreeOnDocument(
+  tool: string,
+  explicit: string,
+  ref: string,
+  bare: Promise<ResolvedArtifact>,
+  canonical: Promise<ResolvedArtifact>
+): Promise<ResolvedArtifact> {
+  const [bareResult, canonicalResult] = await Promise.allSettled([bare, canonical]);
+  const byId = foundSelector(bareResult);
+  const byRef = foundSelector(canonicalResult);
+  if (byId === undefined || byRef === undefined) {
+    throw new DocumentNotFoundError(
+      `Document not found: --artifact ${explicit} ${selectorOutcome(byId)}; --ref ${ref} ${selectorOutcome(byRef)}.`
+    );
+  }
+  if (byId.artifact.id !== byRef.artifact.id) {
+    throw new ToolInputError(tool, [
+      `--artifact ${explicit} ${selectorOutcome(byId)}, but --ref ${ref} ${selectorOutcome(byRef)}. Use only one selector.`,
+    ]);
+  }
+  return byRef;
 }
 
 export async function documentTargets(
@@ -357,7 +394,7 @@ export async function documentTargets(
   reading?: Pick<Reading, "cut">
 ): Promise<DocumentTargets> {
   const read: AsOfRead = reading?.cut ?? {};
-  const { ref } = resolution;
+  const ref = refForOwner(tool, args, resolution.ref);
   const refDocument =
     ref?.kind === "artifact" || (ref?.kind === "block" && ref.item === undefined)
       ? ref.id
@@ -366,10 +403,7 @@ export async function documentTargets(
     resolution.owner?.kind === "issue"
       ? { kind: "issue", issue: await resolveExistingIssue(client, resolution.owner.issue, read) }
       : resolution.owner;
-  const refOwner =
-    tool === "dispatch_ask" && (args.issue !== undefined || args.project !== undefined)
-      ? undefined
-      : ref?.owner;
+  const refOwner = ref?.owner;
   const usesRef = (target: Owner, reference: string | undefined) =>
     reference !== undefined &&
     reference === refDocument &&
@@ -380,35 +414,33 @@ export async function documentTargets(
     resolveArtifact(client, target, reference, { canonical, read, retired: reading !== undefined });
   const explicit = optionalString(args, "artifact");
   const refText = optionalString(resolution.args, "ref");
-  let agreed: ResolvedArtifact | undefined;
-  if (
+  let checked: Promise<ResolvedArtifact> | undefined;
+  const checkDocumentSelectors =
     owner !== null &&
     explicit !== undefined &&
     refText !== undefined &&
     usesRef(owner, explicit) &&
     normalizeUUID(explicit) !== undefined
-  ) {
-    const [bare, canonical] = await Promise.all([
-      resolve(owner, explicit, false),
-      resolve(owner, explicit, true),
-    ]);
-    if (bare.artifact.id !== canonical.artifact.id) {
-      throw new ToolInputError(tool, [
-        `--artifact ${explicit} names ${bare.artifact.name} (${bare.artifact.id}), but --ref ${refText} names ${canonical.artifact.name} (${canonical.artifact.id}). Use only one selector.`,
-      ]);
-    }
-    agreed = canonical;
-  }
+      ? () =>
+          (checked ??= agreeOnDocument(
+            tool,
+            explicit,
+            refText,
+            resolve(owner, explicit, false),
+            resolve(owner, explicit, true)
+          ))
+      : undefined;
   return {
     owner,
+    checkDocumentSelectors,
     documentOwner: () => {
       if (owner === null) throw new Error("issue or project is required");
       return owner;
     },
     resolveDocument: (documentOwner, reference) => {
       const canonical = usesRef(documentOwner, reference);
-      return canonical && agreed !== undefined
-        ? Promise.resolve(agreed)
+      return canonical && checkDocumentSelectors !== undefined
+        ? checkDocumentSelectors()
         : resolve(documentOwner, reference, canonical);
     },
   };

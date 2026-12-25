@@ -35,7 +35,7 @@ export async function commandContext(
     session
   );
   const client = session.newClient();
-  const { owner, documentOwner, resolveDocument } = await documentTargets(
+  const { owner, documentOwner, resolveDocument, checkDocumentSelectors } = await documentTargets(
     client,
     ownerArguments,
     input,
@@ -94,6 +94,7 @@ export async function commandContext(
     owner,
     documentOwner,
     resolveDocument,
+    checkDocumentSelectors,
     issue,
     postWithPictures,
     writePictures,

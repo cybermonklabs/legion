@@ -85,12 +85,20 @@ export async function readCommand(
     hostSession: sessionId,
     documentOwner,
     resolveDocument,
+    checkDocumentSelectors,
     issue,
     configUrl,
     hostSession,
     reading: { cut },
   } = context;
   const message = optionalString(args, "message");
+  const ref = ownerArguments.ref;
+  if (
+    checkDocumentSelectors !== undefined &&
+    !(cut !== undefined && ref?.kind === "block" && ref.item === undefined)
+  ) {
+    await checkDocumentSelectors();
+  }
   const history = optionalBoolean(args, "history") === true;
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
@@ -446,14 +454,15 @@ async function blockAtCut(
   holder: string,
   cut: ReadCut
 ): Promise<DispatchToolResult> {
-  const { client, resolveDocument } = context;
+  const { client, resolveDocument, checkDocumentSelectors } = context;
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
     new Error(`No block ${blockID} in ${holder} at ${cut.asOf}.${clause}`);
   const orMissing = (error: unknown): never => {
-    throw dispatchAnswered(error, 404) || error instanceof DocumentNotFoundError
-      ? missing()
-      : error;
+    if (error instanceof DocumentNotFoundError) {
+      throw missing(checkDocumentSelectors === undefined ? "" : ` ${error.message}`);
+    }
+    throw dispatchAnswered(error, 404) ? missing() : error;
   };
   cut.leave(LEFT_OUT.blockChanged);
   if (ref.pin !== undefined) cut.leave(LEFT_OUT.blockPin);

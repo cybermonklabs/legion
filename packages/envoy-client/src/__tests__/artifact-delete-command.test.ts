@@ -454,6 +454,24 @@ test("doc-read accepts both selectors when their ID and slug name the same docum
   ]);
 });
 
+test("doc-read names the found slug and missing ID without reading the slug document", async () => {
+  documents.push({
+    id: "alias-7",
+    slug: collisionId,
+    name: "Canonical-only.md",
+    kind: "doc",
+    primary: false,
+    issue: "DSP-1",
+  });
+  const ref = `dispatch://DSP-1/artifact/${collisionId}`;
+  const result = await run(["doc-read", "--artifact", collisionId, "--ref", ref]);
+
+  expect(result.code, result.stdout).not.toBe(0);
+  expect(result.stdout).toContain(`--artifact ${collisionId} names no document`);
+  expect(result.stdout).toContain(`--ref ${ref} names Canonical-only.md (alias-7)`);
+  expect(requests.filter((request) => request.includes("/text"))).toEqual([]);
+});
+
 test.each(idCases)(
   "restore by ID ignores a live title matching the ID (%s %s, issue %s, spelling %s)",
   async (flag, owner, issue, reference) => {
@@ -749,7 +767,9 @@ describe("dispatch artifact-delete", () => {
       "GET /api/v1/artifacts/design-2",
     ]);
     expect(deleted.stdout).toContain("could not confirm the document's state");
-    expect(deleted.stdout).toContain("dispatch api --path /api/v1/artifacts/design-2/text");
+    expect(deleted.stdout.split("\n")).toContain(
+      "dispatch api --path /api/v1/artifacts/design-2/text"
+    );
     expect(deleted.stdout).not.toContain("was permanently removed");
     expect(deleted.stdout).not.toContain("dispatch artifact-restore");
   });

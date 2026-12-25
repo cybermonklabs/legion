@@ -785,6 +785,11 @@ function answerFor(
           ? AGENT_UPLOAD
           : undefined
       );
+    case "GET /api/v1/artifacts/{id}":
+      return answer(
+        ISSUE_ARTIFACTS.find((candidate) => candidate.id === id) ??
+          PROJECT_ARTIFACTS.find((candidate) => candidate.id === id)
+      );
     case "GET /api/v1/artifacts/{id}/text": {
       const document = DOCUMENTS.get(id);
       if (document === undefined) return NOT_FOUND();
@@ -1029,4 +1034,30 @@ test("an issue block at a cut resolves its canonical UUID-shaped slug, not a mat
   expect(textReads.map(({ text }) => text)).toEqual([
     expect.stringContaining(`/api/v1/artifacts/${DESIGN}/text`),
   ]);
+});
+
+test("historical block read reports a missing block and both missing selectors", async () => {
+  const id = "385459b6-f9bf-41a3-9de7-2a007072fc7a";
+  const document = `dispatch://${ISSUE}/artifact/${id}`;
+  const ref = `${document}#b-missing-block`;
+  const result = await run(["read", "--ref", ref, "--artifact", id, "--as-of", CUT]);
+
+  expect(result.code, result.output).not.toBe(0);
+  expect(result.output).toContain(`No block missing-block in ${document} at`);
+  expect(result.output).toContain(`--artifact ${id} names no document`);
+  expect(result.output).toContain(`--ref ${ref} names no document`);
+  expect(result.calls.some(({ route }) => route === "GET /api/v1/artifacts/{id}/text")).toBe(false);
+});
+
+test("live block read checks competing selectors before reading the graph", async () => {
+  const ref = `dispatch://${ISSUE}/artifact/${NOTES}#b-${DESIGN_BLOCK.id}`;
+  const control = await run(["read", "--ref", ref]);
+  expect(control.calls.some(({ route }) => route === "GET /api/v1/references")).toBe(true);
+  const result = await run(["read", "--ref", ref, "--artifact", NOTES]);
+
+  expect(result.code, result.output).not.toBe(0);
+  expect(result.output).toContain(DESIGN);
+  expect(result.output).toContain(NOTES);
+  expect(result.calls.some(({ route }) => route === "GET /api/v1/references")).toBe(false);
+  expect(result.calls.some(({ route }) => route === "GET /api/v1/artifacts/{id}/text")).toBe(false);
 });

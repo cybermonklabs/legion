@@ -303,6 +303,16 @@ function readWithoutEvents(args: ToolArguments): string | undefined {
   }
   return undefined;
 }
+export function refForOwner(
+  tool: string,
+  args: ToolArguments,
+  ref: ParsedDispatchRef | null
+): ParsedDispatchRef | null {
+  return tool === "dispatch_ask" && (args.issue !== undefined || args.project !== undefined)
+    ? null
+    : ref;
+}
+
 export function ownerConflictProblems(
   tool: string,
   args: ToolArguments,
@@ -315,8 +325,7 @@ export function ownerConflictProblems(
   const project = optionalString(args, "project");
   const artifact = optionalString(args, "artifact");
   const version = optionalNumber(args, "version");
-  const ref =
-    tool === "dispatch_ask" && (issue !== undefined || project !== undefined) ? null : parsedRef;
+  const ref = refForOwner(tool, args, parsedRef);
   const refDocument =
     ref === null
       ? undefined
@@ -505,10 +514,7 @@ export async function resolveOwnerArguments(
   const versionFromRef =
     tool === "dispatch_doc_read" && args.version === undefined ? ref?.version : undefined;
   const refVersion = versionFromRef === undefined ? {} : { version: versionFromRef };
-  const ownerRef =
-    tool === "dispatch_ask" && (issueArgument !== undefined || projectArgument !== undefined)
-      ? null
-      : ref;
+  const ownerRef = refForOwner(tool, args, ref);
 
   if (issueArgument !== undefined && projectArgument !== undefined) {
     problems.push("exactly one of issue and project is required");
