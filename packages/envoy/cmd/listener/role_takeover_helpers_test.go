@@ -545,9 +545,21 @@ func newHeldBounds() *heldBounds {
 	return &heldBounds{Fake: clocktest.Held()}
 }
 
-func heldBoundsToTheGiveUp(t testing.TB) *heldBounds {
-	return &heldBounds{Fake: heldToTheGiveUpOn(t, clocktest.Held())}
+// The fake's moment stays at Unix 0 while Now reads the wall clock: a registration arms its
+// confirm again at its budget's end (withoutCancel), and a fake whose moment is the wall clock
+// ends that deadline at once when a loaded machine has already passed it.
+func heldBoundsToTheGiveUp(t testing.TB) clock.Clock {
+	return wallHeldBounds{heldBounds: &heldBounds{Fake: heldToTheGiveUp(t)}}
 }
+
+// Not clocktest.WithNow: heldBounds.NewTimerAt measures from its fake's Now, which here stays at Unix 0.
+type wallHeldBounds struct {
+	*heldBounds
+}
+
+func (c wallHeldBounds) Now() time.Time { return time.Now() }
+
+func (c wallHeldBounds) NewTimerAt(at time.Time) clock.Timer { return clock.Real().NewTimerAt(at) }
 
 func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error {
 	return clock.Real().Sleep(ctx, d)

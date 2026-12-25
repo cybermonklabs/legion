@@ -94,7 +94,7 @@ func TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane(t *testing.T) {
 func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 	t.Parallel()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
-	rig := newHourRigOn(t, relay.URL())
+	rig := newHourRigOn(t, relay.URL(), bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	listener := rig.listeners[0]
 	clk := listener.driveClock(t)
 	const role = "kept-lane-discovery-unanswered"
@@ -119,7 +119,7 @@ func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 	t.Parallel()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
-	client := setupPublishTestClientOn(t, relay.URL())
+	client := setupPublishTestClientOn(t, relay.URL(), bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	harness := newListenerDeliveryHarnessOn(t, client)
 	const role, previous = "sweep-shutdown-lane-discovery", "ses_sweep_shutdown_lane_discovery"
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -156,7 +156,7 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 	t.Parallel()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
-	rig := newHourRigOn(t, relay.URL())
+	rig := newHourRigOn(t, relay.URL(), bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	listener := rig.listeners[0]
 	clk := listener.driveClock(t)
 	client := rig.client()
