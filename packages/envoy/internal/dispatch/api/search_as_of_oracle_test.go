@@ -342,8 +342,18 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
+func cutPhase(t *testing.T, phase string) func() {
+	start := time.Now()
+	return func() {
+		fmt.Printf("CUT_PHASE %s %s %s\n", t.Name(), phase, time.Since(start).Round(time.Millisecond))
+	}
+}
+
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
+	phase := cutPhase(t, "open-filled")
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	phase()
+	phase = cutPhase(t, "prepare-readers")
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -399,7 +409,10 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
+	phase()
+	phase = cutPhase(t, "replay-changes")
 	cutReadsCaseChanges(t, database, c)
+	phase()
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
@@ -464,8 +477,14 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
 	corpus := cutReadsCorpusFilled(t, counts, true)
+	fillCorpus := corpus.Fill
+	corpus.Fill = func(ctx context.Context, database *store.Store) error {
+		defer cutPhase(t, "fill-base-corpus")()
+		return fillCorpus(ctx, database)
+	}
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
+			defer cutPhase(t, "fill-scenario")()
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -658,7 +677,10 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 
 func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
 	t.Helper()
+	phase := cutPhase(t, "read-stages")
 	head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live)), cutSideReadOf(t, database, cutEveryRow(search.main))
+	phase()
+	phase = cutPhase(t, "compare-stages")
 	arms := cutWalksHold(t, database, search.raw, search.main, head.sides, main.sides, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		cutStageHolds(t, fmt.Sprintf("%s representative windows of the %s arm", label, kind),
@@ -667,7 +689,11 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 	for at, stage := range cutStageReads {
 		cutStageHolds(t, label+" "+stage.name, head.stages[at], main.stages[at])
 	}
+	phase()
+	phase = cutPhase(t, "route-all-pages")
 	pages := cutRoutedPages(t, database, search.routes, cut, search.live, main.rows, search.query, label)
+	phase()
+	fmt.Printf("CUT_PAGE_COUNT %s %d\n", t.Name(), len(pages))
 	for _, page := range pages {
 		cutStageHolds(t, label+" "+page.stage, cutResponseRows(t, page.head), cutResponseRows(t, page.main))
 		cutStageHolds(t, label+" "+page.stage+" "+contracts.DispatchAsOfAbsentHeader,
@@ -1731,6 +1757,7 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 
 func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
+	defer cutPhase(t, "compare-database-reads")()
 	mainReads = cutReadsArmBlocks(t, database, main)
 	headReads = cutReadsArmBlocks(t, database, live)
 	problems := cutReadsCostProblems(t, headReads, mainReads, label)
