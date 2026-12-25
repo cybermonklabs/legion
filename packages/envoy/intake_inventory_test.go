@@ -4,6 +4,7 @@ package envoy_test
 
 import (
 	"crypto/sha256"
+	"flag"
 	"io"
 	"io/fs"
 	"os"
@@ -17,6 +18,8 @@ import (
 )
 
 const receiverEntrypoint = "/usr/local/bin/envoy-intake-receiver"
+
+var intakeImageArchive = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
 
 func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {
 	const listener = "/usr/local/bin/envoy-listener"
@@ -33,7 +36,9 @@ func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {
 		t.Fatalf("inventory accepted the image with the actual listener: %v", programs)
 	}
 	t.Log("actual-listener image control: rejected as expected")
+}
 
+func TestIntakeImageInventory(t *testing.T) {
 	image := intakeImage(t)
 	if programs := envoyProgramPaths(t, image); !receiverOnly(programs) {
 		t.Fatalf("unexpected Envoy binaries: %v; want only %s", programs, receiverEntrypoint)
@@ -51,7 +56,11 @@ func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {
 
 func intakeImage(t *testing.T) *testimage.Image {
 	t.Helper()
-	image := testimage.Open(t, testimage.Runfile(t, "INTAKE_IMAGE_ARCHIVE"))
+	archive := *intakeImageArchive
+	if archive == "" {
+		archive = testimage.Runfile(t, "INTAKE_IMAGE_ARCHIVE")
+	}
+	image := testimage.Open(t, archive)
 	cfg := image.Config
 	if !slices.Equal(cfg.Entrypoint, []string{receiverEntrypoint}) || cfg.User != "10001:10001" || cfg.Architecture != runtime.GOARCH {
 		t.Fatalf("unexpected image entrypoint, user or architecture: %v %q %q", cfg.Entrypoint, cfg.User, cfg.Architecture)
