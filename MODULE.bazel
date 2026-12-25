@@ -108,6 +108,24 @@ go_module_proxy_repository(
     graph = True,
 )
 
+pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
+
+pinned_go_module_proxy(
+    name = "nats_config_reloader_proxy",
+    srcs = [
+        "//tools:pinned/nats-server-config-reloader/go.mod",
+        "//tools:pinned/nats-server-config-reloader/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
+    name = "pmdoc_head_proxy",
+    srcs = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+    ],
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 go_deps.gazelle_override(
@@ -460,6 +478,12 @@ change_base(
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
     ],
+)
+
+pinned_go_module_proxy(
+    name = "pmdoc_base_proxy",
+    base_module = "packages/envoy",
+    base_state = "@pmdoc_base_modules//:state",
 )
 
 change_base(
