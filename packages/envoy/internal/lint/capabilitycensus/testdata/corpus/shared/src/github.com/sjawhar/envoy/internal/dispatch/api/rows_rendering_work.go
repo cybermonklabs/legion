@@ -1,6 +1,11 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
+import (
+	"context"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // goingError's Error starts a goroutine. No route of the tree reaches it, and the installers'
 // walks leave out a rendering method a call runs by dispatch, so the census holds every such
@@ -41,6 +46,20 @@ func auditLater(reason string) {
 	go audit(reason)
 }
 
+type waitingError struct{ reason string }
+
+// corpus: shared/error-method-calls-a-helper-that-starts-a-wait-group-goroutine
+func (e waitingError) Error() string {
+	waitLater(e.reason)
+	return e.reason
+}
+
+var waitAudits sync.WaitGroup
+
+func waitLater(reason string) {
+	waitAudits.Go(func() { audit(reason) })
+}
+
 // auditedError's Error calls a method of package store that starts a goroutine, which the census
 // reads from the fact store's pass exports.
 type auditedError struct {
@@ -52,4 +71,42 @@ type auditedError struct {
 func (e auditedError) Error() string {
 	e.auditor.Later(e.reason)
 	return e.reason
+}
+
+// waitingError's Error hands its context to context.AfterFunc, which runs its function on a
+// goroutine of its own once the context ends.
+type waitingError struct{ ctx context.Context }
+
+// corpus: shared/error-method-runs-a-context-after-func
+func (e waitingError) Error() string {
+	stop := context.AfterFunc(e.ctx, func() { audit("ended") })
+	stop()
+	return "waiting"
+}
+
+// readingError's Error reads a row: a call outside the module or through the error interface
+// runs it with no edge the walks follow, so the census holds every such method to reading none.
+type readingError struct{ key string }
+
+// corpus: shared/error-method-reads-a-row
+func (e readingError) Error() string {
+	var title string
+	_ = sharedPool.QueryRow(context.Background(), "select title from issues where key = $1", e.key).Scan(&title)
+	return title
+}
+
+// lookupError's Error calls a helper of the module that reads a row, which the census holds to
+// reading none too.
+type lookupError struct{ key string }
+
+// corpus: shared/error-method-calls-a-helper-that-reads-a-row
+func (e lookupError) Error() string {
+	return issueTitle(e.key)
+}
+
+// issueTitle reads the title of the issue key names.
+func issueTitle(key string) string {
+	var title string
+	_ = sharedPool.QueryRow(context.Background(), "select title from issues where key = $1", key).Scan(&title)
+	return title
 }

@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/lint/capabilitycensus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type stubJudge struct {
@@ -219,13 +224,218 @@ func TestAStatusChangeDryRunIsJudgedByTheCloseChecksAsItsWriteAnswersThem(t *tes
 	}
 
 	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], "person-broker")
+	for _, row := range []issuePatchRow{
+		{name: "a dry run whose repository moves the basis of its checks", issue: matrixUnruledIssue(matrixUnruledBasisMoves),
+			body:    map[string]any{"status": "done", "dry_run": true, "repo": matrixElsewhereRepo},
+			verdict: "denied", code: "ISSUE_CLOSE_BASIS_CHANGED", status: http.StatusConflict, refusal: "ISSUE_CLOSE_BASIS_CHANGED"},
+		{name: "a dry run of a merged issue whose check has no result", issue: matrixUnruledIssue(matrixUnruledChecksStatusChange),
+			body:    map[string]any{"status": "done", "dry_run": true},
+			verdict: "at-call", code: closeCheckNotPassing, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: closeCheckNotPassing},
+		{name: "a dry run that closes a merged child whose check has no result", issue: matrixUnruledIssue(matrixUnruledChecksParent),
+			body:    map[string]any{"status": "done", "dry_run": true, "include_children": true},
+			verdict: "at-call", code: closeCheckNotPassing, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: closeCheckNotPassing},
+		{name: "a dry run of a merged issue whose check passes", issue: matrixUnruledIssue(matrixUnruledPassingStatusChange),
+			body:    map[string]any{"status": "done", "dry_run": true},
+			verdict: "at-call", code: closeCheckNotPassing, reason: "RULE_AT_CALL", status: http.StatusOK},
+		{name: "a dry run of a merged issue whose check cannot be read", issue: matrixUnruledIssue(matrixUnruledUnreadStatusChange),
+			body:    map[string]any{"status": "done", "dry_run": true},
+			verdict: "at-call", code: closeCheckNotPassing, reason: "RULE_AT_CALL", status: http.StatusServiceUnavailable, refusal: closeCheckUnreadable},
+		{name: "a dry run of an issue with a check and no merged pull request", issue: matrixUnruledIssue(matrixUnruledUnmergedStatusChange),
+			body:    map[string]any{"status": "done", "dry_run": true},
+			verdict: "allowed", status: http.StatusOK},
+	} {
+		row.run(t, rig)
+	}
+}
+
+type unsettledCloseRow struct {
+	issuePatchRow
+	edit  string
+	ahead *int
+}
+
+func newUnsettledMatrixRig(t *testing.T) capabilityMatrixRig {
+	t.Helper()
+	family := capabilityMatrixFamilies["issues"]
+	serving := family.options
+	family.options = func(t *testing.T) testServerOptions {
+		options := serving(t)
+		options.settle, options.browserPeers = time.Hour, true
+		return options
+	}
+	return newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "person-broker")
+}
+
+func (row unsettledCloseRow) run(t *testing.T, rig capabilityMatrixRig) {
+	t.Helper()
+	var sequences []int
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		read := func() model.Issue {
+			answer := twin.serve(rig.class.request(t, http.MethodGet, "/api/v1/issues/"+row.issue, nil))
+			requireTaken(t, row.name+": read "+row.issue, answer, http.StatusOK)
+			return decodeBody[model.Issue](t, answer)
+		}
+		if row.edit != "" {
+			writeBrowserDocument(t, twin.deps.Docs.(*docs.Service), read().PrimaryArtifactID, row.edit)
+			testwait.Until(t, row.name+": the row of the settlement that "+row.issue+" owes", func() (bool, bool) {
+				var owed bool
+				if err := twin.database.Pool.QueryRow(t.Context(), `
+					select exists (select from doc_settlements_pending p join artifacts a on a.id = p.artifact_id where a.issue_key = $1)
+				`, row.issue).Scan(&owed); err != nil {
+					t.Fatalf("%s: read the settlement that %s owes: %v", row.name, row.issue, err)
+				}
+				return owed, owed
+			})
+		}
+		sequences = append(sequences, read().LastSeq)
+	}
+	if sequences[0] != sequences[1] {
+		t.Fatalf("%s: %s stands at sequence %d where it is checked and %d where it is called, want one", row.name, row.issue, sequences[0], sequences[1])
+	}
+	if row.ahead != nil {
+		row.body["expected_sequence"] = sequences[0] + *row.ahead
+	}
+	row.issuePatchRow.run(t, rig)
+}
+
+const unsettledEdit = "An edit no version holds yet.\n"
+
+func TestAnUpdateThatClosesAtOrPastTheCurrentSequenceIsJudgedAtCall(t *testing.T) {
+	t.Parallel()
+	const changed, moves = "ISSUE_CHANGED", "ISSUE_CLOSE_BASIS_CHANGED"
+	rig := newUnsettledMatrixRig(t)
+	for _, row := range []unsettledCloseRow{
+		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "the current sequence, an edit pending", issue: matrixIssue(matrixRenamed),
+			body: map[string]any{"status": "done"}, verdict: "at-call", code: changed, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: changed}},
+		{ahead: new(0), issuePatchRow: issuePatchRow{name: "the current sequence, no edit pending", issue: matrixIssue(matrixPriorityTwo),
+			body: map[string]any{"status": "done"}, verdict: "at-call", code: changed, reason: "RULE_AT_CALL", status: http.StatusOK}},
+		{edit: unsettledEdit, ahead: new(1), issuePatchRow: issuePatchRow{name: "the sequence the settlement reaches", issue: matrixIssue(matrixFreeClaim),
+			body: map[string]any{"status": "done"}, verdict: "at-call", code: changed, reason: "RULE_AT_CALL", status: http.StatusOK}},
+		{ahead: new(1), issuePatchRow: issuePatchRow{name: "a sequence past the current one, no edit pending", issue: matrixIssue(matrixMoved),
+			body: map[string]any{"status": "done"}, verdict: "at-call", code: changed, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: changed}},
+		{edit: unsettledEdit, ahead: new(-1), issuePatchRow: issuePatchRow{name: "a stale sequence", issue: matrixIssue(matrixLabelCap),
+			body: map[string]any{"status": "done"}, verdict: "denied", code: changed, status: http.StatusConflict, refusal: changed}},
+		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "the current sequence, the checks' basis moved", issue: matrixUnruledIssue(matrixUnruledBasisMoves),
+			body: map[string]any{"status": "done", "repo": matrixElsewhereRepo}, verdict: "denied", code: moves, status: http.StatusConflict, refusal: moves}},
+		{ahead: new(1), issuePatchRow: issuePatchRow{name: "a sequence past the current one, the checks' basis moved", issue: matrixUnruledIssue(matrixUnruledBasisMoves),
+			body: map[string]any{"status": "done", "repo": matrixElsewhereRepo}, verdict: "denied", code: changed, status: http.StatusConflict, refusal: changed}},
+		{ahead: new(0), issuePatchRow: issuePatchRow{name: "the current sequence of a closed issue", issue: matrixIssue(matrixClosed),
+			body: map[string]any{"status": "done"}, verdict: "denied", code: "ISSUE_CLOSED", status: http.StatusConflict, refusal: "ISSUE_CLOSED"}},
+		{ahead: new(1), issuePatchRow: issuePatchRow{name: "a sequence past the current one of a closed issue", issue: matrixIssue(matrixClosed),
+			body: map[string]any{"status": "done"}, verdict: "denied", code: changed, status: http.StatusConflict, refusal: changed}},
+	} {
+		row.run(t, rig)
+	}
+}
+
+func TestAStatusChangeToDoneAtTheCurrentSequenceIsJudgedAtCall(t *testing.T) {
+	t.Parallel()
+	const changed, conflict = "ISSUE_CHANGED", "PARENT_STATUS_CONFLICT"
+	rig := newUnsettledMatrixRig(t)
+	for _, row := range []unsettledCloseRow{
+		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "the current sequence, an edit pending", issue: matrixIssue(matrixAssigned),
+			body: map[string]any{"status": "done", "include_children": true}, verdict: "at-call", code: changed, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: changed}},
+		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "the current sequence, a child unlinked and an edit pending", issue: matrixIssue(matrixUnlinkParent),
+			body: map[string]any{"status": "done", "unlink_children": true}, verdict: "at-call", code: changed, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: changed}},
+		{ahead: new(0), issuePatchRow: issuePatchRow{name: "the current sequence, no edit pending", issue: matrixIssue(matrixCascadeParent),
+			body: map[string]any{"status": "done", "include_children": true}, verdict: "at-call", code: changed, reason: "RULE_AT_CALL", status: http.StatusOK}},
+		{edit: unsettledEdit, ahead: new(1), issuePatchRow: issuePatchRow{name: "the sequence the settlement would reach", issue: matrixIssue(matrixFreeClaim),
+			body: map[string]any{"status": "done", "include_children": true}, verdict: "denied", code: changed, status: http.StatusConflict, refusal: changed}},
+		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "a dry run at the current sequence", issue: matrixIssue(matrixRenamed),
+			body: map[string]any{"status": "done", "dry_run": true}, verdict: "allowed", status: http.StatusOK}},
+		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "the current sequence, an open child its caller may not read", issue: matrixIssue(matrixPrivateChildParent),
+			body: map[string]any{"status": "done", "include_children": true}, verdict: "denied", code: conflict, status: http.StatusConflict, refusal: conflict}},
+	} {
+		row.run(t, rig)
+	}
+}
+
+func TestACloseThatOwesASettlementIsJudgedAtCallForTheAskItMayOpen(t *testing.T) {
+	t.Parallel()
+	const firstAsk = `:::ask{#first-ask urgency="low" multiple="false"}` + "\nWhich key do we rotate first?\n:::\n"
+	for _, body := range []map[string]any{{"status": "done"}, {"status": "done", "include_children": true}} {
+		for _, row := range []unsettledCloseRow{
+			{issuePatchRow: issuePatchRow{name: "no settlement owed", verdict: "allowed"}},
+			{edit: firstAsk, issuePatchRow: issuePatchRow{name: "a settlement owed that opens the first ask", verdict: "at-call", code: "DOCUMENT_UNLOADABLE", reason: "RULE_AT_CALL"}},
+		} {
+			row.issue, row.body, row.status = matrixIssue(matrixRenamed), maps.Clone(body), http.StatusOK
+			rig := newUnsettledMatrixRig(t)
+			row.run(t, rig)
+			var states []string
+			if err := rig.call.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(state), '{}') from asks where issue_key = $1`, row.issue).Scan(&states); err != nil {
+				t.Fatalf("%s with %v: read the asks of %s: %v", row.name, body, row.issue, err)
+			}
+			want := []string{}
+			if row.edit != "" {
+				want = []string{"resolved"}
+			}
+			if !slices.Equal(states, want) {
+				t.Errorf("%s with %v: the close left the asks of %s %v, want %v", row.name, body, row.issue, states, want)
+			}
+		}
+	}
+}
+
+func TestACloseThatNamesAParentIsRefusedForTheParentByItsJudgeAndItsCall(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], "person-broker")
+	for _, each := range []struct {
+		name, issue string
+		parent      any
+		verdict     string
+		code        string
+		status      int
+	}{
+		{"a parent at the depth cap", matrixIssue(matrixAssigned), matrixIssue(matrixDeepBottom), "denied", "PARENT_TOO_DEEP", http.StatusConflict},
+		{"its own descendant at the depth cap", matrixIssue(matrixDeepRoot), matrixIssue(matrixDeepBottom), "denied", "ISSUE_CYCLE", http.StatusConflict},
+		{"its own child", matrixIssue(matrixDeepRoot), matrixIssue(matrixDeepRoot + 1), "denied", "ISSUE_CYCLE", http.StatusConflict},
+		{"itself", matrixIssue(matrixAssigned), matrixIssue(matrixAssigned), "denied", "PARENT_INPUT", http.StatusBadRequest},
+		{"a parent no issue has", matrixIssue(matrixAssigned), matrixIssue(999), "denied", "PARENT_INPUT", http.StatusBadRequest},
+		{"a parent its caller may not read", matrixIssue(matrixAssigned), matrixIssuesPrivate + "-1", "denied", "PARENT_INPUT", http.StatusBadRequest},
+		{"no parent", matrixIssue(matrixAssigned), nil, "allowed", "", http.StatusOK},
+	} {
+		preview := issuePatchRow{name: "a dry run of a close under " + each.name, issue: each.issue,
+			body: map[string]any{"status": "done", "dry_run": true, "parent": each.parent}, verdict: each.verdict, code: each.code, status: each.status, refusal: each.code}
+		preview.run(t, rig)
+		update := preview
+		update.name, update.body = "an update that closes under "+each.name, map[string]any{"status": "done", "parent": each.parent}
+		update.run(t, rig)
+	}
+}
+
+type issuePatchRow struct {
+	name, issue           string
+	body                  map[string]any
+	verdict, code, reason string
+	status                int
+	refusal               string
+}
+
+func (row issuePatchRow) run(t *testing.T, rig capabilityMatrixRig) {
+	t.Helper()
+	verdict := row.judged(t, rig)
+	call := rig.call.serve(rig.class.request(t, http.MethodPatch, "/api/v2/issues/"+row.issue, row.body))
+	if verdict.Verdict != row.verdict || verdict.Code != row.code || string(verdict.Reason) != row.reason {
+		t.Errorf("%s: the step is %+v, want %s %s %s; its call answered %d %s", row.name, verdict, row.verdict, row.reason, row.code, call.Code, call.Body)
+		return
+	}
+	var refusal refusalAnswer
+	_ = json.Unmarshal(call.Body.Bytes(), &refusal)
+	if call.Code != row.status || refusal.Code != row.refusal || row.verdict == "denied" && refusal.Error != verdict.Message {
+		t.Errorf("%s: the step is %s %s %q, and its call answered %d %s, want %d %s", row.name, verdict.Verdict, verdict.Code, verdict.Message,
+			call.Code, call.Body, row.status, row.refusal)
+	}
+}
+
+func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) capabilityStepAnswer {
+	t.Helper()
 	ctx := t.Context()
 	var capability *http.Request
 	withAPIVersion(apiV2, func(_ http.ResponseWriter, r *http.Request) { capability = r })(
 		httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, capabilityChecksPath, nil))
 	tx, err := rig.check.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		t.Fatalf("begin the check's transaction: %v", err)
+		t.Fatalf("%s: begin the check's transaction: %v", row.name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	caller, err := rig.check.served.callerOf(rig.class.request(t, http.MethodPost, capabilityChecksPath, nil))
@@ -233,56 +443,21 @@ func TestAStatusChangeDryRunIsJudgedByTheCloseChecksAsItsWriteAnswersThem(t *tes
 		caller, err = caller.withViewer(ctx, tx)
 	}
 	if err != nil {
-		t.Fatalf("resolve the caller: %v", err)
+		t.Fatalf("%s: resolve the caller: %v", row.name, err)
 	}
 	routes := rig.check.served.routes()
 	index := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == "PATCH /api/v2/issues/{key}" })
 	if index < 0 {
 		t.Fatal("the table mounts no PATCH /api/v2/issues/{key}")
 	}
-	for _, row := range []struct {
-		name                 string
-		issue                int
-		body                 map[string]any
-		verdict, code, title string
-	}{
-		{"a dry run whose repository moves the basis of its checks", matrixUnruledBasisMoves,
-			map[string]any{"status": "done", "dry_run": true, "repo": matrixElsewhereRepo}, "denied", "ISSUE_CLOSE_BASIS_CHANGED", ""},
-		{"a dry run of a merged issue whose check has no result", matrixUnruledChecksStatusChange,
-			map[string]any{"status": "done", "dry_run": true}, "at-call", "ISSUE_CHECKS_NOT_PASSING", "RULE_AT_CALL"},
-		{"a dry run of an issue with a check and no merged pull request", matrixUnruledUnmergedStatusChange,
-			map[string]any{"status": "done", "dry_run": true}, "allowed", "", ""},
-	} {
-		key := matrixUnruledIssue(row.issue)
-		body, err := json.Marshal(row.body)
-		if err != nil {
-			t.Fatalf("%s: encode the body: %v", row.name, err)
-		}
-		step := plannedStep{route: &routes[index], path: routes[index].Pattern, values: stepPath{"key": key}, body: body}
-		verdict, err := rig.check.served.judgeStep(ctx, tx, capability, caller, step, (*server).judgeIssuePatch)
-		if err != nil {
-			t.Fatalf("%s: judgeStep failed: %v", row.name, err)
-		}
-		call := rig.call.serve(rig.class.request(t, http.MethodPatch, "/api/v2/issues/"+key, row.body))
-		var refusal refusalAnswer
-		_ = json.Unmarshal(call.Body.Bytes(), &refusal)
-		if string(verdict.Verdict) != row.verdict || verdict.Code != row.code || string(verdict.Reason) != row.title {
-			t.Errorf("%s: the step is %+v, want %s %s %s; its call answered %d %s", row.name, verdict, row.verdict, row.title, row.code, call.Code, call.Body)
-			continue
-		}
-		switch row.verdict {
-		case "allowed":
-			if call.Code != http.StatusOK {
-				t.Errorf("%s: the step is allowed, and its call answered %d %s", row.name, call.Code, call.Body)
-			}
-		case "denied":
-			if call.Code != http.StatusConflict || refusal.Code != verdict.Code || refusal.Error != verdict.Message {
-				t.Errorf("%s: the step is denied %s %q, and its call answered %d %s", row.name, verdict.Code, verdict.Message, call.Code, call.Body)
-			}
-		default:
-			if call.Code != http.StatusConflict || refusal.Code != verdict.Code {
-				t.Errorf("%s: the step is at-call %s, and its call answered %d %s, want 409 %s", row.name, verdict.Code, call.Code, call.Body, verdict.Code)
-			}
-		}
+	body, err := json.Marshal(row.body)
+	if err != nil {
+		t.Fatalf("%s: encode the body: %v", row.name, err)
 	}
+	step := plannedStep{route: &routes[index], path: routes[index].Pattern, values: stepPath{"key": row.issue}, body: body}
+	verdict, err := rig.check.served.judgeStep(ctx, tx, capability, caller, step, (*server).judgeIssuePatch)
+	if err != nil {
+		t.Fatalf("%s: judgeStep failed: %v", row.name, err)
+	}
+	return verdict
 }

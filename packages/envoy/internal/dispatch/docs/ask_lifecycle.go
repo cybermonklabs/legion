@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -505,6 +506,25 @@ const (
 	issueSettleBudget     = 3 * time.Second
 	issueSettleRetryPause = 20 * time.Millisecond
 )
+
+// IssueOwesSettlement reports whether a stored row holds a settlement that SettleIssueDocuments would
+// run for the issue. An edit that its room has not yet appended has no row.
+func IssueOwesSettlement(ctx context.Context, q store.Queryer, issueKey string) (bool, error) {
+	rows, err := q.Query(ctx, issueDocumentRooms, issueKey)
+	if err != nil {
+		return false, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	rooms, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	for _, room := range rooms {
+		if owes, err := settlementPending(ctx, q, room); err != nil || owes {
+			return owes, err
+		}
+	}
+	return false, nil
+}
 
 func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) error {
 	if ledgerFrom(ctx).inTransaction() {

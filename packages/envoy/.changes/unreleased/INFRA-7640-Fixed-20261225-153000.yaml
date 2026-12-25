@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A close that names a parent the write refuses is refused for that parent. `PATCH
+  /api/v2/issues/{key}` with `status: done` on an issue with a Verification document answers `409
+  PARENT_TOO_DEEP` for a parent already at the depth cap, and `409 ISSUE_CYCLE` for one of the
+  issue's own descendants at the cap, where it answered `500 INTERNAL`; `PATCH
+  /api/v1/issues/{key}` answers `409 PARENT_INPUT` for both. A dry run of a status change to done
+  that names a parent the close would refuse - one too deep, the issue itself or one below it, one
+  that no issue has, or one the caller may not read - answers that refusal, where it previewed the
+  checks' basis under that parent or answered `500 INTERNAL`.
+time: 2026-12-25T15:30:00Z
+custom:
+    Issue: INFRA-7640

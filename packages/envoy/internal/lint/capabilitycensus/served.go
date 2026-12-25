@@ -243,8 +243,20 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 			})
 		}
 	}
+	code := newBuiltCode(prog)
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
-		got := mainStoresHash(pass.Fset, slices.Collect(maps.Keys(stores[name])))
+		decls := slices.Collect(maps.Keys(stores[name]))
+		var names []string
+		for _, decl := range decls {
+			fn, _ := pass.TypesInfo.Defs[decl.Name].(*types.Func)
+			var sig *types.Signature
+			if fn != nil {
+				sig = fn.Signature()
+			}
+			names = append(names, program.NamedDeclarations(pass.TypesInfo, decl.Body, sig)...)
+		}
+		slices.Sort(names)
+		got := code.withNames("main", mainStoresHash(pass.Fset, decls), slices.Compact(names))
 		if pinned, ok := table.MainHashes[name]; ok && pinned == got {
 			continue
 		}
@@ -263,6 +275,7 @@ func depsReadFaults(pass *analysis.Pass, prog *program.Program, table Census) {
 	code := newBuiltCode(prog)
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
 		var roots []*program.Func
+		unfollowed := false
 		seen := map[string]bool{}
 		queue := depsFieldKeys(prog, name)
 		for len(queue) > 0 {
@@ -272,9 +285,21 @@ func depsReadFaults(pass *analysis.Pass, prog *program.Program, table Census) {
 				continue
 			}
 			seen[key] = true
-			funcs, _, _, _ := prog.StoredIn(key)
+			funcs, params, open, _ := prog.StoredIn(key)
 			roots = append(roots, funcs...)
+			unfollowed = unfollowed || open || len(params) > 0
+			for _, each := range prog.StoredResults(key) {
+				if each.Call < 0 || each.Call >= len(each.Func.Calls) {
+					unfollowed = true
+					continue
+				}
+				roots = append(roots, slices.Collect(each.Func.Calls[each.Call].Targets())...)
+			}
 			queue = append(queue, prog.StoredCopies(key)...)
+		}
+		if unfollowed {
+			report.Absence(pass, 0, "%s: %s: main stores in it a parameter or a value Census.DepsReads cannot follow, so no pin holds what it reads: "+
+				"store a function main declares, a literal or a call's result", checkUnread, name)
 		}
 		now := programReads(roots, held, code)
 		if maps.Equal(now, table.DepsReads[name]) {

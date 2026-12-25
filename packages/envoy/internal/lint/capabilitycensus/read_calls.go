@@ -100,7 +100,7 @@ func (r *reader) readOwnCalls(n *node) {
 			goes[x.Call] = true
 		case *ast.CallExpr:
 			c := r.callOf(x, sites)
-			c.goes = goes[x]
+			c.goes = goes[x] || program.Runner(calledIn(r.pass.TypesInfo, x)) == program.GoRunner
 			n.calls = append(n.calls, c)
 		case *ast.RangeStmt:
 			if made := r.rangeCall(x); made != nil {

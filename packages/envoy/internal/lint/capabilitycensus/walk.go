@@ -454,8 +454,14 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node, handlers map[
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
 		w := r.judgeWalkFrom(judges[route].node)
 		w.cut = cut
+		bindings, unpaired := r.bindings(judges[route].node, handlers[route], cut)
 		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes(), judgeDrops: w.carried().dropped, layerDrops: layerDrops,
-			bindings: r.bindings(judges[route].node, handlers[route], cut)}
+			bindings: bindings}
+		if unpaired != "" {
+			faults = append(faults, r.c.findingAt(judges[route].node, checkRoute, route+": the declared judge calls more than one judge, and "+unpaired+
+				", so the census cannot hold each to the branch of the write it answers for: return each judge from a branch that tests what the "+
+				"write's branch tests (an if on the same method, or on the same field against nil, or a type switch with the same cases)"))
+		}
 		faults = append(faults, r.atCallFaults(w)...)
 		r.atCalled(w)
 	}

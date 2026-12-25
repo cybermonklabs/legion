@@ -335,7 +335,18 @@ func (r *run) edgeFaults(entries map[string]CarryEntry) []finding {
 	var findings []finding
 	pinned := map[string]bool{}
 	var code *builtCode
-	for _, n := range slices.SortedFunc(maps.Keys(r.c.met), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
+	met := slices.SortedFunc(maps.Keys(r.c.met), func(x, y *node) int { return strings.Compare(x.name, y.name) })
+	for _, n := range met {
+		for _, c := range n.calls {
+			r.shapeOf(n, c)
+		}
+	}
+	for _, each := range r.unread.unresolved {
+		if len(each.w.arguments().incoming[each.key.fn]) == 0 {
+			r.unread.params[each.key] = true
+		}
+	}
+	for _, n := range met {
 		var faults []callFault
 		var at []*call
 		for _, c := range n.calls {
@@ -343,7 +354,7 @@ func (r *run) edgeFaults(entries map[string]CarryEntry) []finding {
 				continue
 			}
 			found := r.shapeOf(n, c).faults
-			if c.argsUnread && len(r.c.runs(c)) == 0 {
+			if len(c.unreadArgs) > 0 && !r.unread.passed[c] && !r.paramsReported(c) {
 				found = append(found, callFault{"it passes " + callText(n, c) + " a func value the census cannot follow, so what that call runs of " +
 					"it is unread", paramAdvice})
 			}
@@ -377,6 +388,12 @@ func (r *run) edgeFaults(entries map[string]CarryEntry) []finding {
 		}
 	}
 	return findings
+}
+
+func (r *run) paramsReported(c *call) bool {
+	return !slices.ContainsFunc(c.unreadArgs, func(index int) bool {
+		return !slices.ContainsFunc(c.callees, func(callee *node) bool { return r.unread.params[paramKey{callee, index}] })
+	})
 }
 
 func (r *run) readOrderReach() {

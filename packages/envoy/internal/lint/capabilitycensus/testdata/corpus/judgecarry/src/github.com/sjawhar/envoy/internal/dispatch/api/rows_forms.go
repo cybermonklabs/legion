@@ -42,10 +42,11 @@ func (s *server) handleForms(w http.ResponseWriter, r *http.Request) {
 		heldPinWrite(&pinnedMove{state: r.Method}),
 		heldDeeperWrite(&pinnedMove{state: r.Method}),
 		reachWrite(&pinnedMove{state: r.Method}),
-		wholeWrite(&pinnedMove{state: r.Method}),
-		wholeWritesWrite(&pinnedMove{state: r.Method}),
-		wholeMovedWrite(&pinnedMove{state: r.Method}),
-		wholeUnreadWrite(&pinnedMove{state: r.Method}),
+		handWrite(r.Context(), &pinnedMove{state: r.Method}),
+		handInputWrite(r.Context(), &pinnedMove{state: r.Method}),
+		handOperandWrite(r.Context(), &pinnedMove{state: r.Method}),
+		handReceiverWrite(r.Context(), &pinnedMove{state: r.Method}),
+		handWrittenWrite(r.Context(), &pinnedMove{state: r.Method}),
 		tablesWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesSettleWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesUnreadWrite(r.Context(), nil, &tablesMove{key: r.Method}),
@@ -165,16 +166,19 @@ func (s *server) judgeForms(input string) (*ruleAtCall, error) {
 	if err := reachJudged(input); err != nil {
 		return nil, err
 	}
-	if err := wholeJudged(input); err != nil {
+	if err := handJudged(context.Background(), input); err != nil {
 		return nil, err
 	}
-	if err := wholeWritesJudged(input); err != nil {
+	if err := handInputJudged(input); err != nil {
 		return nil, err
 	}
-	if err := wholeMovedJudged(input); err != nil {
+	if err := handOperandJudged(input); err != nil {
 		return nil, err
 	}
-	if err := wholeUnreadJudged(input); err != nil {
+	if err := handReceiverJudged(input); err != nil {
+		return nil, err
+	}
+	if err := handWrittenJudged(input); err != nil {
 		return nil, err
 	}
 	if err := tablesJudged(context.Background(), nil, input); err != nil {

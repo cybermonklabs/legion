@@ -63,7 +63,7 @@ func TestAStatementIsReadPastTheCommentsItStartsWith(t *testing.T) {
 const textsRows = "internal/dispatch/api/rows_texts.go"
 
 const (
-	countStepsCode   = "4ce04e21a128c5df"
+	countStepsCode   = "6b39d3105b8dd704"
 	countOrAuditCode = "eb27ec720a89dce6"
 	countJobsCode    = "4a685a5a437aca2b"
 )

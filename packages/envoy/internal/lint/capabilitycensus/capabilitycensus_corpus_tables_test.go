@@ -181,7 +181,7 @@ type corpusSite struct {
 type corpusTranslation struct {
 	reason, later, code string
 	holds               map[string]string
-	whole               map[string]WholeHold
+	handed              map[string]HandOff
 }
 
 type corpusResult struct {
@@ -270,13 +270,13 @@ var corpusTables = map[string]corpusTable{
 		resultOnly:      frameResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 		built: map[string]map[string]string{
-			"api.readBuiltPinned":   {"9d15bee3c1d96a6e": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readBuiltPinned":   {"a6e22f202ca10862": "the subselect answers one row, and the builder's limit 1 keeps it"},
 			"api.readBuiltEdited":   {"70c1208ceec642b7": "the subselect answers one row, and the builder's limit 1 keeps it"},
 			"api.readBuiltConst":    {"d9eea5bb61113fcb": "the subselect answers one row, and the constant's limit 1 keeps it"},
 			"api.readFilterRequest": {"0000000000000000": "count(*) answers one row whatever the filter"},
 			"api.readFilterCallers": {"5bcb2929e7c8d566": "count(*) answers one row whatever the filter"},
 			"api.readLimitRequest":  {"0000000000000000": "the subselect answers one row under a limit of at least 1"},
-			"api.readLimitOne":      {"3afce51ff0e205e5": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readLimitOne":      {"9413214e74738444": "the subselect answers one row, and the builder's limit 1 keeps it"},
 			"api.readLimitArgument": {"bff0b9d90321e60c": "the subselect answers one row, and the builder's limit 1 keeps it"},
 			"api.readCountWhere":    {"351f50270d829618": "count(*) answers one row whatever the condition"},
 			"api.readCountWhereOf":  {"0000000000000000": "count(*) answers one row whatever the condition"},
@@ -370,26 +370,29 @@ var corpusTables = map[string]corpusTable{
 				"and holds to the write's position", later: "api.pinnedPlan", code: "516eda5781fb8d0a", holds: map[string]string{
 				"api.reachJudged": "1713313f4cd6bd36", "api.reachWrite": "890797bd88893ec0", "api.pinnedRefusal": "f2d04ebce7d4238f",
 				"api.pinnedDeeper": "d8d67bf2f919c263", "api.pinnedLabelled": "11280855e79453b0"}},
-			{"api.wholeProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
-				"and holds to the write's position", later: "api.pinnedPlan", code: "7b9f34fe00fc2340", holds: map[string]string{
-				"api.wholeJudged": "1c34295ce1b12c27", "api.wholeWrite": "4f45199578e9665d"}, whole: map[string]WholeHold{
-				"api.pinnedRefusal": {Reason: "a corpus row of the judgecarry tree: no function beneath writes into the move", Code: "f2d04ebce7d4238f",
-					Beneath: "3e41bd801a2e98cc"}}},
-			{"api.wholeWritesProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
-				"and holds to the write's position", later: "api.pinnedPlan", code: "06c650175c79bc71", holds: map[string]string{
-				"api.wholeWritesJudged": "5a2f7f4486667429", "api.wholeWritesWrite": "5f3abfa9c3ffc49c"}, whole: map[string]WholeHold{
-				"api.stateRefusal": {Reason: "a corpus row of the judgecarry tree: its claim that nothing beneath writes into what the plan reads is false",
-					Code: "fa28b77c3f27fff4", Beneath: "746e2d8f59184b89"}}},
-			{"api.wholeUnreadProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
-				"and holds to the write's position", later: "api.pinnedPlan", code: "17075e9bb2455deb", holds: map[string]string{
-				"api.wholeUnreadJudged": "60734a23cbd804c9", "api.wholeUnreadWrite": "a0cbb28ea22fcf6f"}, whole: map[string]WholeHold{
-				"api.labelRefusal": {Reason: "a corpus row of the judgecarry tree: the labels it trims neither pinnedPlan nor a function beneath it reads",
-					Code: "fa414dd3e959f024", Beneath: "f04888e6fa07a147"}}},
-			{"api.wholeMovedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
-				"and holds to the write's position", later: "api.pinnedPlan", code: "979787c05e9115a9", holds: map[string]string{
-				"api.wholeMovedJudged": "c29cf0a1d8879ef4", "api.wholeMovedWrite": "43016070f30a4d71"}, whole: map[string]WholeHold{
-				"api.pinnedRefusal": {Reason: "a corpus row of the judgecarry tree: no function beneath writes into the move", Code: "f2d04ebce7d4238f",
-					Beneath: "0123456789abcdef"}}},
+			{"api.handProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "8e10c01542be7c71", holds: map[string]string{
+				"api.handJudged": "fdb6b5e2484a0406", "api.handWrite": "b1c26b22b8230bb8", "api.newHandBasis": "67fa05c70af4965b"}, handed: map[string]HandOff{
+				"api.handCheck": {Reason: "a corpus row of the judgecarry tree: handed ctx, a string and a basis newHandBasis makes",
+					Builders: map[string]string{"api.newHandBasis": "67fa05c70af4965b"}}}},
+			{"api.handInputProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "8c79c6789577ca09", holds: map[string]string{
+				"api.handInputJudged": "39924b58ab825b5b", "api.handInputWrite": "0eca7071e59c94d9", "api.handBasisOf": "c40ba41bb61a1b78"},
+				handed: map[string]HandOff{"api.handCheck": {Reason: "a corpus row of the judgecarry tree: its builder returns its input's pointer",
+					Builders: map[string]string{"api.handBasisOf": "c40ba41bb61a1b78"}}}},
+			{"api.handOperandProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "8a94ae756ec9c8fb", holds: map[string]string{
+				"api.handOperandJudged": "366d3576342fedba", "api.handOperandWrite": "f74f29755509918f"}, handed: map[string]HandOff{
+				"api.handMoveCheck": {Reason: "a corpus row of the judgecarry tree: handed the later call's own operand"}}},
+			{"api.handReceiverProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "3057a9a14f78bbaf", holds: map[string]string{
+				"api.handReceiverJudged": "3e691200521c87ca", "api.handReceiverWrite": "5272486bd16497a0"}, handed: map[string]HandOff{
+				"api.pinnedMove.handOwnCheck": {Reason: "a corpus row of the judgecarry tree: its receiver is the later call's operand"}}},
+			{"api.handWrittenProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "4820ea728eacbfbc", holds: map[string]string{
+				"api.handWrittenJudged": "d7d27c1c53b5a584", "api.handWrittenWrite": "4cd39ebc58b53bc4", "api.newHandBasis": "67fa05c70af4965b"},
+				handed: map[string]HandOff{"api.handCheck": {Reason: "a corpus row of the judgecarry tree: the basis is written between its build and the hand-off",
+					Builders: map[string]string{"api.newHandBasis": "67fa05c70af4965b"}}}},
 			{"api.heldPinProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
 				"and holds to the write's position", later: "api.pinnedPlan", code: "c37cc86734ebfa90", holds: map[string]string{
 				"api.heldPinJudged": "fd1c2eb5bf59fbc7", "api.heldPinWrite": "c54cc2cb734a3e44", "api.pinnedRefusal": "0123456789abcdef",
@@ -565,26 +568,26 @@ var corpusTables = map[string]corpusTable{
 			{"api.readStepsHeld", "Exec", 1}:       {Code: "5038fc2ac5d9beff", Reason: "heldStepsStatement reads the keys of the table its caller names, a constant"},
 			{"api.readStepsSeeded", "Exec", 1}:     {Code: "58f70c409a8160d6", Reason: "seededStepsStatement reads the keys of the table its caller names, a constant"},
 			{"api.readStepsLocked", "Exec", 1}:     {Code: "a972c7c008068fc5", Reason: "lockedStepsStatement reads the keys of the table its caller names, a constant"},
-			{"api.readStepsSeenBefore", "Exec", 1}: {Code: "8f20e06d0188d0db", Reason: "seenStepsStatement reads the keys of the table its caller names, a constant"},
-			{"api.readStepsGuardedPlain", "Exec", 1}: {Code: "efef9c3c3f6f42a3",
+			{"api.readStepsSeenBefore", "Exec", 1}: {Code: "a196b58ca5046e57", Reason: "seenStepsStatement reads the keys of the table its caller names, a constant"},
+			{"api.readStepsGuardedPlain", "Exec", 1}: {Code: "a9419b0382765d1e",
 				Reason: "guardedStepsStatement reads the keys of the table its caller names, a constant, and seeds nothing where its caller passes false"},
 			{"api.readStepsGuardedSeeded", "Exec", 1}: {Code: "50a042866eda7427",
 				Reason: "guardedStepsStatement reads the keys of the table its caller names, a constant"},
-			{"api.readStepsDigested", "Exec", 1}: {Code: "d473a504fac3681e",
+			{"api.readStepsDigested", "Exec", 1}: {Code: "f7210d8139b460ff",
 				Reason: "digestedStepsStatement reads a digest of each key of the table its caller names, a constant"},
-			{"api.readStepsDigestedLocked", "Exec", 1}: {Code: "36fd406743a2debe",
+			{"api.readStepsDigestedLocked", "Exec", 1}: {Code: "662f026dc0fedb7e",
 				Reason: "lockedDigestStatement reads a digest of each key of the table its caller names, a constant"},
-			{"api.readStepsSprawled", "Exec", 1}: {Code: "cad6ba60e8ed7547",
+			{"api.readStepsSprawled", "Exec", 1}: {Code: "3afc6fbea6f6260a",
 				Reason: "sprawledStepsStatement reads digests and columns of each key of the table its caller names, a constant"},
-			{"api.readStepsSprawledSeeded", "Exec", 1}: {Code: "2854694f14958e9a",
+			{"api.readStepsSprawledSeeded", "Exec", 1}: {Code: "d2e6a224171f3914",
 				Reason: "sprawledSeededStatement reads the keys of the table its caller names, a constant, and columns of it"},
-			{"api.readStepsSprawledDigested", "Exec", 1}: {Code: "7e32fd352acd9aef",
+			{"api.readStepsSprawledDigested", "Exec", 1}: {Code: "05e567925f382fe9",
 				Reason: "sprawledDigestStatement reads a digest of each key of the table its caller names, a constant, and columns of it"},
-			{"api.readStepsSprawledQualified", "Exec", 1}: {Code: "0e3624a7a1917a3a",
+			{"api.readStepsSprawledQualified", "Exec", 1}: {Code: "a9ca30c9d296bbcc",
 				Reason: "sprawledQualifiedStatement reads a timestamp and keys and columns of the table its caller names, a constant"},
-			{"api.readStepsSprawledQuoted", "Exec", 1}: {Code: "4fc228301a441dcb",
+			{"api.readStepsSprawledQuoted", "Exec", 1}: {Code: "6e4824e4ed6a5a55",
 				Reason: "sprawledQuotedStatement reads a timestamp and keys and columns of the table its caller names, a constant"},
-			{"api.readStepsSprawledQuotedSchema", "Exec", 1}: {Code: "7df83c0c037a613b",
+			{"api.readStepsSprawledQuotedSchema", "Exec", 1}: {Code: "6c7f71ec3dc1f7f1",
 				Reason: "sprawledQuotedSchemaStatement reads a timestamp and keys and columns of the table its caller names, a constant"},
 		},
 	},
@@ -659,7 +662,7 @@ var corpusTables = map[string]corpusTable{
 					dispatchPath + "/timeouts.Restore", dispatchPath + "/timeouts.before"}},
 		},
 		builtReads: map[corpusSite]BuiltRead{
-			{"api.readCaseKeys", "Exec", 1}: {Code: "fcc4bb431884aa77",
+			{"api.readCaseKeys", "Exec", 1}: {Code: "29b143e2e922acf5",
 				Reason: "caseKeysStatement reads the keys of the table its caller names, a constant, each through a case expression where named"},
 			{"api.readLeafCaseKeys", "Exec", 1}: {Code: "0000000000000000",
 				Reason: "leafCaseKeysStatement reads the keys of the table its caller names, a constant, each through a case expression where named",
@@ -873,6 +876,11 @@ var corpusTables = map[string]corpusTable{
 					"api.server.handleFallbackTransit if (branchedInput).closing then": "070dc1785ef03356",
 					"api.server.fallbackTransitClose":                                  "19d76fdd31b9d930", "api.server.fallbackTransitPlain": "e4ddb6f9e5e6d582",
 					"api.server.runFallbackTransit": "7b9e3c6095ff483f"}},
+			{Route: "POST /api/v2/atcall/transit-embedded", Judge: "api.server.judgeEmbeddedTransitClose", Leaves: "api.server.embeddedTransitPlain"}: {
+				Transition: "api.embeddedTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleEmbeddedTransit if (branchedInput).closing then": "0e5e1313bc16faa0",
+					"api.server.embeddedTransitClose":                                  "f2b9fbd40acc91df", "api.server.embeddedTransitPlain": "a4a205f942a8587a",
+					"api.server.runEmbeddedTransit": "717932d80ee587e1"}},
 		},
 		atCallReasons: map[string]string{
 			"plantstore.Store.Hold":    "a corpus rule of the atcall tree",
@@ -987,7 +995,7 @@ var corpusTables = map[string]corpusTable{
 				"its project, which nothing runs", code: "c8cf22fe343f9d64"},
 			"api.server.keptParticipants": {reason: "it reads the people of the lost edit's project, through keptNames, only where viewerReads " +
 				"admits that project, and keeps the error's own participants", code: "5ad32107731908fb",
-				beneath: map[string]string{"api.server.keptNames": "426868e85933cccd"}},
+				beneath: map[string]string{"api.server.keptNames": "0caec2187cbeafb3"}},
 			"api.server.changedParticipants": {reason: "it reads the people of the lost edit's project, through changedNames, only where " +
 				"viewerReads admits that project, and keeps the error's own participants", code: "46c10b6c0624d521",
 				beneath: map[string]string{"api.server.changedNames": "b3ec487d4c0c8e5f"}},
@@ -1001,6 +1009,10 @@ var corpusTables = map[string]corpusTable{
 				code: "17f7fd5317229daf", beneath: map[string]string{"api.server.poolNames": "7c85198bea7ee643", "api.server.queryerNames": "8bf40820c0cb0dc4"}},
 			"api.namedLostPeople": {reason: "it reads whether the project the lost edit names holds people only where viewerReads admits that " +
 				"project, and the error's text says only that", code: "259e3f19452b1e84"},
+			"api.server.opaqueParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
+				"answers only a text", code: "9852dd45d67f0c6d"},
+			"api.server.appliedParticipants": {reason: "it reads the people of the lost edit's project only where viewerReads admits that project, and " +
+				"answers only a text", code: "fcc9526d4571646e"},
 		},
 	},
 	"shared": {

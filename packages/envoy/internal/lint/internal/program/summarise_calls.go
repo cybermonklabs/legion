@@ -25,6 +25,9 @@ func (b *builder) collectCalls(n *node) {
 				return false
 			case *ast.CallExpr:
 				c := &call{expr: x, flags: flags, first: -1}
+				if Runner(calledFunc(b.pass.TypesInfo, x)) == GoRunner {
+					c.flags |= InGo
+				}
 				b.resolveCall(n, c)
 				n.calls = append(n.calls, c)
 				if b.callsExit(x) {

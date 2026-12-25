@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -119,6 +120,11 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
+	if read.closes && input.ExpectedSeq != nil && *input.ExpectedSeq >= int64(before.LastSeq) {
+		if settles, err := s.closeSettlesAtCall(ctx, q, key, callerProject, closeEdit); err != nil || settles != nil {
+			return settles, err
+		}
+	}
 	if err := issueSequenceRefusal(input.ExpectedSeq, before, step != nil); err != nil {
 		return nil, err
 	}
@@ -155,7 +161,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		}
 	}
 	if closing {
-		if checks, err := s.closeChecksAtCall(ctx, q, key, closeEdit); err != nil || checks != nil {
+		if checks, err := s.closeChecksAtCall(ctx, q, key, callerProject, closeEdit); err != nil || checks != nil {
 			return checks, err
 		}
 	}
@@ -290,8 +296,22 @@ func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
 		"so only the call decides whether the plan refuses the move")
 }
 
-func (s *server) closeChecksAtCall(ctx context.Context, q queryer, key string, edit *closeBasisEdit) (*ruleAtCall, error) {
-	read, err := s.startCloseCheckRead(ctx, q, key, edit)
+func (s *server) closeSettlesAtCall(ctx context.Context, q queryer, key, callerProject string, edit *closeBasisEdit) (*ruleAtCall, error) {
+	read, err := s.startCloseCheckRead(ctx, q, key, callerProject, edit)
+	if err != nil || read == nil || read.refusal != nil {
+		return nil, err
+	}
+	return ruleAtCallOf(apicode.IssueChanged, "the close saves the issue's pending document edits before it checks expected_sequence, and a saved edit "+
+		"moves the sequence; failing close checks stop that save, and the call then answers ISSUE_CHECKS_NOT_PASSING"), nil
+}
+
+func statusChangeSettlesAtCall() *ruleAtCall {
+	return ruleAtCallOf(apicode.IssueChanged, "a status change to done saves the pending document edits of each issue it closes before its first step "+
+		"checks expected_sequence, and a saved edit of the named issue moves its sequence")
+}
+
+func (s *server) closeChecksAtCall(ctx context.Context, q queryer, key, callerProject string, edit *closeBasisEdit) (*ruleAtCall, error) {
+	read, err := s.startCloseCheckRead(ctx, q, key, callerProject, edit)
 	if err != nil || read == nil {
 		return nil, err
 	}
@@ -314,11 +334,18 @@ func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bo
 	if err := q.QueryRow(ctx, `select exists (select 1 from asks a where `+asks+`)`, key).Scan(&writes); err != nil {
 		return nil, err
 	}
+	if closing && !writes {
+		owed, err := docs.IssueOwesSettlement(ctx, q, key)
+		if err != nil {
+			return nil, err
+		}
+		writes = owed
+	}
 	if !writes {
 		return nil, nil
 	}
-	return ruleAtCallOf(apicode.DocumentUnloadable,
-		"a close or a reopen writes the state of the issue's asks into its documents, which only the write loads"), nil
+	return ruleAtCallOf(apicode.DocumentUnloadable, "a close or a reopen writes the state of the issue's asks, among them any that a close's pending "+
+		"document edits open, into its documents, which only the write loads"), nil
 }
 
 func reopenAboveAskStatesAtCall(ctx context.Context, q queryer, rule ParentStatusRule, above []string) (*ruleAtCall, error) {
@@ -354,18 +381,9 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 	if err != nil {
 		return nil, err
 	}
-	if change.status == "done" {
-		for _, step := range plan.steps {
-			if !step.changesStatus() || *step.statusAfter != "done" {
-				continue
-			}
-			var edit *closeBasisEdit
-			if step.key == key {
-				edit = change.closeEdit
-			}
-			if checks, err := s.closeChecksAtCall(ctx, q, step.key, edit); err != nil || checks != nil {
-				return checks, err
-			}
+	for closing, edit := range change.closingSteps(key, plan.steps) {
+		if checks, err := s.closeChecksAtCall(ctx, q, closing, writer.callerProject, edit); err != nil || checks != nil {
+			return checks, err
 		}
 	}
 	if plan.conflict != nil {
@@ -373,6 +391,9 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 	}
 	if change.dryRun {
 		return nil, nil
+	}
+	if change.status == "done" && change.expectedSeq != nil {
+		return statusChangeSettlesAtCall(), nil
 	}
 	run := &statusChangeRun{server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor)}
 	var fence *issueWriteFence

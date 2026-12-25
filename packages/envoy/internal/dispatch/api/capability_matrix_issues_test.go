@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -85,11 +86,16 @@ const (
 	matrixUnruledClosedChild
 	matrixUnruledDone
 	matrixUnruledMoved
+	matrixUnruledChecksParent
 	matrixUnruledChecksStatusChange
 	matrixUnruledUnmergedStatusChange
 	matrixUnruledChecksClose
 	matrixUnruledUnverifiedClose
 	matrixUnruledBasisMoves
+	matrixUnruledPassingStatusChange
+	matrixUnruledPassingClose
+	matrixUnruledUnreadStatusChange
+	matrixUnruledUnreadClose
 )
 
 func matrixUnruledIssue(number int) string {
@@ -101,7 +107,10 @@ const (
 	matrixElsewhereRepo   = "acme/matrix-elsewhere"
 )
 
-var matrixCloseCheck = ciCheckBlock("k1", `when="before_merge" `+ciCheckOrdinary)
+var (
+	matrixCloseCheck       = ciCheckBlock("k1", `when="before_merge" `+ciCheckOrdinary)
+	matrixUnreadCloseCheck = ciCheckBlock("k1", `when="after_merge" `+ciCheckOrdinary)
+)
 
 const (
 	matrixTwiceLinkedRepo, matrixTwiceLinkedNumber = "acme/matrix", "7"
@@ -144,6 +153,25 @@ func TestCapabilityMatrixIssueUpdates(t *testing.T) {
 func TestCapabilityMatrixIssueClaims(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrixApart(t, "issues", "dispatch_claim")
+}
+
+func TestACloseWhoseCheckCannotBeReadIsAnsweredUnreadableByItsCall(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], "browser")
+	closes := 0
+	for _, each := range capabilityMatrixIssuesCases {
+		if matrixWantOf(each, rig.class).status != http.StatusServiceUnavailable {
+			continue
+		}
+		closes++
+		call := rig.makeCall(t, rig.class, each.tool, callArguments(each.targets, each.policy), nil)
+		if call.status != http.StatusServiceUnavailable || call.code != closeCheckUnreadable {
+			t.Errorf("%s on %s: the call answered %d %s, want 503 %s", each.tool, each.state, call.status, call.body, closeCheckUnreadable)
+		}
+	}
+	if closes != 2 {
+		t.Errorf("%d cases of the issues family close an issue whose check cannot be read, want 2: a status change and an update", closes)
+	}
 }
 
 const matrixOutsideAssignee = "matrix-outside-assignee@example.com"
@@ -239,21 +267,32 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixIssue(each.number))
 		}
 	}
+	for _, number := range []int{matrixAssigned, matrixDeepRoot} {
+		uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixIssue(number), "verification.md", matrixCloseCheck)
+	}
 	createdIssue(t, "file the private child", fill.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": matrixIssuesPrivate, "title": "An open child of a private project", "parent": matrixIssue(matrixPrivateChildParent), "force": true,
 	}))
 	for number, issue := range []map[string]any{
-		matrixUnruledParent:               {"title": "A parent the matrix closes with its child where the rule does not hold"},
-		matrixUnruledParentChild:          {"title": "An open child closed with its parent", "parent": matrixUnruledIssue(matrixUnruledParent)},
-		matrixUnruledClosed:               {"title": "A parent the matrix closes over its open child"},
-		matrixUnruledClosedChild:          {"title": "An open child its parent's close leaves open", "parent": matrixUnruledIssue(matrixUnruledClosed)},
-		matrixUnruledDone:                 {"title": "A done parent where the rule does not hold"},
-		matrixUnruledMoved:                {"title": "An issue the matrix moves under a done parent where the rule does not hold"},
-		matrixUnruledChecksStatusChange:   {"title": "A merged issue whose Verification check has no result, which a status change closes"},
+		matrixUnruledParent:       {"title": "A parent the matrix closes with its child where the rule does not hold"},
+		matrixUnruledParentChild:  {"title": "An open child closed with its parent", "parent": matrixUnruledIssue(matrixUnruledParent)},
+		matrixUnruledClosed:       {"title": "A parent the matrix closes over its open child"},
+		matrixUnruledClosedChild:  {"title": "An open child its parent's close leaves open", "parent": matrixUnruledIssue(matrixUnruledClosed)},
+		matrixUnruledDone:         {"title": "A done parent where the rule does not hold"},
+		matrixUnruledMoved:        {"title": "An issue the matrix moves under a done parent where the rule does not hold"},
+		matrixUnruledChecksParent: {"title": "A parent whose merged child's Verification check has no result"},
+		matrixUnruledChecksStatusChange: {"title": "A merged issue whose Verification check has no result, which a status change closes",
+			"parent": matrixUnruledIssue(matrixUnruledChecksParent)},
 		matrixUnruledUnmergedStatusChange: {"title": "An issue with a Verification check and no merged pull request, which a status change closes"},
 		matrixUnruledChecksClose:          {"title": "A merged issue whose Verification check has no result, which an update closes"},
 		matrixUnruledUnverifiedClose:      {"title": "A merged issue with no Verification document, which an update closes"},
 		matrixUnruledBasisMoves: {"title": "An issue that links a merged pull request of its own repository and holds a Verification check",
+			"repo": matrixCloseChecksRepo},
+		matrixUnruledPassingStatusChange: {"title": "A merged issue whose Verification check passes, which a status change closes"},
+		matrixUnruledPassingClose:        {"title": "A merged issue whose Verification check passes, which an update closes"},
+		matrixUnruledUnreadStatusChange: {"title": "A merged issue whose Verification check Dispatch cannot read, which a status change closes",
+			"repo": matrixCloseChecksRepo},
+		matrixUnruledUnreadClose: {"title": "A merged issue whose Verification check Dispatch cannot read, which an update closes",
 			"repo": matrixCloseChecksRepo},
 	} {
 		if number == 0 {
@@ -264,13 +303,21 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixUnruledIssue(number))
 		}
 	}
-	for _, number := range []int{matrixUnruledChecksStatusChange, matrixUnruledUnmergedStatusChange, matrixUnruledChecksClose} {
-		uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixUnruledIssue(number), "verification.md", matrixCloseCheck)
+	for number, check := range map[int]string{
+		matrixUnruledChecksStatusChange: matrixCloseCheck, matrixUnruledUnmergedStatusChange: matrixCloseCheck, matrixUnruledChecksClose: matrixCloseCheck,
+		matrixUnruledPassingStatusChange: matrixCloseCheck, matrixUnruledPassingClose: matrixCloseCheck,
+		matrixUnruledUnreadStatusChange: matrixUnreadCloseCheck, matrixUnruledUnreadClose: matrixUnreadCloseCheck,
+	} {
+		uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixUnruledIssue(number), "verification.md", check)
 	}
-	for _, number := range []int{matrixUnruledChecksStatusChange, matrixUnruledChecksClose, matrixUnruledUnverifiedClose} {
+	for _, number := range []int{matrixUnruledChecksStatusChange, matrixUnruledChecksClose, matrixUnruledUnverifiedClose, matrixUnruledPassingStatusChange,
+		matrixUnruledPassingClose, matrixUnruledUnreadStatusChange, matrixUnruledUnreadClose} {
 		writePullRequestHeads(t, fill.database, pullRequestHead{
 			repo: matrixCloseChecksRepo, number: number, state: "merged", issue: matrixUnruledIssue(number), mergedAt: &mergedHeadsAt,
 		})
+	}
+	for _, number := range []int{matrixUnruledPassingStatusChange, matrixUnruledPassingClose} {
+		recordResultAsSession(t, fill.handler, matrixUnruledIssue(number), brokerTestSession, resultBody("k1", "pass", fmt.Sprintf("%040d", number), nil))
 	}
 	basisMoves := matrixUnruledIssue(matrixUnruledBasisMoves)
 	linkPullRequests(t, fill.handler, basisMoves, "https://github.com/"+matrixCloseChecksRepo+"/pull/"+strconv.Itoa(matrixUnruledBasisMoves))
@@ -366,6 +413,8 @@ func matrixPrivateReaders(want matrixWant) map[string]matrixWant {
 	return map[string]matrixWant{"browser": want, "writing-personal": want}
 }
 
+var matrixBlockersPastTheCap = slices.Repeat([]any{matrixIssue(matrixRenamed)}, contracts.MaxIssueBlockers+1)
+
 var matrixRestrictedCreate = new(wantDenied("RESTRICTED_MEMBER"))
 
 var matrixIssuesGate = map[string]matrixWant{
@@ -400,8 +449,8 @@ func wantCloseMoveAtCall(status int) matrixWant {
 	return want
 }
 
-func wantCloseChecksAtCall() matrixWant {
-	want := wantRuleAtCallAnswering("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+func wantCloseChecksAtCall(status int) matrixWant {
+	want := wantRuleAtCallAnswering("ISSUE_CHECKS_NOT_PASSING", status)
 	want.message = "the close's check results read GitHub-derived state (deploys, default branches, commit attribution and CI discovery) " +
 		"on the call's own pool, which only the call reads"
 	return want
@@ -474,6 +523,12 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "past-the-depth-cap",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"parent": matrixIssue(matrixDeepBottom)},
 		want: matrixIssuesWant(wantDenied("PARENT_TOO_DEEP"), nil)},
+	{tool: "dispatch_issue_update", state: "close-past-the-depth-cap-of-an-issue-with-a-check",
+		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"status": "done", "parent": matrixIssue(matrixDeepBottom)},
+		want: matrixIssuesWant(wantDenied("PARENT_TOO_DEEP"), nil)},
+	{tool: "dispatch_issue_update", state: "close-under-its-own-descendant-at-the-depth-cap-of-an-issue-with-a-check",
+		targets: map[string]string{"issue": matrixIssue(matrixDeepRoot)}, policy: map[string]any{"status": "done", "parent": matrixIssue(matrixDeepBottom)},
+		want: matrixIssuesWant(wantDenied("ISSUE_CYCLE"), nil)},
 	{tool: "dispatch_issue_update", state: "external-links-as-strings",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"external_links": []any{"https://github.com/acme/matrix/issues/9"}},
 		want: matrixIssuesWant(matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "INVALID_JSON"}, nil)},
@@ -582,7 +637,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "status-change-closing-a-merged-issue-whose-check-has-no-result",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done", "include_children": true},
-		want:       matrixIssuesWant(wantCloseChecksAtCall(), nil),
+		want:       matrixIssuesWant(wantCloseChecksAtCall(http.StatusConflict), nil),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "status-change-closing-an-issue-with-a-check-and-no-merged-pull-request",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledUnmergedStatusChange)}, policy: map[string]any{"status": "done", "include_children": true},
@@ -590,7 +645,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "close-of-a-merged-issue-whose-check-has-no-result",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksClose)}, policy: map[string]any{"status": "done"},
-		want:       matrixIssuesWant(wantCloseChecksAtCall(), nil),
+		want:       matrixIssuesWant(wantCloseChecksAtCall(http.StatusConflict), nil),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "close-of-a-merged-issue-with-no-verification-document",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledUnverifiedClose)}, policy: map[string]any{"status": "done"},
@@ -599,6 +654,22 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "close-whose-repository-moves-the-basis-of-its-checks",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledBasisMoves)}, policy: map[string]any{"status": "done", "repo": matrixElsewhereRepo},
 		want:       matrixIssuesWant(wantDenied("ISSUE_CLOSE_BASIS_CHANGED"), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "status-change-closing-a-merged-issue-whose-check-passes",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledPassingStatusChange)}, policy: map[string]any{"status": "done", "include_children": true},
+		want:       matrixIssuesWant(wantCloseChecksAtCall(http.StatusOK), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "close-of-a-merged-issue-whose-check-passes",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledPassingClose)}, policy: map[string]any{"status": "done"},
+		want:       matrixIssuesWant(wantCloseChecksAtCall(http.StatusOK), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "status-change-closing-a-merged-issue-whose-check-cannot-be-read",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledUnreadStatusChange)}, policy: map[string]any{"status": "done", "include_children": true},
+		want:       matrixIssuesWant(wantCloseChecksAtCall(http.StatusServiceUnavailable), nil),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "close-of-a-merged-issue-whose-check-cannot-be-read",
+		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledUnreadClose)}, policy: map[string]any{"status": "done"},
+		want:       matrixIssuesWant(wantCloseChecksAtCall(http.StatusServiceUnavailable), nil),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "closed-with-its-open-child",
 		targets: map[string]string{"issue": matrixIssue(matrixCascadeParent)}, policy: map[string]any{"status": "done", "include_children": true},
@@ -661,6 +732,10 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "blocked-by-a-missing-issue",
 		policy:     map[string]any{"project": matrixIssues, "title": "A create that waits on an issue nobody filed", "blocked_by": []any{matrixIssue(999)}, "force": true},
+		want:       matrixCreateWant(wantDenied("BLOCKED_BY_INPUT"), nil),
+		restricted: matrixRestrictedCreate},
+	{tool: "dispatch_issue", state: "blocked-by-more-issues-than-the-cap",
+		policy:     map[string]any{"project": matrixIssues, "title": "A create that waits on more issues than one may", "blocked_by": matrixBlockersPastTheCap, "force": true},
 		want:       matrixCreateWant(wantDenied("BLOCKED_BY_INPUT"), nil),
 		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "advances-a-missing-priority",
@@ -736,8 +811,9 @@ var _ = capabilityMatrixStates{
 	"api.allowedProjectLogin": {cases: []string{"dispatch_issue_update/assignee-outside-a-restricted-members-project"}},
 	"api.parseIssueAssignee": {noInput: "dispatch_issue and dispatch_issue_update declare assignee a string (checkGoingArguments), " +
 		"so no planned step sends the assignee of another JSON kind parseIssueAssignee refuses 400 INVALID_ISSUE"},
-	"api.boundedIssueKeys": {noInput: "dispatch_issue's blocked_by holds at most 20 keys by its schema (checkGoingArguments), " +
-		"contracts.MaxIssueBlockers, and dispatch_issue_update declares no blocked_by, needs or needs_add"},
+	"api.boundedIssueKeys": {cases: []string{"dispatch_issue/blocked-by-more-issues-than-the-cap"}},
+	"PATCH /api/v2/issues/{key} api.boundedIssueKeys": {noInput: "dispatch_issue_update declares no blocked_by, needs, " +
+		"needs_add or needs_remove, so its binding of PATCH /api/v2/issues/{key} never sends the keys boundedIssueKeys counts"},
 	"api.componentsInputRefusal":   {cases: []string{"dispatch_issue/unknown-component", "dispatch_issue_update/unknown-component"}},
 	"api.createParentConflict":     {cases: []string{"dispatch_issue/under-a-done-parent"}},
 	"api.foreignDependencyTargets": {cases: []string{"dispatch_issue_update/parent-in-a-private-project"}},
@@ -781,7 +857,8 @@ var _ = capabilityMatrixStates{
 		"dispatch_issue_update/moved-after-a-private-issue"}},
 	"api.issueWriteFence.refuseForeignEvents": {noFixture: "on one snapshot planStatusChangeOn has refused an expected_sequence that " +
 		"is not the issue's last event before the fence reads, so the fence finds no event after it: only another writer's event " +
-		"between the call's steps makes it refuse"},
+		"between the call's steps makes it refuse, or a pending document edit that a change to done saves before its first step, " +
+		"which the judge answers at call (statusChangeSettlesAtCall)"},
 	"api.recheckPatchP0": {noFixture: "it repeats decidePatchP0's controller read under the write's lock, so on one snapshot it " +
 		"holds whatever decidePatchP0 decided: only a binding another writer changed between the two reads makes it refuse"},
 	"api.recheckStatusController": {noFixture: "it repeats the status controller read of decidePatchReopen, authorizeChildStatus and " +

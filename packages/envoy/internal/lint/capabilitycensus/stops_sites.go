@@ -23,8 +23,8 @@ var walkStops = map[string]WalkStop{
 		"and commit reads, the branch's commits, the check states it moves to a head's new key, the effects it applies once (applied_deliveries), and the " +
 		"owner locks and events that record them", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
-		"delivery.upsertHeadRow":                                              "5ff26d94cb26ee00",
-		"delivery.upsertPullRequestHeadInTx":                                  "8d9767a8ad4a0e76",
+		"delivery.upsertHeadRow":                                              "1a07f494547fdbdd",
+		"delivery.upsertPullRequestHeadInTx":                                  "6e11c0af92d988ea",
 		"events.Broker.QueueAppendWithLogins":                                 "672cb24eaa3d6606",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
 		"store.QueueLockWait":                                                 "49a2074b1385fbcc",
@@ -77,7 +77,7 @@ var walkStops = map[string]WalkStop{
 var siteStops = map[string]map[string]SiteStop{
 	"api.lockPatchOwnersAndParent": {
 		"PARENT_CONTENDED": {Count: 2, Reason: "a bounded retry whose target, the issue's parent or the issues above it, another writer moved at every attempt, which no read can judge"},
-		"NOT_FOUND": {Count: 2, Code: "bfdc2608e64f520e", Reason: "its reads of the path's issue by its key, before the locks and under them " +
+		"NOT_FOUND": {Count: 2, Code: "45fca9dfdd9d3c14", Reason: "its reads of the path's issue by its key, before the locks and under them " +
 			"(lockChainRead or authorityLockChainRead), which the judge's issueProject, loadIssue or readStatusChange read first by the same key " +
 			"and refused where missing; each statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign " +
 			"key cascades into issues"},
@@ -217,7 +217,7 @@ var siteStops = map[string]map[string]SiteStop{
 		Reason: "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"}},
 	"the function literal #2 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Code: "438fcd34576d9f86", Reason: "the update's Exec callback " +
 		"answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
-	"the function literal #1 in api.server.refreshResultPin": {"UNKNOWN_CHECK": {Count: 1, Code: "256c74d347f64f93", Reason: "the pinned retry reads " +
+	"the function literal #1 in api.server.refreshResultPin": {"UNKNOWN_CHECK": {Count: 1, Code: "1948a56ac462594c", Reason: "the pinned retry reads " +
 		"the check's document again by the id resolveCheck found it under: on this route refreshResultPin runs only where the write found the check's " +
 		"index or newest version moved since that read (errStaleResolution, or CHECK_CONTENDED at every attempt, recordResultWithFreshWords), and the " +
 		"read finds no row only where the document was removed since (removeArtifact's delete from artifacts), so only another writer's change between " +
@@ -564,7 +564,7 @@ var writerReads = map[string]WriterRead{
 		"that project (viewerReads), the people the viewer may name in it (projectNamedPeople, which takes the viewer), and keeps the participants " +
 		"among them; where either read fails it logs the failure and keeps none. So a row it reads names no person of a project the viewer does " +
 		"not read, and the 409 EDIT_LOST_TO_CONCURRENT_CHANGE stays the error's",
-		Beneath: map[string]string{"graphstore.ScopeOf": "3317636298f07d66", "api.projectNamedPeople": "9790c27506b5816a"}},
+		Beneath: map[string]string{"graphstore.ScopeOf": "1fdea350875993aa", "api.projectNamedPeople": "7dad55056562ab5e"}},
 	"api.server.projectStatusChangeKeys": {Code: "4b68dbe6ad26f47c", Reason: "it refuses nothing and returns nothing, and what it reads only " +
 		"blanks keys: where viewerHidesRows answers false (the request's viewer sees every row, or is not read yet) it reads nothing and leaves the " +
 		"issue and the entries it is handed as they are; otherwise it hands their parent and priority-from issue keys to projectIssueKeyFields, " +
@@ -578,7 +578,7 @@ var writerReads = map[string]WriterRead{
 		"the cache of a text's rendering), and nothing for a reader that is primed or holds no server: the reader shapeBuilt makes " +
 		"(builtDisplayTrees), which writeAmbiguousID's answer uses, holds none. A failed read is logged and the trees are built from the texts. " +
 		"So it decides no refusal and adds to an answer only the rendering of texts the answer already holds",
-		Beneath: map[string]string{"texttrees.Table.ReadKeys": "833126b424fbc002"}},
+		Beneath: map[string]string{"texttrees.Table.ReadKeys": "a4551d4a013e2b48"}},
 	"api.writeRecipientWriter.writeJSON": {Code: "04952f15f2a5c9df", Reason: "the answer layer's writer of every write's JSON answer: WriteJSON " +
 		"hands it the answer through jsonAnswerWriter, and its own WriteHeader hands it a 204. It reads rows only for a status from 200 to 299, " +
 		"and hands any other status at once to WriteJSON on the writer it wraps, so it reads nothing for a refusal. For a success it reads only " +
@@ -590,9 +590,9 @@ var writerReads = map[string]WriterRead{
 		"(namedPeopleFilter.names). The failure of any of these reads marks the recipients unknown (Known false) and refuses nothing, and the " +
 		"error it hands writeHandlerError is json.Marshal's (Census.Sites' entry of it), no read's. So what it reads decides no refusal, is read " +
 		"for no refusal a writer writes, and adds to a success answer only the recipients of the caller's own write",
-		Beneath: map[string]string{"api.server.writeRecipients": "618112ca8faf22d7", "api.server.recordedWriteRecipients": "d08b88053f862856",
-			"api.server.humanWriteRecipients": "68b8cf8ed4bf6c14", "access.RecordedViewer": "8396ead74681b052",
-			"api.namedPeopleFilter.names": "4a6cba88f385df09", "api.projectNamedPeople": "9790c27506b5816a"}},
+		Beneath: map[string]string{"api.server.writeRecipients": "618112ca8faf22d7", "api.server.recordedWriteRecipients": "1abf624a66405140",
+			"api.server.humanWriteRecipients": "44d036b5de7197fe", "access.RecordedViewer": "0ae3e990f5b6c325",
+			"api.namedPeopleFilter.names": "4a6cba88f385df09", "api.projectNamedPeople": "7dad55056562ab5e"}},
 }
 
 var judgeStepCalls = map[string]string{
@@ -658,28 +658,28 @@ const roomMembersRow = "its select list is coalesce(array_agg(…), '{}') and a 
 	"pg_stat_activity with no GROUP BY: an aggregate, which answers one row over no rows too"
 
 var builtStops = map[string]map[string]string{
-	"access.Resolve": {"f2f5a094c704133f": "its FROM is one VALUES row, the credential, cross joined to a lateral select whose WITH reads one " +
+	"access.Resolve": {"1807440d847cf45a": "its FROM is one VALUES row, the credential, cross joined to a lateral select whose WITH reads one " +
 		"viewer row from selects with no FROM, and whose select over viewer, left-joined to projects, groups by viewer's columns alone, so it " +
 		"answers one row"},
 	"api.heldV2": {"6f1449ceed1a182b": "each statement its callers hand it is select exists (…) with no FROM, which answers one row; an id " +
 		"that is no uuid, or one ctx marks hidden (hidesID), is not read"},
-	"access.RecordedViewer": {"0ae3e990f5b6c325": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
+	"access.RecordedViewer": {"64b0d89f84709b81": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
 	"api.server.openAsk": {"fc7fb0fd1d3ca254": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
-	"api.deferredCarryViewer": {"35c7828e8f3d5a18": "carryContributorsSQL selects two array(…) subselects, the limited people among the carried " +
+	"api.deferredCarryViewer": {"056fb17abca92125": "carryContributorsSQL selects two array(…) subselects, the limited people among the carried " +
 		"version's authors and the actors its copy carries, and the projects every one of them sees, with no FROM at its top, so it answers one " +
 		"row; the read before it, of the carried version's authors in artifact_versions where the ledger has not queued that version " +
 		"(docs.QueuedVersionAuthors), answers pgx.ErrNoRows as no authors (errors.Is), never as an error"},
 	"docs.rewriteApprovalAsk": {"8ffb328f0fb0283b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
-	"refs.IssueAncestors":     {"8263502b9f7c66dd": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
+	"refs.IssueAncestors":     {"34fdcfe0a413e4e5": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
 	"api.sameProjectAncestors": {"8f1694bac7b961ab": "its select has no FROM, only sameProjectAncestorsTerm's scalar subselect, " +
 		"coalesce(array_agg(key order by depth), '{}') over the recursive WITH with no GROUP BY, an aggregate, so it answers one row"},
 	"api.legionManagedStatusBy": {"7c3a03bde8962d07": "each statement its callers hand it, legionManagedStatusSQL and the claim's walk " +
 		"(claimWalkStatement, which only a test makes another), selects exists (…) over a recursive WITH with no FROM at its top, which answers one row"},
-	"api.readChildStatusScope": {"22a3b78eca291999": "its statement, childStatusScopeSQL, selects from root cross joined to a lateral holder read: " +
+	"api.readChildStatusScope": {"508075cab9d62b44": "its statement, childStatusScopeSQL, selects from root cross joined to a lateral holder read: " +
 		"root's max(depth) and the holder's bool_or and array_agg have no GROUP BY, so each answers one row over no rows too and their cross join answers one row"},
 }
 
@@ -737,11 +737,11 @@ var sameReadStops = map[string]map[string]SameReadStop{
 			"the link's insert met the unique index, the one resolveIssueRef then reads in issue_external_links, whose issue_key references " +
 			"issues(key); the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"}},
 	"the function literal #1 in api.lockedOwnerRead": {
-		"ddcc776f164b3dbc": {Earlier: map[string]string{"api.ownerStatus": "", "api.issueStatus": ""}, Code: "aafed95b4f962edf",
+		"ddcc776f164b3dbc": {Earlier: map[string]string{"api.ownerStatus": "", "api.issueStatus": ""}, Code: "4287412eb15e7a0d",
 			Reason: "it reads again, under the owner's lock and by its key, the owner's issue (issueStatusRead), which the judge's issueStatus " +
 				"(ownerStatus) read first through pooledOwnerRead by the same statement, answering its not-found where missing; the statement " +
 				"filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"},
-		"d20f398164fcbe91": {Earlier: map[string]string{"api.ownerStatus": ""}, Code: "aafed95b4f962edf",
+		"d20f398164fcbe91": {Earlier: map[string]string{"api.ownerStatus": ""}, Code: "4287412eb15e7a0d",
 			Reason: "it reads again, under the owner's lock and by its id, the owner's document no issue owns (unlinkedArtifactRead), which the " +
 				"judge's ownerStatus read first through pooledOwnerRead by the same statement and refused where missing (refuseMissingArtifact); the " +
 				"one statement that deletes an artifact, the removal's (artifact_removal.go), refuses every artifact no issue owns and every one that " +

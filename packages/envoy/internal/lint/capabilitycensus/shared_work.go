@@ -174,6 +174,9 @@ func (w *sharedWork) call(decl *ast.FuncDecl, c *ast.CallExpr) []sharedFault {
 		return nil
 	}
 	receiver, operands := w.callOperands(c)
+	if kind == program.GoRunner {
+		return w.check(decl, operands[0], nil, c.Pos(), "started by "+funcName(fn), true)
+	}
 	how := "handed to " + funcName(fn) + ", which runs it once for every caller that joins its key"
 	if kind == program.OnceRunner {
 		if receiver == nil || receiver.result < 0 && w.own(receiver.expr) {
@@ -346,6 +349,9 @@ func (w *sharedWork) check(decl *ast.FuncDecl, value operand, operands []operand
 				continue
 			}
 			for _, held := range inputs {
+				if w.strippedVariable(decl, held.bound.variable, key) {
+					continue
+				}
 				if use := w.leak(held.bound, key); use != nil {
 					site, _ := report.SiteOf(w.pass, use.Pos())
 					fault(held.how + " and hands it on with the steps a context holds under that key, at " + site.Path + ":" + strconv.Itoa(site.Line) +
@@ -356,6 +362,25 @@ func (w *sharedWork) check(decl *ast.FuncDecl, value operand, operands []operand
 		}
 	}
 	return faults
+}
+
+func (w *sharedWork) strippedVariable(decl *ast.FuncDecl, variable *types.Var, key string) bool {
+	assigned, stripped := false, true
+	ast.Inspect(decl.Body, func(visited ast.Node) bool {
+		assign, ok := visited.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		values := w.operands(assign.Rhs)
+		for index, target := range assign.Lhs {
+			if ident, ok := ast.Unparen(target).(*ast.Ident); ok && w.pass.TypesInfo.ObjectOf(ident) == variable {
+				assigned = true
+				stripped = stripped && index < len(values) && w.stripped(values[index], key)
+			}
+		}
+		return true
+	})
+	return assigned && stripped
 }
 
 func (w *sharedWork) captured(literal *ast.FuncLit) []input {
@@ -738,6 +763,17 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 			case index == 0 && fn.Pkg().Path() == "context" && program.CarriesContext(info.TypeOf(x)):
 				at = x
 				continue
+			}
+			if selector, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+				if selection, ok := info.Selections[selector]; ok && selection.Kind() == types.MethodExpr {
+					if index == 0 {
+						if receiver := w.receiverOf(fn); receiver != nil {
+							return false, []bound{*receiver}
+						}
+						return true, nil
+					}
+					index--
+				}
 			}
 			param := w.paramOf(fn, index)
 			if param == nil {

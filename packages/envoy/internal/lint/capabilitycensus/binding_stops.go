@@ -164,13 +164,6 @@ func (plan transition) holds(t types.Type) bool {
 	return t != nil && types.Identical(t, plan.named)
 }
 
-func (plan transition) of(t types.Type) bool {
-	if pointer, ok := t.(*types.Pointer); ok {
-		t = pointer.Elem()
-	}
-	return plan.holds(t)
-}
-
 func (r *run) executorParams(n *node, plan transition) []int {
 	signature := r.signatureOf(n)
 	if signature == nil {
@@ -543,7 +536,7 @@ func (r *run) fieldUses(n *node, plan transition, variables map[*types.Var]*node
 			return false
 		case *ast.SelectorExpr:
 			selection := info.Selections[x]
-			if selection == nil || selection.Kind() != types.FieldVal || !plan.fields[asVar(selection.Obj())] || !plan.of(info.TypeOf(x.X)) {
+			if selection == nil || selection.Kind() != types.FieldVal || !plan.fields[asVar(selection.Obj())] {
 				return true
 			}
 			var holder *types.Var

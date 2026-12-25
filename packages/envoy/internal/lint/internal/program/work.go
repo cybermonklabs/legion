@@ -20,6 +20,9 @@ const (
 	OnceRunner
 	// OnceWrapper is sync's OnceFunc, OnceValue and OnceValues.
 	OnceWrapper
+	// GoRunner is sync's WaitGroup.Go, which starts the function it is handed in a goroutine, as a
+	// go statement does.
+	GoRunner
 )
 
 var runners = []struct {
@@ -32,6 +35,7 @@ var runners = []struct {
 	{"sync", "", "OnceFunc", OnceWrapper},
 	{"sync", "", "OnceValue", OnceWrapper},
 	{"sync", "", "OnceValues", OnceWrapper},
+	{"sync", "WaitGroup", "Go", GoRunner},
 }
 
 // Runner is the kind of shared runner fn is, by its package, the named type of its receiver and its
@@ -124,14 +128,22 @@ type Work struct {
 }
 
 // WorkOf is what visited, a node of a function's body, does that another request can share, or "":
-// it starts a goroutine, calls a shared runner (Runner) or sends a func value on a channel, stores
-// a context outside the function's locals or sends one on a channel, or hands a context to a call
-// outside the module, and, where throughValues is set, to a call through a func value. A context
-// a call of package context makes from none (context.Background()) is not the caller's.
+// it starts a goroutine, context.AfterFunc's and sync.WaitGroup.Go's among them (a call, a method
+// value or a method expression of WaitGroup.Go), calls a shared runner (Runner) or sends a
+// func value on a channel, stores a context outside the function's locals or sends one on a
+// channel, or hands a context to a call outside the module, and, where throughValues is set, to a
+// call through a func value. Every other call of package context runs no work of the caller's, and
+// a context such a call makes from none (context.Background()) is not the caller's.
 func WorkOf(info *types.Info, visited ast.Node, throughValues bool) string {
 	switch x := visited.(type) {
 	case *ast.GoStmt:
 		return "starts a goroutine"
+	case *ast.SelectorExpr:
+		if selection, ok := info.Selections[x]; ok && selection.Kind() != types.FieldVal {
+			if fn, _ := selection.Obj().(*types.Func); Runner(fn) == GoRunner {
+				return "starts a goroutine through " + types.ExprString(x)
+			}
+		}
 	case *ast.SendStmt:
 		switch value := info.TypeOf(x.Value); {
 		case signatureType(value):
@@ -150,11 +162,15 @@ func WorkOf(info *types.Info, visited ast.Node, throughValues bool) string {
 		}
 	case *ast.CallExpr:
 		fn := calledFunc(info, x)
-		switch {
-		case Runner(fn) != 0:
+		switch kind := Runner(fn); {
+		case kind == GoRunner:
+			return ""
+		case kind != 0:
 			return "calls a shared runner, " + types.ExprString(x.Fun)
 		case info.Types[x.Fun].IsType() || info.Types[x.Fun].IsBuiltin():
 			return ""
+		case fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "context" && fn.Name() == "AfterFunc":
+			return "starts a goroutine through context.AfterFunc, which runs its function once the context ends"
 		case fn != nil && (fn.Pkg() == nil || fn.Pkg().Path() == "context" || report.InModule(fn.Pkg().Path())):
 			return ""
 		case fn == nil && !throughValues:
@@ -167,6 +183,26 @@ func WorkOf(info *types.Info, visited ast.Node, throughValues bool) string {
 		}
 	}
 	return ""
+}
+
+// RowRead is how visited, a node of a function's body, reads the database's rows, or "": a call of
+// a method Query, QueryRow or SendBatch that takes a context.Context first, on a type of
+// DatabaseReceivers, which the capability census holds a method that renders or unwraps a value to
+// making none of.
+func RowRead(info *types.Info, visited ast.Node) string {
+	c, ok := visited.(*ast.CallExpr)
+	if !ok {
+		return ""
+	}
+	fn := calledFunc(info, c)
+	if fn == nil || !slices.Contains(readMethods, fn.Name()) {
+		return ""
+	}
+	recv, params := fn.Signature().Recv(), fn.Signature().Params()
+	if recv == nil || params.Len() == 0 || types.TypeString(params.At(0).Type(), nil) != "context.Context" || !slices.Contains(DatabaseReceivers, namedName(recv.Type())) {
+		return ""
+	}
+	return "reads rows through " + types.ExprString(c.Fun)
 }
 
 func (b *builder) readWorks(n *node) {

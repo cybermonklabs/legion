@@ -92,6 +92,7 @@ func (s *server) handleArchived(w http.ResponseWriter, r *http.Request) {
 	s.writeEach(w, r, store.Archive(r.Method))
 }
 
+// corpus+: atcall/unpaired-judge-held-to-every-rule
 func (s *server) judgeArchived(input string) (*ruleAtCall, error) {
 	body := branchedOf(input)
 	if body.closing() {

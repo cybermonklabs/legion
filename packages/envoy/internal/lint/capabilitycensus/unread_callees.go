@@ -211,6 +211,7 @@ func (w *walk) argumentAt(n *node, c *call, e edge, index int, seen map[argued]b
 	}
 	switch {
 	case unread:
+		r.unread.passed[e.call] = true
 		r.unreadAt(n, c, "it calls its parameter "+paramName(key)+", which "+e.caller.function()+" passes a value the census cannot follow: "+paramAdvice)
 	case len(fns) == 0 && len(got.params) == 0 && !inert:
 		r.unreadAt(n, c, "it calls its parameter "+paramName(key)+", which "+e.caller.function()+" passes a value that names no function: "+paramAdvice)
