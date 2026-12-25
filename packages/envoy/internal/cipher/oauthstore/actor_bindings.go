@@ -58,21 +58,31 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding) (Actor
 	return ActorBinding{}, ErrActorBindingUnavailable
 }
 
-// ActorBindingForSession locks the session's live generation when called in a transaction.
+// ActorBindingForSession reads the session's live binding and takes no lock.
 func (s *Store) ActorBindingForSession(ctx context.Context, session string) (ActorBinding, error) {
 	return readActorBinding(s.db(ctx).QueryRow(ctx, `select `+actorBindingColumns+`
-		from oauth_actor_bindings where session = $1 and ended_at is null for update`, session))
+		from oauth_actor_bindings where session = $1 and ended_at is null`, session))
 }
 
-// LiveActorBinding locks the live binding id names when called in the mint transaction, as
-// EndActorBinding does, so an end that follows the mint turns the minted token off.
+// LiveActorBinding reads the live binding id names and takes no lock.
 func (s *Store) LiveActorBinding(ctx context.Context, id string) (ActorBinding, error) {
+	return s.liveActorBinding(ctx, id, "")
+}
+
+// LockActorBinding locks the live binding id names, in the mint transaction, as EndActorBinding
+// does, so an end either waits for the mint and then turns its token off, or ends the binding
+// before the mint reads it.
+func (s *Store) LockActorBinding(ctx context.Context, id string) (ActorBinding, error) {
+	return s.liveActorBinding(ctx, id, " for update")
+}
+
+func (s *Store) liveActorBinding(ctx context.Context, id, lock string) (ActorBinding, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil {
 		return ActorBinding{}, ErrActorBindingUnavailable
 	}
 	return readActorBinding(s.db(ctx).QueryRow(ctx, `select `+actorBindingColumns+`
-		from oauth_actor_bindings where id = $1 and ended_at is null for update`, parsed))
+		from oauth_actor_bindings where id = $1 and ended_at is null`+lock, parsed))
 }
 
 // TrackActorToken runs in the transaction holding the live binding's row lock.

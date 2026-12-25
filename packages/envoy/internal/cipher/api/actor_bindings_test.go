@@ -9,14 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
 )
 
 func TestActorBindingRegistrationBeyondTheRegistrarsAuthorityIs403(t *testing.T) {
 	t.Parallel()
 	pilot := exchange.ActorPilot{Account: "actor-pilot@example-project.iam.gserviceaccount.com", Subject: "110", ActorUID: "actor-uid",
 		Registrar: daemonAccount, Owner: "theorem-session", Session: "pilot-session", Person: "ada@example.com", Project: "ACME"}
-	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithExchange(func(c *oauth.ExchangeConfig) { c.ActorPilot = &pilot }))
+	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithActorPilot(pilot))
 	bearer := map[string]string{"Authorization": "Bearer " + ts.accountToken(t, daemonAccount, "", time.Hour)}
 	register := func(person string) (int, []byte) {
 		t.Helper()

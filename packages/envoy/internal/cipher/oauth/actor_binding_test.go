@@ -229,29 +229,37 @@ func TestPilotHoldAndProjectChecksReadTheRowsGrant(t *testing.T) {
 
 const otherRegistrar = "system:serviceaccount:legion-system:another-registrar"
 
-func TestPilotSettingsNamingAnotherActorRegistrarOrOwnerStopItsBinding(t *testing.T) {
+func TestPilotSettingsNamingAnotherActorRegistrarOwnerOrSessionStopItsBinding(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
 	key := newKey(t)
 	b := registerPilot(t, f, key, 1)
-	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
-	status, body := f.exchange(t, form, key)
+	token := f.machineToken(t, signInMachine, machineAudience, true)
+	status, body := f.exchange(t, exchangeForm(token, oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
 	accessTokenOf(t, status, body)
 	for _, settings := range []struct {
 		name   string
 		change func(*exchange.ActorPilot)
 		issues bool
 	}{
-		{"the actor, registrar and owner of the binding", func(*exchange.ActorPilot) {}, true},
+		{"the actor, registrar, owner and session of the binding", func(*exchange.ActorPilot) {}, true},
 		{"another actor UID", func(pilot *exchange.ActorPilot) { pilot.ActorUID = "another-actor-uid" }, false},
 		{"another registrar", func(pilot *exchange.ActorPilot) { pilot.Registrar = otherRegistrar }, false},
 		{"another owner", func(pilot *exchange.ActorPilot) { pilot.Owner = "another-owner" }, false},
+		{"another session", func(pilot *exchange.ActorPilot) { pilot.Session = "another-pilot-session" }, false},
 	} {
-		changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) { settings.change(pilot) })
+		session := pilotSession
+		changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) {
+			settings.change(pilot)
+			session = pilot.Session
+		})
 		for _, call := range []struct {
 			name, path string
 			form       url.Values
-		}{{"issuance", "/token", form}, {"renewal", "/actor-bindings/" + b.ID + "/renew", nil}} {
+		}{
+			{"issuance", "/token", exchangeForm(token, oauthwire.SubjectTokenTypeGoogle, session)},
+			{"renewal", "/actor-bindings/" + b.ID + "/renew", nil},
+		} {
 			status, _, body := changed.post(t, call.path, call.form, key)
 			what := call.name + " under settings naming " + settings.name
 			if settings.issues {

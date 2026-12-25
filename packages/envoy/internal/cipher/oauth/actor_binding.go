@@ -68,7 +68,7 @@ func (p *Provider) isPilotExchange(principal, tokenType string) bool {
 
 // actorBootstrap puts the grant of the pilot's live binding for the presented key in place of the
 // grant the exchange decided from the settings, before the exchange checks that grant's person and
-// projects. The mint transaction locks the binding again (lockActorBinding).
+// projects. The mint transaction then locks the binding (lockActorBinding).
 func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, session *oauthstore.ExchangeSession, decided *oauthwire.Claims) (oauthstore.ActorBinding, error) {
 	if !p.isPilotExchange(session.Principal, tokenType) {
 		return oauthstore.ActorBinding{}, nil
@@ -88,17 +88,18 @@ func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, session
 	return b, nil
 }
 
-// pilotHolds reports whether b binds the key jkt for the actor, registrar and owner the pilot's
-// settings name.
+// pilotHolds reports whether b binds the key jkt for the actor, registrar, owner and session the
+// pilot's settings name.
 func (p *Provider) pilotHolds(b oauthstore.ActorBinding, jkt string) bool {
 	pilot := p.exchange.ActorPilot
-	return b.ActorUID == pilot.ActorUID && b.Registrar == pilot.Registrar && b.Owner == pilot.Owner && b.Thumbprint == jkt
+	return b.ActorUID == pilot.ActorUID && b.Registrar == pilot.Registrar && b.Owner == pilot.Owner && b.Session == pilot.Session &&
+		b.Thumbprint == jkt
 }
 
 // lockActorBinding locks the binding the mint read, in the mint transaction, and refuses the mint
 // when an end took the binding since.
 func (p *Provider) lockActorBinding(ctx context.Context, id string) (oauthstore.ActorBinding, error) {
-	b, err := p.store.LiveActorBinding(ctx, id)
+	b, err := p.store.LockActorBinding(ctx, id)
 	if err != nil {
 		return oauthstore.ActorBinding{}, actorBindingReadRefusal(err)
 	}

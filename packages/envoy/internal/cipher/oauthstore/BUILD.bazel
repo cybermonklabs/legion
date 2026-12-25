@@ -39,6 +39,7 @@ go_test(
     size = "small",
     srcs = [
         "access_lifetime_test.go",
+        "actor_bindings_test.go",
         "claims_store_test.go",
         "delegation_test.go",
         "exchange_internal_test.go",

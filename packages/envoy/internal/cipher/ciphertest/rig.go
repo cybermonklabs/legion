@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -183,7 +184,7 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
-	exchange       func(*oauth.ExchangeConfig)
+	actorPilot     *exchange.ActorPilot
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -198,10 +199,9 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
 }
 
-// WithExchange changes the provider's exchange settings, such as BROKER_ACTOR_PILOT, after the
-// rig has set its own.
-func WithExchange(change func(*oauth.ExchangeConfig)) ProviderOption {
-	return func(c *providerConfig) { c.exchange = change }
+// WithActorPilot sets the provider's BROKER_ACTOR_PILOT.
+func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
+	return func(c *providerConfig) { c.actorPilot = &pilot }
 }
 
 func WithLease(lease time.Duration) Option {
@@ -658,6 +658,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Projects:    config.projectAccess,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
+		ActorPilot:  config.actorPilot,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
@@ -665,9 +666,6 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
 		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
-	}
-	if config.exchange != nil {
-		config.exchange(&exchangeConfig)
 	}
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
