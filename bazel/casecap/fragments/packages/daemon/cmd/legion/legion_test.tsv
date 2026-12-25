@@ -102,7 +102,6 @@
 ["TestAVisibilityReadHandsOverOnlyWhatNoLineCarried"]	300
 ["TestAWarningJJPrintsOnEveryCommandPrintsAsOftenAsJJAlonePrintsIt"]	300
 ["TestAWarningJJPrintsOnceReachesTheRoleOnce"]	300
-["TestAWorkerReportedHeadIsPrintedQuoted"]	300
 ["TestAWriteDuringThePushWaitsForTheNextCommand"]	300
 ["TestAWriteOfTheRecordOfFinishedReadsKeepsAnEarlierWritersMarker"]	300
 ["TestAnAddCommentTheRelayCannotRebuildIsPostedUnkeyed"]	300

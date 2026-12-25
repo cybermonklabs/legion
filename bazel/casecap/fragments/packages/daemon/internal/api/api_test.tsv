@@ -391,7 +391,6 @@
 ["TestAnUnratedRetroIsTakenAtThisDaemonsContract"]	300
 ["TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit"]	300
 ["TestAnUnsettledWriteIsSentAgainUnderItsOwnKey"]	300
-["TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored"]	300
 ["TestAnotherPlacesCompletionIsRefusedUnspent"]	300
 ["TestAnswersGolden"]	300
 ["TestArchitectAndPhaseRoutesApplyTheRequiredFacts"]	300
