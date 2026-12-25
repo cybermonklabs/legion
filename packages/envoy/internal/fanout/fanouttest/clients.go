@@ -12,8 +12,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // ClientsUser is the user every credential of BROKER_NATS_SERVICES connects as; the rig's auth
@@ -54,8 +56,9 @@ func (r *Rig) ConnectClients(t testing.TB, member int, entry string, opts ...nat
 // (catchup.NATSTokenFileSetting), one connection for each of its kinds: the rig's auth callout
 // admits a CONNECT as natscred.CatchupAnswerUser or natscred.CatchupStoreUser with the token as its
 // password into that kind's nativeaccounts.CatchupAccount, held to the grant testnats' catch-up
-// callout gives the kind (testnats.CatchupKindGrant), until the token expires. The rig answers its
-// callout from the first call on.
+// callout gives the kind (testnats.CatchupKindGrant). Storage users expire with the token; answering
+// users expire at the earlier of the token's expiry and their CONNECT's iat plus CatchupSendingLife.
+// The rig answers its callout from the first call on.
 func (r *Rig) CatchupTokenFile(t testing.TB) string {
 	t.Helper()
 	r.clients.Do(func() { r.serveClientsCallout(t) })
@@ -108,7 +111,8 @@ func (r *Rig) serveClientsCallout(t testing.TB) {
 // with another password into nativeaccounts.ClientsAccount under the password's name, held to
 // nativeaccounts.ClientsGrant of the rig's layout; and one as a kind of catch-up's with the rig's
 // catch-up token as its password into the kind's nativeaccounts.CatchupAccount, under the kind's
-// name, held to testnats.CatchupKindGrant's grant until the token expires; it refuses every other.
+// name, held to testnats.CatchupKindGrant's grant. Answering users' expiry is capped at their request's
+// iat plus contracts.CatchupSendingLife; storage users expire with the token. It refuses every other.
 func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	serverXKey := msg.Header.Get("Nats-Server-Xkey")
 	data := msg.Data
@@ -146,6 +150,9 @@ func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 		user.Sub.Allow.Add(subscribe...)
 	case catchup && kind && password == u.catchupToken && time.Now().Before(u.catchupExpiry):
 		user.Audience, user.Name, user.Expires = catchupAccount, username, u.catchupExpiry.Unix()
+		if username == natscred.CatchupAnswerUser {
+			user.Expires = min(user.Expires, time.Unix(claims.IssuedAt, 0).Add(contracts.CatchupSendingLife).Unix())
+		}
 		user.Pub.Allow.Add(grant.Publish.Allow...)
 		user.Pub.Deny.Add(grant.Publish.Deny...)
 		user.Sub.Allow.Add(grant.Subscribe.Allow...)
