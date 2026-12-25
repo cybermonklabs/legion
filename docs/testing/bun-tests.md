@@ -170,10 +170,6 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   `nativesCache` in `packages/daemon/internal/testbin/natives.go` computes that same path with `os.UserCacheDir` and `OMPHome` hardlinks out of it, so moving the Bun side alone would split a cache that exists to be shared by both languages and either fills for the other.
   Where the test's `TMPDIR` is on another filesystem than that cache, as on a dev box whose `TMPDIR` is on a data disk, `link(2)` fails with `EXDEV` and both sides' `linkTree` puts a symlink to the cached file in the HOME instead:
   the pin loads its native through it and writes nothing there, so the result of a test does not depend on where the machine puts the two.
-  A label can take those natives, and the parse cache Oh My Pi keeps of the two plugins' sources, from `//packages/pi-legion:omp_test_cache`, a build action that runs outside the label's deadline:
-  it names the action's output in `LEGION_TEST_OMP_CACHE`, as `bun_test_plugin` does, and `nativesCache` links the natives out of it instead of filling the cache.
-  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes each HOME's copy of the parse cache writable:
-  Bazel leaves an action's output read-only and the copy keeps that mode, and Oh My Pi turns its parse cache off for the whole process when it cannot write the file, so every start would parse both plugins again.
   The Go build and module caches used by `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) also stay at their tool's cache paths.
   The condition is the rename: `fillNativesCache` in `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root.
   A directory rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
@@ -181,6 +177,11 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its own volume.
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
+
+- A label can take Oh My Pi's native modules, and the parse cache Oh My Pi keeps of the sources of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from `//packages/pi-legion:omp_test_cache`, a build action that runs outside the label's deadline:
+  it names the action's runfiles path in `LEGION_TEST_OMP_CACHE`, as `bun_test_plugin` does, and `nativesCache` in `packages/pi-shared/test/omp-natives.ts` puts a link to them in the cache of the rule above instead of extracting them.
+  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes each HOME's copy of the parse cache writable:
+  Bazel leaves an action's output read-only and the copy keeps that mode, and Oh My Pi turns its parse cache off for the whole process when it cannot write the file, so every start would parse both plugins again.
 
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):
