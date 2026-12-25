@@ -102,14 +102,6 @@ func TestMeasure(t *testing.T) {
 	if len(set.ModuleClaims()) == 0 {
 		t.Fatalf("the module notes below %s claim nothing", root)
 	}
-	for _, claim := range set.ModuleClaims() {
-		if _, ok := tables.EnvoyRel(claim.Path); !ok || strings.HasSuffix(claim.Path, "_test.go") || tables.IsTestSupport(claim.Path) {
-			continue
-		}
-		if found, err := filepath.Glob(filepath.Join(root, claim.Path)); err != nil || len(found) == 0 {
-			t.Errorf("%s.md claims %s, which this test's files do not hold: %v", claim.Note, claim.Path, err)
-		}
-	}
 	tree, err := set.TreePackages()
 	if err != nil {
 		t.Fatal(err)

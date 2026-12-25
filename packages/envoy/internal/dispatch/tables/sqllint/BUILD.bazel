@@ -14,6 +14,7 @@ _TREES = [
     "internal/contracts",
     "internal/dispatch",
     "mergegroupcancel",
+    "steprecord",
 ]
 
 _READ = [
@@ -49,7 +50,8 @@ go_test(
     data = [
         ":dispatch_exports",  # keep
         "//:dispatch_architecture",  # keep
-    ] + ["//%s:go_files" % package for package in _READ],  # keep
+        "//packages/envoy:go_tree",  # keep
+    ],
     embed = [":sqllint"],
     env = {"SQLLINT_EXPORTS": "$(rlocationpath :dispatch_exports)"},  # keep
     # The notes' reader takes regular files only, and runfiles are links.
