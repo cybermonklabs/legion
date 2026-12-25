@@ -115,7 +115,7 @@ class PlacedTest(unittest.TestCase):
             control('b-placement', lambda row: row['tasks']['b'].update(cwd=ISSUE + '.x')),
             control('resources', lambda row: row['copies'].append(ISSUE + '.t')),
             control('forbidden-trace', lambda row: row.update(git=trace(DAEMON_FETCH, RUNTIME_STATUS))),
-            control('plan-change', lambda row: row['plan_change']['relaunch'].update(cwd=ISSUE)),
+            control('b-placement', lambda row: row['plan_change']['relaunch'].update(cwd=ISSUE)),
             control('plan-change', lambda row: row['plan_change']['next'].update(cwd=ISSUE + '.b')),
             control('plan-change', lambda row: row['plan_change']['relaunch'].update(attempt='att-2')),
             control('plan-change', lambda row: row['plan_change'].update(selected_at='2026-12-25T10:13:00Z')),
@@ -127,6 +127,21 @@ class PlacedTest(unittest.TestCase):
         for name, row in cases:
             with self.subTest(name):
                 self.assertEqual(self.failures(row), {name})
+
+    def test_plan_change_judges_only_where_the_next_attempt_started(self):
+        # ignore-copy's shape: b has no copy of its own, so every row of its launches is the issue
+        # copy. b-placement says that, and plan-change holds, because the next attempt is where the
+        # plan change puts it.
+        dropped = placed('kubernetes')
+        dropped['tasks']['b']['cwd'] = ISSUE
+        dropped['copies'] = []
+        for key in ('first', 'relaunch'):
+            dropped['plan_change'][key]['cwd'] = ISSUE
+        self.assertEqual(self.failures(dropped), {'b-placement', 'resources'})
+        # The same shape whose next attempt stayed in b's copy fails plan-change as well.
+        stayed = copy.deepcopy(dropped)
+        stayed['plan_change']['next']['cwd'] = ISSUE + '.b'
+        self.assertEqual(self.failures(stayed), {'b-placement', 'resources', 'plan-change'})
 
     def test_a_copy_left_out_of_place_fails_placement_and_resources(self):
         row = placed()

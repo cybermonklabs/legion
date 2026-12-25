@@ -147,7 +147,14 @@ def placed_failures(row):
         if not before['file'] or any(before[key] != after[key] for key in ('head', 'branch', 'file')):
             failures.add('preserved')
 
-    if not b['alive'] or b['pod'] != issue_pod or b['cwd'] != issue_copy + '.b':
+    change = require(row, 'plan_change', dict)
+    first, again, following = (process(require(change, key, dict)) for key in ('first', 'relaunch', 'next'))
+    for proc in (first, again, following):
+        require(proc, 'attempt')
+        require(proc, 'launch', int)
+    # b's launches run in b's own copy, the relaunch after the plan change included. first is b's
+    # where-1 row, which is the tasks row read here, so only the relaunch adds anything.
+    if not b['alive'] or b['pod'] != issue_pod or b['cwd'] != issue_copy + '.b' or again['cwd'] != issue_copy + '.b':
         failures.add('b-placement')
     copies = set(listed(row, 'copies'))
     beside = {issue_copy + '.' + key for key in ABSENT}
@@ -181,14 +188,11 @@ def placed_failures(row):
     if len(row['attaches']) != 3:
         raise Unknown('expected the tester\'s and reviewer\'s attaches and the attach beside the background writer')
 
-    change = require(row, 'plan_change', dict)
-    first, again, following = (process(require(change, key, dict)) for key in ('first', 'relaunch', 'next'))
-    for proc in (first, again, following):
-        require(proc, 'attempt')
-        require(proc, 'launch', int)
+    # Where b's next attempt started, which is what the plan change decides. Whether b's own
+    # launches stayed in b's copy is b-placement's, so an arm with no .b at all fails that alone.
     selected = instant(change, 'selected_at')
-    if (first['cwd'] != issue_copy + '.b' or not instant(first, 'started_at') < selected < instant(again, 'started_at')
-            or again['attempt'] != first['attempt'] or again['launch'] <= first['launch'] or again['cwd'] != issue_copy + '.b'
+    if (not instant(first, 'started_at') < selected < instant(again, 'started_at')
+            or again['attempt'] != first['attempt'] or again['launch'] <= first['launch']
             or following['attempt'] == first['attempt'] or following['cwd'] != issue_copy or following['pod'] != issue_pod):
         failures.add('plan-change')
     return failures
