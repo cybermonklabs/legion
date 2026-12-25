@@ -97,6 +97,32 @@ harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "check_ci_workflow_steps",
+    size = "small",
+    src = ".github/scripts/check-ci-workflow-steps.sh",
+    data = [
+        ".github/workflows/ci.yaml",
+        ".github/workflows/main-cache.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_selection_inputs_test",
+    size = "small",
+    src = ".github/scripts/ci-selection-inputs.test.sh",
+    data = [
+        ".github/scripts/ci-selection-inputs.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
 harness_test(
     name = "check_gitleaks_version_test",
     size = "small",
