@@ -45,12 +45,12 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 		}
 		importer, _ := tables.EnvoyRel(path.Dir(file))
 		for _, imp := range imports {
-			rules, err := pol.Refusals(file, imp)
+			rules, err := pol.Refusals(file, imp.path)
 			if err != nil {
 				t.Errorf("%s: %v", file, err)
 			}
 			for _, rule := range rules {
-				key := refusedPair{importer, baselineName(repo.modulePath, imp), rule}
+				key := refusedPair{importer, baselineName(repo.modulePath, imp.path), rule}
 				refused[key] = append(refused[key], file)
 			}
 		}
@@ -198,17 +198,17 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 		for _, imp := range found {
 			var want []string
 			for _, r := range rules {
-				if r.refuses(file, imp) {
+				if r.refuses(file, imp.path) {
 					want = append(want, r.name)
 				}
 			}
 			slices.Sort(want)
-			got, err := pol.Refusals(file, imp)
+			got, err := pol.Refusals(file, imp.path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(got, want) {
-				t.Errorf("Refusals(%s, %s) = %v, and write's rules refuse it by %v", file, imp, got, want)
+				t.Errorf("Refusals(%s, %s) = %v, and write's rules refuse it by %v", file, imp.path, got, want)
 			}
 			for _, rule := range want {
 				refusing[rule] = true

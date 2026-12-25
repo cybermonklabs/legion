@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -18,7 +17,7 @@ func TestCurrentModuleOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
-		root = projectOrderInputs(t, filepath.Join(srcdir, os.Getenv("TEST_WORKSPACE")))
+		root = runfilesRepository(t, filepath.Join(srcdir, os.Getenv("TEST_WORKSPACE")), os.Getenv("MODULE_ORDER_SKELETON"))
 	}
 	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
 	if err != nil {
@@ -29,76 +28,48 @@ func TestCurrentModuleOrder(t *testing.T) {
 	}
 }
 
-func projectOrderInputs(t *testing.T, runfiles string) string {
+func runfilesRepository(t *testing.T, runfiles, skeleton string) string {
 	t.Helper()
-	src := os.DirFS(runfiles)
 	root := t.TempDir()
-	write := func(name string, data []byte) {
-		t.Helper()
-		dst := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(dst, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	copyFile := func(name string) {
-		t.Helper()
-		data, err := fs.ReadFile(src, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(name, data)
-	}
-	for _, dir := range []string{tables.ArchitectureDir, tables.EnvoyTree + "/" + lintPackagesDir} {
-		if err := fs.WalkDir(src, dir, func(name string, entry fs.DirEntry, err error) error {
-			if err == nil && !entry.IsDir() {
-				copyFile(name)
+	lay := func(dir, skip string) error {
+		return filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+			rel, err := filepath.Rel(dir, name)
+			switch {
+			case err != nil:
+				return err
+			case rel == ".":
+				return nil
+			case rel == skip && entry.IsDir():
+				return fs.SkipDir
+			case rel == skip:
+				return nil
+			case entry.IsDir():
+				return os.MkdirAll(filepath.Join(root, rel), 0o755)
+			}
+			data, err := os.ReadFile(name)
+			if err != nil {
+				return err
+			}
+			out, err := os.OpenFile(filepath.Join(root, rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+			if err != nil {
+				return err
+			}
+			_, err = out.Write(data)
+			return errors.Join(err, out.Close())
+		})
 	}
-	for _, name := range []string{"go.mod", baselineFile, lintTemplateFile} {
-		copyFile(tables.EnvoyTree + "/" + name)
-	}
-	if _, err := fs.Stat(src, oldListFile); err == nil {
-		copyFile(oldListFile)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal(err)
-	}
-	names, err := fs.ReadFile(src, tables.EnvoyTree+"/cmd/dispatch-modules/module_order_sources.txt")
+	tree, err := filepath.EvalSymlinks(filepath.Join(runfiles, skeleton))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) == 0 {
-		t.Fatal("the module order source inventory is empty")
+	if err := lay(tree, ""); err != nil {
+		t.Fatal(err)
 	}
-	// Imports of other Envoy packages depend on their existence, not on their contents.
-	// If check tries to parse one of those files, an empty stand-in fails the Go parser.
-	write(".name-only", nil)
-	for name := range strings.SplitSeq(strings.TrimSuffix(string(names), "\n"), "\n") {
-		if !fs.ValidPath(name) || !strings.HasPrefix(name, tables.EnvoyTree+"/") {
-			t.Fatalf("invalid module order source inventory path %q", name)
-		}
-		if name == tables.EnvoyTree+"/go.mod" {
-			continue
-		}
-		source := filepath.Join(runfiles, name)
-		if _, err := fs.Stat(src, name); errors.Is(err, fs.ErrNotExist) {
-			source = filepath.Join(root, ".name-only")
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		dst := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(source, dst); err != nil {
-			t.Fatal(err)
-		}
+	if err := lay(runfiles, filepath.FromSlash(skeleton)); err != nil {
+		t.Fatal(err)
 	}
 	return root
 }

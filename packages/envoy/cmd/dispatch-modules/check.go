@@ -21,6 +21,8 @@ import (
 var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and commit each file it wrote or removed (the markers of " +
 	lintPackagesDir + " and " + baselineFile + ")"
 
+const checkCommand = "cd packages/envoy && go run ./cmd/dispatch-modules check"
+
 const oldListFile = tables.PackageDir + "/lint-packages.txt"
 
 func runCheck(dir string, args []string, stdout io.Writer) error {
@@ -56,6 +58,9 @@ func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput,
 	if c.differs {
 		text += "\nthe remedy: " + remedy
 	}
+	if c.refused {
+		text += "\ncheck it again: " + checkCommand
+	}
 	return input, errors.New(text)
 }
 
@@ -65,6 +70,7 @@ type checker struct {
 	failures []string
 	warnings []string
 	differs  bool
+	refused  bool
 }
 
 func (c *checker) fail(format string, args ...any) {
@@ -120,7 +126,7 @@ func (c *checker) run(exact bool) *lintInput {
 
 	filled := c.lintSections(m)
 
-	c.baseline(m, written, files, imports)
+	c.baseline(m, pol, written, files, imports)
 
 	if exact {
 		c.bytes(m)
@@ -131,13 +137,13 @@ func (c *checker) run(exact bool) *lintInput {
 	return &lintInput{patterns: committedList, config: filled}
 }
 
-func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]string, map[string][]string) {
+func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]string, map[string][]fileImport) {
 	files, err := sourceFiles(set, c.fsys, patternRoots(patterns))
 	if err != nil {
 		c.fail("walk %s: %v", tables.EnvoyTree, err)
 		return nil, nil
 	}
-	imports := map[string][]string{}
+	imports := map[string][]fileImport{}
 	for _, file := range files {
 		found, err := fileImports(c.fsys, file)
 		if err != nil {
@@ -219,35 +225,26 @@ func (c *checker) lintSections(m *model) []byte {
 
 type refusedPair struct{ importer, imported, rule string }
 
-func (c *checker) baseline(m *model, rules []*decided, files []string, imports map[string][]string) {
-	refused := map[refusedPair][]string{}
-	var order []refusedPair
-	for _, file := range files {
-		importer, _ := tables.EnvoyRel(path.Dir(file))
-		for _, imp := range imports[file] {
-			for _, d := range rules {
-				if !d.files[file] || d.compiled.allows(imp) {
-					continue
-				}
-				key := refusedPair{importer, imp, d.rule.Name}
-				if _, ok := refused[key]; !ok {
-					order = append(order, key)
-				}
-				refused[key] = append(refused[key], file)
-			}
-		}
-	}
+func (c *checker) baseline(m *model, pol *policy, rules []*decided, files []string, imports map[string][]fileImport) {
 	lines := map[refusedPair]bool{}
 	for _, line := range m.Baseline {
 		lines[refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}] = true
 	}
-	slices.SortFunc(order, func(a, b refusedPair) int {
-		return strings.Compare(a.importer+" "+a.imported+" "+a.rule, b.importer+" "+b.imported+" "+b.rule)
-	})
-	for _, key := range order {
-		if !lines[key] {
-			c.fail("%s: no line holds %s %s %s: the rule %s refuses the import of %s in %s", baselineFile, key.importer,
-				baselineName(c.repo.modulePath, key.imported), key.rule, key.rule, key.imported, strings.Join(refused[key], ", "))
+	refused := map[refusedPair]bool{}
+	for _, file := range files {
+		importer, _ := tables.EnvoyRel(path.Dir(file))
+		for _, imp := range imports[file] {
+			for _, d := range rules {
+				if !d.files[file] || d.compiled.allows(imp.path) {
+					continue
+				}
+				key := refusedPair{importer, imp.path, d.rule.Name}
+				refused[key] = true
+				if !lines[key] {
+					c.refused = true
+					c.fail("%s", c.refusal(pol, file, imp, importer, d.rule.Name))
+				}
+			}
 		}
 	}
 	made := map[string]bool{}
@@ -255,7 +252,7 @@ func (c *checker) baseline(m *model, rules []*decided, files []string, imports m
 		made[r.Name] = true
 	}
 	for _, line := range m.Baseline {
-		if _, ok := refused[refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}]; ok {
+		if refused[refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}] {
 			continue
 		}
 		if made[line.Rule] {
@@ -263,6 +260,50 @@ func (c *checker) baseline(m *model, rules []*decided, files []string, imports m
 		} else {
 			c.warn("unused baseline line", "%s: %s: write makes no rule %s", baselineFile, line, line.Rule)
 		}
+	}
+}
+
+func (c *checker) refusal(pol *policy, file string, imp fileImport, importer, rule string) string {
+	module, _ := pol.fileModule(file)
+	note := tables.ArchitectureDir + "/dispatch-" + module + ".md"
+	why, fix := refusalReason(pol, rule, module, note, imp.path)
+	line := strings.Join([]string{importer, baselineName(c.repo.modulePath, imp.path), rule, "<ISSUE-KEY>"}, " ")
+	return fmt.Sprintf("%s:%d: the rule %s refuses the import of %s.\n"+
+		"  The module %s holds the file, and its note %s makes the rule: %s.\n"+
+		"  To fix it, %s.\n"+
+		"  Only an import that an issue will remove may stay, by the line %q in %s.",
+		file, imp.line, rule, imp.path, module, note, why, fix, line, tables.EnvoyTree+"/"+baselineFile)
+}
+
+func refusalReason(pol *policy, rule, module, note, imp string) (why, fix string) {
+	const remove = "remove the import, or move the code that needs it"
+	switch {
+	case strings.HasPrefix(rule, orderPrefix):
+		if target, own := pol.packageDir(imp); own {
+			if held := pol.holder(target); held != "" {
+				edge := "dispatch-" + held
+				return fmt.Sprintf("its depends_on does not reach %s, which holds the imported package", edge),
+					fmt.Sprintf("%s to a module whose depends_on reaches %s; or, where the design allows that edge, add %s to depends_on in %s", remove, edge, edge, note)
+			}
+		}
+		return module + " imports neither pgx nor net/http", remove + " out of " + module
+	case rule == libEnvoyRule:
+		target, _ := pol.packageDir(imp)
+		return fmt.Sprintf("lib imports a package of Envoy only where a module holds it or a note in its depends_on claims it, and neither is true of %s", target),
+			fmt.Sprintf("%s out of lib; or, where the design allows that edge, add the note that claims %s to depends_on in %s", remove, target, note)
+	case strings.HasPrefix(rule, contractPrefix):
+		return "a contract package imports only the standard library but net/http, routing, model, the packages of lib and the wire families of its module's closure",
+			remove + " out of the contract package"
+	case strings.HasPrefix(rule, usecasePrefix):
+		return "a use case imports neither pgx nor another use case", remove + " out of the use case"
+	case rule == wireRule:
+		return "a wire family imports only the standard library but net/http, and dispatchwire", remove + " out of the wire family"
+	case rule == cipherRule:
+		return "Dispatch imports only the published packages of Cipher, never internal/cipher or internal/ciphertoken",
+			"import the published package of Cipher that serves it, or remove the import"
+	default:
+		return "only a test imports a package of test support",
+			"move the import into a _test.go file, or move the code that needs it into a package of test support"
 	}
 }
 
@@ -351,20 +392,28 @@ func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) 
 	return slices.Compact(files), nil
 }
 
-func fileImports(fsys fs.FS, file string) ([]string, error) {
+type fileImport struct {
+	path string
+	line int
+}
+
+func fileImports(fsys fs.FS, file string) ([]fileImport, error) {
 	data, err := fs.ReadFile(fsys, file)
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := parser.ParseFile(token.NewFileSet(), file, data, parser.ImportsOnly)
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, file, data, parser.ImportsOnly)
 	if err != nil {
 		return nil, err
 	}
-	var imports []string
+	var imports []fileImport
 	for _, spec := range parsed.Imports {
-		if imp, err := strconv.Unquote(spec.Path.Value); err == nil && !slices.Contains(imports, imp) {
-			imports = append(imports, imp)
+		imp, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || slices.ContainsFunc(imports, func(found fileImport) bool { return found.path == imp }) {
+			continue
 		}
+		imports = append(imports, fileImport{imp, fset.Position(spec.Path.Pos()).Line})
 	}
 	return imports, nil
 }
