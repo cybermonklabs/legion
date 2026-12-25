@@ -47,7 +47,7 @@ full_suite() {
   bazel_started=$(date -u +%FT%TZ)
   printf 'CENSUS_BAZEL_BEGIN head=%s base=%s started=%s\n' "$head" "$base" "$bazel_started"
   if (($# == 0)); then set -- //...; fi
-  "$bindir/bazel" --host_jvm_args=-Xmx96g test --config=ci --keep_going \
+  "$bindir/bazel" --host_jvm_args=-Xmx96g test --config=ci --run_under=//tools/testkeys/recorder --keep_going \
     "--disk_cache=$cache" --nocache_test_results --remote_download_minimal \
     "${resource_args[@]}" \
     "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
