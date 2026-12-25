@@ -6,6 +6,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
+import { requestPath } from "../../__tests__/request-path";
 import {
   ApiError,
   createApiClient,
@@ -259,7 +260,7 @@ test("a repeated session-group DELETE completes on an untyped 404 after a lost r
   try {
     const requests: string[] = [];
     const client = createApiClient(async (input, init) => {
-      requests.push(`${init?.method} ${String(input)}`);
+      requests.push(`${init?.method} ${requestPath(input, init?.method)}`);
       if (requests.length === 1) throw new TypeError("lost reply");
       return new Response("unknown route body", { status: 404 });
     });

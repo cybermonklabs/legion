@@ -100,6 +100,53 @@ test.each(equivalentDeletePaths)(
   }
 );
 
+test.each(["send callback", "retry delay"])(
+  "a relative DELETE keeps its resolved destination across a base change in the %s",
+  async (when) => {
+    const base = document.createElement("base");
+    const initialPath = when === "send callback" ? "/issues/CORE-1" : "/api/v2/";
+    base.href = `https://dispatch.example${initialPath}`;
+    document.head.prepend(base);
+    try {
+      const path = "api/v1/artifacts/test-notes";
+      const destinations: string[] = [];
+      const beforePath =
+        when === "send callback"
+          ? "/issues/api/v1/artifacts/test-notes"
+          : "/api/v2/api/v1/artifacts/test-notes";
+      const before = `https://dispatch.example${beforePath}`;
+      const moveBase = () => {
+        base.href = "https://dispatch.example/";
+      };
+      const client = createApiClient(
+        async (input) => {
+          destinations.push(new URL(String(input), document.baseURI).href);
+          return when === "retry delay" && destinations.length === 1
+            ? noRoute("DELETE", beforePath)
+            : new Response(null, { status: 204 });
+        },
+        undefined,
+        async () => moveBase()
+      );
+      await client.send(
+        { method: "DELETE", path },
+        {
+          key: "relative-request",
+          ...(when === "send callback" ? { sent: moveBase } : {}),
+        }
+      );
+      expect(document.baseURI).toBe("https://dispatch.example/");
+      expect(destinations).toEqual(when === "retry delay" ? [before, before] : [before]);
+      await expect(
+        client.send({ method: "DELETE", path }, { key: "no-permit" })
+      ).rejects.toBeInstanceOf(WriteRetryCheckError);
+      expect(destinations).toHaveLength(when === "retry delay" ? 2 : 1);
+    } finally {
+      base.remove();
+    }
+  }
+);
+
 test("a delete-mode check gets a fresh by-ID answer without asking for trees or asks", async () => {
   const text = { markdown: "# Notes", token: "sha256:notes", unsettled: false, version: 1 };
   const stub = scriptedFetch([
@@ -187,7 +234,9 @@ test.each([false, true])(
       ...(allowed ? ["fetch", "started", "microtask after commit"] : []),
     ]);
     const sent = stub.requests.map((request) => [request.init?.method, request.path]);
-    expect(sent).toEqual(Array.from({ length: allowed ? 2 : 1 }, () => ["DELETE", path]));
+    expect(sent).toEqual(
+      Array.from({ length: allowed ? 2 : 1 }, () => ["DELETE", `${location.origin}${path}`])
+    );
 
     if (allowed) {
       expect(error).toBeUndefined();
@@ -252,7 +301,9 @@ test.each([false, true])(
     expect(signals[0]).toBeDefined();
     expect(signals[1]).toBe(signals[0]);
     expect(wait.waits).toEqual([]);
-    expect(stub.requests.map((request) => request.path)).toEqual(stopAfterChange ? [] : [path]);
+    expect(stub.requests.map((request) => request.path)).toEqual(
+      stopAfterChange ? [] : [`${location.origin}${path}`]
+    );
     if (stopAfterChange) {
       expect(error).toBeInstanceOf(WriteRetryCheckError);
       expect((error as Error).cause).toBe(stop.signal.reason);

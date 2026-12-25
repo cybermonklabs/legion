@@ -913,10 +913,9 @@ export class Writes {
   }
 
   signedOutElsewhere(login: string): void {
-    // Completion can arrive without a start notice, or overtake an older identity read.
-    const generation = this.#holdManaged(login);
+    // The channel refreshes identity after this notification, even without a start notice.
+    this.#holdManaged(login, true);
     this.dropLogin(login, false);
-    void this.verifyManagedIdentity(login, generation);
   }
 
   holdFor(login: string): void {

@@ -70,14 +70,24 @@ export type Body<P extends keyof paths, M extends string> = RequestBody<Op<P, M>
 
 export type Result<P extends keyof paths, M extends string> = Answer<Op<P, M>>;
 
+export function resolveDispatchRequestUrl(path: string): URL {
+  return new URL(path, globalThis.document?.baseURI ?? "http://localhost/");
+}
+
 export function artifactDeleteSegment(request: {
   readonly method: string;
   readonly path: string;
 }): string | undefined {
   if (request.method !== "DELETE") return undefined;
-  // Fetch and XMLHttpRequest resolve against the document before sending.
   try {
-    const { pathname } = new URL(request.path, globalThis.document?.baseURI ?? "http://localhost/");
+    return artifactDeletePathSegment(resolveDispatchRequestUrl(request.path).pathname);
+  } catch {
+    return undefined;
+  }
+}
+
+export function artifactDeletePathSegment(pathname: string): string | undefined {
+  try {
     // The server cleans repeated slashes and compares decoded route segments.
     const match = /^\/+([^/]+)\/+([^/]+)\/+([^/]+)\/+([^/]+)$/u.exec(pathname);
     if (match === null) return undefined;

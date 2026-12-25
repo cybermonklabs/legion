@@ -1383,9 +1383,9 @@ test("API client sends architecture source requests to their routes", async () =
     ["GET", "/api/v1/projects/CORE/architecture-sources"],
     ["PUT", "/api/v1/projects/CORE/architecture-sources/legion/arch"],
     ["POST", "/api/v1/projects/CORE/architecture-sources/legion/arch/sync"],
-    ["DELETE", "/api/v1/projects/CORE/architecture-sources/acme/infra"],
+    ["DELETE", `${location.origin}/api/v1/projects/CORE/architecture-sources/acme/infra`],
     ["POST", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git/sync"],
-    ["DELETE", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git"],
+    ["DELETE", `${location.origin}/api/v1/projects/CORE/architecture-sources/owner/x.git.git`],
   ]);
   expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({ branch: "main" });
 });
@@ -1583,7 +1583,7 @@ test("API client reads an owner's deleted documents and deletes a document", asy
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
-    ["DELETE", "/api/v1/artifacts/artifact-1"],
+    ["DELETE", `${location.origin}/api/v1/artifacts/artifact-1`],
   ]);
   const deleteHeaders = new Headers(stub.requests[2]?.init?.headers);
   expect(deleteHeaders.has("Idempotency-Key")).toBe(false);
@@ -1609,8 +1609,8 @@ test("raw send refuses only the document DELETE route", async () => {
   );
   await api.deleteDeliverySessionGroup("group-1", keyed("group"));
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["DELETE", `${artifact}/subscribers/session-1`],
-    ["DELETE", "/api/v1/delivery/session-groups/group-1"],
+    ["DELETE", `${location.origin}${artifact}/subscribers/session-1`],
+    ["DELETE", `${location.origin}/api/v1/delivery/session-groups/group-1`],
   ]);
 });
 

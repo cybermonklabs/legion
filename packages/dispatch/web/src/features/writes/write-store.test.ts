@@ -12,6 +12,7 @@ import {
   pressedLongAgo,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
+import { requestPath } from "../../__tests__/request-path";
 import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
 import {
   ApiError,
@@ -1500,7 +1501,7 @@ test.each(legacyDeletes)(
     const wires: { headers: Headers; saved: unknown }[] = [];
     const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
       const method = init?.method ?? "GET";
-      const path = String(input);
+      const path = requestPath(input, method);
       requests.push({ method, path, cache: init?.cache });
       if (method === "GET" && path === readText.path)
         return requests.length === 1 ? startup.promise : live.promise;
@@ -1608,7 +1609,7 @@ test.each(["alice", "bob", null])(
     const { tab, writes } = storeOf();
     const requests: string[] = [];
     const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
-      requests.push(`${init?.method ?? "GET"} ${path}`);
+      requests.push(`${init?.method ?? "GET"} ${requestPath(path, init?.method)}`);
       return init?.method === "DELETE"
         ? new Response(null, { status: 204 })
         : Response.json({ document_delete: true, delete_count: 7 });
@@ -1657,7 +1658,7 @@ test("closing after a Delete went on the wire restores uncertainty without sendi
   const requests: string[] = [];
   const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
     const method = init?.method ?? "GET";
-    requests.push(`${method} ${path}`);
+    requests.push(`${method} ${requestPath(path, method)}`);
     return method === "DELETE"
       ? reply.promise
       : Response.json({ document_delete: true, delete_count: 7 });

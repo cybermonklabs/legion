@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
+import { requestPath } from "./__tests__/request-path";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
@@ -117,9 +118,10 @@ export function observeDeleteFetch(
   const requests: RequestAtFetch[] = [];
   const intercept = (input: RequestInfo | URL, init?: RequestInit) => {
     const raw = input instanceof Request ? input : undefined;
+    const method = init?.method ?? raw?.method ?? "GET";
     const request: RequestAtFetch = {
-      method: init?.method ?? raw?.method ?? "GET",
-      path: raw?.url ?? String(input),
+      method,
+      path: requestPath(input, method),
       headers: new Headers(init?.headers ?? raw?.headers),
       cache: init?.cache ?? raw?.cache,
       saved: new Map(

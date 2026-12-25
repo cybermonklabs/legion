@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { signedInClient } from "../../__tests__/reloaded-write";
+import { requestPath } from "../../__tests__/request-path";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, createApiClient } from "../../api/client";
 import type { Artifact } from "../../api/types";
@@ -235,8 +236,8 @@ function harness(documentDeleteHint = false) {
   let abortWire = false;
   let ignoreReadAbort = false;
   const observe = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const path = String(input);
     const method = init?.method ?? "GET";
+    const path = requestPath(input, method);
     const records = snapshotRows();
     const entry: FetchEntry = {
       method,
@@ -566,7 +567,7 @@ function harness(documentDeleteHint = false) {
       denyRemove = name;
     },
     sendWithoutPermit: async () => {
-      const sent = globalThis.fetch(target, {
+      const sent = globalThis.fetch(`${location.origin}${target}`, {
         method: "DELETE",
         headers: { "Dispatch-Login": "alice", "Dispatch-Web-Capabilities": "document-delete" },
       });

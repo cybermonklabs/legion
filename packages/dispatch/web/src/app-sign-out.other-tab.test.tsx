@@ -125,14 +125,21 @@ test.each(managedIdentityRoutes)(
   }
 );
 
-test.each(["alice", null, "bob"] as const)(
-  "a stale gone-holder reply (%j) cannot release or revoke a newer app hold",
-  async (identity) => {
+test.each([
+  ["alice", "alice"],
+  [null, "alice"],
+  ["bob", "alice"],
+  [null, null],
+  [null, "bob"],
+] as const)(
+  "a stale gone-holder reply (%j) cannot settle the newer hold before a fresh reply (%j)",
+  async (identity, verified) => {
     jest.useFakeTimers();
     const alice = seedRefusedDelete("alice");
     const bob = seedRefusedDelete("bob");
     const id = "new-hold-notes";
     const stale = Promise.withResolvers<Response>();
+    const fresh = Promise.withResolvers<Response>();
     let who: () => Response | Promise<Response> = () => identityAnswer("alice");
     const http = observeDeleteFetch(({ method, path }) => {
       if (path === "/auth/whoami") return who();
@@ -154,6 +161,7 @@ test.each(["alice", null, "bob"] as const)(
         await waitFor(() => expect(writes.managedHold("alice")).toBeDefined());
         const oldHold = writes.managedHold("alice");
         const press = confirmDelete(app.queryClient, id, "Delete notes held by a new tab");
+        void press.settled.catch(() => {});
         const held = press.raw();
         expect(JSON.parse(held ?? "null")).toMatchObject({ phase: "N", turn: 1 });
         const beforeGone = checks();
@@ -167,28 +175,42 @@ test.each(["alice", null, "bob"] as const)(
         second.say({ signingOut: "alice" });
         await waitFor(() => expect(writes.managedHold("alice")).not.toBe(oldHold));
         expect(writes.managedHold("alice")).toBeDefined();
+        who = () => fresh.promise;
         await act(async () => {
           stale.resolve(identityAnswer(identity));
         });
         await tick(0);
-        expect(checks()).toBe(beforeGone + 2);
+        const refreshes = identity === "alice" ? 0 : 1;
+        expect(checks()).toBe(beforeGone + 2 + refreshes);
         expect(press.raw()).toBe(held);
         expect(deleteBytes(alice.key)).toBe(alice.raw);
         expect(deleteBytes(bob.key)).toBe(bob.raw);
         expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting.*sign-in verification/i);
         expect(http.documentTraffic()).toEqual([]);
 
-        who = () => identityAnswer("alice");
-        second.say({ stillSignedIn: "alice" });
-        await waitFor(() => expect(checks()).toBe(beforeGone + 3));
-        await onRealTurns(
-          () => http.deletes().length > 0,
-          "the Delete after the new hold released"
-        );
-        await act(async () => press.settled);
-        assertSingleDelete(http.documentTraffic(), press.key, id);
-        expect(deleteBytes(alice.key)).toBe(alice.raw);
-        expect(deleteBytes(bob.key)).toBe(bob.raw);
+        await act(async () => fresh.resolve(identityAnswer(verified)));
+        await tick(0);
+        if (verified !== "alice") {
+          expect(press.raw()).toBeNull();
+          expect(deleteBytes(alice.key)).toBeNull();
+          expect(deleteBytes(bob.key)).toBe(bob.raw);
+          expect(writes.rows().some((row) => row.id === press.id)).toBe(false);
+          expect(http.documentTraffic()).toEqual([]);
+        } else {
+          expect(press.raw()).toBe(held);
+          expect(http.documentTraffic()).toEqual([]);
+          who = () => identityAnswer("alice");
+          second.say({ stillSignedIn: "alice" });
+          await waitFor(() => expect(checks()).toBe(beforeGone + 3 + refreshes));
+          await onRealTurns(
+            () => http.deletes().length > 0,
+            "the Delete after the new hold released"
+          );
+          await act(async () => press.settled);
+          assertSingleDelete(http.documentTraffic(), press.key, id);
+          expect(deleteBytes(alice.key)).toBe(alice.raw);
+          expect(deleteBytes(bob.key)).toBe(bob.raw);
+        }
       } finally {
         first.close();
         second.close();
@@ -200,6 +222,7 @@ test.each(["alice", null, "bob"] as const)(
       expect(http.documentTraffic()).toEqual(beforeBob);
     } finally {
       stale.resolve(identityAnswer("alice"));
+      fresh.resolve(identityAnswer("alice"));
       http.restore();
       realClock();
     }
@@ -285,15 +308,26 @@ test("an older gone-holder 401 still discards an ordinary issue write under a ne
     second.say({ signingOut: "alice" });
     await waitFor(() => expect(writes.heldSignOut("alice")).not.toBe(firstHold));
     expect(writes.heldSignOut("alice")).toBeDefined();
+    state.signedIn = false;
     await act(async () => {
       oldRead.reject(new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" }));
     });
     await tick(0);
     const afterRefusal = writes.rows().map((row) => row.label);
+    expect(keptWrites()).toEqual([]);
+    const afterRead = {
+      identity: app.queryClient.getQueryState(["whoami"])?.status,
+      aliceVisible: screen.queryByRole("link", { name: /^alice$/u }) !== null,
+    };
+    void aliceWrite(app.queryClient, attempts, "A different ordinary write");
+    await tick(500);
+    expect({ afterRead, attempts }).toEqual({
+      afterRead: { identity: "error", aliceVisible: false },
+      attempts: ["CORE-1 set to done"],
+    });
     second.say({ stillSignedIn: "alice" });
     await tick(8_000);
     expect({ afterRefusal, attempts: attempts.length }).toEqual({ afterRefusal: [], attempts: 1 });
-    expect(keptWrites()).toEqual([]);
   } finally {
     second.close();
     signer.close();

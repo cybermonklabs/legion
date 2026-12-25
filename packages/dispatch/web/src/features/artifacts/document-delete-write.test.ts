@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { signedInClient } from "../../__tests__/reloaded-write";
+import { requestPath } from "../../__tests__/request-path";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { Writes } from "../writes/write-store";
@@ -106,7 +107,7 @@ test.each(cases)("a missing-route retry reads the document again and sees $label
   ];
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
     const reply = answers[requests.length];
-    requests.push(`${init?.method ?? "GET"} ${input}`);
+    requests.push(`${init?.method ?? "GET"} ${requestPath(input, init?.method)}`);
     if (reply === undefined) throw new Error(`Unexpected request ${requests.at(-1)}`);
     return reply();
   };
@@ -163,7 +164,8 @@ test.each([
   let count = 0;
   let writes = 0;
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (input === byId) {
+    const path = requestPath(input, init?.method);
+    if (path === byId) {
       if (textIsGone && writes === 2) {
         trace.push("GET absent");
         return Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 });
@@ -171,11 +173,11 @@ test.each([
       trace.push(`GET ${count}`);
       return Response.json({ ...text, document_delete: true, delete_count: count });
     }
-    if (input === issueList) {
+    if (path === issueList) {
       trace.push("GET owner list");
       return Response.json([]);
     }
-    expect(input).toBe(target);
+    expect(path).toBe(target);
     expect(init?.method).toBe("DELETE");
     trace.push("DELETE");
     if (++writes === 1) {
@@ -301,7 +303,7 @@ test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => 
   ];
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
     const reply = answers[requests.length];
-    requests.push(`${init?.method ?? "GET"} ${input}`);
+    requests.push(`${init?.method ?? "GET"} ${requestPath(input, init?.method)}`);
     if (requests.length === 4) expect(init?.cache).toBe("no-store");
     if (reply === undefined) throw new Error(`Unexpected request ${requests.at(-1)}`);
     return reply();
@@ -373,7 +375,7 @@ test.each(["Stop trying", "Cancel"])(
     const ownerAnswer = Promise.withResolvers<unknown>();
     const requests: string[] = [];
     const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
-      requests.push(`${init?.method ?? "GET"} ${input}`);
+      requests.push(`${init?.method ?? "GET"} ${requestPath(input, init?.method)}`);
       if (requests.length === 1) return Response.json({ ...text, document_delete: true });
       if (requests.length === 2) return new Response("Not found", { status: 404 });
       if (requests.length === 3) return missingText();

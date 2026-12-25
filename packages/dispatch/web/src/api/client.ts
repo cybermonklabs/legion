@@ -58,7 +58,7 @@ import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
-  artifactDeleteSegment,
+  artifactDeletePathSegment,
   type Body,
   type FormBody,
   type Json200,
@@ -69,6 +69,7 @@ import {
   type QueryParams,
   type RequestBody,
   repoParams,
+  resolveDispatchRequestUrl,
   routeUrl,
   storedRepoParams,
 } from "./paths";
@@ -1020,7 +1021,8 @@ export class DispatchApiClient {
     uploaded?: (loaded: number, total: number) => void,
     bodyRead: "exchange" | "caller" = "exchange",
     trees = true,
-    artifactDelete?: ArtifactDeleteExchange
+    artifactDelete?: ArtifactDeleteExchange,
+    destination = path
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1047,7 +1049,8 @@ export class DispatchApiClient {
             uploaded,
             undefined,
             trees,
-            artifactDelete
+            artifactDelete,
+            destination
           )
         );
       } catch (error) {
@@ -1088,7 +1091,8 @@ export class DispatchApiClient {
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
           trees,
-          artifactDelete
+          artifactDelete,
+          destination
         )
       );
     } catch (error) {
@@ -1161,7 +1165,8 @@ export class DispatchApiClient {
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
     trees = true,
-    artifactDelete?: ArtifactDeleteExchange
+    artifactDelete?: ArtifactDeleteExchange,
+    destination = path
   ): Promise<Response> {
     const build = runningBuild();
     const sent = {
@@ -1215,7 +1220,9 @@ export class DispatchApiClient {
         observed = beginRead(path);
         // Saving permission and starting fetch must stay in the same turn.
         const inFlight =
-          upload === undefined ? this.fetchImpl(path, outgoing) : upload(path, outgoing, progress);
+          upload === undefined
+            ? this.fetchImpl(destination, outgoing)
+            : upload(destination, outgoing, progress);
         try {
           receipt?.started();
         } catch (error) {
@@ -1314,8 +1321,18 @@ export class DispatchApiClient {
     guard?: ArtifactDeleteWireGuard
   ): Promise<T> {
     const { body, method, path } = request;
-    if (guard === undefined && artifactDeleteSegment(request) !== undefined) {
-      return Promise.reject(retryCheckError(new Error("Document delete requires a wire guard.")));
+    let destination = path;
+    if (method === "DELETE") {
+      let url: URL;
+      try {
+        url = resolveDispatchRequestUrl(path);
+      } catch (error) {
+        return Promise.reject(retryCheckError(error));
+      }
+      if (guard === undefined && artifactDeletePathSegment(url.pathname) !== undefined) {
+        return Promise.reject(retryCheckError(new Error("Document delete requires a wire guard.")));
+      }
+      destination = url.href;
     }
     const artifactDelete = guard === undefined ? undefined : { guard, stopSignal };
     const keyed = goesUnderKey(method);
@@ -1382,7 +1399,8 @@ export class DispatchApiClient {
       progress,
       "exchange",
       true,
-      artifactDelete
+      artifactDelete,
+      destination
     );
   }
 

@@ -9,6 +9,7 @@ import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptWriteOf, signedInClient } from "../../__tests__/reloaded-write";
+import { requestPath } from "../../__tests__/request-path";
 import {
   ApiError,
   type ArtifactDeleteMode,
@@ -514,7 +515,7 @@ test.each([...detachedCases])("a detached Delete keeps the %s outcome", async (h
   let retrying = false;
   let holdRetryCheck = false;
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = `${init?.method ?? "GET"} ${input}`;
+    const request = `${init?.method ?? "GET"} ${requestPath(input, init?.method)}`;
     requests.push(request);
     if (request === `GET ${textPath}`) {
       if (retrying) return Response.json({ document_delete: true, delete_count: 0 });
@@ -829,7 +830,8 @@ test.each([
   }
   const otherTrace: string[] = [];
   const trace: string[] = [];
-  const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
+  const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = requestPath(input, init?.method);
     if (path === other.path) {
       otherTrace.push(init?.method ?? "GET");
       return new Response(null, { status: 204 });

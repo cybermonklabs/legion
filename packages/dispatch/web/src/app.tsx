@@ -1199,14 +1199,15 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
     await settled.promise;
     who = await signedInNow();
   }
+  const ordinaryIdentity = who === undefined ? login : who;
+  if (ordinaryIdentity === null) writes.dropLogin(login, false);
+  else if (ordinaryIdentity === login) writes.releaseUnsettled(login, held);
+  else writes.release(login, held);
+
+  // The captured generation qualifies only this reply for document Delete.
   writes.expectManagedIdentity(login, generation);
   writes.resolveManagedHold(login, generation, who);
-  if (who === null) writes.dropLogin(login, false);
-  else if (who === login || who === undefined) writes.releaseUnsettled(login, held);
-  else writes.release(login, held);
-  if (who !== undefined && who !== login && writes.managedHold(login) === undefined) {
-    void askSignInAgain(queryClient);
-  }
+  if (ordinaryIdentity !== login) void askSignInAgain(queryClient);
 }
 
 export function AuthGate(): ReactNode {
