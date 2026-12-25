@@ -244,14 +244,6 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 					out.summary = append(out.summary, fmt.Sprintf("staging CI run %d: %s %s", e.Run.ID, target.Label, target.Status))
 				}
 			}
-			if e.MainCI != nil {
-				for _, target := range e.MainCI.Targets {
-					out.summary = append(out.summary, fmt.Sprintf("main CI run %d: %s %s", e.MainCI.Run, target.Label, target.Status))
-				}
-			}
-			if e.MainCIError != "" {
-				out.summary = append(out.summary, "main CI context unreadable: "+e.MainCIError)
-			}
 			return
 		}
 		failed, err := goalCIFailure(e)
