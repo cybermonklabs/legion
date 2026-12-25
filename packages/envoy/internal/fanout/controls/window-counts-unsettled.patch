@@ -1,0 +1,24 @@
+Control window-counts-unsettled of fanout-v-soft-limit: the production partition counts only
+unsettled sources against Batch, so settled sources accumulate above its committed checkpoint.
+It must fail TestAFullWindowCommitsAtOnceWhileTheStoreHasRoom:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 90s -run '^TestAFullWindowCommitsAtOnceWhileTheStoreHasRoom$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1483,7 +1483,15 @@
+ func (p *Partition) batch() int { return cmp.Or(p.cfg.Batch, DefaultBatch) }
+ 
+ // uncommitted is how many sources the owner holds above its committed checkpoint (window).
+-func (p *Partition) uncommitted() int { return len(p.window) }
++func (p *Partition) uncommitted() int {
++	n := 0
++	for _, seq := range p.window {
++		if seq > p.settled {
++			n++
++		}
++	}
++	return n
++}
+ 
+ // room is how many more sources the owner may take: Config.Batch less the sources it holds above
+ // its committed checkpoint and those it has taken and not decided yet.
