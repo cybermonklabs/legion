@@ -14,7 +14,8 @@ var codec = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Co
 	"Workflow.owed_get_put", "Workflow.event_get_put", "Workflow.report_get_put", "Workflow.effect_get_put",
 	"Workflow.owe_get_put", "Workflow.handoff_get_put", "Workflow.notice_get_put", "Workflow.refusal_get_put",
 	"Workflow.workPoint_get_put", "Workflow.mergerReceipt_get_put", "Workflow.attestation_get_put",
-	"Workflow.told_get_put", "Workflow.mergeForward_get_put", "Workflow.landedMergeForward_get_put",
+	"Workflow.told_get_put", "Workflow.branchAhead_get_put", "Workflow.mergeForward_get_put",
+	"Workflow.landedMergeForward_get_put",
 	"Workflow.push_get_put", "Workflow.reviewDecision_get_put", "Workflow.deferredStuck_get_put",
 	"Workflow.stuckTold_get_put", "Workflow.childrenWait_get_put", "Workflow.openChild_get_put",
 	"Workflow.restingRoot_get_put", "Workflow.input_get_put", "Workflow.reviewRead_get_put",
@@ -45,6 +46,7 @@ func TestLean_mergerReceipt_get_put(t *testing.T) {
 }
 func TestLean_attestation_get_put(t *testing.T) { codec.Check(t, "Workflow.attestation_get_put") }
 func TestLean_told_get_put(t *testing.T)        { codec.Check(t, "Workflow.told_get_put") }
+func TestLean_branchAhead_get_put(t *testing.T) { codec.Check(t, "Workflow.branchAhead_get_put") }
 func TestLean_mergeForward_get_put(t *testing.T) {
 	codec.Check(t, "Workflow.mergeForward_get_put")
 }

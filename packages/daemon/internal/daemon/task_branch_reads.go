@@ -2,14 +2,11 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -32,16 +29,13 @@ import (
 // heard, or a force push left the heard commit off the branch), the row reads again after the
 // runtime's wait (mergeStateWait), since a read of an older head than the one heard is a read the
 // workflow would refuse. Then it compares the task's base (record.StoredPlan.BaseOf) with that head,
-// once, and judges from that one compare alone. A head that holds nothing the base lacks applies
-// Ahead false at that head. A head that holds a commit the base lacks gets the task's pull request
-// and its record (recordTaskPullRequest: the one open on the branch onto the base already, else one
-// opened), and the read applies Ahead with that pull request's number, so an ahead answer always
-// names a pull request the record holds. A base that came to hold the head after the compare is
-// GitHub's refusal of the open, which fails the row: it runs again on its backoff, and its next
-// compare finds nothing ahead. Either answer is applied as intake.TaskBranchRead, naming the head
+// once, and applies what that compare found as intake.TaskBranchRead: Ahead false where the head
+// holds nothing the base lacks, Ahead true where it holds a commit the base lacks, naming the head
 // read and the head heard it holds, under an event id that names the row, so a row run again after
-// its finish was lost applies it once. A read or a write of GitHub that fails fails the row, which
-// runs again on its backoff.
+// its finish was lost applies it once. It reads and writes nothing else: the daemon opens no pull
+// request (R12 of dispatch://INFRA-3570); on an ahead read the workflow core tells the task's merger
+// and owner to open it (its tellBranchAhead). A read of GitHub that fails fails the row, which runs
+// again on its backoff.
 func (r *outbox) taskBranchRead(ctx context.Context, row record.OutboxRow, payload record.TaskBranchRead) error {
 	var issue *record.Issue
 	var stored *record.StoredPlan
@@ -111,55 +105,9 @@ func (r *outbox) taskBranchRead(ctx context.Context, row record.OutboxRow, paylo
 		"branch", branch, "base", base, "head", head, "heard", task.BranchHead, "aheadBy", comparison.AheadBy, "status", comparison.Status)
 	fact := intake.TaskBranchRead{Issue: issue.Key, Generation: issue.Generation, Task: task.Task, Head: head, Heard: task.BranchHead,
 		Ahead: comparison.AheadBy > 0}
-	if fact.Ahead {
-		pull, err := r.recordTaskPullRequest(ctx, row, github, repo, *issue, task.Task, branch, base)
-		if err != nil {
-			return fmt.Errorf("record the pull request of task %s of %s, whose branch at %s holds work its base lacks: %w", task.Task, issue.Key, head, err)
-		}
-		fact.PullRequest = pull.Number
-	}
 	id := fmt.Sprintf("task-branch-read:%s:%d:%s:%d", issue.Key, issue.Generation, task.Task, row.ID)
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...); err != nil {
 		return fmt.Errorf("apply the read of the branch of task %s of %s: %w", task.Task, issue.Key, err)
 	}
 	return nil
-}
-
-// recordTaskPullRequest gives task of issue, whose branch the read of row found holding a commit
-// base lacks, its pull request on GitHub (pullRequestOfTask: the one open on branch onto base
-// already, else one it opens) and records it as the task's own, through the route a read of GitHub
-// records a pull request by: the opened its webhook would have carried (intake.OpenedOn), naming
-// the repository as that webhook's fact would (heardSpelling), applied through the outbox's handlers
-// at the stream's position read just before the open (PullRequestOpened.StreamAt), so the facts
-// intake kept for it apply in stream order. The read found the task with no pull request of its own
-// in any state, so the opened is no reopen. Its event id names the row and what the read observed,
-// the pull request and its head, so a row run again applies the same observation once. The pull
-// request is then the task's own without any opened of GitHub's: its merger is given it as the
-// workflow gives a task at its merge its own pull request. It answers the pull request as GitHub
-// answered it. A spelling or a stream position it cannot read fails the row, as a read of GitHub
-// that fails does.
-func (r *outbox) recordTaskPullRequest(ctx context.Context, row record.OutboxRow, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, task, branch, base string) (githubrest.PullRequest, error) {
-	if r.heardSpelling == nil {
-		return githubrest.PullRequest{}, errors.New("task branch read executor has no spelling of the repository GitHub intake hears")
-	}
-	streamAt := r.streamAt
-	if streamAt == nil {
-		streamAt = streamPointWithoutConsumers
-	}
-	at, err := streamAt(ctx)
-	if err != nil {
-		return githubrest.PullRequest{}, fmt.Errorf("read the stream's position before the open of the pull request of %s: %w", branch, err)
-	}
-	held, err := r.pullRequestOfTask(ctx, github, repo, issue, task, branch, base)
-	if err != nil {
-		return githubrest.PullRequest{}, err
-	}
-	name := r.heardSpelling(issue.GitHubRepo)
-	opened := intake.OpenedOn(name, branch, held.Pull)
-	opened.StreamAt = at
-	id := fmt.Sprintf("task-branch-read-opened:%s:%d:%s:%d:%s#%d:%s", issue.Key, issue.Generation, task, row.ID, name, held.Pull.Number, held.Pull.Head.SHA)
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, opened, r.handlers...); err != nil {
-		return githubrest.PullRequest{}, fmt.Errorf("record %s#%d, the pull request of task %s of %s: %w", name, held.Pull.Number, task, issue.Key, err)
-	}
-	return held.Pull, nil
 }

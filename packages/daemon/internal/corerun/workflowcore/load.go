@@ -132,6 +132,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err != nil {
 			return workflow.State{}, err
 		}
+		if l.planned {
+			if task.BranchAhead, err = branchAhead(*issue, stored, l.task); err != nil {
+				return workflow.State{}, err
+			}
+		}
 		if task.At > 0 && task.At <= int64(len(l.phases)) {
 			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
 		}
@@ -358,6 +363,22 @@ func branchClear(task record.PlanTask) bool {
 	return task.BranchReadHead != "" && task.BranchReadHead == task.BranchHead
 }
 
+// branchAhead is the last read of task's branch where it found commits its base lacks, at the last
+// head the daemon heard for that branch, as branchClear reads a clear one: the head that read found
+// ahead (record.PlanTask.BranchAheadHead), where it is not empty and is BranchHead, with the
+// task's branch (record.PlanTask.BranchOf) and the base the read compared it with
+// (record.StoredPlan.BaseOf). The zero value where no such read stands.
+func branchAhead(issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (workflow.BranchAhead, error) {
+	if stored == nil || task.BranchAheadHead == "" || task.BranchAheadHead != task.BranchHead {
+		return workflow.BranchAhead{}, nil
+	}
+	base, err := stored.BaseOf(issue, task.Task)
+	if err != nil {
+		return workflow.BranchAhead{}, err
+	}
+	return workflow.BranchAhead{Head: task.BranchAheadHead, Branch: task.BranchOf(issue.Key), Base: base}, nil
+}
+
 // withPull sets t's own pull request fields from pr, t's own pull request; nil leaves them empty.
 func withPull(t *workflow.Task, pr *record.PullRequest) {
 	if pr == nil {
@@ -542,10 +563,11 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 	}
 }
 
-// toldKinds are the kinds of what the attestation tells once, each a source of processed_events: an
-// input's head told to the tasks that need it, and a rejection that returns nothing told to the
-// reviewer (workflow's tellRejection).
-var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
+// toldKinds are the kinds of what the core tells once, each a source of processed_events: an input's
+// head told to the tasks that need it, a rejection that returns nothing told to the reviewer
+// (workflow's tellRejection), and a branch ahead of its base told to the merger and the owner
+// (workflow's tellBranchAhead).
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldBranchAhead}
 
 // told is each mark of what the attestation told on the issue's generation, by kind and key.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {

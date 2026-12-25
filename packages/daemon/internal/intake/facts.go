@@ -2005,28 +2005,23 @@ func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue,
 
 // TaskBranchRead is the daemon's read of the branch of task Task of Issue's plan at Generation
 // (record.TaskBranchRead) ending: never decoded from an event. The read found GitHub's head of the
-// branch at Head and compared the task's base with that head, once. Ahead says the branch holds a
-// commit its base lacks; the read then answers with PullRequest, the number of the task's pull
-// request it opened or found open on the branch onto the base, which it recorded as the task's own
-// before this fact (the opened its webhook would have carried), and with Ahead false PullRequest is
-// 0. Heard is the head the record held as the last heard for the branch when the read began
-// (record.PlanTask.BranchHead), which Head holds: the head itself, or an earlier one GitHub found
-// Head to contain; "" where none was heard. The workflow's handler takes a read with nothing
-// ahead as clearing the branch at Head (record.Store.SetTaskBranchRead) only where the task still
-// stands at its merge with no pull request of its own and the last head heard for the branch is
-// still Heard or is Head, so a commit heard after the read began lapses it; otherwise it records
-// nothing, and the settle it raises asks the next read where the merge still waits for one. A read
-// ahead fails where the task still stands at its merge with no pull request of its own recorded
-// (workflow's taskBranchRead). Like every fact, it applies under the one fact lock (ApplyFact,
-// SerializeFacts).
+// branch at Head and compared the task's base with that head, once; Ahead says the branch holds a
+// commit its base lacks. The read writes nothing to GitHub. Heard is the head the record held as
+// the last heard for the branch when the read began (record.PlanTask.BranchHead), which Head holds:
+// the head itself, or an earlier one GitHub found Head to contain; "" where none was heard. The
+// workflow's handler records the read at Head, clear (record.Store.SetTaskBranchRead) or ahead
+// (SetTaskBranchAhead), only where the task still stands at its merge with no pull request of its
+// own and the last head heard for the branch is still Heard or is Head, so a commit heard after the
+// read began lapses it; otherwise it records nothing, and the settle it raises asks the next read
+// where the merge still waits for one (workflow's taskBranchRead). Like every fact, it applies under
+// the one fact lock (ApplyFact, SerializeFacts).
 type TaskBranchRead struct {
-	Issue       string
-	Generation  uint64
-	Task        string
-	Head        string
-	Heard       string
-	Ahead       bool
-	PullRequest int
+	Issue      string
+	Generation uint64
+	Task       string
+	Head       string
+	Heard      string
+	Ahead      bool
 }
 
 func (f TaskBranchRead) namedIssue() (string, bool) { return f.Issue, true }

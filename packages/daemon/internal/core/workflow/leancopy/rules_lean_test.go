@@ -1325,6 +1325,54 @@ func TestLean_PullRequestRules_rule_determines(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.rule_determines")
 }
 
+var r3WorkflowWitnessesMovesOnOwnRowCases = leanlink.NewTheorems("../../lean",
+	"Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+	"Workflow.Witnesses.MovesOnOwnRowCases.linked_finishes",
+	"Workflow.Witnesses.MovesOnOwnRowCases.linked_finish_breaks_main",
+	"Workflow.Witnesses.MovesOnOwnRowCases.linked_new_form",
+	"Workflow.Witnesses.MovesOnOwnRowCases.rule2_keeps_tasks",
+	"Workflow.Witnesses.MovesOnOwnRowCases.rule2_takes_merge",
+	"Workflow.Witnesses.MovesOnOwnRowCases.rule2_breaks_main",
+	"Workflow.Witnesses.MovesOnOwnRowCases.rule2_new_form",
+	"Workflow.Witnesses.MovesOnOwnRowCases.rule2_held_control",
+	"Workflow.Witnesses.MovesOnOwnRowCases.main_holds_at_implementer")
+
+func TestLean_Witnesses_MovesOnOwnRowCases_linked_finishes(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.linked_finishes")
+}
+
+func TestLean_Witnesses_MovesOnOwnRowCases_linked_finish_breaks_main(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.linked_finish_breaks_main")
+}
+
+func TestLean_Witnesses_MovesOnOwnRowCases_linked_new_form(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.linked_new_form")
+}
+
+func TestLean_Witnesses_MovesOnOwnRowCases_rule2_keeps_tasks(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.rule2_keeps_tasks")
+}
+
+func TestLean_Witnesses_MovesOnOwnRowCases_rule2_takes_merge(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.rule2_takes_merge")
+}
+
+func TestLean_Witnesses_MovesOnOwnRowCases_rule2_breaks_main(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.rule2_breaks_main")
+}
+
+func TestLean_Witnesses_MovesOnOwnRowCases_rule2_new_form(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.rule2_new_form")
+}
+
+func TestLean_Witnesses_MovesOnOwnRowCases_rule2_held_control(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.rule2_held_control")
+}
+
+func TestLean_Witnesses_MovesOnOwnRowCases_main_holds_at_implementer(t *testing.T) {
+	r3WorkflowWitnessesMovesOnOwnRowCases.Check(t, "Workflow.Witnesses.MovesOnOwnRowCases.main_holds_at_implementer")
+}
+
 var r3WorkflowSettlePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
 	"Workflow.settle_passes_step")
 

@@ -192,18 +192,22 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ hp => exact hM hp
     | closeHeld _ hp => exact hM hp
     | pullRequestClosed _ hp => exact hM hp
+    | branchAhead _ hp _ _ _ => exact hM hp
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
   | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
 
-/-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and its own
-pull request is neither open, merged nor closed: M7's merge notices read its own pull request merged
-(`mergedIntoIssueBase`, and `closeHeld` through `onMainByOwnPullRequest`) or closed, M8 open, and M6 for an unstarted
-task and M9 need it at place 0, where no step, so no merge, stands. -/
+/-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, its own
+pull request is neither open, merged nor closed, and no branch-ahead tell of it stands (`hA`: no read found its branch
+ahead, or no told record of the tell, `aheadTold`, stands): M7's merge notices read its own pull request merged
+(`mergedIntoIssueBase`, and `closeHeld` through `onMainByOwnPullRequest`) or closed, or that tell (`branchAhead`), M8
+open, and M6 for an unstarted task and M9 need it at place 0, where no step, so no merge, stands. `hA` defaults to
+`decide +kernel`, which decides it on a concrete state. -/
 theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (hO : ¬ StartOwed s t)
     (hR : ¬ ReportOwed s t) (hM : phaseAt t = Merging) (hOp : t.pullState ≠ PullRequestOpen)
-    (hMg : t.pullState ≠ PullRequestMerged) (hCl : t.pullState ≠ PullRequestClosed) (h0 : t.«at» ≠ 0) :
+    (hMg : t.pullState ≠ PullRequestMerged) (hCl : t.pullState ≠ PullRequestClosed) (h0 : t.«at» ≠ 0)
+    (hA : t.branchAhead.head = "" ∨ aheadTold s t ∉ s.told := by decide +kernel) :
     ¬ NextMove reaches s t := by
   have hs : t.state = TaskRunning := hI.1
   have hw : t.wait = "" := hI.2
@@ -230,6 +234,10 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ _ hm => exact hMg hm
     | closeHeld _ _ hm => rw [hom] at hm; exact absurd hm (by decide)
     | pullRequestClosed _ _ hc => exact hCl hc
+    | branchAhead _ _ _ hh ht =>
+      rcases hA with hA | hA
+      · exact hh hA
+      · exact hA ht
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2

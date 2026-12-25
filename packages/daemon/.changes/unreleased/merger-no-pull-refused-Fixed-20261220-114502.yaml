@@ -5,12 +5,12 @@ body: >-
   completion finishes it; with linked pull requests to merge, the merge of the last of them onto the
   issue's base finishes it. Before it finishes, the daemon reads the task's branch against its base
   (a new outbox row, task_branch_read) at the newest head it heard for that branch, and judges from
-  that one compare: where the branch holds nothing its base lacks the merge finishes; where it holds
-  work, the daemon takes the pull request already open on that branch onto the base, or opens one,
-  records it as the task's own at once, with no wait for GitHub's webhook, and the merge waits for
-  the merger to merge it, so a commit pushed after the join is never dropped. A base that came to
-  hold the branch after that compare makes the open fail, and the read runs again and finishes the
-  merge. The merger's completion stays taken, and the finish is judged again on every settle of
+  that one compare, writing nothing to GitHub: where the branch holds nothing its base lacks the
+  merge finishes; where it holds work, the merge waits, and the merger (a role message) and the
+  architect (a pull-request-missing notice) are told once for that head, in the same words, to open
+  the pull request of that branch onto its base and merge it, so a commit pushed after the join is
+  never dropped. A push to the branch makes the read stand no more, and the branch is read again.
+  A leave drops the reads of a task's branch that wait to run. The merger's completion stays taken, and the finish is judged again on every settle of
   the issue, so a merge whose last hold clears with no new merge event (the boot's read of the links,
   the removal of the last link) still finishes. The task is done at its merge and the issue waits in
   verifying, as after the merge of a task's own pull request. Its merge snapshot names the newest

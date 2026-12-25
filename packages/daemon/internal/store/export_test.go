@@ -5,8 +5,8 @@ package store
 // applied through a version (migrateThrough), one embedded migration applied out of stamp order
 // (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
 // (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
-// plan_tasks.agent_wait_effect (coreAgentWaitVersion) and plan_tasks.branch_head and
-// branch_read_head (taskBranchReadVersion), which this release's run and plan readers name. A test
+// plan_tasks.agent_wait_effect (coreAgentWaitVersion) and plan_tasks.branch_head, branch_read_head
+// and branch_ahead_head (taskBranchReadVersion), which this release's run and plan readers name. A test
 // that reads the daemon's state through internal/projection cannot be part of this package, since
 // projection imports internal/api, which imports this package, so such a test is store_test's, and
 // it runs under this package's TestMain.

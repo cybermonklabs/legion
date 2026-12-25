@@ -1285,11 +1285,13 @@ type Store interface {
 	SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
 	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
 	// SetTaskBranchHead writes the head a writer of a commit to task's branch left as the last head
-	// heard for it ("" for none named, which drops the branch's read), and SetTaskBranchRead the
-	// head at which a read found the branch holding nothing its base lacks (PlanTask.BranchHead,
-	// BranchReadHead).
+	// heard for it ("" for none named, which drops the branch's reads), SetTaskBranchRead the head
+	// at which a read found the branch holding nothing its base lacks, and SetTaskBranchAhead the
+	// head at which a read found it holding commits its base lacks (PlanTask.BranchHead,
+	// BranchReadHead, BranchAheadHead).
 	SetTaskBranchHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
 	SetTaskBranchRead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
+	SetTaskBranchAhead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
 	// TaskBranchReadWaiting says whether a task_branch_read row of task of issue at generation waits
 	// in the outbox, due or backing off, under no live lease: a read queued now would read what it
 	// reads.

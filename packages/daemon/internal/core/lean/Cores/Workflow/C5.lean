@@ -2150,17 +2150,23 @@ theorem Ok.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (h : 
   rw [forgetRunningAgent_tasks]
   exact C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of its
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, the finish of its
 merge from the stepping with `movedAt` the step's time (`Ok.finishMerge`), where the event finishes it (`hfin`, read
-where the finish happens: the task has nothing left to merge). -/
+where the finish happens: the task has nothing left to merge), or the tell of a branch ahead (a told record and quiet
+effects, `C5Reach.tellBranchAhead_cases`). -/
 theorem Ok.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Ok s e A st)
     (hfin : mergeFinishes st.s (st.s.tasks.getD ti default) = true → C5Frames.DistinctTasks s →
       FinishedByEvent s e (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at») :
     Ok s e A (settleMergeFinish st ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, hq, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, hq, he⟩ | ⟨hm, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact ok_emit h hq
   · exact Ok.finishMerge (ok_update h h.lines) (hfin hm)
+  · rcases C5Reach.tellBranchAhead_cases st (st.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, hg⟩ | ⟨T, f, g, h2, hf, hg⟩ <;> rw [h2]
+    · exact h
+    · exact ok_emit (ok_update h h.lines) (C5Reach.quiet_notice hg)
+    · exact ok_emit (ok_emit (ok_update h h.lines) (C5Reach.quiet_roleMessage hf)) (C5Reach.quiet_notice hg)
 
 /-- A return's leaving of its place (`leftFrom`): to another place, the withdrawal `ok_moot_left` keeps, where the
 event enters the task at another place (`hleft`); to its own place, nothing. -/

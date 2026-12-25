@@ -160,13 +160,14 @@ theorem mergeTrigger_fst (x : State) (T : Task) : (mergeTrigger x T default).1 =
   split <;> rfl
 
 /-- What the merge's finish at the task at `ti` does (`settleMergeFinish`): nothing; the read of the branch that the
-finish waits for (`read_branch`, a quiet effect); or, where the task has nothing left to merge (`mergeFinishes`) and
-its branch read clear (`branchClear`), the finish of its merge (`finishMerge`) from the stepping with `movedAt` the
-step's time. -/
+finish waits for (`read_branch`, a quiet effect); where the task has nothing left to merge (`mergeFinishes`) and its
+branch read clear (`branchClear`), the finish of its merge (`finishMerge`) from the stepping with `movedAt` the step's
+time; or, where its branch read ahead, the tell of that (`tellBranchAhead`). -/
 theorem settleMergeFinish_cases (st : Stepping) (ti : Nat) (linked : PullRequestKey) :
     settleMergeFinish st ti linked = st ∨ (∃ f, Quiet f ∧ settleMergeFinish st ti linked = (emit st f).2) ∨
       (mergeFinishes st.s (st.s.tasks.getD ti default) = true ∧ (st.s.tasks.getD ti default).branchClear = true ∧
-        ∃ merge, settleMergeFinish st ti linked = finishMerge { st with s.movedAt := st.«at» } ti merge) := by
+        ∃ merge, settleMergeFinish st ti linked = finishMerge { st with s.movedAt := st.«at» } ti merge) ∨
+      settleMergeFinish st ti linked = tellBranchAhead st (st.s.tasks.getD ti default) := by
   unfold settleMergeFinish
   simp only [↓pairMatch]
   by_cases hm : mergeFinishes st.s (st.s.tasks.getD ti default) = true
@@ -174,14 +175,71 @@ theorem settleMergeFinish_cases (st : Stepping) (ti : Nat) (linked : PullRequest
     · left
       simp only [hm, hg, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
     · cases hb : (st.s.tasks.getD ti default).branchClear
-      · right; left
-        refine ⟨_, ?_, by simp only [hm, hg, hb, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]; rfl⟩
-        exact quiet_of rfl
-      · right; right
+      · cases ha : ((st.s.tasks.getD ti default).branchAhead.head != "")
+        · right; left
+          refine ⟨_, ?_, by
+            simp only [hm, hg, hb, ha, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]; rfl⟩
+          exact quiet_of rfl
+        · right; right; right
+          simp only [hm, hg, hb, ha, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+      · right; right; left
         exact ⟨hm, rfl, _, by simp only [hm, hg, hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; rfl⟩
   · left
     simp only [Bool.not_eq_true] at hm
     simp only [hm, Bool.not_false, ↓reduceIte]
+
+/-- A role message is quiet. -/
+theorem quiet_roleMessage {f : Effect} (h : f.kind = EffectRoleMessage) : Quiet f :=
+  quiet_of (by rw [h]; decide)
+
+/-- A notice is quiet. -/
+theorem quiet_notice {f : Effect} (h : f.kind = EffectNotice) : Quiet f :=
+  quiet_of (by rw [h]; decide)
+
+/-- What the tell of a branch ahead does (`tellBranchAhead`): nothing where its told record stands; else it writes the
+record (`told`), and emits the notice to the owner, after a role message to the merger where there is one. -/
+theorem tellBranchAhead_cases (st : Stepping) (t : Task) :
+    tellBranchAhead st t = st ∨
+      (∃ T g, tellBranchAhead st t = (emit { st with s.told := T } g).2 ∧ g.kind = EffectNotice) ∨
+      (∃ T f g, tellBranchAhead st t = (emit (emit { st with s.told := T } f).2 g).2 ∧
+        f.kind = EffectRoleMessage ∧ g.kind = EffectNotice) := by
+  unfold tellBranchAhead
+  by_cases hc : st.s.told.contains (aheadTold st.s t) = true
+  · left; rw [if_pos hc]
+  · rw [if_neg hc]
+    dsimp only
+    split
+    · exact Or.inr (Or.inr ⟨_, _, _, rfl, rfl, rfl⟩)
+    · exact Or.inr (Or.inl ⟨_, _, rfl, rfl⟩)
+
+/-- After the tell of a branch ahead its told record stands: it stood already, or the tell wrote it. -/
+theorem tellBranchAhead_told (st : Stepping) (t : Task) : aheadTold st.s t ∈ (tellBranchAhead st t).s.told := by
+  unfold tellBranchAhead
+  by_cases hc : st.s.told.contains (aheadTold st.s t) = true
+  · rw [if_pos hc]
+    simpa using hc
+  · rw [if_neg hc]
+    dsimp only
+    split
+    all_goals
+      show aheadTold st.s t ∈ putTold st.s.told (aheadTold st.s t)
+      unfold putTold
+      exact mem_put_self _ _ _
+
+/-- The tell of a branch ahead writes no task, run, row, owed task, evidence or plan field: only the told records, the
+last effect id and the effects. -/
+theorem tellBranchAhead_frame (st : Stepping) (t : Task) :
+    (tellBranchAhead st t).s.tasks = st.s.tasks ∧ (tellBranchAhead st t).s.runs = st.s.runs ∧
+      (tellBranchAhead st t).s.rows = st.s.rows ∧ (tellBranchAhead st t).s.owed = st.s.owed ∧
+      (tellBranchAhead st t).s.openRuns = st.s.openRuns ∧ (tellBranchAhead st t).s.applied = st.s.applied ∧
+      (tellBranchAhead st t).s.movedAt = st.s.movedAt ∧ (tellBranchAhead st t).s.evidence = st.s.evidence ∧
+      (tellBranchAhead st t).s.attests = st.s.attests ∧ (tellBranchAhead st t).s.issue = st.s.issue ∧
+      (tellBranchAhead st t).s.generation = st.s.generation ∧
+      ∃ l, (tellBranchAhead st t).effects = st.effects ++ l := by
+  rcases tellBranchAhead_cases st t with he | ⟨T, g, he, -⟩ | ⟨T, f, g, he, -, -⟩ <;> rw [he]
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, [], (List.append_nil _).symm⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, _, rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, _, List.append_assoc _ _ _⟩
 
 /-- The read of the branch of `T` that the merge's finish asks (`read_branch`, naming `T`'s merge). -/
 def readBranchEffect (T : Task) : Effect :=
@@ -206,11 +264,25 @@ and its branch has no clear read. -/
 theorem settleMergeFinish_of_read (st : Stepping) (ti : Nat) (linked : PullRequestKey)
     (hm : mergeFinishes st.s (st.s.tasks.getD ti default) = true)
     (hg : (mergeTrigger st.s (st.s.tasks.getD ti default) linked).2 = true)
-    (hb : (st.s.tasks.getD ti default).branchClear = false) :
+    (hb : (st.s.tasks.getD ti default).branchClear = false)
+    (ha : (st.s.tasks.getD ti default).branchAhead.head = "") :
     settleMergeFinish st ti linked = (emit st (readBranchEffect (st.s.tasks.getD ti default))).2 := by
+  have ha' : ((st.s.tasks.getD ti default).branchAhead.head != "") = false := by simp [ha]
   unfold settleMergeFinish
-  simp only [↓pairMatch, hm, hg, hb, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+  simp only [↓pairMatch, hm, hg, hb, ha', Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
   try rfl
+
+/-- The merge's finish tells a branch ahead where the task has nothing left to merge, something finishes it, its branch
+has no clear read, and a read found it ahead. -/
+theorem settleMergeFinish_of_ahead (st : Stepping) (ti : Nat) (linked : PullRequestKey)
+    (hm : mergeFinishes st.s (st.s.tasks.getD ti default) = true)
+    (hg : (mergeTrigger st.s (st.s.tasks.getD ti default) linked).2 = true)
+    (hb : (st.s.tasks.getD ti default).branchClear = false)
+    (ha : (st.s.tasks.getD ti default).branchAhead.head ≠ "") :
+    settleMergeFinish st ti linked = tellBranchAhead st (st.s.tasks.getD ti default) := by
+  have ha' : ((st.s.tasks.getD ti default).branchAhead.head != "") = true := bne_iff_ne.mpr ha
+  unfold settleMergeFinish
+  simp only [↓pairMatch, hm, hg, hb, ha', Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
 
 /-- The merge's finish finishes the merge where the task has nothing left to merge, something finishes it, and its
 branch read clear. -/
@@ -1125,13 +1197,15 @@ theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : Rea
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
   | @settleMergeFinish X' _ hp =>
     have hk := hp.kept
-    rcases settleMergeFinish_cases X' (Case.index s r) default with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;>
+    rcases settleMergeFinish_cases X' (Case.index s r) default with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;>
       rw [he]
     · exact ⟨hk.waits, fun _ => hk.ids⟩
     · exact ⟨hk.waits, fun _ => hk.ids⟩
     · rw [finishMerge_tasks]
       exact ⟨Waits.set hk.waits (fun h => absurd (show TaskVerifying = TaskRunning from h) (by decide)),
         fun hd => ids_put rfl hk.ids⟩
+    · rw [(tellBranchAhead_frame X' _).1]
+      exact ⟨hk.waits, fun _ => hk.ids⟩
   | plain f _ _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
 

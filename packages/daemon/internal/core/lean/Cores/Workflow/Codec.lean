@@ -49,6 +49,15 @@ instance : Wire Told where
     pure (⟨kind, key⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire BranchAhead where
+  put x rest := Wire.put x.head <| Wire.put x.branch <| Wire.put x.base rest
+  get bs := do
+    let (head, bs) ← Wire.get (α := String) bs
+    let (branch, bs) ← Wire.get (α := String) bs
+    let (base, bs) ← Wire.get (α := String) bs
+    pure (⟨head, branch, base⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire LandedMergeForward where
   put x rest := Wire.put x.head <| Wire.put x.landed rest
   get bs := do
@@ -218,7 +227,8 @@ instance : Wire Task where
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
-    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.branchClear rest
+    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.branchClear <|
+    Wire.put x.branchAhead rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -246,10 +256,11 @@ instance : Wire Task where
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
     let (branchClear, bs) ← Wire.get (α := Bool) bs
+    let (branchAhead, bs) ← Wire.get (α := BranchAhead) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, readCompared, readComparedKnown, pullRepo,
-      pullNumber, branchClear⟩, bs)
+      pullNumber, branchClear, branchAhead⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -787,6 +798,9 @@ theorem attestation_get_put (v : Attestation) (rest : List UInt8) :
   Wire.get_put v rest
 theorem told_get_put (v : Told) (rest : List UInt8) : Wire.get (Wire.put v rest) = some (v, rest) :=
   Wire.get_put v rest
+theorem branchAhead_get_put (v : BranchAhead) (rest : List UInt8) :
+    Wire.get (Wire.put v rest) = some (v, rest) :=
+  Wire.get_put v rest
 theorem mergeForward_get_put (v : MergeForward) (rest : List UInt8) :
     Wire.get (Wire.put v rest) = some (v, rest) :=
   Wire.get_put v rest
@@ -861,6 +875,9 @@ instance : Mark Attestation where
 instance : Mark Told where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.key⟩
 
+instance : Mark BranchAhead where
+  mark p x := ⟨Mark.mark (p + 1) x.head, Mark.mark (p + 2) x.branch, Mark.mark (p + 3) x.base⟩
+
 instance : Mark LandedMergeForward where
   mark p x := ⟨Mark.mark (p + 1) x.head, Mark.mark (p + 2) x.landed⟩
 
@@ -924,7 +941,7 @@ instance : Mark Task where
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.passedHeadOnMain, Mark.mark (p + 22) x.readCompared,
     Mark.mark (p + 23) x.readComparedKnown, Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber,
-    Mark.mark (p + 26) x.branchClear⟩
+    Mark.mark (p + 26) x.branchClear, Mark.mark (p + 27) x.branchAhead⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
@@ -1118,6 +1135,8 @@ instance : Mark Effect where
 #guard_msgs in #print axioms attestation_get_put
 /-- info: 'Workflow.told_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms told_get_put
+/-- info: 'Workflow.branchAhead_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms branchAhead_get_put
 /-- info: 'Workflow.mergeForward_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mergeForward_get_put
 /-- info: 'Workflow.landedMergeForward_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -36,7 +37,9 @@ func TestStepMergeFinish(t *testing.T) {
 // request the issue links, and the settle. Each finishes only where the merge has what finishes it
 // (the merger's report taken, or a linked merge to main), nothing holds the close, and a read of the
 // task's branch found nothing its base lacks at the head the daemon last heard (BranchClear); where
-// only that read is missing, it asks the read (read_branch) and finishes nothing.
+// a read found the branch ahead of its base at that head (BranchAhead), it tells the merger and the
+// owner once for that head (tellBranchAhead) and asks no read; where only that read is missing, it
+// asks the read (read_branch) and finishes nothing.
 func mergeFinishSequences() []sequence {
 	// atMerge is task a running at its merge, its merger owed its first entry (effect 1), with no
 	// pull request of its own and none the record holds for the event.
@@ -76,6 +79,27 @@ func mergeFinishSequences() []sequence {
 	linkedMerge := NewPullRequest(500, PullRequestEvent{Task: "a", PullRequest: linked3})
 	merged := reported(atMerge)
 	mergedClear := clear(merged)
+	// ahead is merged once a read found a's branch, legion/LEG-7.a, ahead of main at b1, and
+	// aheadTold is start once that was told at the step's last effect, last, under the key of head.
+	ahead := with(merged, func(s *State) {
+		s.Tasks[0].BranchAhead = BranchAhead{Head: "b1", Branch: "legion/LEG-7.a", Base: "main"}
+	})
+	aheadTold := func(start State, last core.EffectID, heads ...string) State {
+		return with(start, func(s *State) {
+			for _, head := range heads {
+				s.Told = append(s.Told, Told{Kind: ToldBranchAhead, Key: fmt.Sprintf("%s:%d:a:%s", s.Issue, s.Generation, head)})
+			}
+			s.LastEffect = last
+		})
+	}
+	aheadWords := "The branch legion/LEG-7.a holds commits main lacks, and task a has no pull request of its own. " +
+		"Open the pull request of that branch onto main and merge it; the merge of a finishes when that pull request merges."
+	tellsAhead := func(message, notice core.EffectID) []Effect {
+		return []Effect{{ID: message, Kind: EffectRoleMessage, Message: Message{To: cMerger, Role: Merger, Body: aheadWords}},
+			{ID: notice, Kind: EffectNotice, Notice: Notice{To: merged.Owner, Kind: NoticePullRequestMissing, Task: "a", Place: 6, Why: aheadWords}}}
+	}
+	toldB1 := aheadTold(ahead, 9, "b1")
+	atB2 := with(toldB1, func(s *State) { s.Tasks[0].BranchAhead.Head = "b2" })
 
 	return []sequence{
 		{
@@ -100,6 +124,32 @@ func mergeFinishSequences() []sequence {
 			start:   merged,
 			steps: []step{
 				{NewSettle(500), asked(merged, 8), []Effect{readBranch(8)}},
+			},
+		},
+		{
+			name:    "a settle after the merger's completion where a read found the task's branch ahead tells its merger and the owner once and asks no read",
+			control: "an ahead branch asks the read again, tells nobody, or tells at every settle: the merge waits with no next move, or the merger and the owner hear it again and again",
+			start:   ahead,
+			steps: []step{
+				{NewSettle(500), toldB1, tellsAhead(8, 9)},
+				unchanged(600, toldB1),
+			},
+		},
+		{
+			name:    "the merger's completion where a read found the task's branch ahead tells its merger and the owner and asks no read",
+			control: "the completion asks the read of a branch a read found ahead at the last head heard",
+			start:   with(atMerge, func(s *State) { s.Tasks[0].BranchAhead = ahead.Tasks[0].BranchAhead }),
+			steps: []step{
+				{NewReport(400, mergerReport()), toldB1, append([]Effect{closeStep(7, mergerSubject, 1, core.Advanced)}, tellsAhead(8, 9)...)},
+			},
+		},
+		{
+			name:    "a settle where a read found the task's branch ahead at a new head after a push tells its merger and the owner once more",
+			control: "the told mark of one head keeps the merger and the owner from hearing of commits a later push added",
+			start:   atB2,
+			steps: []step{
+				{NewSettle(600), aheadTold(atB2, 11, "b2"), tellsAhead(10, 11)},
+				unchanged(700, aheadTold(atB2, 11, "b2")),
 			},
 		},
 		{

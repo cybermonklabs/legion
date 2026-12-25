@@ -608,13 +608,22 @@ theorem grows_finishMerge (st : Stepping) (ti : Nat) (merge : PullRequestKey) :
   generalize ({ Leaves st T.id T.«at» with s.mergerOwed := b } : Stepping) = L at gL ⊢
   exact (gL.trans (grows_forgetRunningAgent L T.id)).trans (grows_of_eq rfl rfl)
 
+/-- The tell of a branch ahead (`tellBranchAhead`) writes the told records and effects alone: no field the invariant
+reads. -/
+theorem fr_tellBranchAhead (a : Stepping) (t : Task) : Fr a (tellBranchAhead a t) := by
+  rcases C5Reach.tellBranchAhead_cases a t with he | ⟨T, g, he, -⟩ | ⟨T, f, g, he, -, -⟩ <;> rw [he]
+  · exact Fr.refl _
+  · exact (fr_told a T).trans (fr_emit _ _)
+  · exact ((fr_told a T).trans (fr_emit _ _)).trans (fr_emit _ _)
+
 /-- `settleMergeFinish` only adds effects. -/
 theorem grows_settleMergeFinish (st : Stepping) (ti : Nat) (linked : PullRequestKey) :
     Grows st (settleMergeFinish st ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;> rw [he]
   · exact Grows.refl _
   · exact grows_emit st f
   · exact Grows.trans (b := { st with s.movedAt := st.«at» }) (grows_of_eq rfl rfl) (grows_finishMerge _ ti merge)
+  · exact (fr_tellBranchAhead st _).2
 
 /-- `settleMergeFinishes` only adds effects. -/
 theorem grows_settleMergeFinishes (st : Stepping) : Grows st (settleMergeFinishes st) := by
@@ -626,13 +635,13 @@ theorem grows_settleMergeFinishes (st : Stepping) : Grows st (settleMergeFinishe
     show Grows st (Workflow.settleMergeFinish b ti default)
     exact hb.trans (grows_settleMergeFinish b ti default)
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet read of the task's branch, or the
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet read of the task's branch, the
 finish of its merge (`finishMerge_keeps`) from the stepping with `movedAt` the step's time, a field the invariant does
-not read; a task with nothing left to merge (`mergeFinishes`) waits for nothing, and is a task of the state (the
-default task runs nowhere). -/
+not read, or the tell of a branch ahead (`fr_tellBranchAhead`); a task with nothing left to merge (`mergeFinishes`)
+waits for nothing, and is a task of the state (the default task runs nowhere). -/
 theorem settleMergeFinish_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat)
     (linked : PullRequestKey) : Keeps P (settleMergeFinish st ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact emit_keeps h f
   · have hf := C5Reach.mergeFinishes_facts hm
@@ -645,6 +654,7 @@ theorem settleMergeFinish_keeps {P : List (String × Int64)} {st : Stepping} (h 
       exact absurd hf.1 (by decide)
     have hm : Keeps P { st with s.movedAt := st.«at» } := h.frame (by same_rfl) (grows_of_eq rfl rfl)
     exact finishMerge_keeps hm hi hf.2.1 (fun x hx _ => hx) merge
+  · exact h.fr (fr_tellBranchAhead st _)
 
 /-- The settle's last pass (`settleMergeFinishes`): the merge's finish at each task in turn. -/
 theorem settleMergeFinishes_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) :

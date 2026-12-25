@@ -126,9 +126,10 @@ import (
 //
 // Last, once every write above is made, the leave drops in tx each read of the
 // issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
-// neither a judge nor an open production check's look reads it (ChecksReadUsed), and the read of an
+// neither a judge nor an open production check's look reads it (ChecksReadUsed), the read of an
 // ancestor's approval request where no step of it waits on that request any more, which a root's
-// own leave ends (leaveBases). Left queued, such a read would run, and fail and retry while its
+// own leave ends (leaveBases), and each read of a task's branch, which only the finish of a merge
+// in the workflow reads. Left queued, such a read would run, and fail and retry while its
 // route fails, with nobody to use what it read. A row a lane runs now is left to its executor,
 // which asks the same question before and after its call.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
@@ -437,10 +438,11 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 
 // dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
 // the issue as the leave left it: each read of its checks where nothing reads them
-// (ChecksReadUsed), and each read of an ancestor's approval request no step waits on
-// (dropUnwaitedBasisSeeds). Only a row no live lease holds is deleted (record.Store.OutboxWaiting),
-// since a deleted row's call already on the wire would go on, and its lane would log the row as one
-// another lane finished: such a row ends at its own run, whose executor asks the same question.
+// (ChecksReadUsed), each read of an ancestor's approval request no step waits on
+// (dropUnwaitedBasisSeeds), and each read of a task's branch (dropBranchReads). Only a row no live
+// lease holds is deleted (record.Store.OutboxWaiting), since a deleted row's call already on the
+// wire would go on, and its lane would log the row as one another lane finished: such a row ends at
+// its own run, whose executor asks the same question.
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -455,7 +457,30 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) erro
 			return err
 		}
 	}
+	if err := e.dropBranchReads(ctx, tx, *issue); err != nil {
+		return err
+	}
 	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
+}
+
+// dropBranchReads deletes each read of a task's branch of issue that waits to run
+// (record.TaskBranchRead). Only the finish of a merge in the workflow reads it (the workflow core's
+// settleMergeFinish), and an issue out of the workflow finishes no merge; a run that comes back to
+// the workflow at a new generation asks its own read where its merge waits for one. It stops where
+// the store refuses a delete, since the next read would answer the same row again.
+func (e *Engine) dropBranchReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindTaskBranchRead)
+		if err != nil || !found {
+			return err
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the read of a task's branch that waits to run; no merge reads it",
+			"issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+	}
 }
 
 // dropUnreadCloseReads deletes each read of issue's checks that waits to run. It stops where the

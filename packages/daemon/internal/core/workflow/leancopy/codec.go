@@ -307,6 +307,21 @@ func MarkTold(at int64, t workflow.Told) workflow.Told {
 	return workflow.Told{Kind: leancodec.MarkString(at+1, t.Kind), Key: leancodec.MarkString(at+2, t.Key)}
 }
 
+func PutBranchAhead(w *leancodec.Writer, a workflow.BranchAhead) {
+	w.String(a.Head)
+	w.String(a.Branch)
+	w.String(a.Base)
+}
+
+func GetBranchAhead(r *leancodec.Reader) workflow.BranchAhead {
+	return workflow.BranchAhead{Head: r.String(), Branch: r.String(), Base: r.String()}
+}
+
+func MarkBranchAhead(at int64, a workflow.BranchAhead) workflow.BranchAhead {
+	return workflow.BranchAhead{Head: leancodec.MarkString(at+1, a.Head), Branch: leancodec.MarkString(at+2, a.Branch),
+		Base: leancodec.MarkString(at+3, a.Base)}
+}
+
 func PutPullRequest(w *leancodec.Writer, p workflow.PullRequest) {
 	w.String(p.State)
 	w.String(p.Head)
@@ -552,6 +567,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
 	w.Bool(t.BranchClear)
+	PutBranchAhead(w, t.BranchAhead)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -564,7 +580,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
 		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64(),
-		BranchClear: r.Bool()}
+		BranchClear: r.Bool(), BranchAhead: GetBranchAhead(r)}
 	return t
 }
 
@@ -588,7 +604,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber),
-		BranchClear:             leancodec.MarkBool(at+26, t.BranchClear)}
+		BranchClear:             leancodec.MarkBool(at+26, t.BranchClear),
+		BranchAhead:             MarkBranchAhead(at+27, t.BranchAhead)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {

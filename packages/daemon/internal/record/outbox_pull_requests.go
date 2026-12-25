@@ -636,21 +636,19 @@ func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequ
 
 // TaskBranchRead is the daemon's read from GitHub, in the row's issue's repository and with the
 // implement App, of whether the branch of Task, a task of the plan at Generation with no pull
-// request of its own, holds a commit its base lacks (record.StoredPlan.BaseOf), the compare the
-// open of a task's pull request makes. The workflow core asks it (its read_branch) where the
-// task's merge has what finishes it but no read of the branch stands at the last head the daemon
-// heard (PlanTask.BranchHead, BranchReadHead); the carrier queues one only where none of the task
-// waits already (Store.TaskBranchReadWaiting). The row reads the head GitHub holds for the branch,
-// and compares the base with that head once: nothing ahead is applied as intake.TaskBranchRead with
-// Ahead false, which clears the branch at that head where it is the head the daemon heard; a
-// commit ahead gets the task's pull request, the one open on the branch onto the base already or
-// one the row opens, which the row records as the task's own before it applies Ahead true naming
-// it, so the task's own row ends the finish's wait with no opened of GitHub's. A row of a
-// generation the issue has left, of a task its plan no longer holds, of one that no longer stands
-// at its merge, or of one that has a pull request of its own finishes without acting. It is a
-// durable row for the reason MergeQueueRead is: a restart between the ask and the read loses
-// nothing. No earlier release decodes the kind, so the way back of migration 20261222010620 deletes
-// its unsent rows.
+// request of its own, holds a commit its base lacks (record.StoredPlan.BaseOf). The workflow core
+// asks it (its read_branch) where the task's merge has what finishes it but no read of the branch
+// stands at the last head the daemon heard (PlanTask.BranchHead, BranchReadHead, BranchAheadHead);
+// the carrier queues one only where none of the task waits already (Store.TaskBranchReadWaiting).
+// The row reads the head GitHub holds for the branch and compares the base with that head once,
+// and writes nothing to GitHub: the daemon opens no pull request (R12 of dispatch://INFRA-3570). It
+// applies what it found as intake.TaskBranchRead: Ahead false clears the branch at that head, and
+// Ahead true records it ahead there, where it is the head the daemon heard. A row of a generation
+// the issue has left, of a task its plan no longer holds, of one that no longer stands at its
+// merge, or of one that has a pull request of its own finishes without acting. It is a durable row
+// for the reason MergeQueueRead is: a restart between the ask and the read loses nothing. No
+// earlier release decodes the kind, so the way back of migration 20261222010620 deletes its unsent
+// rows.
 type TaskBranchRead struct {
 	Generation uint64 `json:"generation"`
 	Task       string `json:"task"`

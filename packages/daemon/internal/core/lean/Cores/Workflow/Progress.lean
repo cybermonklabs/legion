@@ -220,6 +220,13 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   decision it is to reopen, reassign or cancel (`:1616-1618`). -/
   | pullRequestClosed : Idle t → phaseAt t = Merging → t.pullState = PullRequestClosed →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
+  /-- R13 with R12 (INFRA-3570 v152 R12 ¶3: the daemon opens no pull request): the task stands at its merge with no
+  pull request of its own, a read found its branch ahead of its base at the head the daemon last heard
+  (`branchAhead`), and the core told its merger and the owner so once for that head (`tellBranchAhead`, from
+  `settleMergeFinish`; Go's `core/workflow/step.go:579`, `608-624`), its told record standing (`aheadTold`). The
+  merger opens the pull request of that branch, or the owner does; its merge finishes the task's merge. -/
+  | branchAhead : Idle t → phaseAt t = Merging → t.pullState = "" → t.branchAhead.head ≠ "" → aheadTold s t ∈ s.told →
+      NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at» }
 
 /-- M8 (LEGION, 2026-12-17 23:07Z): the task stands at its merge and its own pull request is open, so its merge waits
 for GitHub's merge queue (R13); a queue entry still for 180 minutes is on the controller's list (R40, R42). The task's

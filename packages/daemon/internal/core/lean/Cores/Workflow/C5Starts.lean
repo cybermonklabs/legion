@@ -718,14 +718,19 @@ theorem KeepsStarts.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequest
   ok_unfold [Workflow.finishMerge]
   repeat' keeps_step
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
-the merge from the stepping with `movedAt` the step's time. -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, the finish of the
+merge from the stepping with `movedAt` the step's time, or the tell of a branch ahead (a told record and emits). -/
 theorem KeepsStarts.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : KeepsStarts a x) :
     KeepsStarts a (settleMergeFinish x ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact KeepsStarts.emit h
   · exact KeepsStarts.finishMerge (KeepsStarts.mk h rfl rfl rfl)
+  · rcases C5Reach.tellBranchAhead_cases x (x.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact KeepsStarts.emit (KeepsStarts.mk h rfl rfl rfl)
+    · exact KeepsStarts.emit (KeepsStarts.emit (KeepsStarts.mk h rfl rfl rfl))
 
 /-- The settle's last pass, the merges' finishes (`settleMergeFinishes`). -/
 theorem KeepsStarts.settleMergeFinishes {a x : Stepping} (h : KeepsStarts a x) :

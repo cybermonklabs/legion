@@ -161,6 +161,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     | mergedIntoIssueBase _ hp _ _ => exact hM hp
     | closeHeld _ hp _ _ => exact hM hp
     | pullRequestClosed _ hp _ => exact hM hp
+    | branchAhead _ hp _ _ _ => exact hM hp
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady _ hu _ => exact h0 hu.2.2

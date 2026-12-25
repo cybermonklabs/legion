@@ -449,14 +449,20 @@ theorem Fields.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (
   rw [he]
   repeat' fields_step
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the read of the task's branch (an effect), or
-the finish of its merge from the stepping with `movedAt` the step's time. -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the read of the task's branch (an effect),
+the finish of its merge from the stepping with `movedAt` the step's time, or the tell of a branch ahead (a told record
+and effects, which `Fields` does not read). -/
 theorem Fields.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Fields a st) :
     Fields a (settleMergeFinish st ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact fields_emit h
   · exact Fields.finishMerge (show Fields a { st with s.movedAt := st.«at» } from h)
+  · rcases C5Reach.tellBranchAhead_cases st (st.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact fields_emit (show Fields a { st with s.told := T } from h)
+    · exact fields_emit (fields_emit (show Fields a { st with s.told := T } from h))
 
 theorem Fields.settleMergeFinishes {st : Stepping} (h : Fields a st) : Fields a (settleMergeFinishes st) := by
   unfold Workflow.settleMergeFinishes

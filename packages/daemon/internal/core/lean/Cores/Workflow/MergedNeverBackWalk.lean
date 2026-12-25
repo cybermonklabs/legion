@@ -849,14 +849,20 @@ theorem KeepsMerged.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequest
   repeat' km_step
   all_goals exact hT'
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
-the merge, from the stepping with `movedAt` the step's time, of a task that runs (`mergeFinishes` reads it running). -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, the tell of a branch
+ahead, or the finish of the merge, from the stepping with `movedAt` the step's time, of a task that runs
+(`mergeFinishes` reads it running). -/
 theorem KeepsMerged.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : KeepsMerged a x) :
     KeepsMerged a (settleMergeFinish x ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact KeepsMerged.emit h
   · exact KeepsMerged.finishMerge (KeepsMerged.mk h rfl) (C5Reach.mergeFinishes_facts hm).1
+  · rcases C5Reach.tellBranchAhead_cases x (x.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact KeepsMerged.emit (KeepsMerged.mk h rfl)
+    · exact KeepsMerged.emit (KeepsMerged.emit (KeepsMerged.mk h rfl))
 
 /-- The settle's last pass, the merges' finishes (`settleMergeFinishes`). -/
 theorem KeepsMerged.settleMergeFinishes {a x : Stepping} (h : KeepsMerged a x) :

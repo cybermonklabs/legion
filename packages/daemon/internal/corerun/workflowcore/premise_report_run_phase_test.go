@@ -17,15 +17,17 @@ import (
 // rests on (E4): the report's claim is non-empty and a run of the issue holds it; every run records
 // a phase that is not "" and is never "held"; and no place of any task's line has the phase "held".
 // Task m, the plan's one task that merges, stands at its merge, the merger's run open there under the
-// merger's claim; the state is loaded as the completion route loads it, with that claim as the
-// report's (corerun/workflowcore/load.go runs, RunOfClaim). Each assertion counts what it checks, so
-// a load that surfaced no run, or a line of no place, fails rather than passing over nothing.
+// merger's claim; m needs default, the task the seed at merging writes, so m is the one task of the
+// plan no task needs, and the plan records needs, so it is not held (record.SinksHold). The state is loaded
+// as the completion route loads it, with that claim as the report's (corerun/workflowcore/load.go
+// runs, RunOfClaim). Each assertion counts what it checks, so a load that surfaced no run, or a line
+// of no place, fails rather than passing over nothing.
 func TestPremiseAReportsRunRecordsAStepPhaseNeverHeld(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Merging, nil)
 	merger := claim.Token("legion-legion-legion-208-merger")
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return putContractPlan(ctx, tx, false, contractTask{id: "m", roles: []string{"implementer", "reviewer"}})
+		return putContractPlan(ctx, tx, false, contractTask{id: "m", needs: []string{"default"}, roles: []string{"implementer", "reviewer"}})
 	})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := standTask(ctx, tx, "m", contractMerge, record.TaskRunning); err != nil {

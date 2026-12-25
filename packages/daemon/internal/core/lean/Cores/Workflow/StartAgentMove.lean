@@ -645,11 +645,12 @@ theorem finishMerge_keeps (st : Stepping) (ti : Nat) (merge : PullRequestKey) (h
   exact finish_keeps _ ti { T with state := TaskVerifying } hl hid hB (by dsimp only; decide)
 
 /-- The merge's finish at the task at `ti` (`settleMergeFinish`) keeps the invariant: nothing, the quiet `read_branch`,
-or the write of `movedAt`, which is calm, and then the finish of the merge (`finishMerge_keeps`) of a task the list
-holds (a task the merge finishes runs, and the default task past the list's end does not). -/
+the write of `movedAt`, which is calm, and then the finish of the merge (`finishMerge_keeps`) of a task the list
+holds (a task the merge finishes runs, and the default task past the list's end does not), or the tell of a branch
+ahead: a write of the told records, which is calm, and effects. -/
 theorem settleMergeFinish_keeps (st : Stepping) (ti : Nat) (linked : PullRequestKey) (h : AgentInv st.s) :
     AgentInv (settleMergeFinish st ti linked).s := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact keeps_emit f h
   · have hti : ti < st.s.tasks.length := by
@@ -658,6 +659,11 @@ theorem settleMergeFinish_keeps (st : Stepping) (ti : Nat) (linked : PullRequest
       exact absurd (C5Reach.mergeFinishes_facts hm).1 (by decide)
     exact finishMerge_keeps { st with s.movedAt := st.«at» } ti merge hti
       (calm_keeps (calm_of_tasks rfl rfl rfl rfl fun _ ho => ho) h)
+  · rcases C5Reach.tellBranchAhead_cases st (st.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact keeps_emit g (calm_keeps (calm_of_tasks rfl rfl rfl rfl fun _ ho => ho) h)
+    · exact keeps_emit g (keeps_emit f (calm_keeps (calm_of_tasks rfl rfl rfl rfl fun _ ho => ho) h))
 
 /-! ## The returns -/
 

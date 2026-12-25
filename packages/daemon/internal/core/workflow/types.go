@@ -208,6 +208,21 @@ type Task struct {
 	// only then (settleMergeFinish): a commit on its branch that its base lacks is work no merge
 	// took. Each writer of a commit to the branch moves BranchHead, so a read before it lapses.
 	BranchClear bool
+	// BranchAhead is the last read of the task's branch where it found the branch holding commits
+	// its base lacks, at the last head the daemon heard for that branch (the loader's
+	// record.PlanTask.BranchAheadHead, not empty and equal to BranchHead): that Head, the task's
+	// Branch and the Base the read compared it with. The zero value is no such read. A task with no
+	// pull request of its own at its merge then waits for one, which its merger opens (R12: the
+	// daemon opens none), so the merge asks no read of the branch again (settleMergeFinish).
+	BranchAhead BranchAhead
+}
+
+// BranchAhead is a read of a task's branch that found commits its base lacks: the Head it read, the
+// task's Branch and the Base it compared that head with.
+type BranchAhead struct {
+	Head   string
+	Branch string
+	Base   string
 }
 
 type LineStep struct {
@@ -497,9 +512,8 @@ const EffectFinishMerge EffectKind = "finish_merge"
 // task_branch_read): the task's merge has what finishes it, but its branch has no clear read at the
 // head the daemon last heard (BranchClear false, settleMergeFinish). The runner queues the read only
 // where no read of that task waits already, so a step that asks it again while one is owed queues
-// none. The read's answer (intake.TaskBranchRead) clears the branch, or records the task's pull
-// request as its own (the one open on its branch, or one the read opens), and the settle it raises
-// judges the finish again.
+// none. The read's answer (intake.TaskBranchRead) clears the branch or finds it ahead of its base
+// (BranchAhead), and the settle it raises judges the finish again.
 const EffectReadBranch EffectKind = "read_branch"
 
 // EffectRunPullRequest has the runner give the open run Step names (its Task, Place, Role, Claim,

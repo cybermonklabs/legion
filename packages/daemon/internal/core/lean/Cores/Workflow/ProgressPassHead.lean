@@ -920,14 +920,20 @@ theorem Ph.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (h : 
   ok_unfold [Workflow.finishMerge]
   repeat' ph_step
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet read of the task's branch, or the
-finish of its merge from the stepping with `movedAt` the step's time; none writes the evidence. -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet read of the task's branch, the
+finish of its merge from the stepping with `movedAt` the step's time, or the tell of a branch ahead (a told record and
+effects); none writes the evidence. -/
 theorem Ph.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Ph st) :
     Ph (settleMergeFinish st ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact ph_emit h
   · exact Ph.finishMerge (show Ph { st with s.movedAt := st.«at» } from h)
+  · rcases C5Reach.tellBranchAhead_cases st (st.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact ph_emit (show Ph { st with s.told := T } from h)
+    · exact ph_emit (ph_emit (show Ph { st with s.told := T } from h))
 
 theorem Ph.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Ph st) :

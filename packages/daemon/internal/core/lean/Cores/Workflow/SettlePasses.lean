@@ -15,7 +15,8 @@ attestations: its pass, `AttestationsSettled`, what `settle_moves` states, keepi
 settings, repeated until a pass changes nothing), `RunsEnded`, `HeldReleased`, `JoinedAgain`, the copy's
 `returnLacking` (whose rule `LackingRules.returnLacking_spec` states) and `MergesFinished`. A release enters the task's
 place as a move enters it (`Entry` of Proofs.lean), and a hold that still holds the task is told as a move tells it. A
-merge judged finishes whole (`MergeFinish`, To finish a merge) or asks the read of the task's branch (`BranchReadAsked`).
+merge judged finishes whole (`MergeFinish`, To finish a merge), tells its merger and the owner once that the task's
+branch is ahead of its base (`BranchAheadTold`), or asks the read of the task's branch (`BranchReadAsked`).
 
 The settle repeats its pass, so the attestations settle is `AttestationsRepeated`, the chain of `AttestationsSettled`
 passes, from the stepping the release of the waits for a verifying leaves (`VerifyingReleased`).
@@ -589,14 +590,44 @@ def MergeFinish (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
           step := { (default : StepRecord) with task := T.id, place := T.«at», role } }],
         «at» := X.«at» }
 
+/-- doc.go "To judge T's merge" (lines 658-659), the tell of the task at index `k` of `X` whose branch a read found
+ahead of its base (`branchAhead`), from `X` to `Y`, whole: where the told record of that head stands (`aheadTold`: the
+issue, its generation, the task and the head), nothing changes; else the record is written (`putTold`), a role message
+carrying the words of the tell (`branchAheadWords`: the branch, the base and the task) goes to the task's merger (the
+claim of the run of the merger's role at the task's place with the highest Entry, else the claim the step's start runs
+under: `aheadMerger`) where that claim is not empty and the issue's key is an issue key, and then a pull-request-missing
+notice carrying the same words goes to the owner, naming the task and its place, each numbered after the effect before
+it. Nothing else changes. -/
+def BranchAheadTold (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
+  let T := X.s.tasks.getD k default
+  let told : Stepping := { X with s.told := putTold X.s.told (aheadTold X.s T) }
+  let notice : Core.EffectID → Effect := fun i => { (default : Effect) with
+    id := i, kind := EffectNotice,
+    notice := { (default : Notice) with
+      to := X.s.owner, kind := NoticePullRequestMissing, task := T.id, place := T.«at», why := branchAheadWords T } }
+  (X.s.told.contains (aheadTold X.s T) = true → Y = X) ∧
+  (X.s.told.contains (aheadTold X.s T) = false →
+    Y = if (aheadMerger X.s T != "" && isIssueKey X.s.issue) = true then
+        { told with
+          s.lastEffect := X.s.lastEffect + 1 + 1,
+          effects := X.effects ++ [{ (default : Effect) with
+            id := X.s.lastEffect + 1, kind := EffectRoleMessage,
+            message := { «to» := aheadMerger X.s T, role := (stepAt T T.«at»).1.role, body := branchAheadWords T } }] ++
+            [notice (X.s.lastEffect + 1 + 1)] }
+      else { told with s.lastEffect := X.s.lastEffect + 1, effects := X.effects ++ [notice (X.s.lastEffect + 1)] })
+
 /-- doc.go "To judge T's merge" at a `Settle`, the judgment of the merge of the task at index `k` of `X`, giving `Y`:
 where the task has nothing left to merge (`mergeFinishes`) and its merge has what finishes it (`SettleTriggered`), the
-merge finishes where its branch read clear (`branchClear`, `MergeFinish`), and the read of its branch is asked where it
-did not (`BranchReadAsked`); else nothing changes. -/
+merge finishes where its branch read clear (`branchClear`, `MergeFinish`); where it did not, its merger and the owner
+are told once where a read found the branch ahead of its base (`branchAhead`, `BranchAheadTold`), and else the read of
+its branch is asked (`BranchReadAsked`); else nothing changes. -/
 def MergeJudged (k : Nat) (X Y : Stepping) : Prop :=
   let T := X.s.tasks.getD k default
   (¬ (mergeFinishes X.s T = true ∧ SettleTriggered X.s T) → Y = X) ∧
-  (mergeFinishes X.s T = true → SettleTriggered X.s T → T.branchClear = false → BranchReadAsked X k Y) ∧
+  (mergeFinishes X.s T = true → SettleTriggered X.s T → T.branchClear = false → T.branchAhead.head = "" →
+    BranchReadAsked X k Y) ∧
+  (mergeFinishes X.s T = true → SettleTriggered X.s T → T.branchClear = false → T.branchAhead.head ≠ "" →
+    BranchAheadTold X k Y) ∧
   (mergeFinishes X.s T = true → SettleTriggered X.s T → T.branchClear = true → MergeFinish X k Y)
 
 /-- doc.go's last pass of a `Settle` from the stepping `R` the return pass left: where OutOfWorkflow, nothing; else
@@ -624,16 +655,42 @@ theorem mergeFinish_finishMerge (X : Stepping) (k : Nat) :
   rw [mootOwed_leaves, forgetRunningAgent_left]
   rfl
 
+/-- The copy's tell of a branch ahead (`tellBranchAhead`) of the task at index `k` meets `BranchAheadTold`. -/
+theorem branchAheadTold_tellBranchAhead (X : Stepping) (k : Nat) :
+    BranchAheadTold X k (tellBranchAhead X (X.s.tasks.getD k default)) := by
+  refine ⟨fun hc => ?_, fun hc => ?_⟩
+  · unfold tellBranchAhead
+    rw [if_pos hc]
+  · have hc' : ¬ (X.s.told.contains (aheadTold X.s (X.s.tasks.getD k default)) = true) := by
+      rw [hc]; decide
+    unfold tellBranchAhead
+    rw [if_neg hc']
+    dsimp only
+    by_cases hm : (aheadMerger X.s (X.s.tasks.getD k default) != "" && isIssueKey X.s.issue) = true
+    · simp only [if_pos hm]
+      try rfl
+    · simp only [if_neg hm]
+      try rfl
+
+/-- A tell of a branch ahead states its output whole: two outputs of one stepping are one. -/
+theorem branchAheadTold_unique {k : Nat} {X Y1 Y2 : Stepping} (h1 : BranchAheadTold X k Y1)
+    (h2 : BranchAheadTold X k Y2) : Y1 = Y2 := by
+  cases hc : X.s.told.contains (aheadTold X.s (X.s.tasks.getD k default))
+  · exact (h1.2 hc).trans (h2.2 hc).symm
+  · exact (h1.1 hc).trans (h2.1 hc).symm
+
 /-- The copy's judgment of one task's merge at a `Settle` (`settleMergeFinish`, naming no linked pull request) meets
 `MergeJudged`. -/
 theorem mergeJudged_settleMergeFinish (k : Nat) (X : Stepping) : MergeJudged k X (settleMergeFinish X k default) := by
-  refine ⟨fun hn => ?_, fun hm hg hb => ?_, fun hm hg hb => ?_⟩
+  refine ⟨fun hn => ?_, fun hm hg hb ha => ?_, fun hm hg hb ha => ?_, fun hm hg hb => ?_⟩
   · refine C5Reach.settleMergeFinish_of_not X k default fun hm => ?_
     cases hg : (mergeTrigger X.s (X.s.tasks.getD k default) default).2
     · rfl
     · exact absurd ⟨hm, (mergeTrigger_settle _ _).mp hg⟩ hn
-  · rw [C5Reach.settleMergeFinish_of_read X k default hm ((mergeTrigger_settle _ _).mpr hg) hb]
+  · rw [C5Reach.settleMergeFinish_of_read X k default hm ((mergeTrigger_settle _ _).mpr hg) hb ha]
     rfl
+  · rw [C5Reach.settleMergeFinish_of_ahead X k default hm ((mergeTrigger_settle _ _).mpr hg) hb ha]
+    exact branchAheadTold_tellBranchAhead X k
   · rw [C5Reach.settleMergeFinish_of_finish X k default hm ((mergeTrigger_settle _ _).mpr hg) hb,
       C5Reach.mergeTrigger_fst]
     exact mergeFinish_finishMerge X k
@@ -673,8 +730,10 @@ theorem mergeJudged_unique {k : Nat} {X Y1 Y2 : Stepping} (h1 : MergeJudged k X 
     Y1 = Y2 := by
   by_cases hc : mergeFinishes X.s (X.s.tasks.getD k default) = true ∧ SettleTriggered X.s (X.s.tasks.getD k default)
   · cases hb : (X.s.tasks.getD k default).branchClear
-    · exact (show Y1 = _ from h1.2.1 hc.1 hc.2 hb).trans (show Y2 = _ from h2.2.1 hc.1 hc.2 hb).symm
-    · exact (show Y1 = _ from h1.2.2 hc.1 hc.2 hb).trans (show Y2 = _ from h2.2.2 hc.1 hc.2 hb).symm
+    · by_cases ha : (X.s.tasks.getD k default).branchAhead.head = ""
+      · exact (show Y1 = _ from h1.2.1 hc.1 hc.2 hb ha).trans (show Y2 = _ from h2.2.1 hc.1 hc.2 hb ha).symm
+      · exact branchAheadTold_unique (h1.2.2.1 hc.1 hc.2 hb ha) (h2.2.2.1 hc.1 hc.2 hb ha)
+    · exact (show Y1 = _ from h1.2.2.2 hc.1 hc.2 hb).trans (show Y2 = _ from h2.2.2.2 hc.1 hc.2 hb).symm
   · exact (h1.1 hc).trans (h2.1 hc).symm
 
 /-- The last pass fixes its output: two outputs of one stepping are one. -/
@@ -776,8 +835,9 @@ task that implements, passed or at the merge's gate, no run of which stands at i
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
 states); then, where OutOfWorkflow is false, each task's merge is judged in task order (`MergesFinished`: a task with
-nothing left to merge whose merge has what finishes it has its merge finished where its branch read clear, and the
-read of its branch asked where it did not). Each pass works on the stepping the pass before it left, and the
+nothing left to merge whose merge has what finishes it has its merge finished where its branch read clear, its merger
+and the owner told once where a read found its branch ahead of its base, and the read of its branch asked where
+neither holds). Each pass works on the stepping the pass before it left, and the
 `Settle`'s state and effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.

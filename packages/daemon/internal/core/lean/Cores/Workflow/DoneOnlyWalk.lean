@@ -658,14 +658,19 @@ theorem KeepsDone.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKe
   repeat' kd_step
   all_goals exact TaskOK.notDone (h.2.2.2.2 ti) rfl (by dsimp only; decide)
 
-/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
-the merge from the stepping with `movedAt` the step's time; none makes a task done. -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, the finish of the
+merge from the stepping with `movedAt` the step's time, or the tell of a branch ahead; none makes a task done. -/
 theorem KeepsDone.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : KeepsDone a x) :
     KeepsDone a (settleMergeFinish x ti linked) := by
-  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ | he <;> rw [he]
   · exact h
   · exact KeepsDone.emit h
   · exact KeepsDone.finishMerge (KeepsDone.mk h rfl rfl rfl)
+  · rcases C5Reach.tellBranchAhead_cases x (x.s.tasks.getD ti default) with
+      h2 | ⟨T, g, h2, -⟩ | ⟨T, f, g, h2, -, -⟩ <;> rw [h2]
+    · exact h
+    · exact KeepsDone.emit (KeepsDone.mk h rfl rfl rfl)
+    · exact KeepsDone.emit (KeepsDone.emit (KeepsDone.mk h rfl rfl rfl))
 
 /-- The settle's last pass, the merges' finishes (`settleMergeFinishes`). -/
 theorem KeepsDone.settleMergeFinishes {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settleMergeFinishes x) := by
