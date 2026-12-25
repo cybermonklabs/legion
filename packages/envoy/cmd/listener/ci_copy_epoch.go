@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 const (
@@ -37,12 +36,10 @@ func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conn != conn {
-		opts := siterecord.LegacyTrace(conn, nil)
-		js, err := conn.JetStream(opts...)
+		js, err := bus.RecordedJetStream(conn)
 		if err != nil {
 			return err
 		}
-		js = siterecord.JetStream(js, conn, opts)
 		changed := func(*nats.Msg) {
 			c.mu.Lock()
 			defer c.mu.Unlock()

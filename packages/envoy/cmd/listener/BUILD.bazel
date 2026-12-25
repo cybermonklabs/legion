@@ -147,7 +147,6 @@ go_library(
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
-        "//packages/envoy/internal/siterecord",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",

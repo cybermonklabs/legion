@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/siterecord"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -2455,27 +2454,10 @@ func (d *listenerDeps) streamInspector() streamInfoLookup {
 }
 
 func streamInfoWithin(ctx context.Context, inspector streamInfoLookup, streamName, subjectsFilter string) (*nats.StreamInfo, error) {
-	type result struct {
-		info *nats.StreamInfo
-		err  error
-	}
-	resultCh := make(chan result, 1)
-	caller := siterecord.Spawn()
-	go func() {
-		defer caller.Adopt()()
-		info, err := inspector.StreamInfo(
-			streamName,
-			&nats.StreamInfoRequest{SubjectsFilter: subjectsFilter},
-			nats.Context(ctx),
-		)
-		resultCh <- result{info: info, err: err}
-	}()
-	select {
-	case result := <-resultCh:
-		return result.info, result.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	info, _, err := bus.Bounded(ctx, nil, func() (*nats.StreamInfo, error) {
+		return inspector.StreamInfo(streamName, &nats.StreamInfoRequest{SubjectsFilter: subjectsFilter}, nats.Context(ctx))
+	})
+	return info, err
 }
 
 type githubRepositoryTopic struct {

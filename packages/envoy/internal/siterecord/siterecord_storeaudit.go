@@ -244,21 +244,24 @@ func (j recordedContext) StreamsInfo(opts ...nats.JSOpt) <-chan *nats.StreamInfo
 	s, _ := legacyStreams.beginLegacy(opts)
 	detachedScope(s)
 	opts = withLegacyTrace(connectionFor(j.conn), s, opts, j.wait)
-	return forwardList(s.ctx, j.JetStreamContext.StreamsInfo(opts...), s)
+	infos, _ := forwardList(s.ctx, j.JetStreamContext.StreamsInfo(opts...), nil, s)
+	return infos
 }
 
 func (j recordedContext) Streams(opts ...nats.JSOpt) <-chan *nats.StreamInfo {
 	s, _ := legacyStreams.beginLegacy(opts)
 	detachedScope(s)
 	opts = withLegacyTrace(connectionFor(j.conn), s, opts, j.wait)
-	return forwardList(s.ctx, j.JetStreamContext.Streams(opts...), s)
+	infos, _ := forwardList(s.ctx, j.JetStreamContext.Streams(opts...), nil, s)
+	return infos
 }
 
 func (j recordedContext) StreamNames(opts ...nats.JSOpt) <-chan string {
 	s, _ := legacyStreams.beginLegacy(opts)
 	detachedScope(s)
 	opts = withLegacyTrace(connectionFor(j.conn), s, opts, j.wait)
-	return forwardList(s.ctx, j.JetStreamContext.StreamNames(opts...), s)
+	names, _ := forwardList(s.ctx, j.JetStreamContext.StreamNames(opts...), nil, s)
+	return names
 }
 
 func (j recordedContext) GetMsg(name string, seq uint64, opts ...nats.JSOpt) (msg *nats.RawStreamMsg, err error) {

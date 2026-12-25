@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -296,7 +297,7 @@ func TestARefusalConfirmsTheParkedRequestBeforeItReturns(t *testing.T) {
 	default:
 	}
 	c := connectionFor(conn)
-	if batch := eligibleCandidates(c, c.source().Socket, parkedRequests(allStacks())); len(batch) != 0 {
+	if batch := eligibleCandidates(c, c.source().Socket, newestOpen(c), parkedRequests(allStacks())); len(batch) != 0 {
 		t.Fatalf("after its confirmation a later refusal's fence would take %d candidates, want none", len(batch))
 	}
 	cancel()
@@ -520,7 +521,7 @@ func TestAnUnsentCallTakesNoRefusal(t *testing.T) {
 	state := &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}
 	r := openRequest(state, nil, "$JS.API.STREAM.NAMES", 0)
 	Request{r}.Returned(nats.ErrMaxPayload)
-	if batch := eligibleCandidates(state, source.Socket, map[uint64]bool{r.goroutine: true}); len(batch) != 0 {
+	if batch := eligibleCandidates(state, source.Socket, map[uint64]uint64{r.goroutine: r.id}, map[uint64]bool{r.goroutine: true}); len(batch) != 0 {
 		t.Fatalf("a refusal's fence took %d candidates of a call proved unsent", len(batch))
 	}
 	if _, ends := resolved(t, path); ends[r.id] != "dropped" {
@@ -601,11 +602,11 @@ func TestAFenceConfirmsOnlyOnTheCandidatesSocket(t *testing.T) {
 			source := Source{Socket: new(int), LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
 			state := &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}
 			r := openRequest(state, nil, "$JS.API.STREAM.INFO.S", 0)
-			if batch := eligibleCandidates(state, source.Socket, nil); len(batch) != 0 {
+			if batch := eligibleCandidates(state, source.Socket, nil, nil); len(batch) != 0 {
 				t.Fatalf("a call still running gave a fence %d candidates", len(batch))
 			}
 			markReturned(r, nil)
-			batch := eligibleCandidates(state, source.Socket, nil)
+			batch := eligibleCandidates(state, source.Socket, nil, nil)
 			if len(batch) != 1 {
 				t.Fatalf("a returned call gave a fence %d candidates, want 1", len(batch))
 			}
@@ -649,7 +650,7 @@ func TestARequestStartedAtTheClosedGateGoesOnTheNewConnection(t *testing.T) {
 		_, err := js.StreamInfo("S")
 		sent <- err
 	}()
-	awaitHeld(t, path)
+	awaitHeld(t, path, 0)
 	dialer.kick()
 	testwait.Until(t, "the connection to come back on a new socket", func() (struct{}, bool) {
 		return struct{}{}, conn.IsConnected() && dialer.source().Socket != kicked.Socket
@@ -694,7 +695,7 @@ func TestALegacyCallHeldAtTheGatePastItsWaitConfirmsNothing(t *testing.T) {
 		_, err := short.StreamInfo("S")
 		held <- err
 	}()
-	awaitHeld(t, path)
+	awaitHeld(t, path, 0)
 	if err := os.Remove(path + ".gate"); err != nil {
 		t.Fatal(err)
 	}
@@ -744,7 +745,7 @@ func TestATypedCallHeldAtTheGatePastItsTimeoutConfirmsNothing(t *testing.T) {
 		_, err := short.Stream(context.WithoutCancel(testwait.Context(t)), "S")
 		held <- err
 	}()
-	awaitHeld(t, path)
+	awaitHeld(t, path, 0)
 	if err := os.Remove(path + ".gate"); err != nil {
 		t.Fatal(err)
 	}
@@ -881,15 +882,298 @@ func TestAClosingFenceWaitsForACallWhoseContextEndedBeforeTheClose(t *testing.T)
 	}
 }
 
-// awaitHeld waits for a request to reach the gate of the record file at path: the gate's lock file
-// exists once the first request has checked the gate.
-func awaitHeld(t *testing.T, path string) {
-	t.Helper()
-	testwait.Until(t, "a request to reach the gate", func() (struct{}, bool) {
-		_, err := os.Stat(path + ".lock")
-		return struct{}{}, err == nil
+// TestAClosingFenceWaitsForACallCanceledWhileItLooks: a stop can cancel a call after Closing has
+// looked for calls whose context ended and before it reads the goroutines, as the bus's Close
+// cancels its periodic reads from a goroutine of its own (Client.untilStopped). The call has then
+// left nats.go's wait without having returned, so the goroutines show it neither parked nor
+// returned. Closing waits for it to return and confirms it by its PONG, before the close. It fails
+// where Closing reads the goroutines once, so the close drops a request the server received.
+func TestAClosingFenceWaitsForACallCanceledWhileItLooks(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	dialer := &socketDialer{}
+	conn, err := nats.Connect(uri, nats.SetCustomDialer(dialer), nats.ReconnectBufSize(-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	var armed atomic.Bool
+	looking, look := make(chan struct{}), make(chan struct{})
+	registerConnection(conn, Transport{Timeout: 5 * time.Second, Snapshot: func() Source {
+		if armed.CompareAndSwap(true, false) {
+			close(looking)
+			<-look
+		}
+		return dialer.source()
+	}})
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cut := Raw(ctx, conn, "$JS.API.STREAM.INFO.S")
+	if err := conn.PublishRequest("$JS.API.STREAM.INFO.S", conn.NewRespInbox(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	closed := make(chan struct{})
+	go func() {
+		Closing(conn)
+		conn.Close()
+		close(closed)
+	}()
+	testwait.Receive(t, "Closing to read the connection's socket once it has looked for ended calls", looking)
+	cancel()
+	close(look)
+	waiting := testwait.Until(t, "Closing to wait for the canceled call, or to return", func() (bool, bool) {
+		select {
+		case <-closed:
+			return false, true
+		default:
+		}
+		waiting := strings.Contains(string(allStacks()), "siterecord.awaitEndedCalls(")
+		return waiting, waiting
 	})
-	if lines := recorderLines(t, path); len(lines) != 0 {
-		t.Fatalf("the request opened %v while the gate stood", lines)
+	if !waiting {
+		t.Fatal("Closing returned before the canceled call returned, so the close dropped a request the server received")
+	}
+	cut.Returned(ctx.Err())
+	testwait.Receive(t, "the close", closed)
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ending %v, want the canceled STREAM.INFO confirmed", candidates, ends)
+	}
+}
+
+// TestARequestOnAConnectionClosedBeforeTheRecorderFollowsItIsDropped: a connection whose close came
+// before the recorder registered for its status changes sends it no CLOSED, so the recorder reads
+// its status once it has registered. A request open on it is dropped and leaves no open record. It
+// fails where only a CLOSED event drops a closed connection's requests.
+func TestARequestOnAConnectionClosedBeforeTheRecorderFollowsItIsDropped(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	dialer := &socketDialer{}
+	conn, err := nats.Connect(uri, nats.SetCustomDialer(dialer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	r := openRequest(registerConnection(conn, Transport{Snapshot: dialer.source, Timeout: time.Second}), nil, "$JS.API.STREAM.INFO.S", 0)
+	testwait.Until(t, "the request on the closed connection to be dropped", func() (string, bool) {
+		_, ends := resolved(t, path)
+		return ends[r.id], ends[r.id] == "dropped"
+	})
+	requests.Lock()
+	_, open := requests.open[r.id]
+	requests.Unlock()
+	if open {
+		t.Fatal("the dropped request is still open")
+	}
+}
+
+// TestAParkedGoroutineConfirmsOnlyTheRequestItWasParkedOn: a fence that reads the goroutines parked
+// in nats.go's wait takes, of each, only the request it was parked on when the fence read them. Not
+// one its goroutine opened after that read, which nothing has shown sent though the parked state the
+// fence read stays true of the goroutine; nor one its goroutine left for another request, on another
+// connection or for a subject that is no stream request. It fails where the fence takes each
+// goroutine's newest request after it read the goroutines, or the newest of the fenced connection.
+func TestAParkedGoroutineConfirmsOnlyTheRequestItWasParkedOn(t *testing.T) {
+	fresh := func(t *testing.T) (*connection, any) {
+		recorderFile(t)
+		source := Source{Socket: new(int), LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
+		return &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}, source.Socket
+	}
+	t.Run("a request opened after the goroutines were read", func(t *testing.T) {
+		state, socket := fresh(t)
+		first := openRequest(state, nil, "$JS.API.STREAM.INFO.A", 0)
+		newest := newestOpen(state)
+		parked := map[uint64]bool{first.goroutine: true}
+		Request{first}.Answered()
+		openRequest(state, nil, "$JS.API.STREAM.INFO.B", 0)
+		if batch := eligibleCandidates(state, socket, newest, parked); len(batch) != 0 {
+			t.Fatalf("the fence took %+v, want none", batch[0])
+		}
+	})
+	for _, next := range []struct {
+		name string
+		open func()
+	}{
+		{"a request on another connection", func() {
+			other := Source{Socket: new(int), LocalAddr: "127.0.0.1:50001", RemoteAddr: "127.0.0.1:4222"}
+			openRequest(&connection{transport: Transport{Snapshot: func() Source { return other }}}, nil, "$JS.API.STREAM.INFO.B", 0)
+		}},
+		{"a request that is no stream request", func() {
+			openRequest(&connection{}, nil, "$JS.API.CONSUMER.INFO.S.d", 0)
+		}},
+	} {
+		t.Run(next.name, func(t *testing.T) {
+			state, socket := fresh(t)
+			first := openRequest(state, nil, "$JS.API.STREAM.INFO.A", 0)
+			next.open()
+			if batch := eligibleCandidates(state, socket, newestOpen(state), map[uint64]bool{first.goroutine: true}); len(batch) != 0 {
+				t.Fatalf("the fence took %+v, want none", batch[0])
+			}
+		})
+	}
+}
+
+// TestATypedListingRefusedBeforeItsPublishIsNeverConfirmed: nats.go refuses the page request of a
+// typed listing whose filter is past the max payload before it publishes it, and the listing ends
+// with that error. The page's candidate is dropped. It fails where the end of a typed listing gives
+// its requests no error, so a fence's PONG confirms a request never sent.
+func TestATypedListingRefusedBeforeItsPublishIsNeverConfirmed(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	conn, _ := tracedConnection(t, uri)
+	inner, err := jetstream.New(conn, TypedTrace(conn, nil)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lister := JetStreamNew(inner).StreamNames(testwait.Context(t), jetstream.WithStreamListSubject(strings.Repeat("s", int(conn.MaxPayload())+1)))
+	for name := range lister.Name() {
+		t.Fatalf("the refused listing listed %s", name)
+	}
+	if err := lister.Err(); !errors.Is(err, nats.ErrMaxPayload) {
+		t.Fatalf("the refused listing ended with %v, want the max payload's error", err)
+	}
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "dropped" {
+		t.Fatalf("candidates %+v ending %v, want the refused page dropped", candidates, ends)
+	}
+}
+
+// TestACanceledListingClosesOnceTheListingItForwardsHasEnded: a caller reads a typed listing's error
+// once its channel closes, as internal/bus's read of the stream names does. Where the caller's
+// context ends, the forwarded channel closes only once nats.go's own listing has closed and set its
+// error, so the caller reads the context's error, not a nil that says the listing was whole. The
+// listing stands in for nats.go's, which a test cannot hold between its context's end and its close.
+// It fails where the forwarded channel closes as soon as the context ends.
+func TestACanceledListingClosesOnceTheListingItForwardsHasEnded(t *testing.T) {
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	input, end := make(chan string), make(chan struct{})
+	var listed error
+	names, ended := forwardList(ctx, input, func() error { return listed }, &scope{})
+	go func() {
+		input <- "first"
+		select {
+		case input <- "second":
+		case <-ctx.Done():
+		}
+		<-end
+		listed = ctx.Err()
+		close(input)
+	}()
+	if got := testwait.Receive(t, "the first name", names); got != "first" {
+		t.Fatalf("forwarded %q, want first", got)
+	}
+	cancel()
+	closedEarly := testwait.Holds(200*time.Millisecond, 10*time.Millisecond, func() bool {
+		select {
+		case _, open := <-names:
+			return !open
+		default:
+			return false
+		}
+	})
+	if closedEarly {
+		t.Fatal("the forwarded listing closed while the listing it forwards still ran, before that listing set its error")
+	}
+	close(end)
+	for range names {
+	}
+	if err := ended(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled listing ended with %v, want the context's error", err)
+	}
+}
+
+// TestAPageHeldAtTheGatePastItsListingsDeadlineConfirmsNothing: a listing makes one context for all
+// its pages when it begins, so a later page held at the gate past that context's end is never sent,
+// though less than its handle's wait has passed since nats.go was about to send it. The page's
+// candidate must end dropped, not fenced and confirmed by the next PONG, while its reply confirms the
+// first page. It fails where the recorder counts a request's deadline from the moment nats.go is
+// about to send it.
+func TestAPageHeldAtTheGatePastItsListingsDeadlineConfirmsNothing(t *testing.T) {
+	const wait = 2 * time.Second
+	for _, typed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("typed=%t", typed), func(t *testing.T) {
+			path := recorderFile(t)
+			_, uri := testnats.Start(t)
+			conn, _ := tracedConnection(t, uri)
+			plain, err := conn.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range 257 {
+				if _, err := plain.AddStream(&nats.StreamConfig{Name: fmt.Sprintf("S%d", i), Storage: nats.MemoryStorage}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var began time.Time
+			var next func() bool
+			if typed {
+				opts := []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(wait)}
+				inner, err := jetstream.New(conn, append(opts, TypedTrace(conn, opts)...)...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				began = time.Now()
+				infos := JetStreamNew(inner).ListStreams(context.Background()).Info()
+				next = func() bool { _, open := <-infos; return open }
+			} else {
+				js := tracedContext(t, conn, nats.MaxWait(wait))
+				began = time.Now()
+				infos := js.Streams()
+				next = func() bool { _, open := <-infos; return open }
+			}
+			if !next() {
+				t.Fatal("the listing's first page listed no stream")
+			}
+			if err := os.WriteFile(path+".gate", nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "half the listing's wait to pass", func() (time.Duration, bool) {
+				return time.Since(began), time.Since(began) > wait/2
+			})
+			listed := make(chan int, 1)
+			go func() {
+				n := 1
+				for next() {
+					n++
+				}
+				listed <- n
+			}()
+			awaitHeld(t, path, 2)
+			testwait.Until(t, "the listing's own deadline to pass", func() (time.Duration, bool) {
+				return time.Since(began), time.Since(began) > wait+wait/4
+			})
+			if err := os.Remove(path + ".gate"); err != nil {
+				t.Fatal(err)
+			}
+			if n := testwait.Receive(t, "the listing to end", listed); n != 256 {
+				t.Fatalf("listed %d streams, want the first page's 256", n)
+			}
+			candidates, ends := awaitEnded(t, path)
+			if len(candidates) != 2 || candidates[0].Gated || ends[candidates[0].ID] != "confirmed" || !candidates[1].Gated || ends[candidates[1].ID] != "dropped" {
+				t.Fatalf("candidates %+v ending %v, want the first page confirmed and the held page dropped", candidates, ends)
+			}
+		})
+	}
+}
+
+// awaitHeld waits for a request to wait at the closed gate of the record file at path, and fails t
+// where path then holds other than opened lines: a goroutine that sleeps in gated has found the
+// gate standing, where one that only made the gate's lock file may not have looked yet.
+func awaitHeld(t *testing.T, path string, opened int) {
+	t.Helper()
+	testwait.Until(t, "a request to wait at the closed gate", func() (struct{}, bool) {
+		for _, stack := range strings.Split(string(allStacks()), "\n\n") {
+			header, _, _ := strings.Cut(stack, "\n")
+			if strings.Contains(header, "[sleep") && strings.Contains(stack, "siterecord.gated(") {
+				return struct{}{}, true
+			}
+		}
+		return struct{}{}, false
+	})
+	if lines := recorderLines(t, path); len(lines) != opened {
+		t.Fatalf("the record held %v while the gate stood, want %d lines", lines, opened)
 	}
 }

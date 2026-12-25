@@ -27,7 +27,6 @@ func recorderTransport(conn *nats.Conn) siterecord.Transport {
 		dialer.mu.Unlock()
 		newest := dialed.Value()
 		if newest == nil {
-			// A socket the garbage collector took was dropped by its connection and closed by its finalizer.
 			return siterecord.Source{Closed: severed || dialed != weak.Pointer[severableConn]{}}
 		}
 		newest.mu.Lock()
@@ -41,6 +40,8 @@ func recorderTransport(conn *nats.Conn) siterecord.Transport {
 func recorderTypedOptions(conn *nats.Conn, opts []jetstream.JetStreamOpt) []jetstream.JetStreamOpt {
 	return siterecord.TypedTrace(conn, opts)
 }
+
+func recorderClosing(c *Client) { siterecord.Closing(c.Connection()) }
 
 // recorderReturned drops a raw request that the bus refused before its publish, and otherwise
 // leaves it to the fence.

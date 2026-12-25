@@ -12,3 +12,5 @@ import (
 func recorderTypedOptions(*nats.Conn, []jetstream.JetStreamOpt) []jetstream.JetStreamOpt { return nil }
 
 func recorderReturned(siterecord.Request, error) {}
+
+func recorderClosing(*Client) {}

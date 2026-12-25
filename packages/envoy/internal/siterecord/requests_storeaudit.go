@@ -92,13 +92,13 @@ func registerConnection(conn *nats.Conn, transport Transport) *connection {
 func (c *connection) followRefusal() {
 	statuses := c.conn.StatusChanged(nats.CLOSED, nats.DRAINING_PUBS)
 	defer c.conn.RemoveStatusListener(statuses)
-	for status := range statuses {
-		c.refusing.Store(true)
-		if status == nats.CLOSED {
-			dropOpen(c)
-			return
+	for status := c.conn.Status(); status != nats.CLOSED; status = <-statuses {
+		if status == nats.DRAINING_PUBS {
+			c.refusing.Store(true)
 		}
 	}
+	c.refusing.Store(true)
+	dropOpen(c)
 }
 
 func dropOpen(c *connection) {
@@ -160,22 +160,17 @@ func withLegacyTrace(c *connection, s *scope, opts []nats.JSOpt, wait time.Durat
 	})
 }
 
-// TypedTrace is the recorder's trace of conn's requests, for a typed handle made with opts.
+// TypedTrace is the recorder's trace of conn's requests, for a typed handle made with opts: a call
+// whose context has no deadline gets the DefaultTimeout that jetstream gives a handle made with opts.
 func TypedTrace(conn *nats.Conn, opts []jetstream.JetStreamOpt) []jetstream.JetStreamOpt {
 	if conn == nil {
 		return nil
 	}
-	return []jetstream.JetStreamOpt{jetstream.WithClientTrace(typedTrace(connectionFor(conn), nil, typedTimeout(opts)))}
-}
-
-// typedTimeout is the timeout a typed handle made with opts gives each call whose context has no
-// deadline (jetstream's wrapContextWithoutDeadline): its DefaultTimeout, 5 s unless an option sets it.
-func typedTimeout(opts []jetstream.JetStreamOpt) time.Duration {
-	options := jetstream.JetStreamOptions{DefaultTimeout: 5 * time.Second}
-	for _, opt := range opts {
-		_ = opt(&options)
+	made, err := jetstream.New(conn, opts...)
+	if err != nil {
+		return nil
 	}
-	return options.DefaultTimeout
+	return []jetstream.JetStreamOpt{jetstream.WithClientTrace(typedTrace(connectionFor(conn), nil, made.Options().DefaultTimeout))}
 }
 
 func typedTrace(c *connection, s *scope, timeout time.Duration) *jetstream.ClientTrace {
@@ -186,34 +181,34 @@ func typedTrace(c *connection, s *scope, timeout time.Duration) *jetstream.Clien
 }
 
 // scope is the call a request belongs to: the wrapper method that started it, its callers, its
-// context and the wait of its own a legacy call brings, so an internal goroutine of nats.go keeps
-// the call that started it, and the recorder knows when the call gives up.
+// context, the wait of its own a legacy call brings and when it began, so an internal goroutine of
+// nats.go keeps the call that started it, and the recorder knows when the call gives up.
 type scope struct {
 	callee callee
 	method string
 	frames []frame
 	ctx    context.Context
 	wait   time.Duration
+	began  time.Time
 }
 
-// deadline is when the request of s's call that nats.go was about to send at sent gives up without
-// sending: its context's deadline, else sent plus the call's own wait or, without one, wait, its
-// handle's. nats.go makes each request's context when the method that sends it begins, just before
-// sent, so this is never earlier than the request's own deadline, also for the second request of a
-// method that sends several. Zero where no wait is known.
-func (s *scope) deadline(sent time.Time, wait time.Duration) time.Time {
+func (s *scope) deadlines(sent time.Time, wait time.Duration) (earliest, latest time.Time) {
 	if s.ctx != nil {
 		if at, ok := s.ctx.Deadline(); ok {
-			return at
+			return at, at
 		}
 	}
 	if s.wait > 0 {
 		wait = s.wait
 	}
 	if wait <= 0 {
-		return time.Time{}
+		return time.Time{}, time.Time{}
 	}
-	return sent.Add(wait)
+	earliest = sent
+	if !s.began.IsZero() {
+		earliest = s.began
+	}
+	return earliest.Add(wait), sent.Add(wait)
 }
 
 // ended says the request of s's call that nats.go was about to send at sent gives up before the
@@ -223,27 +218,31 @@ func (s *scope) ended(sent time.Time, wait time.Duration) bool {
 	if s.ctx != nil && s.ctx.Err() != nil {
 		return true
 	}
-	at := s.deadline(sent, wait)
-	return !at.IsZero() && !time.Now().Before(at)
+	_, latest := s.deadlines(sent, wait)
+	return !latest.IsZero() && !time.Now().Before(latest)
+}
+
+func (s *scope) mayHaveEnded(sent time.Time, wait time.Duration) bool {
+	earliest, _ := s.deadlines(sent, wait)
+	return !earliest.IsZero() && !time.Now().Before(earliest)
 }
 
 type candidate struct {
-	id         uint64
-	path       string
-	connection *connection
-	socket     any
-	localAddr  string
-	remoteAddr string
-	goroutine  uint64
-	subject    string
-	scope      *scope
-	// sent and wait are the moment RequestSent fired and the handle's wait, which with the
-	// scope's context give the call's end (scope.ended).
-	sent time.Time
-	wait time.Duration
-	// published: the request is in nats.go's write buffer, so a later fence's PONG can answer it.
-	published bool
-	terminal  bool
+	id           uint64
+	path         string
+	connection   *connection
+	socket       any
+	localAddr    string
+	remoteAddr   string
+	goroutine    uint64
+	subject      string
+	scope        *scope
+	sent         time.Time
+	wait         time.Duration
+	published    bool
+	maybeExpired bool
+	superseded   bool
+	terminal     bool
 }
 
 // Request is the candidate of one raw stream request.
@@ -271,8 +270,9 @@ func (c callee) start(ctx context.Context, wait time.Duration) (*scope, func(err
 	if os.Getenv(sitesVariable) == "" {
 		return &scope{ctx: ctx, wait: wait}, func(error) {}
 	}
+	began := time.Now()
 	frames := framesOf(append(callers(2), adopted()...))
-	s := &scope{callee: c, ctx: ctx, frames: frames, wait: wait}
+	s := &scope{callee: c, ctx: ctx, frames: frames, wait: wait, began: began}
 	if len(frames) > 0 {
 		s.method = frames[0].Function[strings.LastIndexByte(frames[0].Function, '.')+1:]
 	}
@@ -325,10 +325,14 @@ func endScope(s *scope, err error) {
 // later fence can confirm it.
 func openRequest(c *connection, s *scope, subject string, wait time.Duration) *candidate {
 	path := os.Getenv(sitesVariable)
-	if path == "" || !strings.HasPrefix(subject, "$JS.API.STREAM.") {
+	if path == "" {
 		return nil
 	}
 	id := goroutine()
+	supersede(id)
+	if !strings.HasPrefix(subject, "$JS.API.STREAM.") {
+		return nil
+	}
 	if s == nil {
 		requests.Lock()
 		s = requests.scopes[id]
@@ -352,9 +356,21 @@ func openRequest(c *connection, s *scope, subject string, wait time.Duration) *c
 			Gated: held})
 		if source.Closed || c != nil && c.refusing.Load() || s.ended(sent, wait) {
 			terminalLocked(r, "dropped")
+		} else {
+			r.maybeExpired = s.mayHaveEnded(sent, wait)
 		}
 	})
 	return r
+}
+
+func supersede(id uint64) {
+	requests.Lock()
+	defer requests.Unlock()
+	for _, r := range requests.open {
+		if r.goroutine == id {
+			r.superseded = true
+		}
+	}
 }
 
 // gated runs open, which opens a request's record before the request is sent, once the gate file
@@ -485,13 +501,15 @@ func prepublished(err error) bool {
 	return false
 }
 
+var errUnshown = errors.New("siterecord: a legacy listing shows no error")
+
 func markReturned(r *candidate, err error) bool {
 	requests.Lock()
 	defer requests.Unlock()
 	if r == nil || r.terminal {
 		return false
 	}
-	if prepublished(err) {
+	if prepublished(err) || r.maybeExpired && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, errUnshown)) {
 		terminalLocked(r, "dropped")
 		return false
 	}
@@ -520,48 +538,65 @@ func Denied(conn *nats.Conn) {
 // wait off leaves the request confirmed by the PONG. A call whose context ended or whose deadline
 // passed before the close, as a stop cancels its process's calls, has left nats.go's wait without
 // having returned yet, so the fence first waits, up to its own timeout, for each such call to
-// return (awaitEndedCalls). A request it cannot prove sent stays open, and the close drops it.
+// return, and waits again for each that the goroutines it reads show neither parked nor returned
+// though its context had ended. A request it cannot prove sent stays open, and the close drops it.
 func Closing(conn *nats.Conn) {
 	if conn == nil || os.Getenv(sitesVariable) == "" {
 		return
 	}
 	c := connectionFor(conn)
-	awaitEndedCalls(c, c.transport.Timeout)
-	fence(c, c.source().Socket, true)
+	end := time.Now().Add(c.transport.Timeout)
+	for {
+		awaitEndedCalls(c, time.Until(end))
+		socket := c.source().Socket
+		if socket == nil {
+			return
+		}
+		newest := newestOpen(c)
+		parked := parkedRequests(allStacks())
+		if !time.Now().Before(end) || !endedUnreturned(c, parked) {
+			flushFence(c, eligibleCandidates(c, socket, newest, parked))
+			return
+		}
+	}
 }
 
-// awaitEndedCalls waits up to bound until no open candidate of c is unreturned whose call has
-// ended (scope.ended).
 func awaitEndedCalls(c *connection, bound time.Duration) {
 	end := time.Now().Add(bound)
-	for time.Now().Before(end) && endedUnreturned(c) {
+	for time.Now().Before(end) && endedUnreturned(c, nil) {
 		time.Sleep(time.Millisecond)
 	}
 }
 
-func endedUnreturned(c *connection) bool {
+func endedUnreturned(c *connection, parked map[uint64]bool) bool {
 	requests.Lock()
 	defer requests.Unlock()
 	for _, r := range requests.open {
-		if r.connection == c && !r.published && r.scope.ended(r.sent, r.wait) {
+		if r.connection == c && !r.published && !parked[r.goroutine] && r.scope.ended(r.sent, r.wait) {
 			return true
 		}
 	}
 	return false
 }
 
-func eligibleCandidates(c *connection, socket any, parked map[uint64]bool) []*candidate {
+func newestOpen(c *connection) map[uint64]uint64 {
 	requests.Lock()
 	defer requests.Unlock()
-	latest := map[uint64]*candidate{}
+	newest := map[uint64]uint64{}
 	for _, r := range requests.open {
-		if r.connection == c && (latest[r.goroutine] == nil || latest[r.goroutine].id < r.id) {
-			latest[r.goroutine] = r
+		if r.connection == c && !r.superseded {
+			newest[r.goroutine] = r.id
 		}
 	}
+	return newest
+}
+
+func eligibleCandidates(c *connection, socket any, newest map[uint64]uint64, parked map[uint64]bool) []*candidate {
+	requests.Lock()
+	defer requests.Unlock()
 	var eligible []*candidate
 	for _, r := range requests.open {
-		if r.connection == c && r.socket == socket && (r.published || parked[r.goroutine] && latest[r.goroutine] == r) {
+		if r.connection == c && r.socket == socket && (r.published || parked[r.goroutine] && newest[r.goroutine] == r.id && !r.superseded) {
 			eligible = append(eligible, r)
 		}
 	}
@@ -576,14 +611,16 @@ func scheduleFence(c *connection, socket any, inspectParked bool) {
 }
 
 func fence(c *connection, socket any, inspectParked bool) {
-	if c == nil || c.conn == nil || socket == nil {
-		return
-	}
+	var newest map[uint64]uint64
 	var parked map[uint64]bool
 	if inspectParked {
+		newest = newestOpen(c)
 		parked = parkedRequests(allStacks())
 	}
-	batch := eligibleCandidates(c, socket, parked)
+	flushFence(c, eligibleCandidates(c, socket, newest, parked))
+}
+
+func flushFence(c *connection, batch []*candidate) {
 	if len(batch) == 0 {
 		return
 	}

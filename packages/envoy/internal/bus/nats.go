@@ -1623,7 +1623,7 @@ func (c *Client) Close() {
 	}
 	c.subscriptionsMu.Unlock()
 	c.stop()
-	siterecord.Closing(c.Connection())
+	recorderClosing(c)
 	c.mu.Lock()
 	if c.Conn != nil {
 		c.noteConnection(c.Conn, false)

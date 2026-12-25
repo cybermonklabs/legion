@@ -54,12 +54,24 @@ func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.J
 	if bucketCreateWait != 0 {
 		opts = append(opts, nats.MaxWait(bucketCreateWait))
 	}
+	js, err := RecordedJetStream(conn, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
+}
+
+// RecordedJetStream is nats.go's legacy JetStream handle of conn made with opts, which the store
+// audit's recorder traces and wraps in a build with the storeaudit tag (internal/siterecord), with
+// none of JetStreamOn's handling of a send refused while nats.go reconnects. Another package makes
+// a recorded legacy handle here, since only this package calls the recorder's hooks.
+func RecordedJetStream(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
 	opts = siterecord.LegacyTrace(conn, opts)
 	js, err := conn.JetStream(opts...)
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: siterecord.JetStream(js, conn, opts), conn: conn, bucketCreateWait: bucketCreateWait}, nil
+	return siterecord.JetStream(js, conn, opts), nil
 }
 
 func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
