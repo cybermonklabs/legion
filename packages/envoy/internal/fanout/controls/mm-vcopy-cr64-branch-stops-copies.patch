@@ -2,7 +2,7 @@ Control mm-vcopy-cr64-branch-stops-copies of marks-v-copy (15), CR64: the branch
 buckets exist stops the partition's copies, each source waiting unsettled while the gate answers off
 for the missing buckets, so a release's first deploy on such a stack delivers no mail.
 It must fail TestBeforeTheBucketsMarksAreRefusedOff, then TestMarksVCopy15CR64:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$/^envoy_session_ends_missing:_refused_off,_copying_on,_marks-reconciled_naming_both$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go

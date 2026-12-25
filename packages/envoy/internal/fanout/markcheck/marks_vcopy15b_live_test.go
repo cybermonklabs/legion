@@ -719,7 +719,7 @@ func TestMarksVCopy15CR63(t *testing.T) {
 // guard answered before the bucket went, and a fresh replica's probe of the missing bucket would not.
 func TestMarksVCopy15CR64(t *testing.T) {
 	t.Parallel()
-	t.Run("the first deploy on a stack with no mark bucket", func(t *testing.T) {
+	if !t.Run("the first deploy on a stack with no mark bucket", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		crcDeleteStream(t, r, "KV_"+native.MarksBucket)
 		crcDeleteStream(t, r, "KV_"+native.EndsBucket)
@@ -752,8 +752,10 @@ func TestMarksVCopy15CR64(t *testing.T) {
 				return asked, asked[c.Ctx]
 			})
 		}
-	})
-	t.Run("an envoy_fanout emptied of wake-key after a held restore left envoy_session_marks absent", func(t *testing.T) {
+	}) {
+		return
+	}
+	if !t.Run("an envoy_fanout emptied of wake-key after a held restore left envoy_session_marks absent", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		r.PutFanoutValue(t, native.WakeKeyKey, crcWakeKey(t, false))
 		create := newCRCStepHold("wake-key-create")
@@ -770,7 +772,9 @@ func TestMarksVCopy15CR64(t *testing.T) {
 		})
 		id, _ := r.Mark(t, c.SID, 1, 1)
 		crcRequireNoAnswer(t, r, "a mark with envoy_session_marks absent and the object present", c.SID, id)
-	})
+	}) {
+		return
+	}
 }
 
 // copy rules CR65: run a stack where envoy_session_marks exists and envoy_session_ends does not.
