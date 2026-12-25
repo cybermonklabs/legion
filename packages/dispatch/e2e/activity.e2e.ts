@@ -550,6 +550,10 @@ test("a refused page of older events keeps the drawn events and offers Retry bes
     await page.getByRole("button", { name: "Retry" }).click();
     await expect.poll(() => olderReads.length).toBeGreaterThan(refused);
     await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^(Load older|Loading…|Retry)$/ }),
+      "the older page never landed"
+    ).toHaveCount(0);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect(list.locator('[data-event-seq="1"]')).toBeInViewport();
   } finally {
