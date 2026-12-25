@@ -3087,7 +3087,7 @@ func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection(t *testing.
 		p := s.attempt(a, c.ctx)
 		headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
 		hold.arm(headKey)
-		held := s.holds(a, headKey)
+		held := s.holds(a, bus.TimedStore, headKey)
 		relayed, storeStart := a.pinned.Relayed(), len(a.subjects(t))
 		done := make(chan error, 1)
 		go func() { done <- p.Collect(held.step(testnats.Context(t))) }()
@@ -3242,7 +3242,8 @@ func case26m(t *testing.T, scale time.Duration, restored bool) {
 	awaitServing(t, r, a)
 	storeStart, pinnedStart := len(a.subjects(t)), len(a.pinnedSubjects(t))
 	keyRead := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
-	held := s.holds(a, "$KV."+native.ContextRecordsBucket+"."+key)
+	held := s.holds(a, bus.TimedRead, "$KV."+native.ContextRecordsBucket+"."+key)
+	held.at(keyRead)
 	defer keyRead.Release()
 	done := make(chan error, 1)
 	go func() {
@@ -3256,7 +3257,7 @@ func case26m(t *testing.T, scale time.Duration, restored bool) {
 		case <-testnats.Context(t).Done():
 			t.Fatal("the fourth step did not read the key again")
 		}
-		keyRead.Release()
+		held.release()
 	}
 	err = testwait.Receive(t, "the fourth step's end", done)
 	if restored && err == nil {
@@ -3798,8 +3799,9 @@ func scaledOrderBreak(c scaledCase) error {
 // the refresh age, as R7's 24 hours lie between 65 minutes and 48 hours, and the middle of those two
 // otherwise. The refresh and delete ages are the fewest of the case's hours that keep its schedule
 // in R7's order and keep both above the skip window with S: 2 and 4 hours where a row names no
-// others. Each delete age is a whole number of seconds, which the server keeps as a marker's
-// Nats-TTL.
+// others. A deletion marker carries the delete age as its Nats-TTL header, and the marker check
+// compares that header with the same age (markerTTL), so the check holds at a rerun's slower hour
+// too, where the delete age need not be a whole number of seconds.
 var scaledCases = map[string]scaledCase{
 	"TestTheFallbackSyncProvesADueHeadAndThePassCollects":                     hourCase(2*time.Hour, 4*time.Hour),
 	"TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff": hourCase(2*time.Hour, 4*time.Hour),
@@ -4099,25 +4101,31 @@ func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenO
 }
 
 // A scaled case takes a request that reached the request timeout as the fault it plants only when
-// that request is the one the case holds: a store or read of the held subject in flight under the
-// step that sends it. A timeout under that step with no call of the held subject in flight, or with
-// a call of another subject alone in flight, and a timeout outside the step, each put the run off
-// its schedule.
+// that request is the one the case holds: its operation on its subject, sent under the step that
+// holds it and in flight from before the hold's release. A timeout under that step with no such
+// call in flight, of another subject or of a store of the held subject while the held read is in
+// flight, of a read of the held subject sent after the release, and a timeout outside the step,
+// each put the run off its schedule.
 func TestAScaledCaseTakesOnlyItsHeldRequestsTimeoutAsPlanted(t *testing.T) {
 	const timeout = 137 * time.Millisecond
 	s := &scaledCollection{c: scaledCase{requestTimeout: timeout}}
-	held := &heldRequest{subject: "$KV." + native.ContextRecordsBucket + ".h.ses_held.ctx_held"}
+	subject := "$KV." + native.ContextRecordsBucket + ".h.ses_held.ctx_held"
+	read := bus.TimedRequest{Op: bus.TimedRead, Subject: subject}
+	held := &heldRequest{op: bus.TimedRead, subject: subject}
 	step := held.step(context.Background())
-	s.requestEnded(step, timeout, true)
-	other := held.call("$KV." + native.ContextRecordsBucket + ".h.ses_held.ctx_other")
-	s.requestEnded(step, timeout, true)
-	other()
-	ended := held.call(held.subject)
-	s.requestEnded(context.Background(), timeout, true)
-	s.requestEnded(step, timeout, true)
+	s.ended(step, read, timeout, true)
+	ended := held.call(bus.TimedRead, subject)
+	s.ended(step, bus.TimedRequest{Op: bus.TimedRead, Subject: "$KV." + native.ContextRecordsBucket + ".h.ses_held.ctx_other"}, timeout, true)
+	s.ended(step, bus.TimedRequest{Op: bus.TimedStore, Subject: subject}, timeout, true)
+	s.ended(context.Background(), read, timeout, true)
+	s.ended(step, read, timeout, true)
 	ended()
-	if len(s.planted) != 1 || len(s.timedOut) != 3 {
-		t.Fatalf("the case took %v as planted and %v as failing, want the held request's one timeout planted and the other three failing", s.planted, s.timedOut)
+	held.release()
+	late := held.call(bus.TimedRead, subject)
+	s.ended(step, read, timeout, true)
+	late()
+	if len(s.planted) != 1 || len(s.timedOut) != 5 {
+		t.Fatalf("the case took %v as planted and %v as failing, want the held request's one timeout planted and the other five failing", s.planted, s.timedOut)
 	}
 }
 
@@ -4277,9 +4285,17 @@ func (s *scaledCollection) collector(a *replica) *catchup.CollectorForTest {
 	return s.collectors[i]
 }
 
-// requestEnded is each replica's Hooks.RequestEnded: it counts the request under its pass's
-// context, keeps the slowest, and keeps each that reached the case's request timeout.
+// requestEnded is each replica's Hooks.RequestEnded: ended, for the request its context names
+// (bus.TimedRequestOf).
 func (s *scaledCollection) requestEnded(ctx context.Context, took time.Duration, timedOut bool) {
+	request, _ := bus.TimedRequestOf(ctx)
+	s.ended(ctx, request, took, timedOut)
+}
+
+// ended counts request under its pass's context, keeps the slowest, and keeps each that reached
+// the case's request timeout: as planted where it is the request the step under ctx holds, and as
+// failing otherwise.
+func (s *scaledCollection) ended(ctx context.Context, request bus.TimedRequest, took time.Duration, timedOut bool) {
 	if requests, ok := ctx.Value(scaledPassRequests{}).(*atomic.Int64); ok {
 		requests.Add(1)
 	}
@@ -4288,35 +4304,40 @@ func (s *scaledCollection) requestEnded(ctx context.Context, took time.Duration,
 	defer s.mu.Unlock()
 	s.slowest = max(s.slowest, took)
 	switch {
-	case timedOut && holding && held.holding(took, s.c.requestTimeout):
-		s.planted = append(s.planted, held.subject+" after "+took.String())
+	case timedOut && holding && held.holding(request, took, s.c.requestTimeout):
+		s.planted = append(s.planted, held.op+" of "+held.subject+" after "+took.String())
 	case timedOut:
-		s.timedOut = append(s.timedOut, took.String())
+		s.timedOut = append(s.timedOut, request.Op+" of "+request.Subject+" after "+took.String())
 	}
 }
 
 type heldStep struct{}
 
+// heldRequest is the request a step of a case holds, its operation op (bus.TimedRead, TimedStore
+// or TimedInfo) on subject: the calls of it in flight that were sent before the hold's release,
+// the proxy hold where the case holds it there, and when the case released it.
 type heldRequest struct {
-	subject  string
-	inFlight atomic.Int64
-	proxy    atomic.Pointer[testnats.Withheld]
-	released atomic.Int64
+	op, subject string
+	inFlight    atomic.Int64
+	proxy       atomic.Pointer[testnats.Withheld]
+	released    atomic.Int64
 }
 
-func (s *scaledCollection) holds(a *replica, subject string) *heldRequest {
+// holds is the request of operation op on subject that a step of a's holds, whose calls on a's
+// pinned connection it counts.
+func (s *scaledCollection) holds(a *replica, op, subject string) *heldRequest {
 	s.t.Helper()
 	pinned, err := catchup.PinnedForTest(a.service)
 	if err != nil {
 		s.t.Fatalf("replica %s holds no pinned connection: %v", a.name, err)
 	}
-	held := &heldRequest{subject: subject}
+	held := &heldRequest{op: op, subject: subject}
 	restoreStores := pinned.AnswerStoresForTest(func(write bus.StoredWrite, stream func() (bus.StoredAck, error)) (bus.StoredAck, error) {
-		defer held.call(write.Subject)()
+		defer held.call(bus.TimedStore, write.Subject)()
 		return stream()
 	})
 	restoreReads := pinned.AnswerStreamReadsForTest(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-		defer held.call(read.Subject)()
+		defer held.call(bus.TimedRead, read.Subject)()
 		return leader()
 	})
 	s.t.Cleanup(func() {
@@ -4326,8 +4347,10 @@ func (s *scaledCollection) holds(a *replica, subject string) *heldRequest {
 	return held
 }
 
-func (h *heldRequest) call(subject string) (ended func()) {
-	if subject != h.subject {
+// call counts a call of op on subject in flight until the function it returns, where it is the held
+// request sent before the hold's release.
+func (h *heldRequest) call(op, subject string) (ended func()) {
+	if op != h.op || subject != h.subject || h.released.Load() != 0 {
 		return func() {}
 	}
 	h.inFlight.Add(1)
@@ -4336,16 +4359,21 @@ func (h *heldRequest) call(subject string) (ended func()) {
 
 func (h *heldRequest) at(w *testnats.Withheld) { h.proxy.Store(w) }
 
+// release ends the hold: it marks when, and releases the proxy hold where there is one.
 func (h *heldRequest) release() {
-	w := h.proxy.Load()
-	if w == nil {
-		return
-	}
 	h.released.CompareAndSwap(0, time.Now().UnixNano())
-	w.Release()
+	if w := h.proxy.Load(); w != nil {
+		w.Release()
+	}
 }
 
-func (h *heldRequest) holding(took, timeout time.Duration) bool {
+// holding reports whether request, which reached timeout after took, is the held request: its
+// operation on its subject, with a call of it in flight from before the release, or held at the
+// proxy from before its end until the release.
+func (h *heldRequest) holding(request bus.TimedRequest, took, timeout time.Duration) bool {
+	if request.Op != h.op || request.Subject != h.subject {
+		return false
+	}
 	if h.inFlight.Load() > 0 {
 		return true
 	}

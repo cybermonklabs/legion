@@ -76,7 +76,7 @@ func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFift
 		var waitReads atomic.Int64
 		var armed atomic.Bool
 		var hold atomic.Pointer[testnats.Withheld]
-		held := &heldRequest{subject: "$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream}
+		held := &heldRequest{op: bus.TimedInfo, subject: catchuptest.ContextRecordsStream}
 		restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 			msg, err := leader()
 			if read.Stream == bus.Stream && read.Subject == native.ContextPrefix+">" && read.Seq == 0 {

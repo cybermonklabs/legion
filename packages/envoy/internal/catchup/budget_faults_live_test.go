@@ -284,31 +284,37 @@ func (f *budgetFaultRig) storeHeld(atStop, landed bool) {
 	body, text, charge := f.textPart()
 	before := budgetValue(t, f.r, f.c)
 	held := f.holdText(text, !atStop)
+	if !atStop {
+		f.sendAhead(text, 500*time.Millisecond)
+	}
 	answers := f.request(listenerwire.CatchupVerbUnfollow, body)
-	testwait.Receive(t, "the text's held store", held.sent)
+	sent := testwait.Receive(t, "the text's held store", held.sent)
+	released := f.releaseAt(held, sent.Add(2*time.Second))
 	stopped := make(chan error, 1)
-	var by time.Time
+	var signal time.Time
 	if atStop {
-		by = time.Now().Add(time.Second)
+		signal = sent.Add(500 * time.Millisecond)
 		go func() {
+			at := time.NewTimer(time.Until(signal))
+			defer at.Stop()
+			<-at.C
 			ctx, cancel := context.WithTimeout(testnats.Context(t), 10*time.Second)
 			defer cancel()
 			stopped <- f.a.service.Stop(ctx)
 		}()
 	} else {
-		by = testwait.Receive(t, "the change's request_time", held.ends).Add(time.Second)
+		signal = testwait.Receive(t, "the change's request_time", held.ends)
 	}
-	got, answered := f.answerBy("the change held at its store", answers, by)
+	got, answered := f.answerBy("the change held at its store", answers, signal.Add(time.Second))
 	if !landed {
 		head := f.r.writer.Head(f.c.sid, f.c.ctx)
 		f.r.writer.WriteHead(f.c.sid, f.c.ctx, *head.Value, head.Revision)
 	}
-	held.release()
 	if !answered {
 		got = testwait.Receive(t, "the change held at its store", answers)
 	}
-	if refusal := f.unavailable("the change held at its store", got); refusal.RetryAfterMs != 4000 {
-		t.Errorf("the change held at its store answered retry_after_ms %d, want 4000 while its store is in flight", refusal.RetryAfterMs)
+	if at := testwait.Receive(t, "the held store's release", released); !got.at.Before(at) {
+		t.Errorf("the change held at its store answered at %s, not before its store's release at %s, 2s after its send", got.at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
 	if atStop {
 		if err := testwait.Receive(t, "the stop", stopped); err != nil {
@@ -330,6 +336,41 @@ func (f *budgetFaultRig) storeHeld(atStop, landed bool) {
 	f.fault("refunded", refunded)
 	f.fault("refund_dropped", 0)
 	f.fault("store_unanswered", 0)
+}
+
+// sendAhead holds the first send of text, after what f's sending hook does there, until ahead
+// before its change's head-write deadline, request_time.
+func (f *budgetFaultRig) sendAhead(text string, ahead time.Duration) {
+	f.mu.Lock()
+	reported := f.sending
+	f.mu.Unlock()
+	var first atomic.Bool
+	f.armSending(func(ctx context.Context, subject string) {
+		if reported != nil {
+			reported(ctx, subject)
+		}
+		if subject != text || !first.CompareAndSwap(false, true) {
+			return
+		}
+		send := time.NewTimer(time.Until(catchup.HeadWriteDeadlineForTest(ctx).Add(-ahead)))
+		defer send.Stop()
+		select {
+		case <-send.C:
+		case <-ctx.Done():
+		}
+	})
+}
+
+// releaseAt releases h's store at at, by a timer, and reports on the channel it returns when it
+// released it.
+func (f *budgetFaultRig) releaseAt(h *heldText, at time.Time) <-chan time.Time {
+	released := make(chan time.Time, 1)
+	timer := time.AfterFunc(time.Until(at), func() {
+		released <- time.Now()
+		h.release()
+	})
+	f.t.Cleanup(func() { timer.Stop() })
+	return released
 }
 
 func budgetReadNames(body []byte, subject string) bool {
@@ -736,6 +777,9 @@ func TestTheBudgetsFaultsBF14StoreUnansweredAtTheStop(t *testing.T) {
 	f.fault("refund_dropped", 0)
 }
 
+// BF14's 7th row: after the 5th row's answer, the same change is retried on a second replica once
+// the retry interval it was answered has passed, while the first replica's store, held from its
+// send, lands 2 seconds after it, before the retry: the key holds one charge.
 func TestTheBudgetsFaultsBF14RetryOnASecondReplica(t *testing.T) {
 	f := newBudgetFaultRig(t)
 	b := f.r.start("b", 1, replicaConfig{hooks: catchup.Hooks{BudgetClock: f.clock.now}})
@@ -743,32 +787,35 @@ func TestTheBudgetsFaultsBF14RetryOnASecondReplica(t *testing.T) {
 	body, text, charge := f.textPart()
 	before := budgetValue(t, f.r, f.c)
 	held := f.holdText(text, true)
+	f.sendAhead(text, 500*time.Millisecond)
 	answers := f.request(listenerwire.CatchupVerbUnfollow, body)
 	sent := testwait.Receive(t, "the text's held store", held.sent)
+	released := f.releaseAt(held, sent.Add(2*time.Second))
 	ends := testwait.Receive(t, "the change's request_time", held.ends)
 	got, answered := f.answerBy("the change held past its request_time", answers, ends.Add(time.Second))
 	if !answered {
-		held.release()
 		got = testwait.Receive(t, "the change held past its request_time", answers)
 	}
 	refusal := f.unavailable("the change held past its request_time", got)
-	retryAt := got.at.Add(time.Duration(refusal.RetryAfterMs) * time.Millisecond)
-	storeAnsweredBy := sent.Add(3 * time.Second)
-	if !retryAt.Before(storeAnsweredBy) {
-		held.release()
-		f.settled(f.a.service)
-	}
 	if err := catchup.ServeContextEndpointsForTest(testnats.Context(t), b.service); err != nil {
 		t.Fatal(err)
 	}
 	catchup.StopContextEndpointsForTest(f.a.service)
+	retryAt := got.at.Add(time.Duration(refusal.RetryAfterMs) * time.Millisecond)
+	testwait.Span(t, max(0, time.Until(retryAt)), "a client retries once the retry interval of its answer has passed, which only real time measures")
+	retried := time.Now()
 	again := testwait.Receive(t, "the retry's answer", f.request(listenerwire.CatchupVerbUnfollow, body))
-	held.release()
 	if _, err := native.DecodeContextPartAnswer(again.body); again.err != nil || err != nil {
 		t.Fatalf("the retry on the second replica was answered %q (%v, %v)", again.body, again.err, err)
 	}
+	if at := testwait.Receive(t, "the held store's release", released); !got.at.Before(at) {
+		t.Errorf("the change held past its request_time answered at %s, not before its store's release at %s, 2s after its send", got.at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
 	f.settled(f.a.service)
 	f.settled(b.service)
+	if msg, stored := collectionKey(t, f.r, strings.TrimPrefix(text, "$KV."+native.ContextRecordsBucket+".")); !stored || !msg.Time.Before(retried) {
+		t.Errorf("the text's key holds its last message (%t) from %s, want the first replica's store landed before the retry at %s", stored, msg.Time.Format(time.RFC3339Nano), retried.Format(time.RFC3339Nano))
+	}
 	if got := budgetValue(t, f.r, f.c).Balance; got != before.Balance-charge {
 		t.Errorf("balance = %d, want %d: one charge for the key", got, before.Balance-charge)
 	}

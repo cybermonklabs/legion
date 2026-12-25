@@ -122,7 +122,8 @@ func stageLargest(t *testing.T, c *contextClient, change string, topics []string
 }
 
 // largestBody is request with largestTopics of the longest length, filled with x, at which the
-// request encodes within native.ContextPartRequestMaxBytes.
+// request encodes within native.ContextPartRequestMaxBytes, and its first topics one x longer each,
+// so that the request encodes in exactly native.ContextPartRequestMaxBytes.
 func largestBody(t *testing.T, request listenerwire.CatchupRegisterRequest) listenerwire.CatchupRegisterRequest {
 	t.Helper()
 	low, high := len("notifications.000.*.")+1, native.SubjectMaxBytes
@@ -136,8 +137,15 @@ func largestBody(t *testing.T, request listenerwire.CatchupRegisterRequest) list
 		}
 	}
 	request.Topics = largestTopics(low, "x")
-	if body := encode(t, request); len(body) > native.ContextPartRequestMaxBytes {
-		t.Fatalf("the shortest topics leave a registration of %d bytes, past the body's %d", len(body), native.ContextPartRequestMaxBytes)
+	short := native.ContextPartRequestMaxBytes - len(encode(t, request))
+	if short < 0 || short >= len(request.Topics) {
+		t.Fatalf("topics of %d bytes leave a registration %d bytes short of the body's %d, want 0 to %d", low, short, native.ContextPartRequestMaxBytes, len(request.Topics)-1)
+	}
+	for n := range short {
+		request.Topics[n] += "x"
+	}
+	if body := encode(t, request); len(body) != native.ContextPartRequestMaxBytes {
+		t.Fatalf("the largest registration holds %d bytes, want the body's %d", len(body), native.ContextPartRequestMaxBytes)
 	}
 	return request
 }

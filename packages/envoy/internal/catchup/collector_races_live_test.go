@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,6 +28,7 @@ type racingCollectorPass struct {
 	waits    int64
 	sentAt   time.Time
 	hold     *testnats.Withheld
+	held     *heldRequest
 	done     chan error
 }
 
@@ -52,6 +54,8 @@ func (p *racingCollectorPass) startFifth(t *testing.T, a *replica, held *heldReq
 	t.Helper()
 	p.hold = a.pinned.Withhold(subject, body)
 	t.Cleanup(p.hold.Release)
+	held.at(p.hold)
+	p.held = held
 	p.done = make(chan error, 1)
 	p.sentAt = time.Now()
 	go func() { p.done <- p.p.DeleteHeads(held.step(p.ctx)) }()
@@ -64,7 +68,7 @@ func (p *racingCollectorPass) finish(t *testing.T, s *scaledCollection, a *repli
 
 func (p *racingCollectorPass) complete(t *testing.T, s *scaledCollection, a *replica, timeoutAllowed bool) {
 	t.Helper()
-	p.hold.Release()
+	p.held.release()
 	if err := testwait.Receive(t, "the fifth step after its hold", p.done); err != nil && !timeoutAllowed {
 		t.Fatal(err)
 	}
@@ -83,7 +87,7 @@ func TestAHeadDeleteLandsOverWritesOfOtherKeysMadeAfterItsReads(t *testing.T) {
 		defer s.clock.release()
 		run := prepareRacingCollectorPass(t, s, a, c.ctx)
 		head := catchuptest.HeadKey(t, c.sid, c.ctx)
-		run.startFifth(t, a, s.holds(a, head), head, "KV-Operation: DEL\r\n")
+		run.startFifth(t, a, s.holds(a, bus.TimedStore, head), head, "KV-Operation: DEL\r\n")
 		other := collectionTopic(t, contextIDOf(t, rigSession, 1), betaTopic)
 		r.writer.WriteKey(other, []byte(betaTopic), 0)
 		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
@@ -150,7 +154,7 @@ func TestAHeadDeleteLandsOverWritesOfOtherKeysInEveryPassForThreeHours(t *testin
 			s.clock.hold()
 			run := prepareRacingCollectorPass(t, s, a, cid)
 			head := catchuptest.HeadKey(t, rigSession, cid)
-			run.startFifth(t, a, s.holds(a, head), head, "KV-Operation: DEL\r\n")
+			run.startFifth(t, a, s.holds(a, bus.TimedStore, head), head, "KV-Operation: DEL\r\n")
 			other := collectionTopic(t, contextIDOf(t, rigSession, 4), fmt.Sprintf("notifications.test.collect.other.%d", hour))
 			r.writer.WriteKey(other, []byte("other context"), 0)
 			run.finish(t, s, a)
@@ -200,13 +204,13 @@ func TestTwoInterleavedReplicasDeleteADueCreationHeadWithinTwoPairsOfPasses(t *t
 					case err := <-prior.done:
 						qualified = false
 						t.Logf("the held read ended at its own timeout before the other fourth step: %v", err)
-						prior.hold.Release()
+						prior.held.release()
 						prior.cancel()
 						prior.done <- err
 					default:
 					}
 				}
-				run.startFifth(t, a, s.holds(a, subject), "$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, subject)
+				run.startFifth(t, a, s.holds(a, bus.TimedRead, subject), "$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, subject)
 				if prior != nil {
 					qualified = qualified && time.Since(prior.sentAt) < s.c.requestTimeout
 					prior.complete(t, s, priorReplica, !qualified)
@@ -228,7 +232,7 @@ func TestTwoInterleavedReplicasDeleteADueCreationHeadWithinTwoPairsOfPasses(t *t
 			}
 			if !gone {
 				prior.cancel()
-				prior.hold.Release()
+				prior.held.release()
 				_ = testwait.Receive(t, "the last held pass after the two pairs", prior.done)
 				t.Fatalf("the due head survived the first two pairs of interleaved passes: %+v", r.writer.Head(rigSession, cid))
 			}

@@ -118,7 +118,7 @@ func (c *Client) StreamStatus(ctx context.Context, stream, filter string) (Strea
 	if err != nil {
 		return StreamStatus{}, named(err)
 	}
-	ctx, cancel := c.requestBound(ctx)
+	ctx, cancel := c.requestBoundAs(ctx, TimedRequest{Op: TimedInfo, Subject: stream})
 	defer cancel()
 	status, err := streamStatusOf(filter, func(offset int) (subjectsPage, error) {
 		if err := c.connectionReady(ctx, conn); err != nil {

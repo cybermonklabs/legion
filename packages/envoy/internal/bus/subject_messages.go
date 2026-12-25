@@ -165,13 +165,13 @@ func (c *Client) streamMessageGet(ctx context.Context, read StreamRead, request 
 // from a test's answer in the leader's place (AnswerStreamReadsForTest).
 func (c *Client) answerStreamRead(ctx context.Context, read StreamRead, request any) (SubjectMessage, error) {
 	if answer := c.streamReads.Load(); answer != nil {
-		return (*answer)(read, func() (SubjectMessage, error) { return c.leaderMessageGet(ctx, read.Stream, request) })
+		return (*answer)(read, func() (SubjectMessage, error) { return c.leaderMessageGet(ctx, read, request) })
 	}
-	return c.leaderMessageGet(ctx, read.Stream, request)
+	return c.leaderMessageGet(ctx, read, request)
 }
 
-// leaderMessageGet sends request, a stream message get, to stream's leader on the client's
-// connection, and answers the message the stream stores.
+// leaderMessageGet sends request, the stream message get of read, to read.Stream's leader on the
+// client's connection, and answers the message the stream stores.
 //
 // ctx bounds the request; one carrying no deadline is bounded by the client's request wait
 // (jetStreamWait). nats.go's wait for its connection lock, which it holds through a reconnect's
@@ -181,7 +181,7 @@ func (c *Client) answerStreamRead(ctx context.Context, read StreamRead, request 
 // goes to the default JetStream API prefix (`$JS.API.`), where every connection of this module
 // sends its own. A refusal of the send while nats.go reconnects the connection is ErrReconnecting
 // (Reconnecting); the stream's error answer is named by streamAnswer.
-func (c *Client) leaderMessageGet(ctx context.Context, stream string, request any) (SubjectMessage, error) {
+func (c *Client) leaderMessageGet(ctx context.Context, read StreamRead, request any) (SubjectMessage, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return SubjectMessage{}, err
@@ -190,13 +190,13 @@ func (c *Client) leaderMessageGet(ctx context.Context, stream string, request an
 	if err != nil {
 		return SubjectMessage{}, err
 	}
-	ctx, cancel := c.requestBound(ctx)
+	ctx, cancel := c.requestBoundAs(ctx, TimedRequest{Op: TimedRead, Subject: read.Subject})
 	defer cancel()
 	if err := c.connectionReady(ctx, conn); err != nil {
 		return SubjectMessage{}, err
 	}
 	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
-		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", read.Stream), body)
 	})
 	if err != nil {
 		return SubjectMessage{}, c.readConnectionError(err)
@@ -253,8 +253,13 @@ func (c *Client) liveConnection() (*nats.Conn, error) {
 // (WithClock) where ctx carries no deadline, so a request made under it ends; on a client with a
 // request timeout (WithRequestTimeout), ctx bounded by that timeout too (timedRequest).
 func (c *Client) requestBound(ctx context.Context) (context.Context, context.CancelFunc) {
+	return c.requestBoundAs(ctx, TimedRequest{})
+}
+
+// requestBoundAs is requestBound for the request name names.
+func (c *Client) requestBoundAs(ctx context.Context, name TimedRequest) (context.Context, context.CancelFunc) {
 	if c.requestTimeout > 0 {
-		return c.timedRequest(ctx)
+		return c.timedRequest(ctx, name)
 	}
 	if _, ok := ctx.Deadline(); ok {
 		return ctx, func() {}
@@ -265,18 +270,47 @@ func (c *Client) requestBound(ctx context.Context) (context.Context, context.Can
 // errRequestTimedOut is the cause of a request's end at the client's request timeout.
 var errRequestTimedOut = errors.New("bus: the request reached the client's request timeout")
 
+// The operations a TimedRequest names.
+const (
+	TimedRead  = "read"
+	TimedStore = "store"
+	TimedInfo  = "info"
+)
+
+// TimedRequest names a request of a client with a request timeout (WithRequestTimeout) to the
+// function told of its end: Op TimedRead for a stream message get, whose Subject is the subject or
+// filter it reads; TimedStore for a store sent once, whose Subject is the subject it stores; and
+// TimedInfo for a read of a stream's state, whose Subject is the stream. Any other request is the
+// zero TimedRequest.
+type TimedRequest struct {
+	Op, Subject string
+}
+
+type timedRequestKey struct{}
+
+// TimedRequestOf is the request that the context WithRequestTimeout's function is told of an end
+// with names, and false where no TimedRequest names it.
+func TimedRequestOf(ctx context.Context) (TimedRequest, bool) {
+	name, ok := ctx.Value(timedRequestKey{}).(TimedRequest)
+	return name, ok
+}
+
 // timedRequest is ctx bounded by the client's request timeout (WithRequestTimeout) as well, and the
-// function that ends it and tells requestEnded of the request's end: how long it took, and whether
-// the timeout ended it.
-func (c *Client) timedRequest(ctx context.Context) (context.Context, context.CancelFunc) {
+// function that ends it and tells requestEnded of the request's end: how long it took, whether the
+// timeout ended it, and under its caller's ctx the name the request has, where it has one.
+func (c *Client) timedRequest(ctx context.Context, name TimedRequest) (context.Context, context.CancelFunc) {
 	began := time.Now()
 	timed, cancel := context.WithTimeoutCause(ctx, c.requestTimeout, errRequestTimedOut)
 	return timed, func() {
 		timedOut := errors.Is(context.Cause(timed), errRequestTimedOut)
 		cancel()
-		if c.requestEnded != nil {
-			c.requestEnded(ctx, time.Since(began), timedOut)
+		if c.requestEnded == nil {
+			return
 		}
+		if name != (TimedRequest{}) {
+			ctx = context.WithValue(ctx, timedRequestKey{}, name)
+		}
+		c.requestEnded(ctx, time.Since(began), timedOut)
 	}
 }
 
@@ -432,7 +466,7 @@ func (c *Client) sendOnce(ctx context.Context, stream string, msg *nats.Msg, nam
 	if err != nil {
 		return StoredAck{}, named(err)
 	}
-	ctx, cancel := c.requestBound(ctx)
+	ctx, cancel := c.requestBoundAs(ctx, TimedRequest{Op: TimedStore, Subject: msg.Subject})
 	defer cancel()
 	if err := c.connectionReady(ctx, conn); err != nil {
 		return StoredAck{}, named(err)

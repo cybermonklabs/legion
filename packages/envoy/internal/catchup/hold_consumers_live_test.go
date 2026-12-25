@@ -155,10 +155,18 @@ func TestTheRecordLandsWithinTheAttemptOverAConfirmationAndAWitnessRecord(t *tes
 				cut := r.writer.Landed(c.sid, c.ctx, h.Revision)
 				pair := native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()}
 				value.Registration.ContextRetirementPair = &pair
+				revision := r.writer.WriteHead(c.sid, c.ctx, value, h.Revision)
 				if kind == "witness" {
-					value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
+					r.writer.Landed(c.sid, c.ctx, revision)
+					r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+						RecoveryID: "test-written-before-the-witness", PreviousStreamID: r.writer.NotificationsIdentity(),
+						StreamID: "restored-before-the-witness", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
+					})
+					witness := native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()}
+					value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: witness}
+					revision = r.writer.WriteHead(c.sid, c.ctx, value, revision)
 				}
-				r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, value, h.Revision))
+				r.writer.Landed(c.sid, c.ctx, revision)
 				return nil
 			}}})
 			r.start("b", 2, replicaConfig{now: clock.now})
