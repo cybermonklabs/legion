@@ -94,7 +94,7 @@ func appliedFactKinds(t *testing.T) []string {
 			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews`,
 		"admit.go": `
-			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
+			ChildAdoption ControllerTick DispatchConsumerPosition DispatchEligibility DispatchIssue EntrySweep Handover
 			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
@@ -358,6 +358,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
 				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
 			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
+		},
+		"DispatchEligibility": {
+			{name: "Dispatch reports a running child eligible, which keeps its step", arrange: none, source: "dispatch",
+				fact: intake.DispatchEligibility{Key: planning, Seq: 4, Eligible: true}, keeps: planning},
+			{name: "Dispatch reports a running child blocked, which keeps its step through the wait", arrange: none, source: "dispatch",
+				fact: intake.DispatchEligibility{Key: planning, Seq: 4, Eligible: false}, keeps: planning},
 		},
 	}
 	kinds := appliedFactKinds(t)

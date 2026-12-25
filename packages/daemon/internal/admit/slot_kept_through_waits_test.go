@@ -56,11 +56,10 @@ func slotWaitSince(t *testing.T, pool *pgxpool.Pool, key string) *time.Time {
 
 func TestASlotHolderKeepsItsSlotThroughEveryWait(t *testing.T) {
 	t.Parallel()
-	t.Run("a wait on an unmet blocker", func(t *testing.T) {
+	t.Run("a wait on blockers Dispatch reports unfinished", func(t *testing.T) {
 		const (
-			holder  = "LEGION-10"
-			behind  = "LEGION-20"
-			blocker = "LEGION-90"
+			holder = "LEGION-10"
+			behind = "LEGION-20"
 		)
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -77,23 +76,59 @@ func TestASlotHolderKeepsItsSlotThroughEveryWait(t *testing.T) {
 
 		began := fixedNow.Add(time.Hour)
 		admission.now = func() time.Time { return began }
-		eligible(t, pool, admission, "the-wait-begins", holder, 2, blocker)
+		eligibility(t, pool, admission, "the-wait-begins", holder, 2, false)
 		observedTick(t, pool, admission, "the-wait-stands")
 
-		if wait := judgedLineFacts(t, pool, admission).Waits[holder]; !wait.Blocked || !slices.Equal(wait.Issues, []string{blocker}) {
-			t.Fatalf("%s waits on %+v, want it blocked by %s: the premise of this case", holder, wait, blocker)
+		if wait := judgedLineFacts(t, pool, admission).Waits[holder]; !wait.Blocked || len(wait.Issues) != 0 {
+			t.Fatalf("%s waits on %+v, want it blocked with no issue named: the premise of this case", holder, wait)
 		}
 		assertRowHolders(t, pool, holder)
 		if since := slotWaitSince(t, pool, holder); since == nil || !since.Equal(began) {
-			t.Fatalf("%s's slot is marked waiting since %v, want %s, the pass that found its blocker unmet", holder, since, began)
+			t.Fatalf("%s's slot is marked waiting since %v, want %s, the pass that found it not eligible", holder, since, began)
 		}
 
-		eligible(t, pool, admission, "the-wait-ends", holder, 3)
+		eligibility(t, pool, admission, "the-wait-ends", holder, 3, true)
 		observedTick(t, pool, admission, "after-the-wait")
 
 		assertRowHolders(t, pool, holder)
 		if since := slotWaitSince(t, pool, holder); since != nil {
-			t.Fatalf("%s's slot is marked waiting since %s once Dispatch reports no unmet blocker, want no mark", holder, since)
+			t.Fatalf("%s's slot is marked waiting since %s once Dispatch reports it eligible, want no mark", holder, since)
+		}
+	})
+
+	t.Run("a wait on an eligibility Dispatch has not reported", func(t *testing.T) {
+		const (
+			holder = "LEGION-70"
+			behind = "LEGION-80"
+		)
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		seedStarted(t, pool, holder, phase.Implementing, nil)
+		inTx(t, pool, func(tx pgx.Tx) {
+			if err := record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: holder, Project: testProject, Seq: 1,
+				Status: record.Carry("in_progress"), Parent: record.Carry("")}); err != nil {
+				t.Fatalf("seed the mirror of %s with no eligibility: %v", holder, err)
+			}
+		})
+		seedWaiting(t, pool, behind, behind)
+		seedMirror(t, pool, behind, "todo")
+
+		observedTick(t, pool, admission, "the-wait-stands")
+
+		if wait := judgedLineFacts(t, pool, admission).Waits[holder]; !wait.Blocked {
+			t.Fatalf("%s waits on %+v, want it blocked until Dispatch reports it: the premise of this case", holder, wait)
+		}
+		assertRowHolders(t, pool, holder)
+		if since := slotWaitSince(t, pool, holder); since == nil || !since.Equal(fixedNow) {
+			t.Fatalf("%s's slot is marked waiting since %v, want %s: Dispatch has not reported it eligible", holder, since, fixedNow)
+		}
+
+		eligibility(t, pool, admission, "the-report", holder, 2, true)
+		observedTick(t, pool, admission, "after-the-report")
+
+		assertRowHolders(t, pool, holder)
+		if since := slotWaitSince(t, pool, holder); since != nil {
+			t.Fatalf("%s's slot is marked waiting since %s once Dispatch reports it eligible, want no mark", holder, since)
 		}
 	})
 

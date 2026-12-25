@@ -387,6 +387,7 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 			promoting.UseExperiments(declaring(config.ExperimentRandom))
 			promotingSource.next = pinnedSource(0)
 			promoting.now = func() time.Time { return later }
+			seedOrder(t, pool, testProject, 1, tc.order...)
 
 			tick(t, pool, promoting, "promote-both-roots")
 

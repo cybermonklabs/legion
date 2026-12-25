@@ -212,39 +212,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		}
 	})
 
-	t.Run("work that gave its slot back for a wait before its approval is not stopped past it", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		const released, prerequisite, control = "LEGION-220", "LEGION-920", "LEGION-310"
-		slottedRoot(t, pool, released, phase.Reviewing, "needs_review", "B", 0, prerequisite)
-		seedMirror(t, pool, prerequisite, "in_progress")
-		seedGate(t, pool, record.DesignGate{Issue: released, ArtifactID: "spec-220", LatestVersion: 1, ApprovedVersion: new(1)})
-		competing(t, pool, competitor)
-
-		tick(t, pool, admission, "pass-in-reviewing")
-		if got := issue(t, pool, released); holdsSlot(t, pool, released) || got.ReleasedForWaitAt == nil {
-			t.Fatalf("%s on slots %#v carries the release mark %v, want its slot given back for its wait on %s",
-				released, slots(t, pool), got.ReleasedForWaitAt, prerequisite)
-		}
-		if !holdsSlot(t, pool, competitor) {
-			t.Fatalf("slots = %#v, want %s holding the slot the wait gave back", slots(t, pool), competitor)
-		}
-
-		approvedRecord := issue(t, pool, released)
-		approvedRecord.Phase, approvedRecord.Status, approvedRecord.DispatchStatus = phase.Accepting, "needs_review", "needs_review"
-		putIssue(t, pool, approvedRecord)
-		competing(t, pool, control)
-		tick(t, pool, admission, "pass-in-accepting")
-		heldWithNoSlot(t, pool, control)
-
-		by, generation, entry := rootArchitectsRead(t, pool, released)
-		accepted(t, pool, "sign-off", intake.SignOff{Issue: released, By: by, Generation: generation, Entry: entry},
-			admission.engine, admission)
-		standsIn(t, pool, released, phase.Retro, "the sign-off moves it to its retro")
-		claimableFor(t, pool, released, claim.RoleImplementer, "the retro of work accepted while it held no slot is not stopped")
-		heldWithNoSlot(t, pool, control)
-	})
-
 	t.Run("an approval straight to the retro starts the retro on the slot the approval kept", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 1)

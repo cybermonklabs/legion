@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -48,9 +49,12 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 func bootListing(labelled bool) []dispatch.IssueSummary {
 	root, child := bootRoot, bootChild
 	return []dispatch.IssueSummary{
-		{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Title: "grandchild", Status: "todo", Parent: &child, Rank: "C", LastSeq: 8},
-		{Key: bootRoot, ResolvedRepo: "acme/widgets", Title: bootRoot, Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 1},
-		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: labelled, LastSeq: 7},
+		{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Title: "grandchild", Status: "todo", Parent: &child, Rank: "C", LastSeq: 8,
+			Eligible: new(true)},
+		{Key: bootRoot, ResolvedRepo: "acme/widgets", Title: bootRoot, Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 1,
+			Eligible: new(true)},
+		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: labelled, LastSeq: 7,
+			Eligible: new(true)},
 	}
 }
 
@@ -67,10 +71,12 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 	pool := migratedPool(t)
 	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedLiveTree(t, pool)
-	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: bootChild, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled}, admission.engine)
-	apply(t, pool, admission, "grandchild-todo", intake.DispatchIssue{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated",
-		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C"}, admission.engine)
+	seedMirrorChild(t, pool, bootRoot, "in_progress", "")
+	seedMirrorChild(t, pool, bootGrandchild, "todo", bootChild)
+	applyMirrored(t, pool, admission, "child-todo", intake.DispatchIssue{Key: bootChild, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
+		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled, Eligible: new(true)}, admission.engine)
+	applyMirrored(t, pool, admission, "grandchild-todo", intake.DispatchIssue{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated",
+		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C", Eligible: new(true)}, admission.engine)
 	return issue(t, pool, bootChild), issue(t, pool, bootGrandchild), effects(t, pool)
 }
 
@@ -94,6 +100,11 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedLiveTree(t, pool)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := blockers.Reconcile(context.Background(), tx, record.NewStore(), testProject, bootListing(tc.labelled)); err != nil {
+					t.Fatalf("mirror the boot listing as the daemon's boot does before its admission reads it: %v", err)
+				}
+			})
 			if tc.behind {
 				reconcileWithPosition(t, pool, admission, bootListing(tc.labelled), 10, 5, false)
 				if got := maybeIssue(t, pool, bootChild); got != nil {
@@ -120,11 +131,35 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 				got, want = sortedEffects(got), sortedEffects(want)
 			}
 			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("outbox after the boot read = %#v, want what the two todo events queue, %#v", got, want)
+				onlyGot, onlyWant := effectsApart(got, want)
+				t.Fatalf("outbox after the boot read differs from what the two todo events queue: only the boot read queued %#v; only the events queued %#v; in order, the boot read queued %d and the events %d",
+					onlyGot, onlyWant, len(got), len(want))
 			}
-			assertSlots(t, pool, []record.Slot{{Issue: bootRoot, Index: 0, AdmittedAt: fixedNow}, {Issue: bootChild, Index: 1, AdmittedAt: fixedNow}})
+			assertSlots(t, pool, []record.Slot{{Issue: bootRoot, Index: 0, AdmittedAt: fixedNow}, {Issue: bootGrandchild, Index: 1, AdmittedAt: fixedNow}})
 		})
 	}
+}
+
+func effectsApart(got, want []effect) (onlyGot, onlyWant []effect) {
+	matched := make([]bool, len(want))
+	for _, g := range got {
+		found := false
+		for i, w := range want {
+			if !matched[i] && reflect.DeepEqual(g, w) {
+				matched[i], found = true, true
+				break
+			}
+		}
+		if !found {
+			onlyGot = append(onlyGot, g)
+		}
+	}
+	for i, w := range want {
+		if !matched[i] {
+			onlyWant = append(onlyWant, w)
+		}
+	}
+	return onlyGot, onlyWant
 }
 
 func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {

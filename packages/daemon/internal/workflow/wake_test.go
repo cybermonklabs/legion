@@ -795,13 +795,6 @@ func armBackstopArmedAt(t *testing.T, pool *pgxpool.Pool, role claim.Role, armed
 	return id
 }
 
-func rearmBackstopAt(t *testing.T, pool *pgxpool.Pool, id int64, armed time.Time) {
-	t.Helper()
-	if _, err := pool.Exec(context.Background(), `update pod_wake_backstops set armed_at = $2 where id = $1`, id, armed); err != nil {
-		t.Fatalf("move the arm time of backstop %d: %v", id, err)
-	}
-}
-
 func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
 	t.Helper()
 	var fired bool
@@ -811,15 +804,11 @@ func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
 	return fired
 }
 
-func releaseSlotForAWait(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
+func releasedForAWait(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutSlot(t.Context(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: at}); err != nil {
-			return err
-		}
-		return records.ReleaseSlotForWait(t.Context(), tx, key, at)
-	})
+	if _, err := pool.Exec(t.Context(), `update issues set released_for_wait_at = $2 where key = $1`, key, at); err != nil {
+		t.Fatalf("mark %s released for a wait at %s, as a daemon that gave slots back for waits did: %v", key, at, err)
+	}
 }
 
 func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
@@ -833,18 +822,26 @@ func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time)
 	})
 }
 
-func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t *testing.T) {
+func holdSlotWaiting(t *testing.T, pool *pgxpool.Pool, key string, waits bool, at time.Time) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkSlotWait(t.Context(), tx, key, waits, at)
+	})
+}
+
+func TestABackstopOfAnIssueThatWaitsOnAnotherFiresOnlyOnceTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	fact := func(id int64) intake.PodBackstopDue {
 		return intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer}
 	}
-	heldUnderADay := func(t *testing.T, rig wakeRig, id int64) {
+	pastADay := wakeAt.Add(-48 * time.Hour)
+	held := func(t *testing.T, rig wakeRig, id int64) {
 		t.Helper()
 		if result := rig.apply("backstop", fact(id)); !result.Unspent {
-			t.Errorf("the backstop of a waiting issue armed under a day ago was spent, want it unspent: the next tick reads the row again")
+			t.Errorf("the backstop of a waiting issue armed %s ago was spent, want it unspent: the next pass reads the row again", wakeAt.Sub(pastADay))
 		}
 		if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
-			t.Fatalf("supervise start rows = %+v, want none: the backstop of an issue waiting on another issue wakes its pod a day after the release armed it", starts)
+			t.Fatalf("supervise start rows = %+v, want none: the backstop of an issue waiting on another issue does not fire while the wait stands, however long ago it was armed", starts)
 		}
 		if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
 			t.Fatalf("pod resumes = %v, want none", resumes)
@@ -854,24 +851,27 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 		}
 	}
 
-	t.Run("armed under a day ago, then more than a day ago", func(t *testing.T) {
+	t.Run("a slot holder marked waiting, then its wait ends", func(t *testing.T) {
 		rig := newWakeRig(t)
-		releaseSlotForAWait(t, rig.pool, "LEGION-208", wakeAt.Add(-3*time.Hour))
-		id := armBackstopArmedAt(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-2*time.Hour), wakeAt.Add(-time.Minute))
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: pastADay})
+		})
+		holdSlotWaiting(t, rig.pool, "LEGION-208", true, pastADay)
+		id := armBackstopArmedAt(t, rig.pool, claim.RoleImplementer, pastADay, wakeAt.Add(-time.Minute))
 
-		heldUnderADay(t, rig, id)
+		held(t, rig, id)
 
-		rearmBackstopAt(t, rig.pool, id, wakeAt.Add(-WaitSilenceBound-time.Minute))
+		holdSlotWaiting(t, rig.pool, "LEGION-208", false, wakeAt)
 		rig.apply("backstop", fact(id))
 		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
 	})
 
-	t.Run("the mark cleared", func(t *testing.T) {
+	t.Run("an issue an earlier release gave back for a wait, then the slot given back", func(t *testing.T) {
 		rig := newWakeRig(t)
-		releaseSlotForAWait(t, rig.pool, "LEGION-208", wakeAt.Add(-3*time.Hour))
-		id := armBackstopArmedAt(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-2*time.Hour), wakeAt.Add(-time.Minute))
+		releasedForAWait(t, rig.pool, "LEGION-208", pastADay)
+		id := armBackstopArmedAt(t, rig.pool, claim.RoleImplementer, pastADay, wakeAt.Add(-time.Minute))
 
-		heldUnderADay(t, rig, id)
+		held(t, rig, id)
 
 		giveTheSlotBack(t, rig.pool, "LEGION-208", wakeAt)
 		rig.apply("backstop", fact(id))

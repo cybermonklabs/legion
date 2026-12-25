@@ -447,10 +447,11 @@ does an issue the record does not hold in the workflow (`done`, `backlog`, `iceb
 the rest of the line's own members; from an older daemon, or an older pod, read the list that
 follows.
 
-If `why` names a blocker, check its status in Dispatch.
-The issue waits until Dispatch reports the blocker finished: read the issue's `unmet_blockers` in
-Dispatch (`dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'`); an empty list means Dispatch
-reports no unfinished blocker, and the daemon starts the issue at its next pass.
+If `why` says the issue waits on blockers Dispatch reports unfinished, read them in Dispatch
+(`dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'`): `unmet_blockers` names each
+unfinished blocker, and `eligible` is true once none is left, after which the daemon starts the
+issue at its next pass. The daemon does not copy the blocker names, so `admission.blocked` names
+none for such a wait.
 A merge of the blocker's work does not end the wait; the blocker's `done` does.
 
 Check, in order:
@@ -499,17 +500,13 @@ Check, in order:
    `and <N> more`. It prints `waiting line: none` while nothing waits, and `waiting line: the
    daemon sent no reasons at this caller's contract` where the daemon served this caller no
    sentence.
-   Dispatch's delivery rank decides the order: one board order across projects, where no
-   priority and no project orders an issue.
-   Within each band, returned work stands before new starts, oldest first.
-   Dispatch decides one band, `board_rank_alone`, and `waitingLine.priority` is then absent; only
-   a Dispatch release before the one board order decides priority bands.
-   Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
-   While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
-   It still starts the issues that the last decision ranks, in that decision's order.
-   It starts no issue that the last decision does not rank.
-   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
-   It logs `delivery rank fallback` at each such read.
+   Dispatch's committed delivery-rank order decides the line: one order per project, which
+   `admission.rank.order` carries and `admission.rank.revision` names the revision of.
+   Returned work stands before new starts, oldest first.
+   An issue's priority has no part in that order, so no issue's `waitingLine` carries a priority.
+   Check the `rank:` line of `legion state` if the daemon starts nothing from the line: it reads
+   `rank: Dispatch's committed order, revision N`, or `none yet` before the daemon has taken one,
+   and the daemon starts no issue from the line until it has.
 
 5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing

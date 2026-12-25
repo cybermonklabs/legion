@@ -170,9 +170,9 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		return passes.owed, passes.paid
 	}
 	_, paidBefore := owedAndPaid()
-	settled(t, d, "answer every delivery rank read it asked for and pay every admission pass it owes", func(s api.State) bool {
+	settled(t, d, "pay every admission pass it owes", func(api.State) bool {
 		owed, paid := owedAndPaid()
-		quiet := paid == paidBefore && owed <= paid && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+		quiet := paid == paidBefore && owed <= paid
 		paidBefore = paid
 		return quiet
 	})

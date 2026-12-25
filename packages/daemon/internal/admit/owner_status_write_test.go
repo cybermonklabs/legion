@@ -660,6 +660,9 @@ func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testin
 			seedMirror(t, rig.pool, ownerChild, "in_progress")
 			rig.write(ownerChild, tc.status, rootArchitect)
 			rig.assertLeft(ownerChild, tc.status)
+			if tc.status == record.DoneStatus {
+				eligibility(t, rig.pool, rig.admission, "dependent-eligible", dependent, 2, true)
+			}
 			slotted := slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == dependent })
 			waiting := slices.Contains(waitingLine(t, rig.pool, testProject, nil), dependent)
 			if slotted != tc.starts || waiting == tc.starts {

@@ -463,7 +463,7 @@ func seedDrainProject(t *testing.T, pool *pgxpool.Pool) {
 	var issues, mirror, slots, lifecycles, claims [][]any
 	add := func(key, tree string, parent *string, at phase.Phase, status string) {
 		issues = append(issues, []any{key, tree, drainProject, key, parent, string(at), int64(1), status, status, "M", true, int64(1), drainRepo, "main", drainRepo})
-		mirror = append(mirror, []any{key, drainProject, status, []string{}, int64(1)})
+		mirror = append(mirror, []any{key, drainProject, status, true, int64(1)})
 	}
 	working := func(key, tree string) {
 		t.Helper()
@@ -498,7 +498,7 @@ func seedDrainProject(t *testing.T, pool *pgxpool.Pool) {
 		}{
 			{"issues", []string{"key", "tree", "project", "title", "parent", "phase", "generation", "status", "dispatch_status", "rank", "handed_over",
 				"last_dispatch_seq", "repo", "default_branch", "github_repo"}, issues},
-			{"dispatch_issues", []string{"key", "project", "status", "unmet", "dispatch_seq"}, mirror},
+			{"dispatch_issues", []string{"key", "project", "status", "eligible", "dispatch_seq"}, mirror},
 			{"slots", []string{"issue", "index", "admitted_at"}, slots},
 			{"tree_lifecycles", []string{"project", "tree", "epoch", "authority"}, lifecycles},
 			{"claims", []string{"token", "project", "tree", "issue", "role", "generation", "session", "session_file", "state",

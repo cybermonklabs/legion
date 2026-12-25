@@ -44,7 +44,7 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
 		" The wait ends when no child under LEG-7 is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under LEG-7 to an issue outside its tree or to no parent." +
 		" Then LEG-7 goes back to the start it held by itself" + back + ", on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
-		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
+		" It keeps its admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
 		" A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it." +
 		" A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
 }
@@ -78,8 +78,8 @@ func treeSequences() []sequence {
 	})
 	implementerLate := keyed(implementerReport(), "implementer-waiting")
 
-	cycled := OpenChild{Key: "LEG-9", Status: "backlog", Cycle: "LEG-1"}
-	testingCycled := with(atTesting(), openChildren(leg8, cycled))
+	second := OpenChild{Key: "LEG-9", Status: "backlog"}
+	testingTwoOpen := with(atTesting(), openChildren(leg8, second))
 	reviewerWaits := func(start State, reason string, children ...string) State {
 		return with(start, func(s *State) {
 			s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
@@ -177,14 +177,13 @@ func treeSequences() []sequence {
 			},
 		},
 		{
-			name:    "a tester's pass with open Dispatch children holds the reviewer's start, which the return takes back as testing, and names each child's cycle",
-			control: "the return clause is never said, the held start coming back as itself; and an open child's cycle goes unsaid",
-			start:   testingCycled,
+			name:    "a tester's pass with open Dispatch children holds the reviewer's start, which the return takes back as testing",
+			control: "the return clause is never said, the held start coming back as itself",
+			start:   testingTwoOpen,
 			steps: []step{
-				{NewReport(200, testerPass()), reviewerWaits(testingCycled,
+				{NewReport(200, testerPass()), reviewerWaits(testingTwoOpen,
 					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo), LEG-9 (backlog)", "LEG-8", "LEG-9"),
-					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo), LEG-9 (backlog)",
-						" LEG-9 is blocked_by LEG-1, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off.",
+					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo), LEG-9 (backlog)", "",
 						backAsTesting)), testerEnd(3, 1, ResultPassed, 0)}},
 			},
 		},

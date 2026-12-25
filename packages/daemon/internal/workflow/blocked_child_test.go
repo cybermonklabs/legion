@@ -22,7 +22,7 @@ func seedMirror(t *testing.T, pool *pgxpool.Pool, key, status string, waits ...s
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(len(waits) == 0)})
 	})
 }
 
@@ -75,7 +75,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "child-blocked", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "a blocked child", Parent: "LEGION-208", Rank: "V", Blockers: []string{"LEGION-300"}})
+		Title: "a blocked child", Parent: "LEGION-208", Rank: "V", Eligible: new(false)})
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
 		t.Fatalf("the blocked child = %s, want it left at admitted", got)
@@ -84,7 +84,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "child-free", intake.DispatchIssue{
 		Key: "LEGION-210", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
-		Title: "a child that waits on nothing", Parent: "LEGION-208", Rank: "W"})
+		Title: "a child that waits on nothing", Parent: "LEGION-208", Rank: "W", Eligible: new(true)})
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Admitted {
 		t.Fatalf("the unblocked child = %s at its release, want it left at admitted until it has a slot", got)
 	}
@@ -105,7 +105,7 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	pool := migratedPool(t)
 	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	seedAdmittedChild(t, pool, "LEGION-209")
-	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300", "LEGION-301")
+	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-301")
 	seedMirror(t, pool, "LEGION-300", "done")
 	seedMirror(t, pool, "LEGION-301", "in_progress")
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -118,6 +118,7 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "blocker-done", intake.DispatchIssue{
 		Key: "LEGION-301", ResolvedRepo: "sjawhar/legion", Seq: 4, Type: "issue.updated", Status: "done", Title: "the last blocker"})
+	applyMirrored(t, pool, engine, "child-eligible", intake.DispatchEligibility{Key: "LEGION-209", Seq: 5, Eligible: true})
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
@@ -125,8 +126,7 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	}
 	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 	assertPlannerStart(t, pool, "LEGION-209", 4)
-	want := "LEGION-209 starts planning under LEGION-208: it no longer waits on LEGION-300, LEGION-301: " +
-		"each is done or has its required merges on the default branch" + childStartedOwnership
+	want := "LEGION-209 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership
 	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
 		t.Fatalf("child-status notices = %#v, want one reading %q", got, want)
 	}
@@ -148,7 +148,7 @@ func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "links-taken-off", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"})
+		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V", Eligible: new(true)})
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
 		t.Fatalf("the child = %s on the edit itself, want it still admitted: the event changes no status", got)
 	}
@@ -214,8 +214,7 @@ func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
 	pool := migratedPool(t)
 	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
 	seedAdmittedChild(t, pool, "LEGION-209")
-	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
-	seedMirror(t, pool, "LEGION-300", "done")
+	seedMirror(t, pool, "LEGION-209", "todo")
 
 	startUnblockedChildren(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
@@ -225,7 +224,7 @@ func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *testing.T) {
+func TestTheGateOpeningLeavesARootWaitingOnItsBlockerInItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -257,11 +256,11 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 			if err := pool.QueryRow(t.Context(), "select count(*) from slots where issue = 'LEGION-208'").Scan(&slotted); err != nil {
 				t.Fatalf("count the root's slot rows: %v", err)
 			}
-			if slotted != 0 {
-				t.Fatalf("the root holds %d slot rows once its gate opened, want none: it gave its row back for the wait", slotted)
+			if slotted != 1 {
+				t.Fatalf("the root holds %d slot rows once its gate opened, want its one: it keeps its row through the wait", slotted)
 			}
-			if got := issueRecord(t, pool, "LEGION-208"); got == nil || got.ReleasedForWaitAt == nil {
-				t.Fatalf("the root = %+v, want it marked released for a wait", got)
+			if got := issueRecord(t, pool, "LEGION-208"); got == nil || got.ReleasedForWaitAt != nil {
+				t.Fatalf("the root = %+v, want it not marked released for a wait", got)
 			}
 			var started int
 			if err := pool.QueryRow(t.Context(), "select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-208' and payload->>'role' = 'planner'").Scan(&started); err != nil {
@@ -312,7 +311,7 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	seedAdmittedChild(t, pool, "LEGION-209")
 	seedAdmittedChild(t, pool, "LEGION-210")
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
-	seedMirror(t, pool, "LEGION-210", "todo", "LEGION-301")
+	seedMirror(t, pool, "LEGION-210", "todo")
 	seedMirror(t, pool, "LEGION-300", "in_progress")
 	seedMirror(t, pool, "LEGION-301", "done")
 
@@ -386,7 +385,7 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	seedMirror(t, pool, "LEGION-301", "in_progress")
 	applyMirrored(t, pool, engine, "child-set-back", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V", Blockers: []string{"LEGION-301"}})
+		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V", Eligible: new(false)})
 	var generation int
 	if err := pool.QueryRow(t.Context(), "select generation from issues where key = 'LEGION-209'").Scan(&generation); err != nil {
 		t.Fatalf("read the re-entered child's generation: %v", err)
@@ -413,8 +412,8 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	if taken.CarriesRun() || !blockers.Exempt(taken) {
 		t.Fatalf("the root taken back = %#v, want it exempt by its mark alone", taken)
 	}
-	if waits := blockers.WaitsOn(map[string]blockers.Row{"LEGION-208": {Status: "todo", Blockers: []string{"LEGION-300"}}}, taken); len(waits) != 0 {
-		t.Fatalf("the root taken back waits on %v, want nothing: it ran", waits)
+	if waits, blocked := blockers.WaitsOn(map[string]blockers.Row{"LEGION-208": {Status: "todo", Known: true}}, taken); blocked || len(waits) != 0 {
+		t.Fatalf("the root taken back waits on %v (blocked %t), want nothing: it ran", waits, blocked)
 	}
 }
 

@@ -123,9 +123,9 @@ func partingStore() projectionStore {
 		},
 		lifecycles: []string{"LEGION-400", "LEGION-420"},
 		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-402", Project: "LEGION", Status: "todo", Unmet: []string{"LEGION-499"}, UnmetKnown: true, Seq: 1},
-			{Key: "LEGION-430", Project: "LEGION", Status: "todo", Unmet: []string{}, UnmetKnown: true, Seq: 2},
-			{Key: "LEGION-431", Project: "LEGION", Status: "todo", Unmet: []string{"LEGION-498"}, UnmetKnown: true, Seq: 3},
+			{Key: "LEGION-402", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 1},
+			{Key: "LEGION-430", Project: "LEGION", Status: "todo", Eligible: new(true), Seq: 2},
+			{Key: "LEGION-431", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 3},
 		},
 	}
 }

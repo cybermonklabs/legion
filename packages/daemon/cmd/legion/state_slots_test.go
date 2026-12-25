@@ -83,8 +83,7 @@ var slotsLinePattern = regexp.MustCompile(`^slots: (\d+) of (\d+) in use \((\d+)
 	`(\d+) person(?: \(oldest ([^)]+)\))?, (\d+) issue(?: \(oldest ([^)]+)\))?, ` +
 	`(\d+) idle(?: \(oldest ([^)]+)\))?\. ` +
 	`Started work without a slot: (\d+) wait only for a slot(?: \(oldest ([^)]+)\))?, (\d+) in all(?: \(oldest ([^)]+)\))?\. ` +
-	`(?:(\d+) holders? ranks? below (\S+), which waits for a slot\.|No issue waits for a slot\.|` +
-	`The count of holders below the first waiting issue waits for Dispatch's delivery rank decision\.)$`)
+	`(?:(\d+) holders? ranks? below (\S+), which waits for a slot\.|No issue waits for a slot\.)$`)
 
 func slotsReadingJSON(t *testing.T, reading record.SlotsReading, withLine bool) string {
 	t.Helper()
@@ -156,7 +155,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	}
 	mirror := func(ctx context.Context, tx pgx.Tx, key, status string, waits ...string) error {
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: slotsProject, Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(len(waits) == 0)})
 	}
 	claimOf := func(key string, role legionclaim.Role, state supervise.ClaimState, start, end time.Time) {
 		t.Helper()
@@ -202,44 +201,41 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	claimOf("ACME-9", legionclaim.RoleImplementer, supervise.StateIdle, before(30*time.Minute), before(10*time.Minute))
 	seed("the line", func(ctx context.Context, tx pgx.Tx) error {
 		for _, released := range []struct {
-			key, rank, blocker, status string
-			at                         time.Time
+			key, rank string
+			unmet     []string
+			at        time.Time
 		}{
-			{key: "ACME-7", rank: "f", blocker: "ACME-8", status: "in_progress", at: before(150 * time.Minute)},
-			{key: "ACME-6", rank: "b", blocker: "ACME-9", status: "done", at: before(100 * time.Minute)},
+			{key: "ACME-7", rank: "f", unmet: []string{"ACME-8"}, at: before(150 * time.Minute)},
+			{key: "ACME-6", rank: "b", at: before(100 * time.Minute)},
 		} {
 			if err := running(ctx, tx, root(released.key, "in_progress", phase.Implementing, released.rank), true, true); err != nil {
 				return err
 			}
-			if err := records.ReleaseSlotForWait(ctx, tx, released.key, released.at); err != nil {
+			if err := records.ReleaseSlot(ctx, tx, released.key); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, released.key, released.at); err != nil {
 				return err
 			}
 			slotIndex--
-			if err := mirror(ctx, tx, released.key, "in_progress", released.blocker); err != nil {
-				return err
-			}
-			if err := mirror(ctx, tx, released.blocker, released.status); err != nil {
+			if err := mirror(ctx, tx, released.key, "in_progress", released.unmet...); err != nil {
 				return err
 			}
 		}
 		_, err := recordtest.SeedAt(ctx, tx, records, root("ACME-5", "todo", phase.Admitted, "g"), phase.Admitted)
 		return err
 	})
-	seed("Dispatch's decision", func(ctx context.Context, tx pgx.Tx) error {
-		d := &record.RankDecision{
-			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
-			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
-			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"},
-			Holders: []record.RankHolder{
-				{Issue: "ACME-1"},
-				{Issue: "ACME-2", BelowFirst: true},
-				{Issue: "ACME-3", BelowFirst: true},
-				{Issue: "ACME-4", BelowFirst: true},
-				{Issue: "ACME-8"},
-				{Issue: "ACME-9"},
-			},
+	seed("Dispatch's committed order", func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-8", "ACME-9"} {
+			if err := mirror(ctx, tx, key, "in_progress"); err != nil {
+				return err
+			}
 		}
-		return records.PutRankState(ctx, tx, slotsProject, record.RankState{Decision: d})
+		if err := mirror(ctx, tx, "ACME-5", "todo"); err != nil {
+			return err
+		}
+		return records.PutRankOrder(ctx, tx, slotsProject, 1,
+			[]string{"ACME-1", "ACME-8", "ACME-9", "ACME-6", "ACME-2", "ACME-3", "ACME-4", "ACME-7", "ACME-5"})
 	})
 	generation, err := st.MintController(ctx, projectToken, []byte("capability"))
 	if err != nil {

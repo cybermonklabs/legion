@@ -139,7 +139,7 @@ func TestACueQueuesThePendingBasisSeedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	ancestorAt := func(status string, seq int64) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: basisAncestor, Seq: seq, Type: "issue.updated", Status: status, Title: "ancestor", Rank: "T", HandedOver: true,
-			UnmetKnown: true}
+			Eligible: new(true)}
 	}
 	for _, tc := range []struct {
 		name  string

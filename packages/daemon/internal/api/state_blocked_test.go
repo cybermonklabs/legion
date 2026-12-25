@@ -16,11 +16,20 @@ func TestTheStatesBlockedIsNeverNull(t *testing.T) {
 		t.Fatalf("admission = %s, want an empty blocked array rather than null", encoded)
 	}
 
-	row, err := json.Marshal(BlockedIssue{Issue: "LEGION-209"})
-	if err != nil {
-		t.Fatalf("marshal the blocked issue: %v", err)
-	}
-	if got, want := string(row), `{"issue":"LEGION-209","blockedBy":[]}`; got != want {
-		t.Fatalf("blocked issue = %s, want %s", got, want)
+	for _, tc := range []struct {
+		row  BlockedIssue
+		want string
+	}{
+		{BlockedIssue{Issue: "LEGION-209"}, `{"issue":"LEGION-209"}`},
+		{BlockedIssue{Issue: "LEGION-209", BlockedBy: []string{}}, `{"issue":"LEGION-209"}`},
+		{BlockedIssue{Issue: "LEGION-208", BlockedBy: []string{"LEGION-209"}}, `{"issue":"LEGION-208","blockedBy":["LEGION-209"]}`},
+	} {
+		row, err := json.Marshal(tc.row)
+		if err != nil {
+			t.Fatalf("marshal the blocked issue: %v", err)
+		}
+		if got := string(row); got != tc.want {
+			t.Fatalf("blocked issue %#v = %s, want %s: a wait on Dispatch's blockers names none and carries no blockedBy, never a null one", tc.row, got, tc.want)
+		}
 	}
 }

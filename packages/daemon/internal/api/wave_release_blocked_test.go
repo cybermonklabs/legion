@@ -82,7 +82,7 @@ func deliverEcho(t *testing.T, h *harness, written dispatch.Issue) {
 	handlers := releaseHandlers()
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "echo-"+written.Key, intake.DispatchIssue{
 		Key: written.Key, Seq: written.LastSeq, Type: "issue.updated", Status: written.Status, Title: written.Title, Parent: parent,
-		DaemonActor: true, ResolvedRepo: written.ResolvedRepo, Blockers: written.BlockedBy, ClaimKnown: true,
+		DaemonActor: true, ResolvedRepo: written.ResolvedRepo, Eligible: written.Eligible, ClaimKnown: true,
 	}, handlers...); err != nil {
 		t.Fatalf("deliver the todo event of %s: %v", written.Key, err)
 	}
@@ -115,7 +115,8 @@ func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 
 func todoChild(key string, waits ...string) dispatch.Issue {
 	parent := releaseRoot
-	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Parent: &parent, LastSeq: 7, BlockedBy: waits}
+	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Parent: &parent, LastSeq: 7, BlockedBy: waits,
+		Eligible: new(len(waits) == 0)}
 }
 
 func backlogChild(key string, waits ...string) dispatch.Issue {
@@ -128,7 +129,7 @@ func seedMirrorRow(t *testing.T, h *harness, key, status string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: key, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(true)})
 	}); err != nil {
 		t.Fatalf("seed the mirror row of %s: %v", key, err)
 	}
@@ -146,24 +147,23 @@ func releaseWave(t *testing.T, h *harness, architect liveClaim, issues ...string
 	return response, body
 }
 
-func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testing.T) {
+func TestWaveReleaseListsTheChildrenDispatchReportsNotEligibleAndTheFreeChildStarts(t *testing.T) {
 	t.Parallel()
 	h, statuses := releaseHarness(t, true)
 	held, free, waiting := "LEGION-209", "LEGION-210", "LEGION-211"
 	statuses.issues[held] = todoChild(held, "LEGION-300")
 	statuses.issues[free] = todoChild(free)
-	statuses.issues[waiting] = todoChild(waiting, "LEGION-301", "LEGION-302")
-	seedMirrorRow(t, h, "LEGION-300", "in_progress")
-	seedMirrorRow(t, h, "LEGION-301", "done")
-	seedMirrorRow(t, h, "LEGION-302", "todo")
+	partly := todoChild(waiting, "LEGION-301", "LEGION-302")
+	partly.Eligible = new(false)
+	statuses.issues[waiting] = partly
 	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
 
 	response, _ := releaseWave(t, h, architect, held, free, waiting)
 
 	want := WaveReleaseResponse{
 		Released: []string{held, free, waiting},
-		Started:  []string{},
-		Held:     []HeldChild{{Issue: held, BlockedBy: []string{"LEGION-300"}}, {Issue: waiting, BlockedBy: []string{"LEGION-302"}}},
+		Started:  []string{free},
+		Held:     []HeldChild{{Issue: held}, {Issue: waiting}},
 	}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
@@ -184,7 +184,7 @@ func TestWaveReleaseHoldsAChildOnABlockerTheDaemonHasNeverObserved(t *testing.T)
 
 	response, body := releaseWave(t, h, architect, child)
 
-	want := WaveReleaseResponse{Released: []string{child}, Started: []string{}, Held: []HeldChild{{Issue: child, BlockedBy: []string{"LEGION-400"}}}}
+	want := WaveReleaseResponse{Released: []string{child}, Started: []string{}, Held: []HeldChild{{Issue: child}}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -233,8 +233,8 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 
 	want := WaveReleaseResponse{
 		Released: []string{blocked, free},
-		Started:  []string{},
-		Held:     []HeldChild{{Issue: blocked, BlockedBy: []string{"LEGION-300"}}},
+		Started:  []string{free},
+		Held:     []HeldChild{{Issue: blocked}},
 	}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
@@ -249,13 +249,13 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	for _, key := range []string{blocked, free} {
 		recorded := recordedChild(t, h, key)
 		if recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != wantPhase[key] || recorded.Generation != 1 || recorded.LastDispatchSeq != 8 || recorded.Status != wantStatus[key] {
-			t.Fatalf("the record of %s after the release and its rank read = %#v, want it in %s's tree at %s, status %s, generation 1, at the write's sequence 8",
+			t.Fatalf("the record of %s after the release = %#v, want it in %s's tree at %s, status %s, generation 1, at the write's sequence 8",
 				key, recorded, releaseRoot, wantPhase[key], wantStatus[key])
 		}
 		before[key], rowsBefore[key] = *recorded, outboxRows(t, h, key)
 	}
 	if rowsBefore[free][string(record.OutboxKindSupervise)] == 0 {
-		t.Fatalf("outbox of %s = %v, want its planner's start queued by the rank read", free, rowsBefore[free])
+		t.Fatalf("outbox of %s = %v, want its planner's start queued by the release", free, rowsBefore[free])
 	}
 
 	for _, key := range []string{blocked, free} {
@@ -281,7 +281,7 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 		held   []HeldChild
 	}{
 		{name: "waiting on an unfinished issue", waits: []string{"LEGION-300"}, phase: phase.Admitted, status: "todo",
-			held: []HeldChild{{Issue: "LEGION-210", BlockedBy: []string{"LEGION-300"}}}},
+			held: []HeldChild{{Issue: "LEGION-210"}}},
 		{name: "waiting on nothing", phase: phase.Planning, status: "in_progress", held: []HeldChild{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -301,7 +301,7 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 			}
 			recorded := recordedChild(t, h, child)
 			if recorded == nil || recorded.Phase != tc.phase || recorded.Generation != 2 || recorded.Status != tc.status || recorded.LastDispatchSeq != 8 {
-				t.Fatalf("the record of %s after the release and its rank read = %#v, want its next run, generation 2, at %s, status %s, at the write's sequence 8", child, recorded, tc.phase, tc.status)
+				t.Fatalf("the record of %s after the release = %#v, want its next run, generation 2, at %s, status %s, at the write's sequence 8", child, recorded, tc.phase, tc.status)
 			}
 			rows := outboxRows(t, h, child)
 
@@ -355,7 +355,7 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 
 	response, _ := releaseWave(t, h, architect, alreadyTodo, unreleased)
 
-	want := WaveReleaseResponse{Released: []string{alreadyTodo, unreleased}, Started: []string{}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{alreadyTodo, unreleased}, Started: []string{unreleased}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -487,7 +487,7 @@ func TestWaveReleaseRecordsWrittenDescendantsOfATodoChildOfTheWave(t *testing.T)
 
 	response, _ := releaseWave(t, h, architect, bottom, middle, top)
 
-	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{bottom}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -515,7 +515,7 @@ func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *
 
 	response, _ := releaseWave(t, h, architect, labelled, parent)
 
-	want := WaveReleaseResponse{Released: []string{labelled, parent}, Started: []string{}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{labelled, parent}, Started: []string{labelled}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -540,7 +540,7 @@ func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *tes
 
 	response, _ := releaseWave(t, h, architect, bottom, middle, top)
 
-	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{bottom}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -610,7 +610,7 @@ func TestWaveReleaseDoesNotRecordAChildFromAWriteALaterEventOvertook(t *testing.
 	statuses.issues[child] = backlogChild(child)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: child, Project: testDispatchProject, Seq: 9,
-			Status: record.Carry("backlog"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil), Applied: true})
+			Status: record.Carry("backlog"), Parent: record.Carry(""), Eligible: record.Carry(true), Applied: true})
 	}); err != nil {
 		t.Fatalf("seed the mirror row of %s: %v", child, err)
 	}

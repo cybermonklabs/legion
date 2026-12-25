@@ -1084,7 +1084,7 @@ func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispa
 	issue := map[string]any{
 		"key": key, "title": key, "number": number, "project": r.cfg.Project, "parent": parentKey, "ancestors": ancestors,
 		"status": "todo", "changed": []string{"status", "labels"}, "rank": "U", "labels": liveDispatchLabels(true),
-		"claim": nil, "blocked_by": []string{}, "last_seq": 2, "resolved_repo": gatewayClassKindRepository.String(), "closed_at": nil,
+		"claim": nil, "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true, "last_seq": 2, "resolved_repo": gatewayClassKindRepository.String(), "closed_at": nil,
 		"created_at": at, "updated_at": at,
 	}
 	maps.Copy(issue, priority.fields())

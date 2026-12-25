@@ -37,6 +37,33 @@ func blockedBeforeTheCycle(payload []byte) ([]blockedRowBeforeTheCycle, error) {
 	return rows, err
 }
 
+func withCycles(t *testing.T, payload []byte, cycles map[string]string) []byte {
+	t.Helper()
+	var notice map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &notice); err != nil {
+		t.Fatalf("decode the queued notice: %v", err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(notice["blocked"], &rows); err != nil {
+		t.Fatalf("decode the blocked rows of the queued notice: %v", err)
+	}
+	for _, row := range rows {
+		if cycle, named := cycles[row["issue"].(string)]; named {
+			row["cycle"] = cycle
+		}
+	}
+	blocked, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatalf("encode the blocked rows: %v", err)
+	}
+	notice["blocked"] = blocked
+	edited, err := json.Marshal(notice)
+	if err != nil {
+		t.Fatalf("encode the queued notice: %v", err)
+	}
+	return edited
+}
+
 func TestTheBlockedCycleWayBackLetsTheReleaseBeforeDecodeItsProjectsTicks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -44,13 +71,14 @@ func TestTheBlockedCycleWayBackLetsTheReleaseBeforeDecodeItsProjectsTicks(t *tes
 	queued := map[string]record.ControllerNotice{
 		"LEGION": {Kind: record.TickNotice, Blocked: []record.BlockedIssue{
 			{Issue: "LEGION-100", BlockedBy: []string{"LEGION-101"}},
-			{Issue: "LEGION-101", BlockedBy: []string{"LEGION-100"}, Cycle: "LEGION-100"},
+			{Issue: "LEGION-101", BlockedBy: []string{"LEGION-100"}},
 			{Issue: "LEGION-120", BlockedBy: []string{"LEGION-900"}},
 		}},
 		"OTHER": {Kind: record.TickNotice, Blocked: []record.BlockedIssue{
-			{Issue: "OTHER-2", BlockedBy: []string{"OTHER-1"}, Cycle: "OTHER-1"},
+			{Issue: "OTHER-2", BlockedBy: []string{"OTHER-1"}},
 		}},
 	}
+	cycles := map[string]map[string]string{"LEGION": {"LEGION-101": "LEGION-100"}, "OTHER": {"OTHER-2": "OTHER-1"}}
 	store := emptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -61,7 +89,7 @@ func TestTheBlockedCycleWayBackLetsTheReleaseBeforeDecodeItsProjectsTicks(t *tes
 			t.Fatalf("queue the tick of %s: %v", project, err)
 		}
 		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, $2, $3, 0, $4, '')`, string(row.Kind), row.Issue, row.Payload, row.NextAt); err != nil {
+			values ($1, $2, $3, 0, $4, '')`, string(row.Kind), row.Issue, withCycles(t, row.Payload, cycles[project]), row.NextAt); err != nil {
 			t.Fatalf("insert the tick of %s: %v", project, err)
 		}
 	}

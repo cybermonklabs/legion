@@ -25,6 +25,9 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 			if len(entry.Waits) > 0 {
 				waits = append(waits, "to wait on "+strings.Join(entry.Waits, ", "))
 			}
+			if entry.Blocked {
+				waits = append(waits, "to wait on blockers Dispatch reports unfinished")
+			}
 			if entry.WaitingOn != "" {
 				waits = append(waits, fmt.Sprintf("for its worker's declared wait (%q)", entry.WaitingOn))
 			}
@@ -36,7 +39,8 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		if !entry.Since.IsZero() {
 			came += " at " + entry.Since.UTC().Format(time.RFC3339)
 		}
-		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) == 0 && entry.WaitingOn == "" {
+		waited := len(entry.Waits) > 0 || entry.Blocked
+		if entry.Kind == record.LineWaitingOnIssue && !waited && entry.WaitingOn == "" {
 			came += ", and that wait has ended"
 		}
 		place := fmt.Sprintf("It is %s of %s whose work came back", englishOrdinal(entry.PartPlace), issuesCounted(partLength))
@@ -46,7 +50,7 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		if entry.Kind == record.LineWaitingOnIssue && entry.WaitingOn != "" {
 			return came + ". " + place + "." + takesItsRowBack
 		}
-		if entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0 {
+		if entry.Kind == record.LineWaitingOnIssue && waited {
 			return came + ". " + place + "." + waitsItsTurn
 		}
 		takes := "they take"

@@ -507,7 +507,7 @@ func (r *heldMergeCloseLive) publishIssue(c *heldMergeChild, status string, acto
 		"payload": map[string]any{
 			"key": c.key, "status": status, "title": c.key, "parent": r.key, "rank": heldMergeCloseRank,
 			"labels": liveDispatchLabels(true), "last_seq": c.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-			"changed": []string{"status"},
+			"changed": []string{"status"}, "unmet_blockers": []string{}, "eligible": true,
 		},
 	})
 	r.processed("dispatch", eventID, fmt.Sprintf("Dispatch's %s event of %s at %s", kind, c.key, status))

@@ -20,7 +20,6 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	counted := testpg.ForProject(pool)
-	seedNoRankRoute(t, pool)
 	admission := newAdmission(t, 2, nil)
 	timer := timed(admission)
 	ctx := context.Background()

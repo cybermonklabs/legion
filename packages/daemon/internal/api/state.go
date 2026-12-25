@@ -1019,19 +1019,18 @@ const WaitingLineField = "waitingLine"
 const MergeWaitField = "mergeWait"
 
 type WaitingLineView struct {
-	Place      int           `json:"place"`
-	Length     int           `json:"length"`
-	Part       string        `json:"part,omitempty"`
-	Kind       string        `json:"kind,omitempty"`
-	PartPlace  int           `json:"partPlace,omitempty"`
-	PartLength int           `json:"partLength,omitempty"`
-	HoldsSlot  *bool         `json:"holdsSlot,omitempty"`
-	Since      *time.Time    `json:"since,omitempty"`
-	OwnRank    string        `json:"ownRank,omitempty"`
-	RootKey    string        `json:"rootKey,omitempty"`
-	Priority   *PriorityView `json:"priority,omitempty"`
-	Reason     string        `json:"reason,omitempty"`
-	WaitingOn  string        `json:"waitingOn,omitempty"`
+	Place      int        `json:"place"`
+	Length     int        `json:"length"`
+	Part       string     `json:"part,omitempty"`
+	Kind       string     `json:"kind,omitempty"`
+	PartPlace  int        `json:"partPlace,omitempty"`
+	PartLength int        `json:"partLength,omitempty"`
+	HoldsSlot  *bool      `json:"holdsSlot,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
+	OwnRank    string     `json:"ownRank,omitempty"`
+	RootKey    string     `json:"rootKey,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	WaitingOn  string     `json:"waitingOn,omitempty"`
 
 	LegacyRootRank string `json:"-"`
 	showRootRank   bool

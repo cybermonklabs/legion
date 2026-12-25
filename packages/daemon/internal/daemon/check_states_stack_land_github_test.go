@@ -41,7 +41,7 @@ type statesLandRun struct {
 }
 
 type statesLandMerge struct {
-	pull   rankWindowPull
+	pull   mergeWindowPull
 	commit string
 	at     time.Time
 }
@@ -210,7 +210,7 @@ func (g *statesLandGitHub) answer(req *http.Request, body []byte) (int, any, boo
 }
 
 func (g *statesLandGitHub) graphQL(req *http.Request, body []byte) (int, any, bool) {
-	var query rankWindowQuery
+	var query mergeWindowQuery
 	if err := json.Unmarshal(body, &query); err != nil {
 		return http.StatusBadRequest, map[string]string{"message": err.Error()}, true
 	}

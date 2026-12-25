@@ -203,12 +203,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			_, err := store.ReleaseTreeSlots(ctx, tx, key)
 			must(t, err)
 		}},
-		{name: "members owed", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.OweMembers(ctx, tx, key))
-		}, marks: true},
-		{name: "members owed cleared", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearMembersOwed(ctx, tx, key))
-		}, marks: true},
 		{name: "the claim a release left", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.RecordClaimLeft(ctx, tx, key, &ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: at}))
 		}, marks: true},

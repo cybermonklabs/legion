@@ -9,14 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestAHeldReviewerWhoseHandoffStandsIsReleasedAsACompletedStepThroughMigration(t *testing.T) {
@@ -42,7 +38,6 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	const role, task, work = claim.RoleReviewer, "default", "Review the recorded head and submit its verdict."
 	const subject = key + "/default/4/reviewer/7"
 	const session = "review-session"
-	const reviewApp = "legion-reviewer[bot]"
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool, records := st.Pool(), record.NewStore()
@@ -78,8 +73,6 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	report := record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: place, CompletedAt: now,
 		HandoffRecord: "review-1", HandoffVersion: 1, HandoffCommit: head,
 		HandoffSession: session, HandoffReport: "Reviewed this head.", Summary: "reviewed"}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewApp}, quietLogger(), workflowtest.Core)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPhase(ctx, tx, report); err != nil {
 			return err
@@ -107,10 +100,11 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		}); err != nil {
 			t.Fatalf("record the reviewer's submission to GitHub: %v", err)
 		}
-		applyFact(t, pool, "github", "held-review-approved", intake.PullRequestReview{
-			Repo: repo, Number: 42, ID: submitted.ReviewID, State: state, CommitID: head, HeadSHA: head,
-			Author: reviewApp, Body: "Approved.", SubmittedAt: approvalAt, Submitted: &submitted,
-		}, engine)
+		if _, err := pool.Exec(ctx, `update phases set decision = jsonb_build_object('state', $6::text, 'head', $7::text)
+			where (issue,step_task,step_place,role,claim)=($1,$2,$3,$4,$5)`,
+			key, task, place, role, token, state, head); err != nil {
+			t.Fatalf("record the verdict the release before this one left on the review: %v", err)
+		}
 	}
 
 	assertHandoff := func() {

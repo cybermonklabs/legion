@@ -26,7 +26,7 @@ func TestTheAskAndClaimMirrorsArriveWith0056(t *testing.T) {
 	}
 
 	for _, accepted := range []string{
-		`insert into dispatch_issues (key, project, status, unmet, dispatch_seq) values ('LEGION-209', 'LEGION', 'todo', '{}', 2)`,
+		`insert into dispatch_issues (key, project, status, eligible, dispatch_seq) values ('LEGION-209', 'LEGION', 'todo', true, 2)`,
 		`update dispatch_issues set status = 'testing', dispatch_seq = 4 where key = 'LEGION-208' and dispatch_seq < 4`,
 		`insert into design_gates (issue, artifact_id, latest_version, approved_version) values ('LEGION-208', '7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26', 5, null)
 			on conflict (issue, step) do update set latest_version = excluded.latest_version, approved_version = excluded.approved_version`,

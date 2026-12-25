@@ -195,7 +195,7 @@ func (r *todoMoveRig) startFirstPhase(key string) {
 		r.t.Fatalf("%s stands %+v, want it admitted for its first phase", key, issue)
 	}
 	if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+		if err := r.engine.StartFirstPhase(ctx, tx, *issue, false); err != nil {
 			return err
 		}
 		return r.engine.SettleFact(ctx, tx)

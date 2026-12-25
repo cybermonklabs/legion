@@ -128,7 +128,7 @@ func openChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		reading := record.DispatchReading{Key: key, Project: acmeProject, Seq: 1, Status: record.Carry("backlog"),
-			Parent: record.Carry(parent), Unmet: record.Carry([]string(nil))}
+			Parent: record.Carry(parent), Eligible: record.Carry(true)}
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, reading); err != nil {
 			t.Fatalf("seed the mirror of %s: %v", key, err)
 		}

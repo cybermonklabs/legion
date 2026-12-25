@@ -91,6 +91,7 @@ type Store interface {
 
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
 	PutRankOrder(ctx context.Context, tx pgx.Tx, project string, revision int64, keys []string) error
+	RankOrderRevision(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
 
 	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
@@ -581,10 +582,6 @@ type Store interface {
 	ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error
 
 	ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error)
-
-	OweMembers(ctx context.Context, tx pgx.Tx, key string) error
-
-	ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) error
 
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
 

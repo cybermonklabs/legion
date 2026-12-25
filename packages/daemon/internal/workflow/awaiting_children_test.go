@@ -235,7 +235,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			cwSeedParent(t, pool, cwParent, tc.from, 42)
-			mirrorChild(t, pool, cwChild, cwParent, "todo", 1, cwParent)
+			mirrorChild(t, pool, cwChild, cwParent, "todo", 1)
 			seedMirrorChild(t, pool, "LEGION-210", "backlog", cwParent)
 			tc.handoff.Issue = cwParent
 
@@ -252,7 +252,6 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 			for _, want := range append([]string{
 				cwParent + " is in awaiting_children",
 				"open child under it: " + cwChild + " (todo), LEGION-210 (backlog).",
-				ChildCycleReason(cwChild, cwParent) + ".",
 				"The wait ends when no child under " + cwParent + " is open",
 				"goes back to the start it held by itself",
 				"(" + waitingOnChildren + ")",
@@ -266,22 +265,6 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				t.Fatalf("phase-finished notices = %+v, want none: the awaiting-children notice replaces it", got)
 			}
 		})
-	}
-}
-
-func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
-	t.Parallel()
-	open := []record.OpenChild{{Key: cwChild, Status: "todo", Cycle: cwParent}, {Key: "LEGION-210", Status: "backlog"},
-		{Key: "LEGION-211", Status: "todo", Cycle: cwParent}}
-	want := " " + ChildCycleReason(cwChild, cwParent) + ". " + ChildCycleReason("LEGION-211", cwParent) + "."
-	for name, reason := range map[string]string{
-		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
-		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
-			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
-	} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the %s notice's reason %q does not say %q", name, reason, want)
-		}
 	}
 }
 
@@ -325,7 +308,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "OTHR-9", Project: "OTHR", Seq: 1,
-				Status: record.Carry("todo"), Parent: record.Carry(cwParent), Unmet: record.Carry[[]string](nil)})
+				Status: record.Carry("todo"), Parent: record.Carry(cwParent), Eligible: record.Carry(true)})
 		})
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		for _, tc := range []struct {

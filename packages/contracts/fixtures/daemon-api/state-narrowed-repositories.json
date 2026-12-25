@@ -40,27 +40,16 @@
     ],
     "blocked": [
       {
-        "issue": "LEGION-209",
-        "blockedBy": [
-          "LEGION-210",
-          "LEGION-213"
-        ]
+        "issue": "LEGION-209"
       },
       {
-        "issue": "LEGION-216",
-        "blockedBy": [
-          "LEGION-210"
-        ]
+        "issue": "LEGION-216"
       }
     ],
     "held": [
       {
         "issue": "LEGION-209",
-        "reason": "dispatch_blocker",
-        "heldBy": [
-          "LEGION-210",
-          "LEGION-213"
-        ]
+        "reason": "dispatch_blocker"
       },
       {
         "issue": "LEGION-214",
@@ -344,7 +333,7 @@
       "workers": {},
       "why": {
         "state": "blocked",
-        "reason": "It waits on LEGION-210 and LEGION-213, which are not done."
+        "reason": "It waits on blockers Dispatch reports unfinished."
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
@@ -488,16 +477,16 @@
         "part": "starting",
         "kind": "queued_root",
         "partPlace": 1,
-        "partLength": 1,
+        "partLength": 2,
         "holdsSlot": false,
         "ownRank": "00011",
         "rootKey": "LEGION-211",
-        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank.",
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them.",
         "rootRank": "00011"
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank."
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them."
       },
       "phaseEntry": 2,
       "givenEntry": 1,
@@ -552,11 +541,11 @@
         "partLength": 1,
         "holdsSlot": true,
         "since": "2126-09-22T09:12:00Z",
-        "reason": "A person answered it, and its work came back at 2126-09-22T09:12:00Z. It waits at P0, its own priority. It is 1st of 1 issue at P0 whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+        "reason": "A person answered it, and its work came back at 2126-09-22T09:12:00Z. It is 1st of 1 issue whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
       },
       "why": {
         "state": "waiting",
-        "reason": "A person answered it, and its work came back at 2126-09-22T09:12:00Z. It waits at P0, its own priority. It is 1st of 1 issue at P0 whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+        "reason": "A person answered it, and its work came back at 2126-09-22T09:12:00Z. It is 1st of 1 issue whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
       },
       "waitingOn": {
         "kind": "ask",
@@ -635,17 +624,17 @@
         "length": 3,
         "part": "starting",
         "kind": "queued_root",
-        "partPlace": 1,
-        "partLength": 1,
+        "partPlace": 2,
+        "partLength": 2,
         "holdsSlot": false,
         "ownRank": "00016",
         "rootKey": "LEGION-216",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank.",
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them.",
         "rootRank": "00016"
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank. It waits on LEGION-210, which is not done."
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on blockers Dispatch reports unfinished."
       },
       "treeMovedAt": "2126-09-22T08:30:00Z",
       "quietHours": 0.8

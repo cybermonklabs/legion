@@ -277,24 +277,6 @@ func (s *Postgres) PutRepoNote(ctx context.Context, tx pgx.Tx, note RepoNote) er
 	return nil
 }
 
-func (s *Postgres) OweMembers(ctx context.Context, tx pgx.Tx, key string) error {
-	tag, err := tx.Exec(ctx, "update issues set members_owed = true where key = $1", key)
-	if err != nil {
-		return fmt.Errorf("owe the members of %s their return: %w", key, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}
-
-func (s *Postgres) ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) error {
-	tag, err := tx.Exec(ctx, "update issues set members_owed = false where key = $1", key)
-	if err != nil {
-		return fmt.Errorf("clear the return owed to the members of %s: %w", key, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}
-
 func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error {
 	var entry []byte
 	if left != nil {

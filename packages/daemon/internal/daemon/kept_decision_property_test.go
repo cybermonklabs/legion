@@ -715,7 +715,7 @@ func (l *keptLog) mark() int {
 func (r *keptRun) mirror(key, status string, seq int64, waits ...string) {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutDispatchIssue(r.ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(len(waits) == 0)})
 	}); err != nil {
 		r.fatalf("mirror what Dispatch says of %s: %v", key, err)
 	}
@@ -1269,10 +1269,10 @@ func (r *keptRun) applyHandOverEvent(member *keptTree, parent string) {
 
 func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
 	seq := member.issue.LastDispatchSeq + 1
-	blocked := r.mirroredBlockers(member.key)
+	eligible := r.mirroredEligibility(member.key)
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
 		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Unmet: blocked, UnmetKnown: true, HandedOver: true,
+			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Eligible: eligible, HandedOver: true,
 			DaemonActor: true},
 		r.engine, r.admission); err != nil {
 		return fmt.Errorf("apply the hand-over of %s: %w", member.key, err)
@@ -1380,7 +1380,7 @@ func (r *keptRun) adoptQueued() {
 	seq := r.queued.issue.LastDispatchSeq + 1
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("adopt:%s:%d", keptQueued, seq),
 		intake.DispatchIssue{Key: keptQueued, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Unmet: []string{keptBlocker}, UnmetKnown: true,
+			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Eligible: new(false),
 			HandedOver: true},
 		r.engine, r.admission); err != nil {
 		r.fatalf("apply the person's re-parenting of %s under %s: %v", keptQueued, target.key, err)
@@ -1499,15 +1499,15 @@ func (r *keptRun) handedOverByTheClose(key string) bool {
 	return queued
 }
 
-func (r *keptRun) mirroredBlockers(key string) []string {
-	var blocked []string
-	if err := r.pool.QueryRow(r.ctx, "select blockers from dispatch_issues where key = $1", key).Scan(&blocked); err != nil {
+func (r *keptRun) mirroredEligibility(key string) *bool {
+	var eligible *bool
+	if err := r.pool.QueryRow(r.ctx, "select eligible from dispatch_issues where key = $1", key).Scan(&eligible); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
-		r.fatalf("read what the mirror says %s waits on: %v", key, err)
+		r.fatalf("read what the mirror says of the eligibility of %s: %v", key, err)
 	}
-	return blocked
+	return eligible
 }
 
 func (r *keptRun) runRow() {

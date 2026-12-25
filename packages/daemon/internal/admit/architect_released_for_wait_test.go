@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
+func TestTheArchitectOfARootThatKeepsItsSlotThroughAWaitIsStillReached(t *testing.T) {
 	t.Parallel()
 	t.Run("the repair sends the work of its entry", func(t *testing.T) {
 		const (
@@ -27,11 +27,12 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 
 		tick(t, pool, admission, "the-wait-begins")
 
-		if holdsSlot(t, pool, root) {
-			t.Fatalf("%s holds a row while its open child %s goes first, want none: this test is about a root released for a wait", root, child)
+		if !holdsSlot(t, pool, root) || slotWaitSince(t, pool, root) == nil {
+			t.Fatalf("%s holds a slot %t marked waiting since %v while its open child %s goes first, want its slot kept and marked waiting: the premise of this test",
+				root, holdsSlot(t, pool, root), slotWaitSince(t, pool, root), child)
 		}
-		if marked := issue(t, pool, root).ReleasedForWaitAt; marked == nil {
-			t.Fatalf("%s carries no mark of a release for a wait, want the moment its row was taken away", root)
+		if marked := issue(t, pool, root).ReleasedForWaitAt; marked != nil {
+			t.Fatalf("%s carries the release mark %v, want none: it keeps its slot", root, marked)
 		}
 		starts := architectSweepStarts(t, pool, root)
 		if len(starts) != 1 || starts[0].entry != seededEntry || !strings.Contains(starts[0].task, workflow.ArchitectGateOpenLabel) {
@@ -64,8 +65,9 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 
 		tick(t, pool, admission, "the-wait-begins")
 
-		if holdsSlot(t, pool, root) {
-			t.Fatalf("%s holds a row while its open child %s goes first, want none: this test is about a root released for a wait", root, child)
+		if !holdsSlot(t, pool, root) || slotWaitSince(t, pool, root) == nil {
+			t.Fatalf("%s holds a slot %t marked waiting since %v while its open child %s goes first, want its slot kept and marked waiting: the premise of this test",
+				root, holdsSlot(t, pool, root), slotWaitSince(t, pool, root), child)
 		}
 		want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
 		why := "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach, and the root's wait for its child takes nothing of that away"

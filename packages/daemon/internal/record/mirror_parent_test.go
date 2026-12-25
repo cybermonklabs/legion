@@ -14,7 +14,7 @@ func TestTheMirrorTakesAChildOutFromUnderItsParent(t *testing.T) {
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 5,
-			Status: Carry("todo"), Parent: Carry("LEGION-800"), Unmet: Carry[[]string](nil)}))
+			Status: Carry("todo"), Parent: Carry("LEGION-800"), Eligible: Carry(true)}))
 		children, err := records.DispatchChildren(ctx, tx, []string{"LEGION-800"})
 		if err != nil {
 			t.Fatalf("read the children of LEGION-800: %v", err)
@@ -24,7 +24,7 @@ func TestTheMirrorTakesAChildOutFromUnderItsParent(t *testing.T) {
 		}
 
 		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 6,
-			Status: Carry("todo"), Parent: Carry(""), Unmet: Carry[[]string](nil)}))
+			Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(true)}))
 		children, err = records.DispatchChildren(ctx, tx, []string{"LEGION-800"})
 		if err != nil {
 			t.Fatalf("read the children of LEGION-800: %v", err)

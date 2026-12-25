@@ -16,18 +16,18 @@ import (
 )
 
 type Row struct {
-	Status string
-	Unmet  []string
-	Known  bool
-	Seq    int64
-	Place  int
-	Placed bool
+	Status   string
+	Eligible bool
+	Known    bool
+	Seq      int64
+	Place    int
+	Placed   bool
 }
 
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Unmet: row.Unmet, Known: row.UnmetKnown, Seq: row.Seq, Place: row.Place, Placed: row.Placed}
+		rows[row.Key] = Row{Status: row.Status, Eligible: row.Eligible != nil && *row.Eligible, Known: row.Eligible != nil, Seq: row.Seq, Place: row.Place, Placed: row.Placed}
 	}
 	return rows
 }
@@ -58,15 +58,9 @@ func Judged(issues, waiting []record.Issue) []string {
 	return keys
 }
 
-func Unmet(rows map[string]Row, key string) ([]string, bool) {
+func Waits(rows map[string]Row, key string) bool {
 	row, mirrored := rows[key]
-	if !mirrored {
-		return []string{}, false
-	}
-	if !row.Known {
-		return []string{}, true
-	}
-	return append([]string{}, row.Unmet...), len(row.Unmet) > 0
+	return mirrored && (!row.Known || !row.Eligible)
 }
 
 func LineWaitsOn(rows map[string]Row, entry record.LineEntry) ([]string, bool) {
@@ -74,7 +68,10 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) ([]string, bool) {
 	case record.LineQueuedRoot:
 		return WaitsOn(rows, entry.Issue)
 	case record.LineFirstPhase:
-		return Holds(rows, entry.Issue)
+		if Holdable(entry.Issue) {
+			return Holds(rows, entry.Issue)
+		}
+		return nil, Waits(rows, entry.Issue.Key)
 	case record.LineWaitingOnIssue:
 		return entry.Waits, entry.Blocked || len(entry.Waits) > 0
 	default:
@@ -99,9 +96,6 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 				blocked[index].BlockedBy = append(blocked[index].BlockedBy, wait)
 			}
 		}
-		if row.Cycle != "" {
-			blocked[index].Cycle = row.Cycle
-		}
 	}
 	for _, entry := range line {
 		if on, waits := LineWaitsOn(rows, entry); waits {
@@ -111,6 +105,9 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 	for _, issue := range issues {
 		if on, waits := Holds(rows, issue); waits {
 			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: on})
+		}
+		if wait, kept := facts.Waits[issue.Key]; kept && (wait.Blocked || len(wait.Issues) > 0) {
+			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: wait.Issues})
 		}
 	}
 	for _, row := range more {
@@ -140,7 +137,7 @@ func WaitsOn(rows map[string]Row, issue record.Issue) ([]string, bool) {
 	if Exempt(issue) {
 		return nil, false
 	}
-	return Unmet(rows, issue.Key)
+	return nil, Waits(rows, issue.Key)
 }
 
 func Holdable(issue record.Issue) bool {
@@ -151,7 +148,7 @@ func Holds(rows map[string]Row, issue record.Issue) ([]string, bool) {
 	if !Holdable(issue) {
 		return nil, false
 	}
-	return Unmet(rows, issue.Key)
+	return nil, Waits(rows, issue.Key)
 }
 
 func HeldIssues(rows map[string]Row, issues []record.Issue) map[string][]string {
@@ -195,10 +192,17 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 		return record.StartedWait{}
 	}
 	var waits record.StartedWait
-	waits.Issues, waits.Blocked = Unmet(rows, issue.Key)
+	waits.Blocked = Waits(rows, issue.Key)
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
 			waits.Issues = append(waits.Issues, child.Key)
+		}
+	}
+	if issue.WaitsOnChildren() {
+		for _, child := range facts.StartedParentWaits[issue.Key].Open {
+			if !slices.Contains(waits.Issues, child.Key) {
+				waits.Issues = append(waits.Issues, child.Key)
+			}
 		}
 	}
 	if declared, stands := facts.DeclaredWaits[issue.Key]; stands {
@@ -249,6 +253,9 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	}
 	rows, err = loadMissing(ctx, tx, store, project, keys, rows)
 	if err != nil {
+		return rows, facts, nil, nil, err
+	}
+	if facts.OrderRevision, err = store.RankOrderRevision(ctx, tx, project); err != nil {
 		return rows, facts, nil, nil, err
 	}
 	return rows, facts, record.LineByOrder(line, Place(rows)), held, nil

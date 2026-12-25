@@ -64,7 +64,7 @@ func TestWithNoBoundEveryP0IssueStarts(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T) {
+func TestAtTheBoundAP0IssueWaitsAndTheRefusalIsLogged(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
@@ -76,9 +76,6 @@ func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T
 
 	if holdsSlot(t, pool, waiting[0]) {
 		t.Fatalf("%s holds a slot with two P0 holders at a bound of 2", waiting[0])
-	}
-	if line := waitingLine(t, pool, testProject, nil); len(line) == 0 || line[0] != waiting[0] {
-		t.Fatalf("the waiting line is %v, want %s first: a P0 issue at the bound waits first in the line", line, waiting[0])
 	}
 	refusals := loggedAs(t, &logged, p0BoundRefusalMessage)
 	if len(refusals) != 1 || refusals[0]["issue"] != waiting[0] || refusals[0]["p0_bound"] != float64(2) || refusals[0]["p0_holders"] != float64(2) {

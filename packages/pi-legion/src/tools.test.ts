@@ -4516,9 +4516,9 @@ test("read_state's summary names the live trees and each held issue with its rea
     "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220 LEGION-240 LEGION-241",
     "waiting LEGION-212 LEGION-211 LEGION-216",
     "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219 LEGION-240 LEGION-241",
-    "blocked LEGION-209 on LEGION-210 LEGION-213",
-    "blocked LEGION-216 on LEGION-210",
-    "held LEGION-209 dispatch_blocker by LEGION-210 LEGION-213",
+    "blocked LEGION-209 on Dispatch blockers",
+    "blocked LEGION-216 on Dispatch blockers",
+    "held LEGION-209 dispatch_blocker",
     "held LEGION-214 label_off",
     "held LEGION-215 ancestry by LEGION-208",
   ]);
@@ -4670,24 +4670,21 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
   expect(wakesLines(golden)).toEqual(["wakes waiting 3 next 2126-09-22T09:17:56Z"]);
 });
 
-test("read_state's summary names a blocked_by cycle on its blocked line", async () => {
+test("read_state's summary names an open child on its blocked line, and Dispatch blockers where the row names none", async () => {
   const state = legionState({
     admission: {
       cap: 2,
       active: [],
       waiting: [],
-      blocked: [
-        { issue: "INFRA-100", blockedBy: ["INFRA-101"] },
-        { issue: "INFRA-101", blockedBy: ["INFRA-100"], cycle: "INFRA-100" },
-      ],
+      blocked: [{ issue: "INFRA-100", blockedBy: ["INFRA-101"] }, { issue: "INFRA-102" }],
     },
   });
   const lines = await summaryLinesOf(recordingDaemon({ state }).daemon);
   expect(lines.filter((line) => line.startsWith("blocked "))).toEqual([
     "blocked INFRA-100 on INFRA-101",
-    "blocked INFRA-101 on INFRA-100 cycle INFRA-100",
+    "blocked INFRA-102 on Dispatch blockers",
   ]);
-  expect(lines[0]).toContain("[cycle <issue>]");
+  expect(lines[0]).toContain("blocked <issue> on Dispatch blockers");
 });
 
 test("read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap", async () => {

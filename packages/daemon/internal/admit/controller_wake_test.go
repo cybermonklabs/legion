@@ -183,8 +183,8 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 		assertControllerNotices(t, pool, []effect{
 			{kind: record.OutboxKindControllerNotice, issue: "LEGION-1", payload: record.ControllerNotice{Kind: record.TodoNotice}},
 			{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice, Blocked: []record.BlockedIssue{
-				{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
-				{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
+				{Issue: "LEGION-209"},
+				{Issue: "LEGION-211"},
 			}, Held: []record.HeldIssue{
 				{Issue: "LEGION-209", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-208"}},
 			}}},

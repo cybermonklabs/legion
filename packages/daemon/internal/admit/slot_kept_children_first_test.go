@@ -95,16 +95,3 @@ func keptClaimsStartOf(t *testing.T, pool *pgxpool.Pool, id int64, role claim.Ro
 		t.Fatalf("finish outbox row %d under its lease: %v", id, err)
 	}
 }
-
-func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	for _, slot := range slots(t, pool) {
-		if slot.Issue == key {
-			if !slot.AdmittedAt.Equal(fixedNow) {
-				t.Fatalf("the slot of %s = %#v, want one granted at %v", key, slot, fixedNow)
-			}
-			return
-		}
-	}
-	t.Fatalf("slots = %#v, want %s holding one", slots(t, pool), key)
-}

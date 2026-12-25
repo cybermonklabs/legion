@@ -63,17 +63,21 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.seedPhase("FP-11", phase.Implementing)
 	p.board.place("FP-99", "in_progress", "", false)
 	p.move(11, "in_progress", 10, "FP-99")
-	testwait.Eventually(t, "FP-11 waits on FP-99 with no slot", func() bool {
+	testwait.Eventually(t, "FP-11 waits on FP-99, keeping its slot", func() bool {
 		state := p.state()
 		waits, listed := blockedOn(state, "FP-11")
-		return listed && slices.Equal(waits, []string{"FP-99"}) && !holdsSlot(state, "FP-11")
+		return listed && slices.Equal(waits, []string{"FP-99"}) && holdsSlot(state, "FP-11")
 	})
-	p.wantInFlight("slot released for a wait", r11, r12, r13, r14)
-	p.wantDelivered("slot released for a wait", initial...)
+	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
+	p.wantDelivered("slot kept through a wait", initial...)
 	p.move(11, "in_progress", 11)
-	p.waitSlot("FP-11")
-	p.wantInFlight("slot returned after a wait", r11, r12, r13, r14)
-	p.wantDelivered("slot returned after a wait", initial...)
+	testwait.Eventually(t, "FP-11 waits on nothing, on its slot", func() bool {
+		state := p.state()
+		_, listed := blockedOn(state, "FP-11")
+		return !listed && holdsSlot(state, "FP-11")
+	})
+	p.wantInFlight("the wait ended", r11, r12, r13, r14)
+	p.wantDelivered("the wait ended", initial...)
 
 	p.publishPull(fixture, "pr-11-opened", true)
 	p.publishPull(fixture, "pr-12-opened", true)
@@ -235,7 +239,7 @@ func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
 		"payload": map[string]any{
 			"key": key, "title": key, "number": n, "project": r.cfg.Project, "ancestors": []string{},
 			"status": status, "changed": []string{"status", "labels", "blocked_by"}, "rank": "U", "labels": liveDispatchLabels(true),
-			"claim": nil, "blocked_by": blockers, "last_seq": seq, "resolved_repo": liveRepo,
+			"claim": nil, "blocked_by": blockers, "unmet_blockers": r.board.unmetNow(key), "eligible": len(r.board.unmetNow(key)) == 0, "last_seq": seq, "resolved_repo": liveRepo,
 			"created_at": at, "updated_at": at, "resolved_priority": nil, "priority_from": nil,
 		},
 	})

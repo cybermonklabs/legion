@@ -48,12 +48,12 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 	want := map[string]copyRow{
-		first:     {status: "backlog", parent: project + "-NEW", blockers: []string{}, parentSeq: 5, seq: 5},
-		third:     {status: "backlog", blockers: []string{}, parentSeq: 6, seq: 6},
-		"OTHER-1": {status: "in_progress", blockers: []string{}, parentSeq: 9, seq: 9},
+		first:     {status: "backlog", parent: project + "-NEW", eligible: new(true), parentSeq: 5, seq: 5},
+		third:     {status: "backlog", eligible: new(true), parentSeq: 6, seq: 6},
+		"OTHER-1": {status: "in_progress", parentSeq: 9, seq: 9},
 	}
 	if got := copyRows(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the copy after the first boot = %+v, want %+v: %s under the listing's parent, %s gone, %s listed, and OTHER-1 as seeded",
+		t.Fatalf("the copy after the first boot = %+v, want %+v: %s under the listing's parent, %s gone, %s listed, each with the eligibility its listing reported, and OTHER-1 as seeded with none reported since the upgrade",
 			got, want, first, second, third)
 	}
 	marks := refillMarks(t, pool)
@@ -91,7 +91,7 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 
 func listedBacklog(key, parent string, seq int64) map[string]any {
 	summary := map[string]any{"key": key, "title": "The copy's " + key, "status": "backlog", "rank": "a0",
-		"labels": []string{}, "last_seq": seq, "blocked_by": []string{}}
+		"labels": []string{}, "last_seq": seq, "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true}
 	if parent != "" {
 		summary["parent"] = parent
 	}
@@ -100,13 +100,13 @@ func listedBacklog(key, parent string, seq int64) map[string]any {
 
 type copyRow struct {
 	status, parent string
-	blockers       []string
+	eligible       *bool
 	parentSeq, seq int64
 }
 
 func copyRows(t *testing.T, pool *store.Pool) map[string]copyRow {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select key, status, coalesce(parent, ''), blockers, parent_seq, dispatch_seq
+	rows, err := pool.Query(context.Background(), `select key, status, coalesce(parent, ''), eligible, parent_seq, dispatch_seq
 		from dispatch_issues order by key`)
 	if err != nil {
 		t.Fatalf("read the copy: %v", err)
@@ -116,7 +116,7 @@ func copyRows(t *testing.T, pool *store.Pool) map[string]copyRow {
 	for rows.Next() {
 		var key string
 		var row copyRow
-		if err := rows.Scan(&key, &row.status, &row.parent, &row.blockers, &row.parentSeq, &row.seq); err != nil {
+		if err := rows.Scan(&key, &row.status, &row.parent, &row.eligible, &row.parentSeq, &row.seq); err != nil {
 			t.Fatalf("scan a row of the copy: %v", err)
 		}
 		held[key] = row

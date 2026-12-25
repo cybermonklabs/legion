@@ -1299,6 +1299,7 @@ func (r *retroLive) publishIssue(actor map[string]string, key, status, parent st
 	issue := map[string]any{
 		"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
 		"labels": liveDispatchLabels(handed), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"unmet_blockers": r.links.unmet(key), "eligible": len(r.links.unmet(key)) == 0,
 	}
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers

@@ -36,7 +36,7 @@ func newOnItsWayRig(t *testing.T) *onItsWayRig {
 		Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, LastDispatchSeq: 4,
 		Repo: "sjawhar/legion-smoke", DefaultBranch: "main", GitHubRepo: "sjawhar/legion-smoke", HandedOver: true}
 	r.putRecorded(recorded{holder, record.DispatchReading{Key: onItsWayHolder, Project: "LEGION", Seq: 4, Status: record.Carry("in_progress"),
-		Parent: record.Carry(""), Unmet: record.Carry([]string{}), Applied: true}, r.before(3 * time.Hour)})
+		Parent: record.Carry(""), Eligible: record.Carry(true), Applied: true}, r.before(3 * time.Hour)})
 	r.in("the slot of "+onItsWayHolder, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutSlot(ctx, tx, record.Slot{Issue: onItsWayHolder, Index: 0, AdmittedAt: r.before(3 * time.Hour)})
 	})

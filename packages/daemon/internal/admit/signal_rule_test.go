@@ -120,7 +120,7 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 	}
 }
 
-func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
+func TestASignalRuleKeepsAWaitingSlotAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	const waiter, blocker, ranked, urgent = "ACME-280", "ACME-281", "ACME-282", "ACME-283"
@@ -130,15 +130,15 @@ func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) 
 	acmeQueuedRoot(t, pool, ranked, "b")
 	acmeQueuedRoot(t, pool, urgent, "c")
 	admission := signalAdmission(t, 3, signalsRule(), map[string]record.Priority{ranked: record.P1, urgent: record.P0}, killsSnapshot(1, 2))
-	tickThrough(t, pool, admission, "tick-releases-slot")
+	tickThrough(t, pool, admission, "tick-with-a-waiting-holder")
 	if got, want := slotWord(t, pool, waiter)+"; "+openedWord(t, pool, ranked, urgent),
-		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are [ACME-283]"; got != want {
-		t.Errorf("after the release changed the line: %s\nwant %s", got, want)
+		"ACME-280 holds a slot; the trees open of [ACME-282 ACME-283] are [ACME-283]"; got != want {
+		t.Errorf("after the first tick: %s\nwant %s", got, want)
 	}
-	tickThrough(t, pool, admission, "tick-with-current-rank")
+	tickThrough(t, pool, admission, "tick-again")
 	if got, want := slotWord(t, pool, waiter)+"; "+openedWord(t, pool, ranked, urgent),
-		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are [ACME-283]"; got != want {
-		t.Errorf("after the tick: %s\nwant %s", got, want)
+		"ACME-280 holds a slot; the trees open of [ACME-282 ACME-283] are [ACME-283]"; got != want {
+		t.Errorf("after the second tick: %s\nwant %s", got, want)
 	}
 	applyThrough(t, pool, admission, "signals", "signal-deadline", intake.SignalDeadline{At: fixedNow})
 	if got, want := openedWord(t, pool, ranked, urgent), "the trees open of [ACME-282 ACME-283] are [ACME-282 ACME-283]"; got != want {

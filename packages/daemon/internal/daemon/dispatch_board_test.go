@@ -245,7 +245,7 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	}
 	payload := map[string]any{
 		"key": key, "status": status, "title": key, "parent": parent, "rank": "U", "labels": liveDispatchLabels(issue.handed),
-		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{}, "unmet_blockers": b.unmetOf(issue),
+		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{}, "unmet_blockers": b.unmetOf(issue), "eligible": len(b.unmetOf(issue)) == 0,
 	}
 	if len(changed) > 0 {
 		payload["changed"] = changed
@@ -726,6 +726,12 @@ func (b *liveDispatch) unmetOf(issue liveDispatchIssue) []string {
 		}
 	}
 	return unmet
+}
+
+func (b *liveDispatch) unmetNow(key string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unmetOf(b.issues[key])
 }
 
 func (b *liveDispatch) lastSeq(key string) int64 {

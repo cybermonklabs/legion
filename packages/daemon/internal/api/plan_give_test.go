@@ -179,7 +179,7 @@ func (w planWorld) firstStep(t *testing.T) {
 			return errors.Join(err, errors.New("LEGION-209 is not recorded"))
 		}
 		ctx = w.engine.OpenFact(ctx)
-		if err := w.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+		if err := w.engine.StartFirstPhase(ctx, tx, *issue, false); err != nil {
 			return err
 		}
 		return w.engine.SettleFact(ctx, tx)

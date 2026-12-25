@@ -355,9 +355,6 @@ func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cau
 	if got.Status != "in_progress" || got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
 		t.Fatalf("%s = status %s, waited at %v; want in_progress, %s", key, got.Status, got.ChildrenWaitedAt, fixedNow)
 	}
-	if holdsSlot(t, pool, key) {
-		t.Fatalf("slots = %+v, want none for %s: awaiting_children keeps none", slots(t, pool), key)
-	}
 	if starts := pwWorkerStarts(t, pool, key); len(starts) != 0 {
 		t.Fatalf("worker starts of %s = %+v, want none: no phase of a waiting parent starts", key, starts)
 	}
@@ -803,22 +800,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			pwNotice(t, pool, phase.Implementing, phase.Testing, "the implementer completed implementing", open)
 		})
 	}
-
-	t.Run("a child whose blocked_by link names the parent is named in the architect's notice", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := pwAdmission(t, 2)
-		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
-		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-		seedMirrorChild(t, pool, spChild, "todo", spParent, spParent)
-
-		pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: spParent,
-			Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1})
-
-		notice := pwNotice(t, pool, phase.Implementing, phase.Testing, "the implementer completed implementing", spChild+" (todo)")
-		if want := workflow.ChildCycleReason(spChild, spParent) + "."; !strings.Contains(notice.Reason, want) {
-			t.Fatalf("the notice's reason %q does not name the child's link: %q", notice.Reason, want)
-		}
-	})
 
 	t.Run("an implementer in the middle of implementing when its child is released", func(t *testing.T) {
 		pool := migratedPool(t)

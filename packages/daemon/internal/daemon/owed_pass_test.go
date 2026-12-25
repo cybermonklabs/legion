@@ -383,7 +383,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		wantEventID(t, second, "boot-b", 1, owedPassStart)
 	})
 
-	t.Run("13: a rank read's pass that commits before the owed fact takes the lock moves the rest to its end, under another event id", func(t *testing.T) {
+	t.Run("13: a committed order's pass that commits before the owed fact takes the lock moves the rest to its end, under another event id", func(t *testing.T) {
 		t.Parallel()
 		r := newOwedPassRig(t, "boot-a")
 		first := r.passed(tick, 0, 0)
@@ -394,18 +394,18 @@ func TestTheOwedPassTimer(t *testing.T) {
 				return r.ran(apply)
 			}
 			r.clock.Advance(100 * time.Millisecond)
-			rank = r.passed("intake.RankDecisionRead", 50*time.Millisecond, 1)
+			rank = r.passed("intake.RankOrder", 50*time.Millisecond, 1)
 			r.owe(2)
 			return intake.Result{}, nil
 		})
 		r.owe(1)
-		stale := r.next("the owed fact the rank read's pass came before")
+		stale := r.next("the owed fact the committed order's pass came before")
 		if !stale.fact.Since.Equal(first.Began) {
 			t.Fatalf("the first owed fact names Since %s, want the tick's start %s", stale.fact.Since, first.Began)
 		}
-		next := r.appliedAt("the owed pass after the rest from the rank read's end", rank.Ended.Add(owedPassRest), rank)
+		next := r.appliedAt("the owed pass after the rest from the committed order's end", rank.Ended.Add(owedPassRest), rank)
 		if next.eventID == stale.eventID {
-			t.Fatalf("the owed pass after the rank read went under the event id %q of the fact before it", next.eventID)
+			t.Fatalf("the owed pass after the committed order went under the event id %q of the fact before it", next.eventID)
 		}
 		wantEventID(t, stale, "boot-a", 1, owedPassStart)
 		wantEventID(t, next, "boot-a", 2, rank.Ended)
@@ -431,7 +431,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		wantEventID(t, next, "boot-a", 2, paidAt)
 	})
 
-	t.Run("15: after an owed pass of 2.1 s, a rank read's pass of 2.5 s begun within its rest moves the next owed pass to 9.2 s after the rank read's end, twice their sum", func(t *testing.T) {
+	t.Run("15: after an owed pass of 2.1 s, a committed order's pass of 2.5 s begun within its rest moves the next owed pass to 9.2 s after that pass's end, twice their sum", func(t *testing.T) {
 		t.Parallel()
 		r := newOwedPassRig(t, "boot-a")
 		r.passed(tick, 0, 0)
@@ -448,10 +448,10 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.owe(2)
 		r.armedAt("the next owed pass 4.2 s after the first one's end", paidAt.Add(4200*time.Millisecond))
 		r.clock.Advance(3500 * time.Millisecond)
-		rank := r.passed("intake.RankDecisionRead", 2500*time.Millisecond, 2)
-		r.unarmed("the timer once the rank read paid the count")
+		rank := r.passed("intake.RankOrder", 2500*time.Millisecond, 2)
+		r.unarmed("the timer once the committed order's pass paid the count")
 		r.owe(3)
-		next := r.appliedAt("the owed pass 9.2 s after the rank read's end", rank.Ended.Add(9200*time.Millisecond), rank)
+		next := r.appliedAt("the owed pass 9.2 s after the committed order's pass's end", rank.Ended.Add(9200*time.Millisecond), rank)
 		wantEventID(t, next, "boot-a", 3, rank.Ended)
 	})
 
@@ -503,18 +503,18 @@ func TestTheOwedPassTimer(t *testing.T) {
 			if n > 1 {
 				return r.ran(apply)
 			}
-			r.timer.Passed(admit.PassReport{Fact: "intake.RankDecisionRead", Began: began, Ended: apply.at})
+			r.timer.Passed(admit.PassReport{Fact: "intake.RankOrder", Began: began, Ended: apply.at})
 			return intake.Result{}, nil
 		})
 		r.clock.Advance(1500 * time.Millisecond)
 		r.owe(1)
-		r.next("the owed fact that bounds the rank read's pass")
+		r.next("the owed fact that bounds the committed order's pass")
 		r.armedAt("the owed pass 3 s after the bound, twice the bounded pass", began.Add(4500*time.Millisecond))
 		r.clock.Advance(time.Second)
 		listed := r.passed(tick, 500*time.Millisecond, 1)
 		r.unarmed("the timer once the tick paid the count")
 		r.clock.Advance(500 * time.Millisecond)
-		r.timer.Passed(admit.PassReport{Fact: "intake.RankDecisionRead", Began: began, Ended: r.clock.Now()})
+		r.timer.Passed(admit.PassReport{Fact: "intake.RankOrder", Began: began, Ended: r.clock.Now()})
 		r.owe(2)
 		next := r.appliedAt("the owed pass 4 s after the tick's end, twice the cycle's 2 s", listed.Ended.Add(4*time.Second), listed)
 		wantEventID(t, next, "boot-a", 2, listed.Ended)
@@ -617,9 +617,6 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 		}
 	})
 
-	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
-	})
 	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
 	r.waiting(t, root, "A")
 	r.mirror(t, root, "todo")

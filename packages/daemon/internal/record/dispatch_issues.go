@@ -9,19 +9,18 @@ import (
 )
 
 type DispatchIssueRow struct {
-	Key        string
-	Project    string
-	Status     string
-	Unmet      []string
-	UnmetKnown bool
-	Seq        int64
-	ClaimedBy  string
-	ClaimSeq   int64
-	Parent     string
-	Labels     []string
-	Rank       string
-	Place      int
-	Placed     bool
+	Key       string
+	Project   string
+	Status    string
+	Eligible  *bool
+	Seq       int64
+	ClaimedBy string
+	ClaimSeq  int64
+	Parent    string
+	Labels    []string
+	Rank      string
+	Place     int
+	Placed    bool
 }
 
 func (s *Postgres) PutRankOrder(ctx context.Context, tx pgx.Tx, project string, revision int64, keys []string) error {
@@ -44,6 +43,15 @@ func (s *Postgres) PutRankOrder(ctx context.Context, tx pgx.Tx, project string, 
 	return nil
 }
 
+func (s *Postgres) RankOrderRevision(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	var revision int64
+	if err := tx.QueryRow(ctx, `select coalesce(max(order_revision), 0) from dispatch_issues where project = $1`,
+		project).Scan(&revision); err != nil {
+		return 0, fmt.Errorf("read the revision of Dispatch's committed order of %s: %w", project, err)
+	}
+	return revision, nil
+}
+
 type Carried[T any] struct {
 	Value   T
 	Carried bool
@@ -56,7 +64,7 @@ type DispatchReading struct {
 	Seq          int64
 	Status       Carried[string]
 	Parent       Carried[string]
-	Unmet        Carried[[]string]
+	Eligible     Carried[bool]
 	Labels       Carried[[]string]
 	Rank         Carried[string]
 	ClaimedBy    string
@@ -65,7 +73,7 @@ type DispatchReading struct {
 }
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
-	if !reading.Status.Carried && !reading.Parent.Carried && !reading.Unmet.Carried &&
+	if !reading.Status.Carried && !reading.Parent.Carried && !reading.Eligible.Carried &&
 		!reading.Labels.Carried && !reading.Rank.Carried {
 		return fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
 	}
@@ -73,20 +81,17 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		return nil
 	}
 	status, rank := carriedOr(reading.Status, ""), carriedOr(reading.Rank, "")
-	unmet, labels := carriedOr(reading.Unmet, nil), carriedOr(reading.Labels, nil)
-	if unmet == nil && reading.Unmet.Carried {
-		unmet = []string{}
-	}
+	eligible, labels := carriedOr(reading.Eligible, false), carriedOr(reading.Labels, nil)
 	if labels == nil {
 		labels = []string{}
 	}
 	parent := ParentOf(carriedOr(reading.Parent, ""))
 	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
-			status, status_seq, parent, parent_seq, unmet, unmet_seq, labels, labels_seq, rank, rank_seq, applied_seq)
+			status, status_seq, parent, parent_seq, eligible, eligible_seq, labels, labels_seq, rank, rank_seq, applied_seq)
 		values ($1, $2, $3::bigint,
 			$4, case when $5 then $3 else 0 end,
 			$6, case when $7 then $3 else 0 end,
-			$8, case when $9 then $3 else 0 end,
+			case when $9 then $8::boolean end, case when $9 then $3 else 0 end,
 			$10, case when $11 then $3 else 0 end,
 			$12, case when $13 then $3 else 0 end,
 			case when $14 then $3 else 0 end)
@@ -96,8 +101,8 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			status_seq = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then $3 else held.status_seq end,
 			parent = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then excluded.parent else held.parent end,
 			parent_seq = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then $3 else held.parent_seq end,
-			unmet = case when $9 and (held.unmet_seq = 0 or held.unmet_seq < $3) then excluded.unmet else held.unmet end,
-			unmet_seq = case when $9 and (held.unmet_seq = 0 or held.unmet_seq < $3) then $3 else held.unmet_seq end,
+			eligible = case when $9 and (held.eligible_seq = 0 or held.eligible_seq < $3) then excluded.eligible else held.eligible end,
+			eligible_seq = case when $9 and (held.eligible_seq = 0 or held.eligible_seq < $3) then $3 else held.eligible_seq end,
 			labels = case when $11 and (held.labels_seq = 0 or held.labels_seq < $3) then excluded.labels else held.labels end,
 			labels_seq = case when $11 and (held.labels_seq = 0 or held.labels_seq < $3) then $3 else held.labels_seq end,
 			rank = case when $13 and (held.rank_seq = 0 or held.rank_seq < $3) then excluded.rank else held.rank end,
@@ -105,14 +110,14 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			applied_seq = greatest(held.applied_seq, excluded.applied_seq)
 		where ($5 and (held.status_seq = 0 or held.status_seq < $3))
 			or ($7 and (held.parent_seq = 0 or held.parent_seq < $3))
-			or ($9 and (held.unmet_seq = 0 or held.unmet_seq < $3))
+			or ($9 and (held.eligible_seq = 0 or held.eligible_seq < $3))
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
 			or ($14 and held.applied_seq < $3)`,
 		reading.Key, reading.Project, reading.Seq,
 		status, reading.Status.Carried,
 		parent, reading.Parent.Carried,
-		unmet, reading.Unmet.Carried,
+		eligible, reading.Eligible.Carried,
 		labels, reading.Labels.Carried,
 		rank, reading.Rank.Carried,
 		reading.Applied)
@@ -193,7 +198,7 @@ func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (st
 	return holder, nil
 }
 
-const dispatchIssueColumns = `select i.key, i.project, i.status, i.unmet, i.dispatch_seq,
+const dispatchIssueColumns = `select i.key, i.project, i.status, i.eligible, i.dispatch_seq,
 	coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank, i.order_place
 	from dispatch_issues i left join dispatch_claims c on c.key = i.key`
 
@@ -248,14 +253,10 @@ func queryDispatchIssues(ctx context.Context, tx pgx.Tx, query string, args ...a
 	var mirrored []DispatchIssueRow
 	for rows.Next() {
 		var row DispatchIssueRow
-		var unmet *[]string
 		var place *int
-		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &unmet, &row.Seq,
+		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Eligible, &row.Seq,
 			&row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank, &place); err != nil {
 			return nil, err
-		}
-		if unmet != nil {
-			row.Unmet, row.UnmetKnown = *unmet, true
 		}
 		if place != nil {
 			row.Place, row.Placed = *place, true

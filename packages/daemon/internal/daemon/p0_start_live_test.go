@@ -89,7 +89,7 @@ func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriori
 	issue := map[string]any{
 		"key": key, "title": key, "number": n, "project": r.cfg.Project, "parent": parentKey, "ancestors": ancestors,
 		"status": "todo", "changed": []string{"status", "labels"}, "rank": "U", "labels": liveDispatchLabels(true),
-		"claim": nil, "blocked_by": []string{}, "last_seq": 2, "resolved_repo": liveRepo, "closed_at": nil,
+		"claim": nil, "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true, "last_seq": 2, "resolved_repo": liveRepo, "closed_at": nil,
 		"created_at": at, "updated_at": at,
 	}
 	maps.Copy(issue, priority.fields())
@@ -141,7 +141,7 @@ func (r *p0StartLive) quote(what string, answer *stateAnswer) {
 		}
 		line := "none"
 		if issue.WaitingLine != nil {
-			line = fmt.Sprintf("place %d at %s: %s", issue.WaitingLine.Place, priorityText(issue.WaitingLine.Priority), issue.WaitingLine.Reason)
+			line = fmt.Sprintf("place %d: %s", issue.WaitingLine.Place, issue.WaitingLine.Reason)
 		}
 		r.note("   issues.%s: phase %s, slot %s, priority %s, resolvedPriority %s, priorityFrom %q, waitingLine %s",
 			key, issue.Phase, slotOf(issue), priorityText(issue.Priority), priorityText(issue.ResolvedPriority), issue.PriorityFrom, line)
@@ -180,7 +180,7 @@ func holdsSlot(state api.State, key string) bool {
 func waitsFirst(state api.State, key string) bool {
 	waiting := state.Admission.Waiting
 	issue := state.Issues[key]
-	return state.Admission.Rank != nil && state.Admission.Rank.Unread == nil &&
+	return state.Admission.Rank != nil &&
 		len(waiting) > 0 && waiting[0] == key && issue.WaitingLine != nil && issue.Slot == nil
 }
 
@@ -339,9 +339,10 @@ func (r *p0StartLive) inheritedP0WaitsAtTheConfiguredBound() {
 	})
 	r.requireHolders(state, 1, r.ordinary, r.explicit)
 	r.requirePriorities(state, r.inherited, "none", "P0", p0StartAncestor)
-	line := state.Issues[r.inherited].WaitingLine
-	if line.Place != 1 || priorityText(line.Priority) != "P0" {
-		t.Fatalf("%s's waitingLine is place %d at %s, want place 1 at P0", r.inherited, line.Place, priorityText(line.Priority))
+	issue := state.Issues[r.inherited]
+	line := issue.WaitingLine
+	if line.Place != 1 || priorityText(issue.ResolvedPriority) != "P0" {
+		t.Fatalf("%s is place %d in the line at %s, want place 1 at P0", r.inherited, line.Place, priorityText(issue.ResolvedPriority))
 	}
 	if from := "the priority of " + p0StartAncestor; !strings.Contains(line.Reason, from) {
 		t.Fatalf("%s's waitingLine reason %q, want it to name %q, where Dispatch's priority_from says its P0 comes from", r.inherited, line.Reason, from)

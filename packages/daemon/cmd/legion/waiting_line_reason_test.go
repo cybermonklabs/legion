@@ -86,7 +86,7 @@ func TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts(t *testing.T) {
 	}
 
 	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"admission":{"cap":2,"active":["LEGION-10"],"waiting":["LEGION-12"],"rank":{"setting":"board_rank_alone","order":["LEGION-12"],"readAt":"2026-12-01T14:00:00Z","unread":null}},"pendingStatusWrites":[],` +
+		`"admission":{"cap":2,"active":["LEGION-10"],"waiting":["LEGION-12"],"rank":{"setting":"board_rank_alone","order":["LEGION-12"],"revision":4}},"pendingStatusWrites":[],` +
 		`"issues":{"LEGION-12":{"key":"LEGION-12","generation":1,"phase":"merging","status":"retro",` +
 		`"waitingLine":{"place":1,"length":1,"part":"returned","kind":"returning","partPlace":1,"partLength":1,` +
 		`"holdsSlot":false,"since":"2026-11-10T15:11:32Z","reason":` + fmt.Sprintf("%q", returned) + `}}}}`
@@ -102,7 +102,7 @@ func TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts(t *testing.T) {
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
 		t.Fatalf("legion state = %d, stderr %q", code, errb.String())
 	}
-	want := "1 waiting; 0 live trees; 1 issues\nrank: board rank alone, read 2026-12-01T14:00:00Z\nwaiting line: 1\n  LEGION-12 1 of 1, returned: " + returned + "\n"
+	want := "1 waiting; 0 live trees; 1 issues\nrank: Dispatch's committed order, revision 4\nwaiting line: 1\n  LEGION-12 1 of 1, returned: " + returned + "\n"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("legion state printed %q, want the block %q under the admission counts", out.String(), want)
 	}

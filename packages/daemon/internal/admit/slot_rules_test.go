@@ -244,10 +244,10 @@ func TestSlotPerPhase(t *testing.T) {
 
 	pass("the first reading", "rows-per-phase")
 
-	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-9", "LEGION-20",
+	assertRowHolders(t, pool, "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-9", "LEGION-20",
 		"LEGION-30", "LEGION-32")
 	if want := []record.BlockedIssue{{Issue: "LEGION-1", BlockedBy: []string{"LEGION-99"}}}; !reflect.DeepEqual(blockedNow(t, pool, admission), want) {
-		t.Fatalf("blocked = %#v, want %#v: the root waits at admitted for an open Dispatch child, which is why it holds no row",
+		t.Fatalf("blocked = %#v, want %#v: the root waits at admitted for an open Dispatch child, and keeps its row through the wait",
 			blockedNow(t, pool, admission), want)
 	}
 
@@ -264,7 +264,7 @@ func TestSlotPerPhase(t *testing.T) {
 
 	pass("the second reading", "rows-after-the-three-deletions")
 
-	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-9", "LEGION-30", "LEGION-32")
+	assertRowHolders(t, pool, "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-9", "LEGION-30", "LEGION-32")
 
 	t.Run("a re-entered child keeps its row and an unstarted child at admitted holds none", func(t *testing.T) {
 		reentered, never := holdsSlot(t, pool, "LEGION-32"), holdsSlot(t, pool, "LEGION-31")

@@ -767,20 +767,20 @@ func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
 	}
 }
 
-func TestADispatchIssueEventCarriesItsUnmetBlockersAndOnlyThoseItReports(t *testing.T) {
+func TestADispatchIssueEventCarriesItsEligibilityAndOnlyWhatItReports(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	original := string(capturedIssueUpdatedEnvelope(t))
 	for _, tc := range []struct {
-		name      string
-		field     string
-		wantUnmet []string
-		wantKnown bool
+		name  string
+		field string
+		want  *bool
 	}{
-		{name: "two unmet blockers", field: `\"unmet_blockers\":[\"CAPTURE-9\",\"CAPTURE-2\"],`, wantUnmet: []string{"CAPTURE-9", "CAPTURE-2"}, wantKnown: true},
-		{name: "none unmet", field: `\"unmet_blockers\":[],`, wantUnmet: []string{}, wantKnown: true},
-		{name: "unmet blockers null", field: `\"unmet_blockers\":null,`},
-		{name: "blocked_by alone", field: `\"blocked_by\":[\"CAPTURE-9\"],`},
+		{name: "eligible", field: `\"eligible\":true,`, want: new(true)},
+		{name: "not eligible", field: `\"eligible\":false,`, want: new(false)},
+		{name: "not eligible beside the blockers Dispatch names", field: `\"unmet_blockers\":[\"CAPTURE-9\"],\"eligible\":false,`, want: new(false)},
+		{name: "unmet blockers alone", field: `\"unmet_blockers\":[],`},
+		{name: "eligible null", field: `\"eligible\":null,`},
 		{name: "no field", field: ""},
 	} {
 		data := strings.Replace(original, `\"labels\":[]`, tc.field+`\"labels\":[]`, 1)
@@ -792,10 +792,17 @@ func TestADispatchIssueEventCarriesItsUnmetBlockersAndOnlyThoseItReports(t *test
 			t.Fatalf("%s: decode issue.updated: %v", tc.name, err)
 		}
 		issue := got.Fact.(DispatchIssue)
-		if !reflect.DeepEqual(issue.Unmet, tc.wantUnmet) || issue.UnmetKnown != tc.wantKnown {
-			t.Errorf("%s: unmet = %#v known %v, want %#v known %v in Dispatch's own order", tc.name, issue.Unmet, issue.UnmetKnown, tc.wantUnmet, tc.wantKnown)
+		if !reflect.DeepEqual(issue.Eligible, tc.want) {
+			t.Errorf("%s: eligible = %v, want %v", tc.name, describeEligible(issue.Eligible), describeEligible(tc.want))
 		}
 	}
+}
+
+func describeEligible(eligible *bool) string {
+	if eligible == nil {
+		return "not reported"
+	}
+	return strconv.FormatBool(*eligible)
 }
 
 func TestADispatchIssueEventResolvesHandedOverFromItsLabels(t *testing.T) {

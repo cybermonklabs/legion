@@ -95,8 +95,9 @@ func (r *ncwRig) rootOnChange() {
 func (r *ncwRig) changed(key string) {
 	r.t.Helper()
 	rcChanged(r.t, r.pool, key, 2, 1)
-	if got := issue(r.t, r.pool, key); got.Phase != phase.Admitted || got.Status != "todo" {
-		r.t.Fatalf("%s on its change stands in %s with %s, want admitted with todo", key, got.Phase, got.Status)
+	if got := issue(r.t, r.pool, key); got.Phase != phase.Planning || got.Status != "in_progress" {
+		r.t.Fatalf("%s on its change stands in %s with %s, want planning with in_progress: the read's own pass starts the change its tree's slot keeps",
+			key, got.Phase, got.Status)
 	}
 	if r.identity {
 		r.write = r.keepWrite(key)
@@ -336,11 +337,13 @@ func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 }
 
 func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcome {
-	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Admitted, status: "in_progress", shown: "todo", seq: seq, tree: key,
+	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
 		readmitted: fmt.Sprintf("3@%d", seq), queued: append(suspended,
+			key+" plan_record",
 			key+" design_gates_publish",
 			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
 			superviseRow(key, "start", claim.RoleArchitect, "", 3, true),
+			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
 		)}
 }
 
@@ -357,7 +360,7 @@ func requestedChange(key string, seq, request int64) changeMoveOutcome {
 		readmitted: "0@0", queued: []string{
 			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),
 			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
-			superviseRow(key, "start", claim.RoleArchitect, "", 1, true),
+			superviseRow(key, "start", claim.RoleArchitect, "", 1, false),
 			key + " plan_record",
 			noticeRow(key, record.Notice{Kind: "phase-finished"}),
 			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),

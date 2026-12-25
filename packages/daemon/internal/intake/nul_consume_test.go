@@ -88,7 +88,7 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 		"actor": map[string]string{"kind": "user", "id": "someone"}, "notify": true, "created_at": "2026-11-19T09:00:00Z",
 		"payload": map[string]any{
 			"key": nulIssue, "status": "in_progress", "title": "widgets\x00 renamed", "parent": nil, "rank": "M",
-			"labels": []string{"legion"}, "resolved_repo": nulRepo, "blocked_by": []string{}, "unmet_blockers": []string{}, "claim": nil,
+			"labels": []string{"legion"}, "resolved_repo": nulRepo, "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true, "claim": nil,
 		},
 	})
 	feed.Store(nulIssue, 4012, event)
@@ -181,7 +181,7 @@ func seedNULIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status strin
 			Repo: nulRepo, DefaultBranch: "main", GitHubRepo: nulRepo}, at); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, unmet, dispatch_seq) values ($1, $2, $3, '{}', 1)`,
+		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, eligible, dispatch_seq) values ($1, $2, $3, true, 1)`,
 			nulIssue, nulProject, status); err != nil {
 			return err
 		}

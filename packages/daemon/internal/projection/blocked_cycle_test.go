@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestABlockedByCycleIsNamedAsACycleInAdmissionBlocked(t *testing.T) {
+func TestADispatchBlockerWaitIsServedWithNoBlockedByAndAChildWaitNamesItsOpenChildren(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
 			treeRoot("LEGION-101", "todo", phase.Admitted), treeRoot("LEGION-120", "todo", phase.Admitted)},
@@ -19,7 +19,7 @@ func TestABlockedByCycleIsNamedAsACycleInAdmissionBlocked(t *testing.T) {
 			"LEGION-100": openGate("LEGION-100", projectedAt.Add(-time.Hour)),
 			"LEGION-101": shutGate("LEGION-101")},
 		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Unmet: []string{"LEGION-100"}, UnmetKnown: true},
+			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Eligible: new(false)},
 			unmetRow("LEGION-120", "LEGION-900"),
 		},
 	}
@@ -37,10 +37,9 @@ func TestABlockedByCycleIsNamedAsACycleInAdmissionBlocked(t *testing.T) {
 	}
 	want := []string{
 		`{"issue":"LEGION-100","blockedBy":["LEGION-101"]}`,
-		`{"issue":"LEGION-101","blockedBy":["LEGION-100"],"cycle":"LEGION-100"}`,
-		`{"issue":"LEGION-120","blockedBy":["LEGION-900"]}`,
+		`{"issue":"LEGION-120"}`,
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("admission.blocked on the wire = %q, want %q: the cycle named on its child's row alone", got, want)
+		t.Fatalf("admission.blocked on the wire = %q, want %q: a parent names its open child, and a wait on blockers Dispatch reports unfinished names none", got, want)
 	}
 }

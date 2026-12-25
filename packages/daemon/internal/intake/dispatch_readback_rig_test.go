@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -511,6 +513,15 @@ func requireAsked(t *testing.T, d *fakeDelivery, acks, terms, naks int) {
 }
 
 const readBackDir = "testdata/dispatch-readback"
+
+func readBackCapture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(readBackDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
 
 type capturedPair struct {
 	subject  string

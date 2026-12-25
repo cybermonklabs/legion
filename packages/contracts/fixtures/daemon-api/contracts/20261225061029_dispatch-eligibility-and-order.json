@@ -1,8 +1,22 @@
 {
   "answers": [
     {
-      "answer": "state",
+      "answer": "issue-record",
       "removeKeyPaths": [
+        "waitingLine.priority"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "admission.rank.revision"
+      ],
+      "removeKeyPaths": [
+        "admission.rank.readAt",
+        "admission.rank.unread",
+        "admission.rank.unread.reason",
+        "admission.rank.unread.since",
+        "issues.*.waitingLine.priority",
         "settings.blocker_merge_ends_wait"
       ]
     }

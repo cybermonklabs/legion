@@ -207,8 +207,7 @@ type IssueSummary struct {
 	RankRevision      *int64
 	ResolvedRepo      string
 	BlockedBy         []string
-	UnmetBlockers     []string
-	UnmetKnown        bool
+	Eligible          *bool
 	ClaimedBy         string
 	ClaimUnread       bool
 }
@@ -220,7 +219,7 @@ func (s IssueSummary) Issue() Issue {
 	}
 	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
 		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy,
-		UnmetBlockers: s.UnmetBlockers, UnmetKnown: s.UnmetKnown, Claim: claim, ClaimUnread: s.ClaimUnread}
+		Eligible: s.Eligible, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 type Issue struct {
@@ -241,8 +240,7 @@ type Issue struct {
 	Resolved               *ResolvedPriority
 	ResolvedRepo           string
 	BlockedBy              []string
-	UnmetBlockers          []string
-	UnmetKnown             bool
+	Eligible               *bool
 	Claim                  *Claim
 	ClaimUnread            bool
 	Links                  []IssueLink

@@ -24,12 +24,8 @@
     "blocked": [],
     "held": [],
     "rank": {
-      "order": [],
-      "readAt": null,
-      "unread": {
-        "reason": "No delivery rank decision has been read since the daemon started.",
-        "since": "0001-01-01T00:00:00Z"
-      }
+      "setting": "board_rank_alone",
+      "order": []
     },
     "slots": {
       "inUse": 0,
@@ -56,7 +52,10 @@
       "startedWithoutSlot": {
         "count": 0
       },
-      "line": "slots: 0 of 4 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+      "belowFirstWaiting": {
+        "count": 0
+      },
+      "line": "slots: 0 of 4 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot."
     }
   },
   "issues": {

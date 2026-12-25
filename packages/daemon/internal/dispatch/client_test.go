@@ -95,24 +95,23 @@ func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNullKeys(t *testing.T) {
 	})
 }
 
-func TestIssueReadsAndListingsCarryUnmetBlockersOnlyWhereDispatchReportsThem(t *testing.T) {
+func TestIssueReadsAndListingsCarryEligibilityOnlyWhereDispatchReportsIt(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		unmet     any
-		reported  bool
-		wantUnmet []string
-		wantKnown bool
+		name     string
+		eligible any
+		reported bool
+		want     *bool
 	}{
 		{name: "absent"},
 		{name: "null", reported: true},
-		{name: "none unmet", unmet: []string{}, reported: true, wantUnmet: []string{}, wantKnown: true},
-		{name: "one unmet", unmet: []string{"LEGION-3"}, reported: true, wantUnmet: []string{"LEGION-3"}, wantKnown: true},
+		{name: "eligible", eligible: true, reported: true, want: new(true)},
+		{name: "not eligible", eligible: false, reported: true, want: new(false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := map[string]any{"key": "LEGION-8", "project": "LEGION", "title": "Waits", "status": "todo", "rank": "a", "last_seq": 4,
-				"blocked_by": []string{"LEGION-3", "LEGION-5"}}
+				"blocked_by": []string{"LEGION-3", "LEGION-5"}, "unmet_blockers": []string{"LEGION-3"}}
 			if tc.reported {
-				body["unmet_blockers"] = tc.unmet
+				body["eligible"] = tc.eligible
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assertBearer(t, r)
@@ -131,15 +130,15 @@ func TestIssueReadsAndListingsCarryUnmetBlockersOnlyWhereDispatchReportsThem(t *
 			if err != nil {
 				t.Fatalf("read LEGION-8: %v", err)
 			}
-			if !reflect.DeepEqual(read.UnmetBlockers, tc.wantUnmet) || read.UnmetKnown != tc.wantKnown {
-				t.Errorf("the issue read carries unmet %#v known %v, want %#v known %v", read.UnmetBlockers, read.UnmetKnown, tc.wantUnmet, tc.wantKnown)
+			if !reflect.DeepEqual(read.Eligible, tc.want) {
+				t.Errorf("the issue read carries eligible %v, want %v: the daemon reads Dispatch's eligible alone, not unmet_blockers", read.Eligible, tc.want)
 			}
 			listed, err := client.ListIssues(context.Background(), "LEGION", nil)
 			if err != nil || len(listed) != 1 {
 				t.Fatalf("list LEGION = %#v, %v; want LEGION-8 alone", listed, err)
 			}
-			if !reflect.DeepEqual(listed[0].UnmetBlockers, tc.wantUnmet) || listed[0].UnmetKnown != tc.wantKnown {
-				t.Errorf("the listing carries unmet %#v known %v, want %#v known %v", listed[0].UnmetBlockers, listed[0].UnmetKnown, tc.wantUnmet, tc.wantKnown)
+			if !reflect.DeepEqual(listed[0].Eligible, tc.want) {
+				t.Errorf("the listing carries eligible %v, want %v", listed[0].Eligible, tc.want)
 			}
 		})
 	}
@@ -255,10 +254,10 @@ func TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime(t *testing.T) {
 	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	summary := IssueSummary{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
 		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3", "LEGION-6"},
-		UnmetBlockers: []string{"LEGION-3"}, UnmetKnown: true, ClaimedBy: "session:architect"}
+		Eligible: new(false), ClaimedBy: "session:architect"}
 	want := Issue{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
 		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3", "LEGION-6"},
-		UnmetBlockers: []string{"LEGION-3"}, UnmetKnown: true, Claim: &Claim{Kind: "session", ID: "architect"}}
+		Eligible: new(false), Claim: &Claim{Kind: "session", ID: "architect"}}
 	if got := summary.Issue(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the summary as an Issue = %#v, want %#v", got, want)
 	}

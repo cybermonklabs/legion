@@ -67,7 +67,7 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 			Trees:     slices.Sorted(maps.Keys(live)),
 			Blocked:   Blocked(rows, issues, line, facts),
 			Held:      record.HeldList(issues, slots, line, dropped, facts),
-			Rank:      record.AdmissionRank{Setting: record.BoardRankAlone, Order: waiting},
+			Rank:      record.AdmissionRank{Setting: record.BoardRankAlone, Order: waiting, Revision: facts.OrderRevision},
 		},
 		Issues: issues,
 		Line:   line,

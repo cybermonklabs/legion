@@ -26,7 +26,6 @@ type ChildrenWait struct {
 type OpenChild struct {
 	Key    string
 	Status string
-	Cycle  string
 }
 
 const (

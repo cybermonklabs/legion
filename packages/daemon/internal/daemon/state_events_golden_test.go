@@ -323,18 +323,16 @@ func TestStateEventsGolden(t *testing.T) {
 			}
 		}
 		for _, mirrored := range []record.DispatchReading{
-			{Key: "LEGION-2", Project: "LEGION", Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry([]string{"LEGION-8"})},
-			{Key: "LEGION-3", Project: "LEGION", Seq: 1, Status: record.Carry("done"), Parent: record.Carry(""), Unmet: record.Carry([]string{})},
-			{Key: "LEGION-8", Project: "LEGION", Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry([]string{})},
-			{Key: "LEGION-9", Project: "LEGION", Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry([]string{})},
+			{Key: "LEGION-2", Project: "LEGION", Seq: 1, Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(false)},
+			{Key: "LEGION-3", Project: "LEGION", Seq: 1, Status: record.Carry("done"), Parent: record.Carry(""), Eligible: record.Carry(true)},
+			{Key: "LEGION-8", Project: "LEGION", Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)},
+			{Key: "LEGION-9", Project: "LEGION", Seq: 1, Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)},
 		} {
 			if err := records.PutDispatchIssue(ctx, tx, mirrored); err != nil {
 				return err
 			}
 		}
-		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{
-			Reason: "Dispatch has not answered the delivery rank read.", Since: r.now,
-		}})
+		return nil
 	})
 
 	steps := []struct {
@@ -354,7 +352,7 @@ func TestStateEventsGolden(t *testing.T) {
 		{"a root is admitted", func(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
 				if err := r.scoped.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: root.Key, Project: "LEGION", Seq: 1,
-					Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry([]string{})}); err != nil {
+					Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(true)}); err != nil {
 					return err
 				}
 				if err := recordtest.WriteIssue(ctx, tx, r.scoped, root); err != nil {
@@ -406,7 +404,10 @@ func TestStateEventsGolden(t *testing.T) {
 		}},
 		{"the root's slot is released for a wait and granted again in one transaction", func(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.scoped.ReleaseSlotForWait(ctx, tx, root.Key, r.now); err != nil {
+				if err := r.scoped.ReleaseSlot(ctx, tx, root.Key); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, root.Key, r.now); err != nil {
 					return err
 				}
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {
@@ -427,10 +428,10 @@ func TestStateEventsGolden(t *testing.T) {
 				t.Fatalf("write the claim of LEGION-7: %v", err)
 			}
 		}},
-		{"a blocker link moves what the waiting root is blocked by", func(t *testing.T) {
+		{"Dispatch reports the waiting root eligible", func(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
 				return r.scoped.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-2", Project: "LEGION", Seq: 2,
-					Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry([]string{"LEGION-8", "LEGION-9"})})
+					Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(true)})
 			})
 		}},
 		{"the root's architect registers its spec", func(t *testing.T) {

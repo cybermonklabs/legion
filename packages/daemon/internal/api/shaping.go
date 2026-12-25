@@ -559,11 +559,6 @@ const priorityContract = 250
 func withoutPriority(issue Issue) (Issue, bool) {
 	moved := issue.Priority != nil
 	issue.Priority = nil
-	if issue.WaitingLine != nil && issue.WaitingLine.Priority != nil {
-		line := *issue.WaitingLine
-		line.Priority = nil
-		issue.WaitingLine, moved = &line, true
-	}
 	return issue, moved
 }
 
@@ -1181,6 +1176,26 @@ func withoutDeliveryRank(state State) (State, bool) {
 	moved := state.Admission.Rank != nil
 	state.Admission.Rank = nil
 	return state, moved
+}
+
+func withoutRankRevision(state State) (State, bool) {
+	rank := state.Admission.Rank
+	if rank == nil || rank.Revision == 0 {
+		return state, false
+	}
+	cleared := *rank
+	cleared.Revision = 0
+	state.Admission.Rank = &cleared
+	return state, true
+}
+
+func withRetiredRankRead(state State) State {
+	if rank := state.Admission.Rank; rank != nil {
+		read := *rank
+		read.LegacyRead = true
+		state.Admission.Rank = &read
+	}
+	return state
 }
 
 func withLegacyRootRank(issue Issue) Issue {

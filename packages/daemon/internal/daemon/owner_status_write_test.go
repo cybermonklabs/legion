@@ -73,7 +73,7 @@ func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 		"created_at": time.Date(2026, 11, 20, 0, 0, int(entry.seq), 0, time.UTC),
 		"payload": map[string]any{
 			"key": ownerMoveChild, "status": entry.status, "title": ownerMoveChild, "parent": parent, "rank": "B",
-			"labels": []string{}, "resolved_repo": "acme/widgets", "blocked_by": []string{}, "claim": nil,
+			"labels": []string{}, "resolved_repo": "acme/widgets", "blocked_by": []string{}, "unmet_blockers": []string{}, "eligible": true, "claim": nil,
 			"last_seq": entry.seq, "changed": entry.changed,
 		},
 	}

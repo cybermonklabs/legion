@@ -44,7 +44,7 @@ func TestAHolderThatKeepsItsSlotThroughAWaitIsMarkedWhenTheWaitBegan(t *testing.
 
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "ACME-1",
-			Project: acmeProject, Seq: 2, Unmet: record.Carry([]string{})}); err != nil {
+			Project: acmeProject, Seq: 2, Eligible: record.Carry(true)}); err != nil {
 			t.Fatalf("report ACME-1's blockers met on the mirror: %v", err)
 		}
 	})

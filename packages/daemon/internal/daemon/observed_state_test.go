@@ -205,7 +205,10 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			}
 		}
 		for _, key := range []string{"LEGION-170", "LEGION-180"} {
-			if err := records.ReleaseSlotForWait(ctx, tx, key, releasedAt); err != nil {
+			if err := records.ReleaseSlot(ctx, tx, key); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, key, releasedAt); err != nil {
 				return err
 			}
 		}
@@ -231,7 +234,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		} {
 			blockers := map[string][]string{"LEGION-130": {"LEGION-903"}, "LEGION-171": {"LEGION-900"}, "LEGION-180": {"LEGION-901"}}[mirrored.key]
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: mirrored.key, Project: "LEGION", Seq: 1,
-				Status: record.Carry(mirrored.status), Parent: record.Carry(mirrored.parent), Unmet: record.Carry(append([]string{}, blockers...))}); err != nil {
+				Status: record.Carry(mirrored.status), Parent: record.Carry(mirrored.parent), Eligible: record.Carry(len(blockers) == 0)}); err != nil {
 				return err
 			}
 		}

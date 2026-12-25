@@ -86,7 +86,7 @@ func spMirror(t *testing.T, pool *pgxpool.Pool, key, status, parent string, seq 
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		reading := record.DispatchReading{Key: key, Project: testProject, Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry(waits)}
+			Status: record.Carry(status), Parent: record.Carry(parent), Eligible: record.Carry(len(waits) == 0)}
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, reading); err != nil {
 			t.Fatalf("write the mirror of %s: %v", key, err)
 		}
@@ -229,7 +229,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		}
 	})
 
-	t.Run("a parent whose worker is mid-phase holds that phase, frees its slot and tells its worker", func(t *testing.T) {
+	t.Run("a parent whose worker is mid-phase holds that phase, keeps its slot and tells its worker", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		const given = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
@@ -250,7 +250,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			!strings.Contains(ended[0].Reason, "the admission pass stopped the implementer's implementing phase") {
 			t.Fatalf("phase-ended messages = %+v, want one to the implementer out of implementing naming %s", ended, spChild)
 		}
-		assertSlots(t, pool, nil)
+		assertSlots(t, pool, []record.Slot{{Issue: spParent, Index: 0, AdmittedAt: fixedNow}})
 		if starts := startsOf(t, pool, spParent); len(starts) != 0 {
 			t.Fatalf("starts of %s = %+v, want none", spParent, starts)
 		}
@@ -260,6 +260,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			t.Fatalf("task retirements = %+v, want %+v", retired, want)
 		}
 		var held []record.HeldIssue
+		var blocked []record.BlockedIssue
 		inTx(t, pool, func(tx pgx.Tx) {
 			reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
 				return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
@@ -267,11 +268,14 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read what is held: %v", err)
 			}
-			held = reading.held
+			held, blocked = reading.held, reading.blocked
 		})
-		want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
-		if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
-			t.Fatalf("the held list = %+v, want %+v: the held word names the open children", held, want)
+		if slices.ContainsFunc(held, func(row record.HeldIssue) bool { return row.Issue == spParent }) {
+			t.Fatalf("the held list = %+v, want no row of %s: it keeps its slot, and the held list names issues that hold none", held, spParent)
+		}
+		want := record.BlockedIssue{Issue: spParent, BlockedBy: []string{spChild}}
+		if !slices.ContainsFunc(blocked, func(row record.BlockedIssue) bool { return reflect.DeepEqual(row, want) }) {
+			t.Fatalf("the blocked list = %+v, want %+v: the slot it keeps waits on its open child", blocked, want)
 		}
 	})
 
@@ -598,8 +602,8 @@ func TestABlockedByLinkHoldsAReturnedParentByTheMomentItsWaitEnded(t *testing.T)
 
 	spMirror(t, pool, earlyChild, "done", early, 2)
 	spPass(t, pool, admission)
-	if entry := spEntry(spLine(t, pool), early); entry == nil || entry.Kind != record.LineWaitingOnIssue || !slices.Equal(entry.Waits, []string{blocker}) {
-		t.Fatalf("%s after its return = %+v, want it waiting on %s in the line", early, entry, blocker)
+	if entry := spEntry(spLine(t, pool), early); entry == nil || entry.Kind != record.LineWaitingOnIssue || !entry.Blocked || len(entry.Waits) != 0 {
+		t.Fatalf("%s after its return = %+v, want it in the line waiting on blockers Dispatch reports unfinished, naming none", early, entry)
 	}
 
 	spMirror(t, pool, lateChild, "done", late, 2)

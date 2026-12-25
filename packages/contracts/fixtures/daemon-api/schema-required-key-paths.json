@@ -1,0 +1,203 @@
+{
+  "sources": {
+    "packages/contracts/scripts/gen-daemon-schema-key-paths.ts": "4142d6ff8a8c1627",
+    "packages/contracts/src/legion-api-key-paths.ts": "71b5b69f4446e1ba",
+    "packages/contracts/src/legion-api.ts": "50d79a5dee2c52cb",
+    "packages/contracts/src/legion-claim-recovery.ts": "388035738d7a0cdf"
+  },
+  "answers": {
+    "agent-action": [],
+    "claim-task": [
+      "task"
+    ],
+    "compact": [],
+    "controller-notice": [
+      "issue",
+      "notice"
+    ],
+    "defect-report": [],
+    "defect-withdraw": [],
+    "empty-object": [],
+    "fresh-session": [],
+    "grant": [
+      "grantId"
+    ],
+    "handoff-complete": [],
+    "health": [
+      "project"
+    ],
+    "intake-discard": [],
+    "intake-replay": [],
+    "issue-record": [
+      "architect.locator.runtime",
+      "architect.state",
+      "claims.*.claim.locator.runtime",
+      "claims.*.claim.state",
+      "gatedSteps.*.basis.issue",
+      "gatedSteps.*.basis.version",
+      "phase",
+      "waitingOn.kind",
+      "waits.*.id",
+      "workers.*.claim.locator.runtime",
+      "workers.*.claim.state"
+    ],
+    "owed": [
+      "owes",
+      "wait.id",
+      "work"
+    ],
+    "p0-bound": [
+      "bound",
+      "live.bound",
+      "live.reason",
+      "live.setAt",
+      "live.setBy",
+      "live.setBy.kind",
+      "live.setBy.session"
+    ],
+    "plan-register": [],
+    "pod-release-records": [],
+    "pod-update": [],
+    "project-pause": [
+      "pause.by.kind",
+      "pause.by.session",
+      "pause.endedBy.kind",
+      "pause.endedBy.session"
+    ],
+    "project-resume": [
+      "pause.by.kind",
+      "pause.by.session",
+      "pause.endedBy.kind",
+      "pause.endedBy.session"
+    ],
+    "refusal": [
+      "code",
+      "error",
+      "heldPods.*.claims",
+      "heldPods.*.heldAt",
+      "heldPods.*.issue",
+      "heldPods.*.pause",
+      "lastPause.by",
+      "lastPause.by.kind",
+      "lastPause.by.session",
+      "lastPause.endedAt",
+      "lastPause.endedBy",
+      "lastPause.endedBy.kind",
+      "lastPause.endedBy.session",
+      "lastPause.id",
+      "lastPause.reason",
+      "lastPause.since",
+      "pause.by",
+      "pause.by.kind",
+      "pause.by.session",
+      "pause.endedBy.kind",
+      "pause.endedBy.session",
+      "pause.id",
+      "pause.reason",
+      "pause.since"
+    ],
+    "register": [
+      "claimToken",
+      "generation",
+      "issue",
+      "promptAgents",
+      "role",
+      "secret",
+      "tree"
+    ],
+    "register-controller": [
+      "claimToken",
+      "generation",
+      "repositorySkills.*.content",
+      "repositorySkills.*.path",
+      "secret"
+    ],
+    "release-records": [
+      "holds",
+      "holds.*.reason",
+      "releases",
+      "releases.*.at",
+      "releases.*.id",
+      "releases.*.issue",
+      "releases.*.roles",
+      "resumes",
+      "resumes.*.at",
+      "resumes.*.issue",
+      "resumes.*.kind",
+      "resumes.*.release"
+    ],
+    "review-submit": [],
+    "state": [
+      "admission.flow.repositories",
+      "admission.flow.repositories.*.delivered",
+      "admission.flow.repositories.*.inFlight",
+      "admission.flow.repositories.*.reasons",
+      "admission.flow.repositories.*.repo",
+      "admission.flow.runs",
+      "admission.flow.runs.*.admittedAt",
+      "admission.flow.runs.*.deliveredAt",
+      "admission.flow.runs.*.deliveryRepo",
+      "admission.flow.runs.*.endedAt",
+      "admission.flow.runs.*.id",
+      "admission.flow.runs.*.issue",
+      "admission.flow.runs.*.repo",
+      "admission.p0Bound.bound",
+      "admission.p0Bound.live.bound",
+      "admission.p0Bound.live.reason",
+      "admission.p0Bound.live.setAt",
+      "admission.p0Bound.live.setBy",
+      "admission.p0Bound.live.setBy.kind",
+      "admission.p0Bound.live.setBy.session",
+      "intakeGiveUps.consumers",
+      "intakeGiveUps.consumers.*.name",
+      "intakeGiveUps.consumers.*.newestSeq",
+      "intakeGiveUps.consumers.*.open",
+      "issues",
+      "issues.*.architect.locator.runtime",
+      "issues.*.architect.state",
+      "issues.*.claims.*.claim.locator.runtime",
+      "issues.*.claims.*.claim.state",
+      "issues.*.gatedSteps.*.basis.issue",
+      "issues.*.gatedSteps.*.basis.version",
+      "issues.*.phase",
+      "issues.*.waitingOn.kind",
+      "issues.*.waits.*.id",
+      "issues.*.workers.*.claim.locator.runtime",
+      "issues.*.workers.*.claim.state",
+      "lastPause.by",
+      "lastPause.by.kind",
+      "lastPause.by.session",
+      "lastPause.endedAt",
+      "lastPause.endedBy",
+      "lastPause.endedBy.kind",
+      "lastPause.endedBy.session",
+      "lastPause.id",
+      "lastPause.reason",
+      "lastPause.since",
+      "paused.by",
+      "paused.by.kind",
+      "paused.by.session",
+      "paused.held",
+      "paused.id",
+      "paused.reason",
+      "paused.since",
+      "paused.waitsOn",
+      "paused.waitsOn.*.claim",
+      "paused.waitsOn.*.issue",
+      "paused.waitsOn.*.role",
+      "wakesWaiting.*.dueAt"
+    ],
+    "turn-outcome": [
+      "failed",
+      "refusedRun"
+    ],
+    "wait": [
+      "wait",
+      "wait.id"
+    ],
+    "wait-news": [
+      "ended"
+    ],
+    "wave-release": []
+  }
+}

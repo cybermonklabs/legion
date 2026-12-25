@@ -9,8 +9,8 @@ import (
 )
 
 func checkStatesGitHubScopesTokensByRepository(t *testing.T) {
-	g := &statesGitHub{window: &rankWindowGitHub{repo: "acme/legion", repoID: 1,
-		others: []*rankWindowGitHub{{repo: "acme/infra", repoID: 2}}}}
+	g := &statesGitHub{window: &mergeWindowGitHub{repo: "acme/legion", repoID: 1,
+		others: []*mergeWindowGitHub{{repo: "acme/infra", repoID: 2}}}}
 	for _, row := range []struct {
 		name string
 		body string

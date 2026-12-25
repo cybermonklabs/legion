@@ -76,7 +76,7 @@ func echoOf(t *testing.T, stored record.Issue, seq int64, title string, own reco
 	if changed != "" {
 		changed = `,"changed":` + changed
 	}
-	payload := fmt.Sprintf(`{"key":%q,"status":%q,"title":%q,"parent":%s,"rank":%q,"priority":%s%s,"labels":%s,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null%s}`,
+	payload := fmt.Sprintf(`{"key":%q,"status":%q,"title":%q,"parent":%s,"rank":%q,"priority":%s%s,"labels":%s,"resolved_repo":"acme/widgets","blocked_by":[],"unmet_blockers":[],"eligible":true,"claim":null%s}`,
 		stored.Key, stored.Status, title, parent, stored.Rank, ownLevel, resolvedPayload(resolved), labels, changed)
 	event := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"actor":{"kind":"user","id":"human"},"notify":true,"type":"issue.updated","created_at":"2026-09-23T11:00:00Z","payload":%s}`,
 		seq, stored.Key, seq, payload)
@@ -146,15 +146,6 @@ func levelOf(priority record.Priority) any {
 	return nil
 }
 
-func waitingView(t *testing.T, pool *pgxpool.Pool, key string) map[string]any {
-	t.Helper()
-	view, ok := issueView(t, stateBody(t, pool), key)["waitingLine"].(map[string]any)
-	if !ok {
-		t.Fatalf("the state gives %s no waitingLine", key)
-	}
-	return view
-}
-
 func loggedAs(t *testing.T, logged fmt.Stringer, msg string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -208,14 +199,8 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 		if starts {
 			continue
 		}
-		line, ok := issueView(t, body, member)["waitingLine"].(map[string]any)
-		if !ok {
+		if _, ok := issueView(t, body, member)["waitingLine"].(map[string]any); !ok {
 			t.Errorf("%s, resolved to %s, stands in no waiting line", member, priorityName(resolved))
-			continue
-		}
-		if got := line["priority"]; got != levelOf(resolved) {
-			t.Errorf("%s, resolved to %s under %s, waits at the line's priority %v, want %v", member, priorityName(resolved),
-				issue(t, pool, member).Tree, got, levelOf(resolved))
 		}
 	}
 	for _, holder := range []string{"LEGION-1", "LEGION-2"} {
@@ -330,14 +315,16 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			admission := quiet(t, 1)
 			seedStarted(t, pool, waiter, phase.Implementing, k.shape)
 			seedMirror(t, pool, waiter, "in_progress", blocker)
+			releaseForWait(t, pool, waiter, fixedNow.Add(-time.Hour))
 			seedStarted(t, pool, other, phase.Implementing, func(issue *record.Issue) { issue.Priority = record.P1 })
 			seedMirror(t, pool, other, "in_progress")
 			seedMirror(t, pool, blocker, "in_progress")
-			tick(t, pool, admission, "the-wait-begins")
+			tick(t, pool, admission, "the-wait-stands")
 			assertRowHolders(t, pool, other)
 			assertStandsAs(t, pool, waiter, record.LineWaitingOnIssue, record.PartReturned, false)
 
 			dispatchEvent(t, pool, admission, "blocker-done", blocker, "done")
+			eligibility(t, pool, admission, "waiter-eligible", waiter, 3, true)
 
 			assertRowHolders(t, pool, other, waiter)
 		}},
@@ -460,31 +447,6 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-8", "LEGION-9")
 	})
-	t.Run("waiting order", func(t *testing.T) {
-		for _, first := range p0Kinds {
-			second := explicit
-			if first == explicit {
-				second = inherited
-			}
-			t.Run(first.name+" ranked first", func(t *testing.T) {
-				pool := migratedPool(t)
-				admission := quiet(t, 1)
-				admission.UseP0Bound(new(1))
-				p0Holder(t, pool, "LEGION-1", "A", record.P1)
-				p0Holder(t, pool, "LEGION-2", "B", record.P0)
-				p0Queued(t, pool, "LEGION-80", "0", record.P1, nil)
-				p0Queued(t, pool, "LEGION-8", "C", record.NoPriority, first.shape)
-				p0Queued(t, pool, "LEGION-9", "D", record.NoPriority, second.shape)
-
-				tick(t, pool, admission, "tick")
-
-				if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-8", "LEGION-9", "LEGION-80"}; !reflect.DeepEqual(line, want) {
-					t.Fatalf("the waiting line is %v, want %v: the %s and the %s P0 issue by their rank, ahead of the P1 root ranked first",
-						line, want, first.name, second.name)
-				}
-			})
-		}
-	})
 	t.Run("holder count", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -546,12 +508,6 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-2")
 		if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-9", "LEGION-971"}; !reflect.DeepEqual(line, want) {
 			t.Fatalf("the waiting line is %v, want %v: Dispatch puts the explicit P0 before the member with no priority", line, want)
-		}
-		if got := waitingView(t, pool, "LEGION-9")["priority"]; got != float64(0) {
-			t.Fatalf("LEGION-9 waits at the line's priority %v, want 0", got)
-		}
-		if got := waitingView(t, pool, "LEGION-971")["priority"]; got != nil {
-			t.Fatalf("LEGION-971 waits at the line's priority %v, want none: the tree root's P0 does not place it", got)
 		}
 
 		closeTree(t, pool, admission, "holder-closed", "LEGION-1", "A")
@@ -983,77 +939,5 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				keeps(t, pool, admission, "LEGION-9")
 			})
 		})
-	}
-}
-
-func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
-	t.Parallel()
-	const (
-		returnedOld, returnedNew    = "LEGION-31", "LEGION-32"
-		queuedFirst, queuedLast     = "LEGION-41", "LEGION-42"
-		tree, childLate, childEarly = "LEGION-50", "LEGION-51", "LEGION-52"
-		p1First                     = "LEGION-60"
-	)
-	want := []string{returnedOld, returnedNew, queuedFirst, childEarly, queuedLast, childLate, p1First}
-	explicit, inherited := p0Kinds[0], p0Kinds[1]
-	for _, tc := range []struct {
-		name  string
-		kinds map[string]p0Kind
-	}{
-		{name: "every P0 issue explicit", kinds: map[string]p0Kind{returnedOld: explicit, returnedNew: explicit, queuedFirst: explicit,
-			childEarly: explicit, childLate: explicit, queuedLast: explicit}},
-		{name: "mixed", kinds: map[string]p0Kind{returnedOld: inherited, returnedNew: explicit, queuedFirst: explicit,
-			childEarly: inherited, childLate: explicit, queuedLast: inherited}},
-		{name: "mixed the other way", kinds: map[string]p0Kind{returnedOld: explicit, returnedNew: inherited, queuedFirst: inherited,
-			childEarly: explicit, childLate: inherited, queuedLast: explicit}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			for _, key := range []string{returnedOld, returnedNew} {
-				rank := map[string]string{returnedOld: "Z", returnedNew: "A"}[key]
-				came := quietRootRecord(key, rank, phase.Implementing)
-				tc.kinds[key].shape(&came)
-				putIssue(t, pool, came)
-				seedLifecycle(t, pool, key)
-				oweStart(t, pool, key, key, phase.Implementing)
-			}
-			p0Queued(t, pool, queuedFirst, "B", record.NoPriority, tc.kinds[queuedFirst].shape)
-			p0Queued(t, pool, queuedLast, "D", record.NoPriority, tc.kinds[queuedLast].shape)
-			p0Tree(t, pool, tree, "C", record.P1, true)
-			matrixMember(t, pool, tree, childLate, "ZZ", phase.Admitted, "todo", tc.kinds[childLate].shape)
-			matrixMember(t, pool, tree, childEarly, "C1", phase.Admitted, "todo", tc.kinds[childEarly].shape)
-			p0Queued(t, pool, p1First, "0", record.P1, nil)
-			tick(t, pool, quiet(t, 0), "read-the-line")
-
-			if got := waitingLine(t, pool, testProject, nil); !reflect.DeepEqual(got, want) {
-				t.Fatalf("the waiting line is %v, want %v", got, want)
-			}
-		})
-	}
-}
-
-func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
-	t.Parallel()
-	const root, starting, returning = "LEGION-A", "LEGION-77", "LEGION-78"
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, root, "B", record.P1, true)
-	resolveAsOwn(t, pool, root)
-	matrixMember(t, pool, root, starting, "B1", phase.Admitted, "todo", resolvedTo(record.P2))
-	matrixMember(t, pool, root, returning, "B2", phase.Implementing, "in_progress", resolvedTo(record.P2))
-	oweMemberStart(t, pool, root, returning, phase.Implementing)
-
-	tick(t, pool, admission, "tick")
-
-	placed := "It waits at P2, the priority of " + outside + ", the nearest issue above it in Dispatch that has one."
-	for _, key := range []string{returning, starting} {
-		reason, _ := waitingView(t, pool, key)["reason"].(string)
-		if !strings.Contains(reason, placed) {
-			t.Errorf("%s's reason is %q, want it to say %q", key, reason, placed)
-		}
-		if strings.Contains(reason, root) {
-			t.Errorf("%s's reason is %q, which names its tree root %s", key, reason, root)
-		}
 	}
 }

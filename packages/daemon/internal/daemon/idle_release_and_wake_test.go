@@ -1180,7 +1180,7 @@ func (r *idleWakeRig) person(issue idleRigIssue, status string) {
 		"payload": map[string]any{
 			"key": issue.key, "status": status, "title": "An idle pod", "parent": parent, "rank": "U",
 			"labels": liveDispatchLabels(parent == nil), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-			"unmet_blockers": []string{},
+			"unmet_blockers": []string{}, "eligible": true,
 		},
 	})
 }

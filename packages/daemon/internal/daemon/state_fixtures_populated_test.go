@@ -77,7 +77,7 @@ func populatedRecord(s *seeding) {
 			blockers = []string{}
 		}
 		return record.DispatchReading{Key: key, Project: "LEGION", Seq: seq, Status: record.Carry(status), Parent: record.Carry(parent),
-			Unmet: record.Carry(blockers), Applied: true}
+			Eligible: record.Carry(len(blockers) == 0), Applied: true}
 	}
 	ranked := func(reading record.DispatchReading, rank string) record.DispatchReading {
 		reading.Rank = record.Carry(rank)
@@ -615,19 +615,8 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 		return err
 	})
 	s.published(c.cfg.Project, at(22, 9, 17, 30))
-	s.ranked(c.cfg.Project, at(22, 9, 17, 30), "LEGION-211", []string{"LEGION-211"}, []record.RankHolder{
-		{Issue: "LEGION-208", BelowFirst: true},
-		{Issue: "LEGION-210"},
-		{Issue: "LEGION-212"},
-		{Issue: "LEGION-218", BelowFirst: true},
-		{Issue: "LEGION-219", BelowFirst: true},
-		{Issue: "LEGION-220", BelowFirst: true},
-		{Issue: "LEGION-240", BelowFirst: true},
-		{Issue: "LEGION-241", BelowFirst: true},
-	},
-		record.RankBand{Band: "P0", Returned: []string{"LEGION-212"}},
-		record.RankBand{Band: "P1", Starting: []string{"LEGION-211"}},
-		record.RankBand{Band: "none", Starting: []string{"LEGION-216"}})
+	s.ordered(c.cfg.Project, "LEGION-210", "LEGION-212", "LEGION-211", "LEGION-216", "LEGION-208", "LEGION-218", "LEGION-219", "LEGION-220",
+		"LEGION-240", "LEGION-241")
 	return c, rows
 }
 

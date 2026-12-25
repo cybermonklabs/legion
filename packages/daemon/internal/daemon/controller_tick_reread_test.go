@@ -99,7 +99,7 @@ func TestARootWhoseBlockerClosedWithNoEventWaitsForDispatchsUnmetList(t *testing
 		t.Fatalf("slots = %v after the turn, want the root still waiting: Dispatch's list of its unmet blockers still names CAPTURE-B1", slotted)
 	}
 
-	applyFact(t, pool, "dispatch", "eligible", intake.DispatchEligibility{Key: "LEGION-BLOCKED", Seq: 2, Unmet: []string{}}, w.handlers...)
+	applyFact(t, pool, "dispatch", "eligible", intake.DispatchEligibility{Key: "LEGION-BLOCKED", Seq: 2, Eligible: true}, w.handlers...)
 
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted once Dispatch reports no unmet blocker", slotted)
@@ -385,7 +385,7 @@ func seedTickChild(t *testing.T, pool *store.Pool, key, parent, status string, s
 	project, _, _ := strings.Cut(key, "-")
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: project, Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry[[]string](nil)})
+			Status: record.Carry(status), Parent: record.Carry(parent), Eligible: record.Carry(true)})
 	}); err != nil {
 		t.Fatalf("seed the mirror row of %s under %s: %v", key, parent, err)
 	}
@@ -405,7 +405,7 @@ func seedTickMirror(t *testing.T, pool *store.Pool, key, status string, seq int6
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: key, Project: "CAPTURE", Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry(blocked)})
+			Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(len(blocked) == 0)})
 	}); err != nil {
 		t.Fatalf("seed the mirror row of %s: %v", key, err)
 	}

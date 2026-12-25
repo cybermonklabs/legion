@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -94,7 +93,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	}
 	if waits != nil {
 		s.log.Info("api: a retry restarted a phase, and its start was not run: it waits for the issue's admission slot",
-			"claim", token, "issue", c.Issue, "phase", working, "waitsOn", waits.waitsOn)
+			"claim", token, "issue", c.Issue, "phase", working, "blocked", waits.blocked)
 		return http.StatusAccepted, "", waits, true
 	}
 	s.log.Info("api: a retry restarted a phase", "claim", token, "issue", c.Issue, "phase", working)
@@ -165,8 +164,7 @@ func (s *server) restartedIssue(ctx context.Context, issue string, working phase
 		if err != nil {
 			return err
 		}
-		waitsOn, _ := blockers.Unmet(rows, issue)
-		waits = &slotWait{issue: issue, phase: working, waitsOn: waitsOn}
+		waits = &slotWait{issue: issue, phase: working, blocked: blockers.Waits(rows, issue)}
 		return nil
 	})
 	return recorded, waits, err
@@ -175,15 +173,15 @@ func (s *server) restartedIssue(ctx context.Context, issue string, working phase
 type slotWait struct {
 	issue   string
 	phase   phase.Phase
-	waitsOn []string
+	blocked bool
 }
 
 const showsItsState = "`read_state` (`legion claims list`) shows its state"
 
 func (w slotWait) slot() string {
 	said := fmt.Sprintf("waits for an admission slot of %s, which holds none", w.issue)
-	if len(w.waitsOn) > 0 {
-		said += " and waits on " + strings.Join(w.waitsOn, ", ")
+	if w.blocked {
+		said += " and waits on its blockers, which Dispatch reports unfinished"
 	}
 	return said
 }

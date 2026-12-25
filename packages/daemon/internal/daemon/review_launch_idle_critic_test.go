@@ -145,7 +145,7 @@ func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postg
 		Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: cfg.Deployment()}, quietLogger(), workflowtest.Core)
 	factCtx := engine.OpenFact(ctx)
 	if err := store.TransactScoped(factCtx, pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+		if err := engine.StartFirstPhase(ctx, tx, issue, false); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)

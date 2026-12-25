@@ -126,7 +126,7 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 		pull = statesPull{number: number, repo: repo, head: head, branch: "legion/" + issue.key + suffix,
 			title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()}
 	}
-	w.github.put(rankWindowPull{Number: pull.number, Head: pull.head, HeadRef: pull.branch, BaseRef: "main", Title: pull.title, Body: pull.body, ApprovedAt: pull.updatedAt})
+	w.github.put(mergeWindowPull{Number: pull.number, Head: pull.head, HeadRef: pull.branch, BaseRef: "main", Title: pull.title, Body: pull.body, ApprovedAt: pull.updatedAt})
 	r.github.pull(pull)
 	if repo == "acme/infra" {
 		link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number)

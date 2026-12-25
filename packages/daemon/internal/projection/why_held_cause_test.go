@@ -236,7 +236,7 @@ func TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm(t *testing.T)
 	}
 }
 
-func TestABlockedIssueWhoseWordIsDispatchBlockerReadsItsLinks(t *testing.T) {
+func TestABlockedIssueWhoseWordIsDispatchBlockerSaysDispatchReportsItsBlockersUnfinished(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
 			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)},
@@ -247,27 +247,9 @@ func TestABlockedIssueWhoseWordIsDispatchBlockerReadsItsLinks(t *testing.T) {
 		mirror: []record.DispatchIssueRow{unmetRow("LEGION-101", "LEGION-900")},
 	}
 	blockedWhy(t, store,
-		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
-		[]string{"LEGION-900"},
-		api.WhyView{State: api.WhyBlocked, Reason: "It waits on LEGION-900, which is not done."})
-}
-
-func TestABlockedChildInACycleReadsTheCycleWhateverItsHeldWord(t *testing.T) {
-	store := projectionStore{
-		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
-			treeRoot("LEGION-101", "todo", phase.Admitted)},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-100": openGate("LEGION-100", projectedAt.Add(-time.Hour)),
-			"LEGION-101": shutGate("LEGION-101")},
-		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Unmet: []string{"LEGION-100"}, UnmetKnown: true},
-		},
-	}
-	blockedWhy(t, store,
-		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-101"}},
-		[]string{"LEGION-100"},
-		api.WhyView{State: api.WhyBlocked,
-			Reason: "A blocked_by link holds it under LEGION-100, which stands above it in its own tree."})
+		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDispatchBlocker},
+		nil,
+		api.WhyView{State: api.WhyBlocked, Reason: "It waits on blockers Dispatch reports unfinished."})
 }
 
 func blockedWhy(t *testing.T, store projectionStore, wantRow api.HeldIssue, wantBlocked []string, want api.WhyView) {

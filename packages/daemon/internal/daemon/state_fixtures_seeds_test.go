@@ -32,7 +32,7 @@ func seedStage3(s *seeding) composition {
 		Repo: "sjawhar/legion-smoke", DefaultBranch: "main", GitHubRepo: "sjawhar/legion-smoke", HandedOver: true}
 	reading := func(key, status string, seq int64) record.DispatchReading {
 		return record.DispatchReading{Key: key, Project: "LEGION", Seq: seq, Status: record.Carry(status), Parent: record.Carry(""),
-			Unmet: record.Carry([]string{}), Applied: true}
+			Eligible: record.Carry(true), Applied: true}
 	}
 	s.putRecorded(
 		recorded{reviewing, reading("LEGION-208", "needs_review", 9), time.Date(2126, 9, 22, 17, 24, 0, 0, time.UTC)},
@@ -59,8 +59,7 @@ func seedStage3(s *seeding) composition {
 		_, err := s.st.RecordBoot(s.ctx, "LEGION", booted)
 		s.must("a boot", err)
 	}
-	s.ranked(cfg.Project, stage3At, "LEGION-209", []string{"LEGION-209"}, []record.RankHolder{{Issue: "LEGION-208"}},
-		record.RankBand{Band: "none", Starting: []string{"LEGION-209"}})
+	s.ordered(cfg.Project, "LEGION-208", "LEGION-209")
 	return composition{cfg: cfg, now: time.Date(2126, 9, 22, 17, 30, 30, 0, time.UTC), startedAt: stage3At}
 }
 
@@ -119,7 +118,7 @@ func seedDaemonController(s *seeding) composition {
 			blockers = []string{}
 		}
 		r := record.DispatchReading{Key: key, Project: "LEGION", Seq: seq, Status: record.Carry(status), Parent: record.Carry(parent),
-			Unmet: record.Carry(blockers), Applied: true}
+			Eligible: record.Carry(len(blockers) == 0), Applied: true}
 		if rank != "" {
 			r.Rank = record.Carry(rank)
 		}
@@ -185,8 +184,7 @@ func seedDaemonController(s *seeding) composition {
 	}
 	caughtUp := admitted.Add(50 * time.Second)
 	s.published(cfg.Project, caughtUp)
-	s.ranked(cfg.Project, caughtUp, "LEGION-211", []string{"LEGION-211"}, []record.RankHolder{{Issue: "LEGION-208"}},
-		record.RankBand{Band: "none", Starting: []string{"LEGION-210", "LEGION-211"}})
+	s.ordered(cfg.Project, "LEGION-208", "LEGION-210", "LEGION-211")
 	return composition{cfg: cfg, now: admitted.Add(time.Minute), startedAt: admitted.Add(-time.Minute),
 		secretsIssued: true, probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
 		consumers: []intake.ConsumerLag{
@@ -207,7 +205,7 @@ func seedTaskState(s *seeding) composition {
 				Status: status, DispatchStatus: status, Generation: generation, HandedOver: true,
 				Repo: repo, GitHubRepo: repo, DefaultBranch: "main", LastDispatchSeq: seq},
 			mirror: record.DispatchReading{Key: key, Project: cfg.Project, Seq: seq, Applied: true,
-				Status: record.Carry(status), Parent: record.Carry(""), Unmet: record.Carry([]string{})},
+				Status: record.Carry(status), Parent: record.Carry(""), Eligible: record.Carry(true)},
 			moved: now,
 		}
 	}
@@ -333,8 +331,7 @@ func seedTaskState(s *seeding) composition {
 	})
 	_, err := s.st.RecordBoot(s.ctx, cfg.Project, now.Add(-2*time.Minute))
 	s.must("the boot", err)
-	s.ranked(cfg.Project, now, single, []string{single}, []record.RankHolder{{Issue: key}},
-		record.RankBand{Band: "none", Starting: []string{single}})
+	s.ordered(cfg.Project, key, single)
 	s.published(cfg.Project, now)
 	return composition{cfg: cfg, now: now, startedAt: now.Add(-2 * time.Minute)}
 }

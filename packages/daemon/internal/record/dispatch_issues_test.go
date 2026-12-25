@@ -21,7 +21,16 @@ func copiedValue(t *testing.T, tx pgx.Tx, key, value string) copied {
 	query := fmt.Sprintf(`select %[1]s, %[1]s_seq from dispatch_issues where key = $1`, value)
 	var seq int64
 	switch value {
-	case "unmet", "labels":
+	case "eligible":
+		var eligible *bool
+		if err := tx.QueryRow(t.Context(), query, key).Scan(&eligible, &seq); err != nil {
+			t.Fatalf("read the %s of %s: %v", value, key, err)
+		}
+		if eligible == nil {
+			return copied{nil, seq}
+		}
+		return copied{*eligible, seq}
+	case "labels":
 		var list []string
 		if err := tx.QueryRow(t.Context(), query, key).Scan(&list, &seq); err != nil {
 			t.Fatalf("read the %s of %s: %v", value, key, err)
@@ -64,8 +73,8 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 			v1: "LEGION-801", v2: "LEGION-802", none: ""},
 		{value: "status", carry: func(r *DispatchReading, v any) { r.Status = Carry(v.(string)) },
 			v1: "todo", v2: "in_progress", none: ""},
-		{value: "unmet", carry: func(r *DispatchReading, v any) { r.Unmet = Carry(v.([]string)) },
-			v1: []string{"LEGION-901"}, v2: []string{"LEGION-902", "LEGION-903"}, none: []string{}},
+		{value: "eligible", carry: func(r *DispatchReading, v any) { r.Eligible = Carry(v.(bool)) },
+			v1: true, v2: false, none: false},
 		{value: "labels", carry: func(r *DispatchReading, v any) { r.Labels = Carry(v.([]string)) },
 			v1: []string{"legion"}, v2: []string{"legion", "urgent"}, none: []string{}},
 		{value: "rank", carry: func(r *DispatchReading, v any) { r.Rank = Carry(v.(string)) },
@@ -78,7 +87,7 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 				reading := DispatchReading{Key: key, Project: "LEGION", Seq: seq}
 				if full {
 					reading = DispatchReading{Key: key, Project: "LEGION", Seq: seq, Status: Carry("backlog"), Parent: Carry("LEGION-800"),
-						Unmet: Carry([]string{"LEGION-904"}), Labels: Carry([]string{"design"}), Rank: Carry("z0")}
+						Eligible: Carry(false), Labels: Carry([]string{"design"}), Rank: Carry("z0")}
 				}
 				tc.carry(&reading, v)
 				must(t, records.PutDispatchIssue(t.Context(), tx, reading))
@@ -116,34 +125,34 @@ func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 100,
-			Status: Carry("todo"), Parent: Carry("LEGION-800"), Unmet: Carry([]string{"LEGION-901"})}))
-		holdsValues(t, tx, "LEGION-900", "a reading at 100 carrying the status, the parent and the unmet blockers", map[string]copied{
+			Status: Carry("todo"), Parent: Carry("LEGION-800"), Eligible: Carry(false)}))
+		holdsValues(t, tx, "LEGION-900", "a reading at 100 carrying the status, the parent and the eligibility", map[string]copied{
 			"labels": {[]string{}, 0}, "rank": {"", 0}})
 
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 100,
-			Status: Carry("in_progress"), Parent: Carry("LEGION-802"), Unmet: Carry([]string{"LEGION-902"}),
+			Status: Carry("in_progress"), Parent: Carry("LEGION-802"), Eligible: Carry(true),
 			Labels: Carry([]string{"legion"}), Rank: Carry("a0")}))
 		holdsValues(t, tx, "LEGION-900", "a reading at 100 carrying every value", map[string]copied{
 			"labels": {[]string{"legion"}, 100}, "rank": {"a0", 100},
-			"status": {"todo", 100}, "parent": {"LEGION-800", 100}, "unmet": {[]string{"LEGION-901"}, 100}})
+			"status": {"todo", 100}, "parent": {"LEGION-800", 100}, "eligible": {false, 100}})
 
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-910", Project: "LEGION", Seq: 50,
-			Unmet: Carry([]string{"LEGION-901"})}))
-		holdsValues(t, tx, "LEGION-910", "a reading at 50 carrying the unmet blockers of a new key", map[string]copied{
-			"status": {"", 0}, "unmet": {[]string{"LEGION-901"}, 50}})
+			Eligible: Carry(false)}))
+		holdsValues(t, tx, "LEGION-910", "a reading at 50 carrying the eligibility of a new key", map[string]copied{
+			"status": {"", 0}, "eligible": {false, 50}})
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-910", Project: "LEGION", Seq: 50,
 			Status: Carry("todo")}))
 		holdsValues(t, tx, "LEGION-910", "a reading at 50 carrying the status", map[string]copied{
-			"status": {"todo", 50}, "unmet": {[]string{"LEGION-901"}, 50}})
+			"status": {"todo", 50}, "eligible": {false, 50}})
 
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-920", Project: "LEGION", Seq: 50,
 			Status: Carry("todo")}))
-		holdsValues(t, tx, "LEGION-920", "a reading at 50 that does not report the unmet blockers", map[string]copied{
-			"status": {"todo", 50}, "unmet": {[]string(nil), 0}})
+		holdsValues(t, tx, "LEGION-920", "a reading at 50 that does not report the eligibility", map[string]copied{
+			"status": {"todo", 50}, "eligible": {nil, 0}})
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-920", Project: "LEGION", Seq: 50,
-			Unmet: Carry([]string{})}))
-		holdsValues(t, tx, "LEGION-920", "a reading at 50 reporting no unmet blocker", map[string]copied{
-			"status": {"todo", 50}, "unmet": {[]string{}, 50}})
+			Eligible: Carry(true)}))
+		holdsValues(t, tx, "LEGION-920", "a reading at 50 reporting it eligible", map[string]copied{
+			"status": {"todo", 50}, "eligible": {true, 50}})
 	})
 }
 
@@ -183,9 +192,9 @@ func TestDispatchChildrenReadsEveryProject(t *testing.T) {
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-1", Project: "LEGION", Seq: 1,
-			Status: Carry("in_progress"), Parent: Carry(""), Unmet: Carry[[]string](nil)}))
+			Status: Carry("in_progress"), Parent: Carry(""), Eligible: Carry(true)}))
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "OTHR-5", Project: "OTHR", Seq: 3,
-			Status: Carry("in_progress"), Parent: Carry("LEGION-1"), Unmet: Carry[[]string](nil)}))
+			Status: Carry("in_progress"), Parent: Carry("LEGION-1"), Eligible: Carry(true)}))
 
 		children, err := records.DispatchChildren(t.Context(), tx, []string{"LEGION-1"})
 		must(t, err)
@@ -207,16 +216,16 @@ func TestEachValueKeepsItsOwnSequence(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, reading := range []DispatchReading{
 			{Key: "LEGION-900", Project: "LEGION", Seq: 100, Status: Carry("todo"), Parent: Carry("LEGION-801"),
-				Unmet: Carry([]string{"LEGION-901"}), Labels: Carry([]string{"legion"}), Rank: Carry("a0")},
+				Eligible: Carry(true), Labels: Carry([]string{"legion"}), Rank: Carry("a0")},
 			{Key: "LEGION-900", Project: "LEGION", Seq: 200, Status: Carry("in_progress"),
-				Unmet: Carry([]string{"LEGION-902"}), Labels: Carry([]string{"legion", "urgent"}), Rank: Carry("b0")},
+				Eligible: Carry(false), Labels: Carry([]string{"legion", "urgent"}), Rank: Carry("b0")},
 			{Key: "LEGION-900", Project: "LEGION", Seq: 150, Status: Carry("done"), Parent: Carry("LEGION-802"),
-				Unmet: Carry([]string{"LEGION-903"}), Labels: Carry([]string{"design"}), Rank: Carry("c0")},
+				Eligible: Carry(true), Labels: Carry([]string{"design"}), Rank: Carry("c0")},
 		} {
 			must(t, records.PutDispatchIssue(t.Context(), tx, reading))
 		}
 		holdsValues(t, tx, "LEGION-900", "readings at 100, 200 without the parent, and 150", map[string]copied{
-			"parent": {"LEGION-802", 150}, "status": {"in_progress", 200}, "unmet": {[]string{"LEGION-902"}, 200},
+			"parent": {"LEGION-802", 150}, "status": {"in_progress", 200}, "eligible": {false, 200},
 			"labels": {[]string{"legion", "urgent"}, 200}, "rank": {"b0", 200}})
 		var seq int64
 		if err := tx.QueryRow(t.Context(), `select dispatch_seq from dispatch_issues where key = 'LEGION-900'`).Scan(&seq); err != nil || seq != 200 {
@@ -252,7 +261,7 @@ func TestOnlyAnAppliedReadingRaisesTheAppliedSequence(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		reading := func(seq int64, applied bool) DispatchReading {
 			return DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: seq, Status: Carry("todo"), Parent: Carry(""),
-				Unmet: Carry([]string{}), Labels: Carry([]string{"legion"}), Rank: Carry("a0"), Applied: applied}
+				Eligible: Carry(true), Labels: Carry([]string{"legion"}), Rank: Carry("a0"), Applied: applied}
 		}
 		for _, step := range []struct {
 			name    string
@@ -283,21 +292,21 @@ func TestPutDispatchIssueTakesOnlyAFresherObservation(t *testing.T) {
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 5,
-			Status: Carry("todo"), Parent: Carry(""), Unmet: Carry([]string{"LEGION-901"})}))
+			Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(false)}))
 
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 7,
-			Status: Carry("in_progress"), Parent: Carry(""), Unmet: Carry[[]string](nil)}))
+			Status: Carry("in_progress"), Parent: Carry(""), Eligible: Carry(true)}))
 		rows, err := records.DispatchIssues(t.Context(), tx, "LEGION")
 		if err != nil {
 			t.Fatalf("list the mirror: %v", err)
 		}
-		want := []DispatchIssueRow{{Key: "LEGION-900", Project: "LEGION", Status: "in_progress", Unmet: []string{}, UnmetKnown: true, Seq: 7, Labels: []string{}}}
+		want := []DispatchIssueRow{{Key: "LEGION-900", Project: "LEGION", Status: "in_progress", Eligible: new(true), Seq: 7, Labels: []string{}}}
 		if !reflect.DeepEqual(rows, want) {
 			t.Fatalf("after the newer observation the mirror = %#v, want %#v", rows, want)
 		}
 
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 4,
-			Status: Carry("backlog"), Parent: Carry(""), Unmet: Carry([]string{"LEGION-902"})}))
+			Status: Carry("backlog"), Parent: Carry(""), Eligible: Carry(false)}))
 		rows, err = records.DispatchIssues(t.Context(), tx, "LEGION")
 		if err != nil {
 			t.Fatalf("list the mirror: %v", err)
@@ -314,7 +323,7 @@ func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
 	t.Run("a key with no row gets none", func(t *testing.T) {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
 			must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION",
-				Status: Carry("todo"), Parent: Carry(""), Unmet: Carry([]string{"LEGION-901"})}))
+				Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(false)}))
 			rows, err := records.DispatchIssues(t.Context(), tx, "LEGION")
 			if err != nil {
 				t.Fatalf("list the mirror: %v", err)
@@ -327,14 +336,14 @@ func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
 	t.Run("a row that exists keeps its values", func(t *testing.T) {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
 			must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 6,
-				Status: Carry("in_progress"), Parent: Carry(""), Unmet: Carry([]string{"LEGION-901"})}))
+				Status: Carry("in_progress"), Parent: Carry(""), Eligible: Carry(false)}))
 			must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION",
-				Status: Carry("done"), Parent: Carry(""), Unmet: Carry[[]string](nil)}))
+				Status: Carry("done"), Parent: Carry(""), Eligible: Carry(true)}))
 			rows, err := records.DispatchIssues(t.Context(), tx, "LEGION")
 			if err != nil {
 				t.Fatalf("list the mirror: %v", err)
 			}
-			want := []DispatchIssueRow{{Key: "LEGION-900", Project: "LEGION", Status: "in_progress", Unmet: []string{"LEGION-901"}, UnmetKnown: true, Seq: 6, Labels: []string{}}}
+			want := []DispatchIssueRow{{Key: "LEGION-900", Project: "LEGION", Status: "in_progress", Eligible: new(false), Seq: 6, Labels: []string{}}}
 			if !reflect.DeepEqual(rows, want) {
 				t.Fatalf("a zero-sequence write over a mirrored key left %#v, want it untouched as %#v", rows, want)
 			}
@@ -343,7 +352,7 @@ func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
 	t.Run("a value no reading wrote stays unwritten", func(t *testing.T) {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
 			must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 6,
-				Status: Carry("in_progress"), Parent: Carry("LEGION-800"), Unmet: Carry([]string{"LEGION-901"})}))
+				Status: Carry("in_progress"), Parent: Carry("LEGION-800"), Eligible: Carry(false)}))
 			holdsValues(t, tx, "LEGION-900", "a reading at 6 carrying no labels", map[string]copied{"labels": {[]string{}, 0}})
 			must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION",
 				Labels: Carry([]string{"legion"})}))
@@ -358,9 +367,9 @@ func TestDispatchIssuesListsOneProject(t *testing.T) {
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, reading := range []DispatchReading{
-			{Key: "LEGION-902", Project: "LEGION", Seq: 2, Status: Carry("todo"), Parent: Carry(""), Unmet: Carry([]string{"LEGION-901"})},
-			{Key: "LEGION-901", Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(""), Unmet: Carry[[]string](nil)},
-			{Key: "INFRA-7", Project: "INFRA", Seq: 3, Status: Carry("todo"), Parent: Carry(""), Unmet: Carry[[]string](nil)},
+			{Key: "LEGION-902", Project: "LEGION", Seq: 2, Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(false)},
+			{Key: "LEGION-901", Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(""), Eligible: Carry(true)},
+			{Key: "INFRA-7", Project: "INFRA", Seq: 3, Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(true)},
 		} {
 			must(t, records.PutDispatchIssue(t.Context(), tx, reading))
 		}
@@ -369,8 +378,8 @@ func TestDispatchIssuesListsOneProject(t *testing.T) {
 			t.Fatalf("list the mirror: %v", err)
 		}
 		want := []DispatchIssueRow{
-			{Key: "LEGION-901", Project: "LEGION", Status: "done", Unmet: []string{}, UnmetKnown: true, Seq: 1, Labels: []string{}},
-			{Key: "LEGION-902", Project: "LEGION", Status: "todo", Unmet: []string{"LEGION-901"}, UnmetKnown: true, Seq: 2, Labels: []string{}},
+			{Key: "LEGION-901", Project: "LEGION", Status: "done", Eligible: new(true), Seq: 1, Labels: []string{}},
+			{Key: "LEGION-902", Project: "LEGION", Status: "todo", Eligible: new(false), Seq: 2, Labels: []string{}},
 		}
 		if !reflect.DeepEqual(rows, want) {
 			t.Fatalf("the mirror of LEGION = %#v, want %#v", rows, want)
@@ -397,7 +406,7 @@ func TestPutRankOrderTakesOnlyANewerRevision(t *testing.T) {
 		for _, key := range []string{"LEGION-1", "LEGION-2", "LEGION-3", "OTHER-1"} {
 			project, _, _ := strings.Cut(key, "-")
 			must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: key, Project: project, Seq: 1,
-				Status: Carry("todo"), Unmet: Carry([]string{})}))
+				Status: Carry("todo"), Eligible: Carry(true)}))
 		}
 		must(t, records.PutRankOrder(t.Context(), tx, "OTHER", 4, []string{"OTHER-1"}))
 		holds := func(after string, want map[string]int) {
@@ -426,6 +435,34 @@ func TestPutRankOrderTakesOnlyANewerRevision(t *testing.T) {
 	})
 }
 
+func TestRankOrderRevisionIsTheNewestOrderTheMirrorTookForTheProject(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		revision := func(project string, want int64, after string) {
+			t.Helper()
+			got, err := records.RankOrderRevision(t.Context(), tx, project)
+			must(t, err)
+			if got != want {
+				t.Fatalf("after %s the committed order revision of %s = %d, want %d", after, project, got, want)
+			}
+		}
+		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-1", Project: "LEGION", Seq: 1,
+			Status: Carry("todo"), Eligible: Carry(true)}))
+		revision("LEGION", 0, "a report and no order")
+		must(t, records.PutRankOrder(t.Context(), tx, "OTHER", 9, []string{"OTHER-1"}))
+		revision("LEGION", 0, "another project's order at revision 9")
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 5, []string{"LEGION-1"}))
+		revision("LEGION", 5, "the order at revision 5")
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 4, []string{"LEGION-1"}))
+		revision("LEGION", 5, "an older order at revision 4")
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 6, []string{}))
+		revision("LEGION", 6, "an empty order at revision 6, which unplaces LEGION-1")
+		revision("OTHER", 9, "LEGION's orders")
+	})
+}
+
 func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -440,28 +477,28 @@ func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 5,
-			Status: Carry("todo"), Parent: Carry(""), Unmet: Carry[[]string](nil), ClaimedBy: "user:alice", ClaimSeq: 5}))
-		if got, want := read(tx), (DispatchIssueRow{Key: "LEGION-900", Project: "LEGION", Status: "todo", Unmet: []string{}, UnmetKnown: true, Seq: 5, ClaimedBy: "user:alice", ClaimSeq: 5, Labels: []string{}}); !reflect.DeepEqual(got, want) {
+			Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(true), ClaimedBy: "user:alice", ClaimSeq: 5}))
+		if got, want := read(tx), (DispatchIssueRow{Key: "LEGION-900", Project: "LEGION", Status: "todo", Eligible: new(true), Seq: 5, ClaimedBy: "user:alice", ClaimSeq: 5, Labels: []string{}}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("first observation = %#v, want %#v", got, want)
 		}
 
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "session:architect", 9))
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 7,
-			Status: Carry("in_progress"), Parent: Carry(""), Unmet: Carry[[]string](nil), ClaimedBy: "user:alice", ClaimSeq: 7}))
-		if got, want := read(tx), (DispatchIssueRow{Key: "LEGION-900", Project: "LEGION", Status: "in_progress", Unmet: []string{}, UnmetKnown: true, Seq: 7, ClaimedBy: "session:architect", ClaimSeq: 9, Labels: []string{}}); !reflect.DeepEqual(got, want) {
+			Status: Carry("in_progress"), Parent: Carry(""), Eligible: Carry(true), ClaimedBy: "user:alice", ClaimSeq: 7}))
+		if got, want := read(tx), (DispatchIssueRow{Key: "LEGION-900", Project: "LEGION", Status: "in_progress", Eligible: new(true), Seq: 7, ClaimedBy: "session:architect", ClaimSeq: 9, Labels: []string{}}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after a newer claim and an older issue event = %#v, want %#v", got, want)
 		}
 
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "", 8))
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 10,
-			Status: Carry("testing"), Parent: Carry(""), Unmet: Carry[[]string](nil)}))
+			Status: Carry("testing"), Parent: Carry(""), Eligible: Carry(true)}))
 		if got := read(tx); got.ClaimedBy != "session:architect" || got.ClaimSeq != 9 || got.Status != "testing" || got.Seq != 10 {
 			t.Fatalf("after an older release and a view without the claim = %#v, want the claim kept and the status moved", got)
 		}
 
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "", 11))
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 12,
-			Status: Carry("testing"), Parent: Carry(""), Unmet: Carry[[]string](nil), ClaimSeq: 12}))
+			Status: Carry("testing"), Parent: Carry(""), Eligible: Carry(true), ClaimSeq: 12}))
 		if got := read(tx); got.ClaimedBy != "" || got.ClaimSeq != 12 {
 			t.Fatalf("after a release = %#v, want nobody at 12", got)
 		}
@@ -479,9 +516,9 @@ func TestAClaimDeliveredBeforeItsIssuesFirstEventIsKept(t *testing.T) {
 			t.Fatalf("the mirror after a claim of an unmirrored key = %#v, %v; want no row", rows, err)
 		}
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-901", Project: "LEGION", Seq: 1,
-			Status: Carry("todo"), Parent: Carry(""), Unmet: Carry[[]string](nil), ClaimSeq: 1}))
+			Status: Carry("todo"), Parent: Carry(""), Eligible: Carry(true), ClaimSeq: 1}))
 		rows, err = records.DispatchIssues(t.Context(), tx, "LEGION")
-		if want := []DispatchIssueRow{{Key: "LEGION-901", Project: "LEGION", Status: "todo", Unmet: []string{}, UnmetKnown: true, Seq: 1, ClaimedBy: "session:s-1", ClaimSeq: 2, Labels: []string{}}}; err != nil || !reflect.DeepEqual(rows, want) {
+		if want := []DispatchIssueRow{{Key: "LEGION-901", Project: "LEGION", Status: "todo", Eligible: new(true), Seq: 1, ClaimedBy: "session:s-1", ClaimSeq: 2, Labels: []string{}}}; err != nil || !reflect.DeepEqual(rows, want) {
 			t.Fatalf("the mirror after the issue's older first event = %#v, %v; want %#v", rows, err, want)
 		}
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-901", "user:alice", 0))

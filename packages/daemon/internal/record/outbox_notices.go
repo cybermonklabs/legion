@@ -262,17 +262,7 @@ func (u UpdateStalled) MarshalJSON() ([]byte, error) {
 
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
-	BlockedBy []string `json:"blockedBy"`
-	Cycle     string   `json:"cycle,omitempty"`
-}
-
-func (b BlockedIssue) MarshalJSON() ([]byte, error) {
-	type wire BlockedIssue
-	out := wire(b)
-	if out.BlockedBy == nil {
-		out.BlockedBy = []string{}
-	}
-	return json.Marshal(out)
+	BlockedBy []string `json:"blockedBy,omitempty"`
 }
 
 type StalledMerge struct {

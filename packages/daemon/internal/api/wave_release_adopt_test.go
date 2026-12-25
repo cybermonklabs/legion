@@ -96,11 +96,12 @@ func (a *adoptionHarness) apply(id string, fact intake.Fact) {
 func (a *adoptionHarness) observe(key string, seq int64, status, parent string, handed bool) {
 	a.t.Helper()
 	a.apply(fmt.Sprintf("%s-%d-%s", key, seq, status), intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-		Status: status, Title: key, Parent: parent, Rank: "B", HandedOver: handed})
+		Status: status, Title: key, Parent: parent, Rank: "B", HandedOver: handed, Eligible: new(true)})
 }
 
 func (a *adoptionHarness) shows(key, status, parent string, seq int64, handed bool) {
-	a.statuses.issues[key] = dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: seq}
+	a.statuses.issues[key] = dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: seq,
+		Eligible: new(true)}
 }
 
 func (a *adoptionHarness) release(keys ...string) *httptest.ResponseRecorder {
@@ -241,9 +242,9 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, reading := range []record.DispatchReading{
 			{Key: adoptionChild, Project: testDispatchProject, Seq: 1,
-				Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{blocker})},
+				Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(false)},
 			{Key: blocker, Project: testDispatchProject, Seq: 1,
-				Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)},
+				Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)},
 		} {
 			if err := a.records.PutDispatchIssue(context.Background(), tx, reading); err != nil {
 				return err
@@ -255,7 +256,7 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	}
 	a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[adoptionChild]
-	shown.BlockedBy = []string{blocker}
+	shown.BlockedBy, shown.Eligible = []string{blocker}, new(false)
 	a.statuses.issues[adoptionChild] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{adoptionChild}}, nil)
@@ -264,7 +265,7 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	}
 	var response WaveReleaseResponse
 	decodeInto(t, recorder, &response)
-	want := WaveReleaseResponse{Released: []string{adoptionChild}, Started: []string{}, Held: []HeldChild{{Issue: adoptionChild, BlockedBy: []string{blocker}}}}
+	want := WaveReleaseResponse{Released: []string{adoptionChild}, Started: []string{}, Held: []HeldChild{{Issue: adoptionChild}}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answer = %#v, want %#v", response, want)
 	}
@@ -582,16 +583,16 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 		Generation: 3, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return a.records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)})
 	}); err != nil {
 		t.Fatalf("seed the blocker's mirror row: %v", err)
 	}
-	if waits := a.mirroredBlockers(member); len(waits) != 0 {
-		t.Fatalf("the mirror of %s waits on %q, want nothing: the link's event has not reached the daemon", member, waits)
+	if eligible := a.mirroredEligibility(member); eligible != nil && !*eligible {
+		t.Fatalf("the mirror of %s reads eligible %v, want it not reported ineligible: the link's event has not reached the daemon", member, eligible)
 	}
 	a.shows(member, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[member]
-	shown.BlockedBy = []string{blocker}
+	shown.BlockedBy, shown.Eligible = []string{blocker}, new(false)
 	a.statuses.issues[member] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{member}}, nil)
@@ -600,7 +601,7 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 	}
 	var response WaveReleaseResponse
 	decodeInto(t, recorder, &response)
-	want := WaveReleaseResponse{Released: []string{member}, Started: []string{}, Held: []HeldChild{{Issue: member, BlockedBy: []string{blocker}}}}
+	want := WaveReleaseResponse{Released: []string{member}, Started: []string{}, Held: []HeldChild{{Issue: member}}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answer = %#v, want %#v", response, want)
 	}
@@ -610,8 +611,8 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 	if starts := a.plannerStarts(member, adoptionTree, 4); starts != 0 {
 		t.Fatalf("%s has %d planner starts queued, want none while %s is unfinished", member, starts, blocker)
 	}
-	if waits := a.mirroredBlockers(member); !reflect.DeepEqual(waits, []string{blocker}) {
-		t.Fatalf("the mirror of %s waits on %q after the release, want %s: the release's own read is mirrored", member, waits, blocker)
+	if eligible := a.mirroredEligibility(member); eligible == nil || *eligible {
+		t.Fatalf("the mirror of %s reads eligible %v after the release, want false: the release's own read is mirrored", member, eligible)
 	}
 	if slices.Contains(a.waiting(), member) {
 		t.Fatalf("%s is in the waiting line (%q) while %s is unfinished, want it held out of it", member, a.waiting(), blocker)
@@ -619,6 +620,7 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 
 	a.apply("blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed",
 		Status: "done", Title: blocker, Rank: "C"})
+	a.apply("member-eligible", intake.DispatchEligibility{Key: member, Seq: 3, Eligible: true})
 
 	if got := a.record(member); got.Tree != adoptionTree || got.Generation != 4 {
 		t.Fatalf("%s = %#v after %s closed, want it still in the tree of %s at generation 4", member, got, blocker, adoptionTree)
@@ -635,16 +637,16 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	a.observe(adoptionChild, 1, "todo", "", true)
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return a.records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)})
 	}); err != nil {
 		t.Fatalf("seed the blocker's mirror row: %v", err)
 	}
-	if waits := a.mirroredBlockers(adoptionChild); len(waits) != 0 {
-		t.Fatalf("the mirror of %s waits on %q, want nothing: the re-parent's event has not reached the daemon", adoptionChild, waits)
+	if eligible := a.mirroredEligibility(adoptionChild); eligible != nil && !*eligible {
+		t.Fatalf("the mirror of %s reads eligible %v, want it not reported ineligible: the re-parent's event has not reached the daemon", adoptionChild, eligible)
 	}
 	a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[adoptionChild]
-	shown.BlockedBy = []string{blocker}
+	shown.BlockedBy, shown.Eligible = []string{blocker}, new(false)
 	a.statuses.issues[adoptionChild] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{adoptionChild}}, nil)
@@ -653,7 +655,7 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	}
 	var response WaveReleaseResponse
 	decodeInto(t, recorder, &response)
-	want := WaveReleaseResponse{Released: []string{adoptionChild}, Started: []string{}, Held: []HeldChild{{Issue: adoptionChild, BlockedBy: []string{blocker}}}}
+	want := WaveReleaseResponse{Released: []string{adoptionChild}, Started: []string{}, Held: []HeldChild{{Issue: adoptionChild}}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answer = %#v, want %#v", response, want)
 	}
@@ -663,8 +665,8 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	if starts := a.plannerStarts(adoptionChild, adoptionTree, 2); starts != 0 {
 		t.Fatalf("%s has %d planner starts queued, want none while %s is unfinished", adoptionChild, starts, blocker)
 	}
-	if waits := a.mirroredBlockers(adoptionChild); !reflect.DeepEqual(waits, []string{blocker}) {
-		t.Fatalf("the mirror of %s waits on %q after the release, want %s: the release's own read is mirrored", adoptionChild, waits, blocker)
+	if eligible := a.mirroredEligibility(adoptionChild); eligible == nil || *eligible {
+		t.Fatalf("the mirror of %s reads eligible %v after the release, want false: the release's own read is mirrored", adoptionChild, eligible)
 	}
 
 	if slices.Contains(a.waiting(), adoptionChild) {
@@ -673,13 +675,14 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 
 	a.apply("blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed",
 		Status: "done", Title: blocker, Rank: "C"})
+	a.apply("child-eligible", intake.DispatchEligibility{Key: adoptionChild, Seq: 3, Eligible: true})
 
 	a.assertJoinedAndWaiting(adoptionChild, 2)
 }
 
-func (a *adoptionHarness) mirroredBlockers(key string) []string {
+func (a *adoptionHarness) mirroredEligibility(key string) *bool {
 	a.t.Helper()
-	var waits []string
+	var eligible *bool
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := a.records.DispatchIssuesOf(context.Background(), tx, []string{key})
 		if err != nil {
@@ -687,14 +690,14 @@ func (a *adoptionHarness) mirroredBlockers(key string) []string {
 		}
 		for _, row := range rows {
 			if row.Key == key {
-				waits = row.Blockers
+				eligible = row.Eligible
 			}
 		}
 		return nil
 	}); err != nil {
 		a.t.Fatalf("read the mirror of %s: %v", key, err)
 	}
-	return waits
+	return eligible
 }
 
 func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
@@ -908,7 +911,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	const parked, member, mergedMember, otherTree, liveRoot, liveMember, handedRoot = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-720", "LEGION-730", "LEGION-731", "LEGION-740"
 	const memberDoc, liveMemberDoc, mergedMemberDoc, handedRootDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d03", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d04",
 		"8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d05", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d06"
-	a := newAdoptionHarness(t, 2)
+	a := newAdoptionHarness(t, 3)
 	lingered := time.Now().Add(-time.Hour)
 	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
 		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})

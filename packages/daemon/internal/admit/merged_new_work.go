@@ -70,9 +70,6 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
 		return fmt.Errorf("record the request on %s: %w", stored.Key, err)
 	}
-	if err := a.store.OweMembers(ctx, tx, stored.Key); err != nil {
-		return fmt.Errorf("record the request on %s: %w", stored.Key, err)
-	}
 	if orphan {
 		if err := a.carryLeftTree(ctx, tx, stored.Key, oldTree); err != nil {
 			return err

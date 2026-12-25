@@ -619,9 +619,9 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, put := range []error{
 			records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: childKey, Project: "LEGION", Seq: 1,
-				Status: record.Carry("done"), Parent: record.Carry(""), Unmet: record.Carry([]string{blockerKey})}),
+				Status: record.Carry("done"), Parent: record.Carry(""), Eligible: record.Carry(false)}),
 			records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blockerKey, Project: "LEGION", Seq: 1,
-				Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)}),
+				Status: record.Carry("todo"), Parent: record.Carry(""), Eligible: record.Carry(true)}),
 		} {
 			if put != nil {
 				return put
@@ -654,7 +654,7 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 
 	confirmOutboxNeverMerged(t, pool, childKey)
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "person-sets-the-child-todo", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: rootKey, Rank: "B", HandedOver: true, Unmet: []string{blockerKey}, UnmetKnown: true},
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: rootKey, Rank: "B", HandedOver: true, Eligible: new(false)},
 		engine, admission); err != nil {
 		t.Fatalf("apply the child's todo: %v", err)
 	}

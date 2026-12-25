@@ -431,7 +431,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Labels           []string                   `json:"labels"`
 			ResolvedRepo     json.RawMessage            `json:"resolved_repo"`
 			BlockedBy        []string                   `json:"blocked_by"`
-			UnmetBlockers    *[]string                  `json:"unmet_blockers"`
+			Eligible         *bool                      `json:"eligible"`
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
 			WriteID          string                     `json:"write_id"`
@@ -472,22 +472,22 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
-			ResolvedRepoMissing: missing, Unmet: unmetOf(issue.UnmetBlockers), UnmetKnown: issue.UnmetBlockers != nil, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
+			ResolvedRepoMissing: missing, Eligible: issue.Eligible, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
 	case eligibilityChanged:
 		var eligibility struct {
-			Key           string    `json:"key"`
-			UnmetBlockers *[]string `json:"unmet_blockers"`
+			Key      string `json:"key"`
+			Eligible *bool  `json:"eligible"`
 		}
 		if err := json.Unmarshal(event.Payload, &eligibility); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue eligibility: %w", err)
 		}
-		if eligibility.Key != event.IssueKey || eligibility.UnmetBlockers == nil {
-			return nil, fmt.Errorf("Dispatch issue eligibility of %s names %q with unmet blockers %v", event.IssueKey, eligibility.Key, eligibility.UnmetBlockers)
+		if eligibility.Key != event.IssueKey || eligibility.Eligible == nil {
+			return nil, fmt.Errorf("Dispatch issue eligibility of %s names %q and says eligible %v", event.IssueKey, eligibility.Key, eligibility.Eligible)
 		}
-		return DispatchEligibility{Key: event.IssueKey, Seq: event.Seq, Unmet: unmetOf(eligibility.UnmetBlockers)}, nil
+		return DispatchEligibility{Key: event.IssueKey, Seq: event.Seq, Eligible: *eligibility.Eligible}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`
