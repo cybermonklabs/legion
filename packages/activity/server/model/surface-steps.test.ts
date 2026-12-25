@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
-import { writerStores } from "../index";
+import { writerSetup, writerStores } from "../index";
 import { refreshRetryDelaysMs, StoreResponseError, surfaceRetryDelaysMs } from "../sources/store";
 import type { Sources } from "../sources/types";
 import {
@@ -403,4 +403,24 @@ test("a partial step whose checkpoint is not a time fails only its surface", asy
     errors.mockRestore();
     model.close();
   }
+});
+
+test("the writer's surfaces get the reader with the short retries", () => {
+  const made: { delaysMs: readonly number[] }[] = [];
+  const registered: unknown[] = [];
+  writerSetup({}, [], {
+    create: ((_env: unknown, options: { retry: { delaysMs: readonly number[] } }) => {
+      made.push(options.retry);
+      return options.retry.delaysMs;
+    }) as never,
+    register: ((_surfaces: unknown, store: unknown) => {
+      registered.push(store);
+      return {};
+    }) as never,
+  });
+  expect(made.map(({ delaysMs }) => delaysMs)).toEqual([
+    refreshRetryDelaysMs,
+    surfaceRetryDelaysMs,
+  ]);
+  expect(registered).toEqual([surfaceRetryDelaysMs]);
 });

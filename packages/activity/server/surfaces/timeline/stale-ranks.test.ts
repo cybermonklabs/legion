@@ -37,7 +37,7 @@ const failingTimeline: RefreshStep = {
   },
 };
 
-test("a Timeline write that was not kept does not hide issues added since: ranks come from the core", async () => {
+test("a Timeline write that was not kept does not hide issues added since: they rank last until the next kept write", async () => {
   const model = openModel(":memory:", timeline.migrations);
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   try {

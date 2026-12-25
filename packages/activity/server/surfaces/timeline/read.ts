@@ -7,7 +7,7 @@ import {
   workTimeParts,
 } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import { type ReadModel, surfacePreparation } from "../../model";
+import type { ReadModel } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
 import { belongingPeriods, hasSessionSpans } from "../../model/session-spans";
 import {
@@ -24,7 +24,6 @@ import {
   type SelectionRead,
 } from "../../selection";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
-import { issueRanksSql, timelineSurface } from "./storage";
 import { preparedTargets, type TargetKind, targetWork } from "./target-work";
 
 /** The rule that every Timeline count, density and work sum follows, for a person to read. */
@@ -370,16 +369,17 @@ export class TimelineRead {
       Number.MIN_SAFE_INTEGER,
       "",
     ];
-    // The stored ranks are the Timeline step's: if its write was not kept in this generation, they
-    // can lack new issues, so the ranks come from the current core tables instead.
-    const ranks =
-      surfacePreparation(this.db, timelineSurface)?.generation === this.receipt.generation
-        ? "issue_ranks"
-        : `(${issueRanksSql})`;
+    // The stored ranks are the Timeline step's. If its write was not kept in this generation, they
+    // lack the issues added since: those rank 0 until the next kept write, so none is hidden and
+    // no request scans the activity to rank them.
     return this.all<Issue>(
-      `WITH ${this.scoped}
+      `WITH ${this.scoped}, ranked AS (
+        SELECT issue_key, title, status, coalesce(activity_rank, 0) AS activity_rank,
+          coalesce(session_rank, 0) AS session_rank
+        FROM scoped LEFT JOIN issue_ranks USING (issue_key)
+      )
       SELECT issue_key AS key, title, status, activity_rank AS activityRank, session_rank AS sessionRank
-      FROM scoped JOIN ${ranks} USING (issue_key)
+      FROM ranked
       WHERE (activity_rank, session_rank, issue_key) > ($activity, $sessions, $key)
       ORDER BY activity_rank, session_rank, issue_key LIMIT $limit`,
       { activity, sessions, key, limit }

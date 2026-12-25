@@ -198,11 +198,19 @@ export function writerStores(env: NodeJS.ProcessEnv, create = createReader) {
   };
 }
 
+/** The writer's sources (the core's reads) and its surfaces, which read with the short retries. */
+export function writerSetup(
+  env: NodeJS.ProcessEnv,
+  surfaces: readonly SurfaceModule[],
+  { create = createReader, register = registerSurfaces } = {}
+) {
+  const { store, surfaceStore } = writerStores(env, create);
+  return { sources: createSources(env, store), registry: register(surfaces, surfaceStore) };
+}
+
 async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
-  const { store, surfaceStore } = writerStores(env);
-  const sources = createSources(env, store);
-  const registry = registerSurfaces(surfaces, surfaceStore);
+  const { sources, registry } = writerSetup(env, surfaces);
   const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
