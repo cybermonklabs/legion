@@ -1,0 +1,214 @@
+name: Exact repository cache build proof
+'on':
+  push:
+    branches:
+    - scratch/ci-setup-cache-build-6469
+permissions:
+  contents: read
+jobs:
+  setup-build:
+    name: Setup build ${{ matrix.restore }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        restore:
+        - full
+        - cold
+    env:
+      ARM: ${{ matrix.restore }}
+    steps:
+    - name: Free disk space
+      run: |
+        df -h /
+        sudo rm -rf -- \
+          /usr/share/dotnet \
+          /usr/local/lib/android \
+          /opt/ghc \
+          /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 66ec54a341236a7ea61ec5f94eeba134354caf84
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+    - name: Find the comparison base
+      env:
+        PR_BASE: 3f670058875b23225304324b64a540573f77a738
+        PR_BASE_REF: main
+        REPLAY_HEAD: 66ec54a341236a7ea61ec5f94eeba134354caf84
+        CACHE_DIR: /tmp/legion-bazel/repository-cache
+      run: |
+        set -euo pipefail
+        [[ $(git rev-parse HEAD) == "$REPLAY_HEAD" && ! -e $CACHE_DIR && ! -L $CACHE_DIR ]]
+        GITHUB_EVENT_NAME=pull_request
+        set -euo pipefail
+        head=$(git rev-parse HEAD)
+        # Checkout's depth 0 fetches every branch and tag. Keep the ancestry of the event's exact commits.
+        fetch_history() {
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
+        }
+        if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          fetch_history "$head" "+$PR_BASE:refs/remotes/origin/$PR_BASE_REF"
+          base=$(git merge-base HEAD "$PR_BASE")
+          kind=pull-request
+          registry_mode='head'
+        else
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/automation/merge-bot/* ||
+                ! "$PUSH_HEAD" =~ ^[a-f0-9]{40}$ || "$head" != "$PUSH_HEAD" || "$head" != "$GITHUB_SHA" ]]; then
+            printf '::error::Expected a merge bot staging push at %s; checked out %s for %s.\n' "$PUSH_HEAD" "$head" "$GITHUB_REF" >&2
+            exit 1
+          fi
+          # The merge bot stages a group as a first-parent chain of commits on the main commit it
+          # built the group on (cleangroups' Commit). Test the group against that commit: the first
+          # parent of the oldest commit of the chain that main does not hold.
+          fetch_history "$head" '+refs/heads/main:refs/remotes/origin/main'
+          group=$(git rev-list --first-parent "$head" --not refs/remotes/origin/main)
+          if [[ -z "$group" ]]; then
+            printf '::error::main already holds the staged commit %s.\n' "$head" >&2
+            exit 1
+          fi
+          oldest=${group##*$'\n'}
+          if ! base=$(git rev-parse --verify --quiet "$oldest^1"); then
+            printf '::error::The staged commit %s has no parent.\n' "$oldest" >&2
+            exit 1
+          fi
+          kind=merged-range
+          registry_mode=merged-range
+        fi
+        printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+        {
+          printf 'LEGION_BASE_SHA=%s\n' "$base"
+          printf 'LEGION_BASE_KIND=%s\n' "$kind"
+          printf 'REGISTRY_MODE=%s\n' "$registry_mode"
+          printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+          printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+          printf 'BEP_DIR=%s/setup-cache-build\n' "$RUNNER_TEMP"
+          printf 'TESTED_SHA=%s\n' "$head"
+        } >> "$GITHUB_ENV"
+    - name: Restore the exact protected cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: /tmp/legion-bazel/repository-cache
+        key: bazel-repository-Linux-X64-46b93cafb9874270872089edb23a14f6fd93dcf1
+        fail-on-cache-miss: true
+      id: protected-cache
+      if: matrix.restore == 'full'
+    - name: Require the selected cache state
+      env:
+        CACHE_DIR: /tmp/legion-bazel/repository-cache
+        CACHE_HIT: ${{ steps.protected-cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        case "$ARM" in
+          full)
+            [[ "$CACHE_HIT" == true && -d $CACHE_DIR/contents && -d $CACHE_DIR/content_addressable ]]
+            du -x -B1 -s -- "$CACHE_DIR/content_addressable" "$CACHE_DIR/contents"
+            printf 'CACHE_BUILD_CACHE arm=full state=exact-hit\n'
+            ;;
+          cold)
+            [[ -z $CACHE_HIT && ! -e $CACHE_DIR && ! -L $CACHE_DIR ]]
+            printf 'CACHE_BUILD_CACHE arm=cold state=absent\n'
+            ;;
+          *) exit 2 ;;
+        esac
+        python3 - <<'PY'
+        from pathlib import Path
+        path = Path('.github/actions/setup-bazel/action.yml')
+        source = path.read_text()
+        needle = '    - name: Restore Bazel repository cache\n'
+        assert source.count(needle) == 1
+        path.write_text(source.replace(needle, needle + '      if: $' + '{{ false }}\n', 1))
+        PY
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'true'
+        host-go: 'true'
+        export-go-env: 'true'
+    - name: Restore the exact source tree after setup
+      run: |
+        set -euo pipefail
+        action=.github/actions/setup-bazel/action.yml
+        git show "HEAD:$action" > "$action"
+        git diff --exit-code -- "$action"
+    - name: Stage the base files used by sandboxed tests
+      run: |
+        set -euo pipefail
+        snapshots="$RUNNER_TEMP/change-base"
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+        printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+    - name: Analyze the merge-group population and build fixed targets
+      timeout-minutes: 20
+      env:
+        EXPECTED_HEAD: 66ec54a341236a7ea61ec5f94eeba134354caf84
+        EXPECTED_BASE: 3f670058875b23225304324b64a540573f77a738
+        FIXED_TARGETS: //packages/envoy/cmd/dispatch:dispatch //packages/dispatch:envoy_image_web_dist //packages/envoy/scripts:issue_create_producer
+      run: |
+        set -euo pipefail
+        unset LEGION_BUILD_DISPATCH_CI_INPUTS TWO_BUILDS_PREVIOUS
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        [[ "$PWD" == "$GITHUB_WORKSPACE" && $(git rev-parse HEAD) == "$EXPECTED_HEAD" ]]
+        [[ "$TESTED_SHA" == "$EXPECTED_HEAD" && "$LEGION_BASE_SHA" == "$EXPECTED_BASE" ]]
+        [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$ImageOS" == ubuntu24 && -n "$ImageVersion" ]]
+        mkdir -p "$BEP_DIR"
+        read -r -a targets <<< "$FIXED_TARGETS"
+        flags=(--config=ci --remote_cache= --remote_executor= --disk_cache= --noremote_upload_local_results
+          --remote_download_minimal --jobs=64
+          "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" --repo_env=LEGION_BASE_KIND=merged-range
+          --repo_env=REGISTRY_MODE=merged-range "--repo_env=REGISTRY_BASE_SHA=$LEGION_BASE_SHA"
+          "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA"
+          "--build_metadata=PAIR_BASE=$LEGION_BASE_SHA" "--build_metadata=PAIR_ARM=$ARM"
+          "--build_metadata=PAIR_RUN=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT")
+
+        printf 'CACHE_BUILD_INPUTS arm=%s head=%s base=%s image=%s run=%s/%s\n' \
+          "$ARM" "$TESTED_SHA" "$LEGION_BASE_SHA" "$ImageVersion" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+        start=$SECONDS
+        bazel build "${flags[@]}" --nobuild --skip_incompatible_explicit_targets --build_tag_filters=-manual \
+          --build_event_json_file="$BEP_DIR/analysis.json" //...
+        printf 'CACHE_BUILD_ANALYSIS_DONE elapsed_s=%s\n' "$((SECONDS-start))"
+
+        # The older archive's build is deliberate, not selected by a wildcard or by test execution.
+        printf 'CACHE_BUILD_TARGETS %s\n' "${targets[*]}"
+        start=$SECONDS
+        bazel build "${flags[@]}" --build_event_publish_all_actions \
+          --build_event_json_file="$BEP_DIR/build.json" "${targets[@]}"
+        printf 'CACHE_BUILD_BUILD_DONE elapsed_s=%s\n' "$((SECONDS-start))"
+    - name: Verify archive selection and bind build evidence
+      env:
+        ARCHIVE_SHA: 8d2eb38266121b187acf5710b430b5fb2e18a838
+        ARCHIVE_ASSET: dispatch_issue_create_source-8d2eb38266121b187acf5710b430b5fb2e18a838-linux-amd64-without-pi-shared.tar.zst
+        ARCHIVE_URL: https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-3f670058875b23225304324b64a540573f77a738/dispatch_issue_create_source-8d2eb38266121b187acf5710b430b5fb2e18a838-linux-amd64-without-pi-shared.tar.zst
+        CACHE_DIR: /tmp/legion-bazel/repository-cache
+      run: |
+        set -euo pipefail
+        unset LEGION_BUILD_DISPATCH_CI_INPUTS TWO_BUILDS_PREVIOUS
+        rows=$(python3 .github/scripts/dispatch-ci-input-inventory.py rows)
+        repos=()
+        while IFS=$'\t' read -r name _; do repos+=("@$name"); done <<< "$rows"
+        [[ ${#repos[@]} == 10 ]]
+        bazel mod show_repo --repo_env=LEGION_BUILD_DISPATCH_CI_INPUTS= --repo_env=TWO_BUILDS_PREVIOUS= \
+          "${repos[@]}" > "$BEP_DIR/archive-rules.log"
+        count=$(grep -c '^http_archive(' "$BEP_DIR/archive-rules.log")
+        [[ $count == 10 ]]
+        grep -Fq -- "$ARCHIVE_URL" "$BEP_DIR/archive-rules.log"
+        printf 'CACHE_BUILD_ARCHIVES count=%s asset=%s\n' "$count" "$ARCHIVE_ASSET"
+
+        bin=$(bazel info --config=ci bazel-bin)
+        older="$bin/packages/envoy/scripts/issue_create_producer"
+        [[ $(<"$older/COMMIT") == "$ARCHIVE_SHA" && -x "$older/envoy-dispatch" && -s "$older/dispatch.js" && -s "$older/web/index.html" ]]
+        printf 'CACHE_BUILD_OLDER commit=%s\n' "$(<"$older/COMMIT")"
+        (cd "$BEP_DIR" && sha256sum -- analysis.json build.json archive-rules.log)
+        du -x -B1 -s -- "$CACHE_DIR/content_addressable" "$CACHE_DIR/contents"
+        df -B1 /tmp
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: setup-cache-build-${{ github.run_attempt }}-${{ matrix.restore }}
+        path: ${{ runner.temp }}/setup-cache-build/
+        retention-days: 14
+        if-no-files-found: warn
+      name: Upload build evidence
