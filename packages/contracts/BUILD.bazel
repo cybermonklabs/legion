@@ -470,6 +470,7 @@ exports_files(
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
         "fixtures/envoy-native/role-chain.json",
+        "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/transfer.json",
     ],
