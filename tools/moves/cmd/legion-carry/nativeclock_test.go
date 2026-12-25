@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -263,16 +264,9 @@ func TestNativeClockCarry(t *testing.T) {
 
 func nativeClockDerive(t *testing.T, c *nativeCheckout, base, head string) ([]string, error) {
 	t.Helper()
-	rdeps, err := nativeClockQuery(c, "rdeps(//..., set("+strings.Join(nativeClockPatterns(nativeClockMoved), " ")+"), 1)")
+	dirs, err := nativeClockReverseDepPackages(c, nativeClockMoved)
 	if err != nil {
 		return nil, err
-	}
-	dirs := map[string]bool{}
-	for _, label := range strings.Fields(rdeps) {
-		if strings.HasPrefix(label, "//") {
-			pkg, _, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
-			dirs[pkg] = true
-		}
 	}
 	for _, file := range strings.Fields(testrepo.Git(t, c.dir, "diff", "--name-only", "--no-renames", base, head, "--", "*.go")) {
 		dir := filepath.ToSlash(filepath.Dir(file))
@@ -302,7 +296,7 @@ func nativeClockDerive(t *testing.T, c *nativeCheckout, base, head string) ([]st
 		{"moved-and-model", append(slices.Clone(nativeClockMoved), nativeClockModel), 10, true},
 		{"importers", importers, 300, false},
 	} {
-		out, err := nativeClockQuery(c, `kind("go_(library|test|binary) rule", set(`+strings.Join(nativeClockPatterns(group.pkgs), " ")+"))")
+		out, err := nativeClockQuery(c, `kind("go_(library|test|binary) rule", set(`+strings.Join(nativeClockPatterns(group.pkgs), " ")+"))", "--output=label")
 		if err != nil {
 			return nil, err
 		}
@@ -719,12 +713,54 @@ func nativeClockBuildFiles(pkgs []string) []string {
 	return files
 }
 
-func nativeClockQuery(c *nativeCheckout, expr string) (string, error) {
-	code, stdout, stderr := c.bazel("query", expr, "--output=label")
+func nativeClockQuery(c *nativeCheckout, expr string, flags ...string) (string, error) {
+	code, stdout, stderr := c.bazel(append([]string{"query", expr}, flags...)...)
 	if code != 0 {
 		return "", fmt.Errorf("native query %s: exit %d\n%s", expr, code, tail(stderr))
 	}
 	return stdout, nil
+}
+
+// nativeClockReverseDepPackages gives the packages of rdeps(//..., set(<pkg>:all ...), 1), read from
+// the rule inputs that a query of //... prints. rdeps would load the closure of //..., and @bun_deps
+// in it installs from the network, which the carry action does not have.
+func nativeClockReverseDepPackages(c *nativeCheckout, pkgs []string) (map[string]bool, error) {
+	out, err := nativeClockQuery(c, "//...", "--output=streamed_jsonproto", "--proto:output_rule_attrs=", "--noproto:default_values")
+	if err != nil {
+		return nil, err
+	}
+	inputs := map[string][]string{}
+	for dec := json.NewDecoder(strings.NewReader(out)); ; {
+		var target struct {
+			Rule struct {
+				Name      string   `json:"name"`
+				RuleInput []string `json:"ruleInput"`
+			} `json:"rule"`
+		}
+		if err := dec.Decode(&target); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("native query //...: %w", err)
+		}
+		inputs[target.Rule.Name] = target.Rule.RuleInput
+	}
+	pkgOf := func(label string) string {
+		pkg, _, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+		return pkg
+	}
+	moved := map[string]bool{}
+	for name := range inputs {
+		if slices.Contains(pkgs, pkgOf(name)) {
+			moved[name] = true
+		}
+	}
+	dirs := map[string]bool{}
+	for name, deps := range inputs {
+		if moved[name] || slices.ContainsFunc(deps, func(dep string) bool { return moved[dep] }) {
+			dirs[pkgOf(name)] = true
+		}
+	}
+	return dirs, nil
 }
 
 func nativeClockWrite(t *testing.T, path string, data []byte) {
