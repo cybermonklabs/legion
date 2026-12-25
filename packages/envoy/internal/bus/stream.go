@@ -1007,6 +1007,9 @@ func consumerFilterSubjects(subjects []string) []string {
 // the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
 // fails the migration with its error.
 func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
+	if _, err := js.StreamInfo(Stream); err != nil {
+		return err
+	}
 	names, err := listConsumerNames(ctx, pages)
 	if err != nil {
 		return err
