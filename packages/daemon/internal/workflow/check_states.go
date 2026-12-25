@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,14 +73,6 @@ func (e *Engine) tellCheckFailure(ctx context.Context, tx pgx.Tx, issue record.I
 		if !assigned || at == phase.Merging || at == phase.AwaitingChildren {
 			continue
 		}
-		key := checkFailureHead(*pr) + scope.walk.Task + "/" + fact.Check + "/"
-		seen, err := record.ProcessedUnder(ctx, tx, checkFailureDelivery, key)
-		if err != nil {
-			return err
-		}
-		if len(seen) != 0 {
-			continue
-		}
 		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return err
@@ -97,7 +90,8 @@ func (e *Engine) tellCheckFailure(ctx context.Context, tx pgx.Tx, issue record.I
 			continue
 		}
 		recipient := string(addressed[0].token)
-		first, err := e.store.MarkProcessed(ctx, tx, checkFailureDelivery, key+recipient+"/"+strings.Join(fact.Results, ","))
+		key := checkFailureHead(*pr) + scope.walk.Task + "/" + recipient + "/"
+		first, err := e.markCheckFailureDelivery(ctx, tx, key, fact.Check, fact.Results)
 		if err != nil {
 			return err
 		}
@@ -112,6 +106,46 @@ func (e *Engine) tellCheckFailure(ctx context.Context, tx pgx.Tx, issue record.I
 	return nil
 }
 
+const ciRunPrefix = "ci-run:"
+
+func (e *Engine) markCheckFailureDelivery(ctx context.Context, tx pgx.Tx, key, check string, results []string) (bool, error) {
+	var single [1]int64
+	ids := single[:0]
+	for _, result := range results {
+		for id := range checkFailureRunIDs(result) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return e.store.MarkProcessed(ctx, tx, checkFailureDelivery, key+"check:"+check)
+	}
+	// Mark each run separately: a mapped result can include more than one run.
+	slices.Sort(ids)
+	first := false
+	for _, id := range slices.Compact(ids) {
+		marked, err := e.store.MarkProcessed(ctx, tx, checkFailureDelivery, key+ciRunPrefix+strconv.FormatInt(id, 10))
+		if err != nil {
+			return false, err
+		}
+		first = first || marked
+	}
+	return first, nil
+}
+
+func checkFailureRunIDs(result string) iter.Seq[int64] {
+	return func(yield func(int64) bool) {
+		ids, ok := strings.CutPrefix(result, ciRunPrefix)
+		if !ok {
+			return
+		}
+		for raw := range strings.SplitSeq(ids, "+") {
+			if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 && !yield(id) {
+				return
+			}
+		}
+	}
+}
+
 func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (map[string]map[int64]bool, error) {
 	if len(pr.Failing) == 0 || pr.CheckedHead != pr.HeadSHA {
 		return nil, nil
@@ -124,21 +158,12 @@ func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullReques
 	delivered := make(map[string]map[int64]bool)
 	for _, mark := range marks {
 		_, payload, _ := strings.Cut(strings.TrimPrefix(mark, prefix), "/")
-		_, payload, _ = strings.Cut(payload, "/")
-		recipient, results, _ := strings.Cut(payload, "/")
-		for result := range strings.SplitSeq(results, ",") {
-			ids, matches := strings.CutPrefix(result, "ci-run:")
-			if !matches {
-				continue
+		recipient, run, _ := strings.Cut(payload, "/")
+		for id := range checkFailureRunIDs(run) {
+			if delivered[recipient] == nil {
+				delivered[recipient] = make(map[int64]bool)
 			}
-			for raw := range strings.SplitSeq(ids, "+") {
-				if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
-					if delivered[recipient] == nil {
-						delivered[recipient] = make(map[int64]bool)
-					}
-					delivered[recipient][id] = true
-				}
-			}
+			delivered[recipient][id] = true
 		}
 	}
 	return delivered, nil

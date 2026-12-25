@@ -150,6 +150,29 @@ func TestTheImplementerHearsTheCurrentCheckFailureBeforeSettlement(t *testing.T)
 	if again := roleMessagesOf(t, pool, issue); len(again) != 1 {
 		t.Fatalf("a second event for the same failure sent %+v, want only the first message", again)
 	}
+	event.Check, event.State, event.Reason = "k2", "unknown", "read_failed"
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	held, _ := heldStates(t, pool, issue, headOne, "")
+	if held.States["k1"].CICase != "failure" || held.States["k2"].CICase != "failure" {
+		t.Errorf("the direct and mapped checks must both hold the failure: %+v", held.States)
+	}
+	if again := roleMessagesOf(t, pool, issue); len(again) != 1 {
+		t.Errorf("the same run under the mapped check sent %+v, want just the direct check's notice", again)
+	}
+	event.Check = "k1"
+	event.Results = []string{"ci-run:7+9"}
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	if distinct := roleMessagesOf(t, pool, issue); len(distinct) != 2 || !strings.Contains(distinct[1].Body, `"k1"`) {
+		t.Errorf("a different run under the same check sent %+v, want two notices in total", distinct)
+	}
+	event.Check, event.Results = "k2", []string{"ci-run:9"}
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	if again := roleMessagesOf(t, pool, issue); len(again) != 2 {
+		t.Errorf("run 9 was already reported as part of a mapped result: %+v", again)
+	}
 	applyRefusingNothing(t, pool, engine,
 		settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit", ID: 7}, {Name: "integration", ID: 8}}, "unit", "integration"))
 	var reports []string
@@ -158,7 +181,7 @@ func TestTheImplementerHearsTheCurrentCheckFailureBeforeSettlement(t *testing.T)
 			reports = append(reports, message.Body)
 		}
 	}
-	if len(reports) != 2 || strings.Contains(reports[1], `"unit"`) || !strings.Contains(reports[1], `"integration"`) {
+	if len(reports) != 3 || strings.Contains(reports[2], `"unit"`) || !strings.Contains(reports[2], `"integration"`) {
 		t.Fatalf("the suite settlement sent the implementer %+v, want a summary with the other failure but not a repeat of run 7", reports)
 	}
 }
