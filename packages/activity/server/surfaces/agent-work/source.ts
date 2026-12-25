@@ -21,6 +21,7 @@ export interface AgentWorkKeys {
 const agentWorkBatchSize = 256;
 const batchExecutionSeconds = 30;
 export const agentWorkQuarterMs = 900_000;
+export const agentWorkPartMs = 3_600_000;
 const eventFrom = "fromUnixTimestamp64Milli({from:Int64}, 'UTC')";
 const eventTo = "fromUnixTimestamp64Milli({to:Int64}, 'UTC')";
 const observation = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
@@ -196,7 +197,7 @@ const children = `SELECT host, assumeNotNull(parent_session) AS sessionId, ${mil
     nullIf(if(format = 'omp', extract(path, '([^/]+)[.]jsonl$'), ''), '') AS job
   FROM (${childSelection})`;
 
-const spawnResult =
+export const agentWorkSpawnResultPattern =
   "(?m)^Spawned agent `([^`\\r\\n]+)` \\\\(job `([^`\\r\\n]+)`\\\\)\\\\.?[ \\\\t]*$";
 const linkedLaunchKinds = `WITH committed AS (${committed}), agent_work_selected_jobs AS (
     SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)}, {jobs:Array(String)})) AS target
@@ -208,7 +209,7 @@ const linkedLaunchKinds = `WITH committed AS (${committed}), agent_work_selected
       FROM transcripts.messages PREWHERE ${selected}
       WHERE tool_name = 'task' AND kind = 'tool_result' AND tool_call_id IS NOT NULL
         AND ts >= ${eventFrom} - INTERVAL 6 HOUR AND ts < ${observation} AND ${visible}
-    ) ARRAY JOIN extractAllGroupsVertical(text, '${spawnResult}') AS part
+    ) ARRAY JOIN extractAllGroupsVertical(text, '${agentWorkSpawnResultPattern}') AS part
     WHERE (host, session_id, part[2]) IN (SELECT target FROM agent_work_selected_jobs)
   ), calls AS (
     SELECT host, session_id AS sessionId, call_id AS callId,
@@ -542,19 +543,30 @@ export async function* readSubagentWork(
     const launches = await Array.fromAsync(
       facts(store, children, decode(child), batch, cut, signal, ({ at }) => at)
     );
-    const kinds = await readLaunchKinds(store, cut, launches, signal);
-    for (const launch of launches) {
-      const agentKind = kinds.get(JSON.stringify([launch.host, launch.sessionId, launch.job]));
-      yield {
-        host: launch.host,
-        sessionId: launch.sessionId,
-        at: launch.at,
-        endedAt: launch.endedAt,
-        childSession: launch.id,
-        name: launch.title || launch.role || "Unknown subagent",
-        role: launch.role,
-        ...(agentKind === undefined ? {} : { agentKind }),
-      };
+    const byHour = Map.groupBy(
+      launches,
+      ({ at }) => Math.floor(at / agentWorkPartMs) * agentWorkPartMs
+    );
+    for (const [hour, withinHour] of byHour) {
+      const kinds = await readLaunchKinds(
+        store,
+        { ...cut, from: Math.max(cut.from, hour) },
+        withinHour,
+        signal
+      );
+      for (const launch of withinHour) {
+        const agentKind = kinds.get(JSON.stringify([launch.host, launch.sessionId, launch.job]));
+        yield {
+          host: launch.host,
+          sessionId: launch.sessionId,
+          at: launch.at,
+          endedAt: launch.endedAt,
+          childSession: launch.id,
+          name: launch.title || launch.role || "Unknown subagent",
+          role: launch.role,
+          ...(agentKind === undefined ? {} : { agentKind }),
+        };
+      }
     }
   }
 }

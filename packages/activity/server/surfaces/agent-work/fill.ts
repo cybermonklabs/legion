@@ -6,6 +6,7 @@ import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import {
   type AgentWorkSession,
+  agentWorkPartMs,
   agentWorkQuarterMs,
   readAgentWorkQuarterKeys,
   sessionKey,
@@ -22,7 +23,6 @@ import {
 } from "./storage";
 import { writeSummaryCells } from "./summary-cells";
 import {
-  agentWorkPartMs,
   readAgentWorkChangedLaunches,
   readAgentWorkChangeParts,
   readAgentWorkExpiredReplays,
@@ -32,6 +32,8 @@ import {
 
 export const agentWorkSurface = "agent-work";
 const minimumWriteMs = 8_000;
+const newestQuarterReadMarginMs = 12_000;
+const sixHourCaptureAllowanceMs = 100_000;
 type Window = { from: number; to: number };
 type Part = Window & { start: number };
 type PreparedPart = AgentWorkPartData & {
@@ -157,10 +159,9 @@ async function observeRevisions(
   const changed = new Map<string, AgentWorkSession>();
   const scoped = new Map<number, ScopedPart>();
   const priorParts = new Map(covered);
-  const invalidated = new Set<number>();
   const repairs = indexKeys(added);
   const children = new Map<string, AgentWorkSession>();
-  const resetChildren = new Set<string>();
+  const launchParents = new Map<string, AgentWorkSession>();
   const positions = db.query<{ at: number }, [string, string]>(`SELECT bucket_at AS at
     FROM agent_work_activity WHERE host = ?1 AND session_id = ?2
     UNION SELECT bucket_at FROM agent_work_deliveries WHERE host = ?1 AND session_id = ?2
@@ -172,18 +173,17 @@ async function observeRevisions(
   const oldLaunches = db.query<{ at: number; parent: string }, [string, string]>(
     "SELECT started_at AS at, session_id AS parent FROM agent_work_launches WHERE host = ? AND child_session = ?"
   );
-  function hide(at: number) {
-    const start = floorPart(at);
-    invalidated.add(start);
-    scoped.delete(start);
-    covered.delete(start);
-  }
+  const parentLaunchHours = db.query<{ at: number }, [string, string, number, number]>(`
+    SELECT min(started_at) AS at FROM agent_work_launches
+    WHERE host = ?1 AND session_id = ?2 AND started_at >= ?3 AND started_at < ?4
+    GROUP BY started_at / ${agentWorkPartMs}
+  `);
   function revise(host: string, sessionId: string, at: number) {
     const start = floorPart(at);
     const range = priorParts.get(start);
     const key = sessionKey(host, sessionId);
-    const session = sessions.get(key);
-    if (!session || !range || at >= range.to || invalidated.has(start)) return;
+    const session = sessions.get(key) ?? oldSessions.get(key);
+    if (!session || !range || at >= range.to) return;
     let part = scoped.get(start);
     if (!part) {
       part = { range, revisions: new Map() };
@@ -194,7 +194,8 @@ async function observeRevisions(
     part.revisions.set(key, { session, from });
     covered.delete(start);
   }
-  for (const pair of removed) for (const { at } of positions.all(...pair)) hide(at);
+  for (const [host, sessionId] of removed)
+    for (const { at } of positions.all(host, sessionId)) revise(host, sessionId, floorPart(at));
 
   if (cut.from < cut.to && previous.observedAt < cut.observedAt) {
     const changesSince = createSources({}, store).changedSessions;
@@ -213,7 +214,6 @@ async function observeRevisions(
     )) {
       const key = sessionKey(host, sessionId);
       if (sessions.has(key) || oldSessions.has(key)) repairs.set(key, [host, sessionId]);
-      resetChildren.add(key);
       children.set(key, [host, sessionId]);
     }
     for await (const change of readAgentWorkChangeParts(
@@ -222,11 +222,20 @@ async function observeRevisions(
       [...changed.values()],
       signal
     )) {
-      const { host, sessionId, partAt, earliestAt, wholeSession, launchTouched, replayTouched } =
-        change;
+      const {
+        host,
+        sessionId,
+        partAt,
+        earliestAt,
+        wholeSession,
+        launchTouched,
+        replayTouched,
+        launchEvidenceTouched,
+      } = change;
       const key = sessionKey(host, sessionId);
       if (wholeSession) repairs.set(key, [host, sessionId]);
       if (launchTouched) children.set(key, [host, sessionId]);
+      if (launchEvidenceTouched) launchParents.set(key, [host, sessionId]);
       if (partAt === null || earliestAt === null) continue;
       revise(host, sessionId, earliestAt);
       if (replayTouched)
@@ -234,33 +243,33 @@ async function observeRevisions(
           revise(host, sessionId, at);
     }
   }
+  for (const [host, parent] of launchParents.values())
+    for (const { at } of parentLaunchHours.all(host, parent, cut.from, cut.to))
+      revise(host, parent, at);
 
-  for (const pair of repairs.values()) for (const { at } of positions.all(...pair)) hide(at);
+  for (const [host, sessionId] of repairs.values())
+    for (const { at } of positions.all(host, sessionId)) revise(host, sessionId, floorPart(at));
   if (cut.from < cut.to) {
     if (priorParts.size > 0) {
-      for await (const { partAt } of readAgentWorkNativeParts(
+      for await (const { host, sessionId, partAt } of readAgentWorkNativeParts(
         store,
         revisionCut,
         [...repairs.values()].filter((pair) => sessions.has(sessionKey(...pair))),
         signal
       ))
-        hide(partAt);
+        revise(host, sessionId, partAt);
     }
     for (const [host, child] of children.values()) {
-      for (const { at, parent } of oldLaunches.all(host, child)) {
-        if (resetChildren.has(sessionKey(host, child))) hide(at);
-        else revise(host, parent, at);
-      }
+      for (const { at, parent } of oldLaunches.all(host, child)) revise(host, parent, at);
     }
-    for await (const { host, sessionId, childSession, at } of readAgentWorkChangedLaunches(
+    for await (const { host, sessionId, at } of readAgentWorkChangedLaunches(
       store,
       revisionCut,
       [...children.values()],
       signal
     )) {
       if (!sessions.has(sessionKey(host, sessionId))) continue;
-      if (resetChildren.has(sessionKey(host, childSession))) hide(at);
-      else revise(host, sessionId, at);
+      revise(host, sessionId, at);
     }
 
     if (previous.from < cut.from && priorParts.size > 0) {
@@ -307,10 +316,10 @@ async function observeRevisions(
   return { changed, scoped };
 }
 
-function* newestRanges(gaps: readonly Window[]): Generator<Window> {
+function* newestRanges(gaps: readonly Window[], hours = 1): Generator<Window> {
   for (const gap of gaps.toReversed()) {
     for (let to = gap.to; to > gap.from; ) {
-      const from = Math.max(floorPart(to - 1), gap.from);
+      const from = Math.max(floorPart(to - 1) - (hours - 1) * agentWorkPartMs, gap.from);
       yield { from, to };
       to = from;
     }
@@ -318,16 +327,18 @@ function* newestRanges(gaps: readonly Window[]): Generator<Window> {
 }
 
 function addCoverage(covered: Map<number, Part>, range: Window) {
-  const start = floorPart(range.from);
-  const old = covered.get(start);
-  if (old && old.to >= range.from && range.to >= old.from) {
-    covered.set(start, {
-      start,
-      from: Math.min(old.from, range.from),
-      to: Math.max(old.to, range.to),
-    });
-  } else if (!old || range.to > old.to) {
-    covered.set(start, { start, ...range });
+  for (const hour of newestRanges([range])) {
+    const start = floorPart(hour.from);
+    const old = covered.get(start);
+    if (old && old.to >= hour.from && hour.to >= old.from) {
+      covered.set(start, {
+        start,
+        from: Math.min(old.from, hour.from),
+        to: Math.max(old.to, hour.to),
+      });
+    } else if (!old || hour.to > old.to) {
+      covered.set(start, { start, ...hour });
+    }
   }
 }
 
@@ -401,6 +412,7 @@ function publishPreparedParts({
     attribution: Sessions;
     peers: ReadonlySet<string>;
     previousCore: string | null;
+    previousCheckpoint: number | null | undefined;
   };
 }): WriteGeneration | PartialWrite {
   const parts = [...covered.values()].sort((a, b) => a.start - b.start);
@@ -496,7 +508,14 @@ function publishPreparedParts({
     );
     return undefined;
   };
-  return completeFrom > closed.from ? { write, completeFrom } : write;
+  if (completeFrom <= closed.from) return write;
+  const partial = { write, completeFrom };
+  const before = foreground?.previousCheckpoint;
+  if (before !== undefined && (before === null || completeFrom > before)) {
+    const retraction = { ...partial, invalidates: true as const };
+    return retraction;
+  }
+  return partial;
 }
 
 /** Closes new quarters and repairs ordinary native revisions on the foreground budget. */
@@ -529,12 +548,26 @@ export async function prepareAgentWorkFill(
   const removed = [...old].flatMap(([key, pair]) => (sessions.has(key) ? [] : [pair]));
   const budget = preparationBudget(budgetEndsAt, signal, 0);
   if (!budget) throw new Error("Agent work has no time left to prepare.");
+  const prepared: PreparedPart[] = [];
+  const latest = { from: Math.max(closed.from, closed.to - agentWorkQuarterMs), to: closed.to };
+  const latestHour = floorPart(latest.from);
+  const quarterClosed = latest.from < latest.to && (!prior || prior.to < latest.to);
+  const latestRead = quarterClosed
+    ? await prepareWithinBudget(budget, 0, () =>
+        prepareAgentWorkPart(store, closed, latest, sessions, hosts, budget.readSignal)
+      )
+    : null;
   let changes = {
     changed: new Map<string, AgentWorkSession>(),
     scoped: new Map<number, ScopedPart>(),
   };
   if (prior && covered.size > 0) {
+    const discoveryReserve = latestRead
+      ? budget.reserve
+      : AbortSignal.timeout(Math.max(0, budget.until - Date.now() - newestQuarterReadMarginMs));
+    const discoverySignal = AbortSignal.any([budget.readSignal, discoveryReserve]);
     try {
+      discoverySignal.throwIfAborted();
       changes = await observeRevisions(
         store,
         db,
@@ -546,31 +579,69 @@ export async function prepareAgentWorkFill(
         removed,
         sourceParts,
         covered,
-        budget.readSignal
+        discoverySignal
       );
     } catch (failure) {
       signal.throwIfAborted();
-      if (!budget.reserve.aborted || failure !== budget.reserve.reason) throw failure;
+      if (!discoverySignal.aborted || failure !== discoverySignal.reason) throw failure;
       covered.clear();
     }
   }
-  const prepared: PreparedPart[] = [];
-  let expectedMs = 0;
-  const newFrom = Math.max(closed.from, prior?.to ?? closed.to - agentWorkQuarterMs);
-  for (const range of newestRanges([{ from: newFrom, to: closed.to }])) {
-    const rows = await prepareWithinBudget(budget, expectedMs, () =>
-      prepareAgentWorkPart(store, closed, range, sessions, hosts, budget.readSignal)
-    );
-    if (!rows) break;
-    addCoverage(covered, range);
-    prepared.push({ ...rows, range });
-    expectedMs = Math.max(expectedMs, rows.prepareMs);
+  if (latestRead) {
+    addCoverage(covered, latest);
+    prepared.push({ ...latestRead, range: latest });
   }
-  expectedMs = 0;
+  const knownLatest = covered.get(latestHour);
+  const latestAvailable =
+    !quarterClosed &&
+    latest.from < latest.to &&
+    (!knownLatest || knownLatest.from > latest.from || knownLatest.to < latest.to);
+  let priorityRead = latestRead !== null;
+  if (latestAvailable) {
+    const pending = changes.scoped.get(latestHour);
+    const scopedLatest =
+      pending && pending.range.from <= latest.from && pending.range.to >= latest.to
+        ? new Map(
+            [...pending.revisions].map(([key, revision]) => [
+              key,
+              { ...revision, from: Math.max(latest.from, revision.from) },
+            ])
+          )
+        : undefined;
+    const rows = await prepareWithinBudget(budget, 0, () =>
+      scopedLatest
+        ? prepareAgentWorkRevisions(
+            store,
+            closed,
+            latest,
+            scopedLatest,
+            sessions,
+            hosts,
+            budget.readSignal
+          )
+        : prepareAgentWorkPart(store, closed, latest, sessions, hosts, budget.readSignal)
+    );
+    if (rows) {
+      addCoverage(covered, latest);
+      prepared.push({ ...rows, range: latest, revisions: scopedLatest });
+      priorityRead = true;
+    }
+  }
+  let expectedMs = 0;
   const revisionsByRecency = [...changes.scoped.values()].sort(
     (a, b) => b.range.from - a.range.from
   );
-  for (const { range, revisions } of revisionsByRecency) {
+  for (const plan of revisionsByRecency) {
+    const range =
+      priorityRead && plan.range.start === latestHour
+        ? { from: plan.range.from, to: Math.min(plan.range.to, latest.from) }
+        : plan.range;
+    if (range.from >= range.to) continue;
+    const revisions = new Map([...plan.revisions].filter(([, item]) => item.from < range.to));
+    if (revisions.size === 0) {
+      addCoverage(covered, range);
+      continue;
+    }
     const rows = await prepareWithinBudget(budget, expectedMs, () =>
       prepareAgentWorkRevisions(store, closed, range, revisions, sessions, hosts, budget.readSignal)
     );
@@ -595,6 +666,7 @@ export async function prepareAgentWorkFill(
       added,
       removed,
       previousCore: inputs.previousGeneration,
+      previousCheckpoint: prior ? last?.completeFrom : undefined,
       attribution: indexKeys([
         ...inputs.changedSessions,
         ...changes.changed.values(),
@@ -628,7 +700,7 @@ export async function prepareAgentWorkHistory(
     return null;
   const sourceParts = coveredParts(db);
   const gaps = uncoveredRanges(sourceParts, closed);
-  if (gaps.length === 0) return null;
+  if (gaps.length === 0) return () => undefined;
   const budget = preparationBudget(budgetEndsAt, signal, previous.writeMs);
   if (!budget) return null;
   const sessions = savedSessions(db);
@@ -636,8 +708,9 @@ export async function prepareAgentWorkHistory(
   const covered = new Map(sourceParts.map((part) => [part.start, part]));
   const prepared: PreparedPart[] = [];
   let expectedMs = 0;
-  for (const range of newestRanges(gaps)) {
-    if (prepared.length === 6) break;
+  const hours = budget.until - Date.now() >= sixHourCaptureAllowanceMs ? 6 : 1;
+  for (const range of newestRanges(gaps, hours)) {
+    if (prepared.length === 6 / hours) break;
     const rows = await prepareWithinBudget(budget, expectedMs, () =>
       prepareAgentWorkPart(store, closed, range, sessions, hosts, budget.readSignal)
     );

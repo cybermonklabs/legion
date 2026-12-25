@@ -382,8 +382,11 @@ export async function prepareAgentWorkRevisions(
   signal: AbortSignal
 ): Promise<AgentWorkPartData> {
   const suffixes = new Map([...affected].map(([key, { from }]) => [key, from]));
+  const selected = [...affected.entries()].flatMap(([key, revision]) =>
+    sessions.has(key) ? [revision] : []
+  );
   const partitions = (function* (): Generator<AsyncIterable<QuarterRow>> {
-    for (const group of Map.groupBy(affected.values(), ({ session }) => session[0]).values()) {
+    for (const group of Map.groupBy(selected, ({ session }) => session[0]).values()) {
       const keys = group.map(({ session }) => session);
       for (let offset = 0; offset < keys.length; offset += 256) {
         const batch = keys.slice(offset, offset + 256);
@@ -394,7 +397,7 @@ export async function prepareAgentWorkRevisions(
   })();
   return {
     ...(await collectRows(partitions, sessions, peerHosts, signal)),
-    keyCount: affected.size,
+    keyCount: selected.length,
   };
 }
 

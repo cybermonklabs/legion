@@ -330,6 +330,7 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
         wholeSession: 0,
         launchTouched: 0,
         replayTouched: 1,
+        launchEvidenceTouched: 0,
       });
     } else if (sql.includes("AS parentSession") && includes(remote, child)) {
       yield decode({
@@ -389,14 +390,12 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
       { from: start, to: end, observedAt: end + 1 },
       signal
     );
-    expect((await summary(handle)).totals.subagents).toBe(0);
     expect(
       model.db
         .query(`SELECT 1 FROM temp.agent_work_refresh_quarters
         WHERE (host = ?1 AND session_id = 'shared') OR (host = ?2 AND session_id = 'fifth')`)
         .get(remote, local)
     ).toBeNull();
-    await model.fillHistory(Date.now() + 60_000, signal);
     const after = await summary(handle);
     expect(after.receipt.generation).toBe(id);
     expect(after.totals).toMatchObject({ subagents: 1, compactions: 11, commands: 5 });
