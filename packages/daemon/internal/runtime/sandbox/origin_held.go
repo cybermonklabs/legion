@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -105,6 +106,17 @@ func refusedMergedHeadWidth(err error, heads []string) bool {
 	}
 	text := err.Error()
 	return strings.Contains(text, "workspace-work mergedHeads ") && strings.Contains(text, "is not a commit id")
+}
+
+// olderSideHeadRefusal is the text a reader built before 64-digit commit ids answers an ordinary
+// read with when a side head of the workspace has 64 digits (workspace ownSideHeads, at
+// legion-v34.1.0 work.go:78 and :92).
+var olderSideHeadRefusal = regexp.MustCompile(`jj answered "[0-9a-f]{64}( [0-9a-f]+)?" for a side head('s evolution)?, not a commit id`)
+
+// refusedSideHeadWidth says whether an ordinary read was refused for a 64-digit side head; the
+// reader's all-head read reads no side head and can still answer.
+func refusedSideHeadWidth(refusal string) bool {
+	return olderSideHeadRefusal.MatchString(refusal)
 }
 
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {
