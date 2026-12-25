@@ -247,6 +247,15 @@ mkdir -p "$output"
 cp -R "$work/out/." "$output/"
 """
 
+def _release_build_resources(_os, _inputs_size):
+    """What one release build claims of the local resources: three CPUs, so a 7-CPU pod runs two at once.
+
+    Each build compiles a whole Dispatch with Go and Bun. Unbounded, four or five ran at once once
+    the release sources fetched together, which held a remote-test pod's container at its 12 GiB
+    memory limit (run 20261225T080318Z-ba7ec3ab0deb-b978) and ran two others out of memory.
+    """
+    return {"cpu": 3, "memory": 3072}
+
 def _dispatch_release_build_impl(ctx):
     source = ctx.attr.source[DispatchReleaseSourceInfo]
     if ctx.attr.commit and source.commit != ctx.attr.commit:
@@ -263,6 +272,7 @@ def _dispatch_release_build_impl(ctx):
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchReleaseBuild",
+        resource_set = _release_build_resources,
         progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
