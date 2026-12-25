@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -51,16 +50,6 @@ func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session
 
 func submittedFor(by claim.Token, head string, entry int64) *record.SubmittedReview {
 	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
-}
-
-func (d *daemon) submitReview(req api.ReviewSubmitRequest) api.ReviewSubmitResponse {
-	d.t.Helper()
-	status, answer := d.request(http.MethodPost, "/legion/v1/reviews/submit", req, false)
-	var submitted api.ReviewSubmitResponse
-	if status != http.StatusOK || json.Unmarshal(answer, &submitted) != nil || submitted.ReviewID == 0 {
-		d.t.Fatalf("submit_review %s = %d %s, want 200 with GitHub's review id", req.Event, status, answer)
-	}
-	return submitted
 }
 
 type githubReviews struct {

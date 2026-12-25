@@ -93,28 +93,3 @@ func (r *tasksRig) siblingDescribe() string {
 func (r *tasksRig) siblingHolds(of, commit string) bool {
 	return commit != "" && of != "" && r.ancestor(commit, of)
 }
-
-func (r *tasksRig) siblingReadScoped(id, input, sib string) {
-	r.t.Helper()
-	plan, evidence := r.siblingPlan()
-	task, _ := plan.TaskOf(id)
-	key := fmt.Sprintf("attestation:%s:%s:1", input, sib)
-	compared, ready := plan.ReadInputs(id, evidence)
-	sibRead, ok := compared[key]
-	if !ready || !ok {
-		r.t.Fatalf("the record's ReadInputs of %s = %v (ready %v), want it to name %s; the record:%s", id, compared, ready, key, r.siblingDescribe())
-	}
-	if got, want := task.JoinedInputs[record.ReadInputsKey(id)], record.ReadInputsDigest(compared); got != want {
-		r.t.Fatalf("%s's read digest = %q, want %q, the digest of %v; the record:%s", id, got, want, compared, r.siblingDescribe())
-	}
-	if !plan.ReadStands(task, evidence) {
-		r.t.Fatalf("%s's read does not stand for the record's inputs; the record:%s", id, r.siblingDescribe())
-	}
-	if held, has := task.JoinedInputs[key]; has || r.siblingHolds(task.JoinedHead, sibRead) {
-		r.t.Fatalf("%s holds its sibling's attestation head %s (joined %q, head %s), so the walk does not reach the fence; the record:%s",
-			id, sibRead, held, task.JoinedHead, r.siblingDescribe())
-	}
-	if task.State != record.TaskDone {
-		r.t.Fatalf("%s stands %s, want done; the record:%s", id, task.State, r.siblingDescribe())
-	}
-}

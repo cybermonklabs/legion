@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -124,23 +123,6 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 }
 
 const releaseBeforeTaskText = "Make the change the issue asks for."
-
-func (r *inFlightRig) approvedIntoRetro() error {
-	r.t.Helper()
-	reviewer := r.worker(claim.RoleReviewer)
-	reviewer.take()
-	reviewer.endTurn()
-	r.approve(reviewer, r.number)
-	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave reviewing at its reviewer's approval", func() bool {
-		stands = string(r.d.state().Issues[r.key].Phase)
-		return stands != "" && stands != string(phase.Reviewing)
-	})
-	if stands != string(phase.Retro) {
-		return fmt.Errorf("%s stands in %s after its reviewer's approval, want retro, the step after the review on the plan implementer reviewer", r.key, stands)
-	}
-	return nil
-}
 
 func (r *inFlightRig) seedPlanInReviewing(issue *inFlightIssue) {
 	r.t.Helper()

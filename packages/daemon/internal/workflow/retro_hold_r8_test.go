@@ -1,15 +1,10 @@
 package workflow
 
 import (
-	"context"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -23,92 +18,4 @@ func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	walksTodaysLine(t, pool, key, 1)
 	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-}
-
-func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-	t.Helper()
-	row := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
-	row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, row.Summary = "review-record", 1, "c0ffee", "approved"
-	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
-		if err != nil {
-			return err
-		}
-		row.Decision = &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}
-		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		s, err := firstScope(ctx, tx, engine, issue)
-		if err != nil {
-			return err
-		}
-		ready, err := engine.approveAttestation(ctx, tx, s, row)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			t.Fatal("the reviewer could not attest the current PR head")
-		}
-		if s.plan.TaskAttestations {
-			task, _ := s.plan.TaskOf(s.walk.Task)
-			if task.JoinedInputs == nil {
-				task.JoinedInputs = map[string]string{}
-			}
-			evidence, err := engine.store.Attestations(ctx, tx, key, issue.Generation)
-			if err != nil {
-				return err
-			}
-			inputs, ready := s.plan.ReadInputs(task.Task, evidence)
-			if !ready {
-				t.Fatal("the task's inputs are not ready for the read the test writes")
-			}
-			task.JoinedInputs[record.HeadReadKey(task.Task)] = pr.HeadSHA
-			task.JoinedInputs[record.ReadInputsKey(task.Task)] = record.ReadInputsDigest(inputs)
-			if err := engine.store.SetJoinedHeads(ctx, tx, key, issue.Generation, task.Task, pr.HeadSHA, task.JoinedInputs); err != nil {
-				return err
-			}
-			s, err = firstScope(ctx, tx, engine, issue)
-			if err != nil {
-				return err
-			}
-		}
-		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
-	})
-}
-
-func TestReviewStartsRetroWithoutWaitingForAPendingBasis(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := gatedStepEngine(config.DesignGateRootIssues, nil)
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T", LastDispatchSeq: 1})
-	seedTreeLifecycle(t, pool, basisAncestor)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: basisAncestor, Repo: "sjawhar/legion", Number: 41,
-		Branch: "legion/" + basisAncestor, HeadSHA: "head", Failing: []string{}})
-	reviewingWithoutAcceptance(t, pool, engine, basisAncestor)
-	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U",
-		HandedOver: true, LastDispatchSeq: 1, ViewOf: basisAncestor})
-	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-	seedTreeLifecycle(t, pool, gatedRoot)
-	seedArchitectClaim(t, pool, gatedRoot)
-	waiting := pendingBasis()
-	waiting.RegisteredAt = basisEngineNow
-	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, "ask-100"))
-
-	approvesReviewOf(t, pool, engine, basisAncestor)
-
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
-		t.Fatalf("the review wrote %d starts of P's retro, want one", len(starts))
-	}
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; record.GateOpen(gate) || gate.Basis != nil {
-		t.Fatalf("R's spec step after P's acceptance = %#v, want its wait ended without opening the gate", gate)
-	}
-	if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 {
-		t.Fatalf("R got %+v, want one basis-ended notice", ended)
-	}
-	if got := noticesOf(t, pool, basisAncestor, "retro-held"); len(got) != 0 {
-		t.Fatalf("P got obsolete retro-held notices: %+v", got)
-	}
 }

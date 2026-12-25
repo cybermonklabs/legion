@@ -59,16 +59,6 @@ func (f *mergesOfMainGate) signOff() {
 	})
 }
 
-func (f *mergesOfMainGate) answerOwnRead() {
-	f.t.Helper()
-	read, queued := f.queuedRead("d")
-	if !queued {
-		f.t.Fatal("no ancestry read of D's head was queued at the merge's gate")
-	}
-	joined := tasksOf(f.t, f.pool, f.engine, f.issue.Key)["d"].JoinedHead
-	f.answerRead(read, joined, map[string]string{}, map[string]string{"head:d": joined})
-}
-
 func (f *mergesOfMainGate) queuedForwardRead(id string) (record.ForwardMergeRead, bool) {
 	f.t.Helper()
 	var found record.ForwardMergeRead

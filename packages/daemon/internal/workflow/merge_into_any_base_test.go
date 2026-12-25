@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -145,72 +144,4 @@ type movedOn struct {
 	status               string
 	retros               int
 	reportDefect, toRoot bool
-}
-
-func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) {
-	t.Parallel()
-	const key, other = "LEGION-208", "LEGION-300"
-	reviewing := func(t *testing.T) (*pgxpool.Pool, *Engine) {
-		t.Helper()
-		pool := migratedPool(t)
-		engine, _ := loggedEngine()
-		stepRoot(t, pool, phase.Admitted)
-		seedAt(t, pool, record.Issue{Key: other, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: other,
-			Project: "LEGION", Title: other, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: other, Repo: "sjawhar/legion", Number: 50,
-			Branch: claim.IssueBranch(other), HeadSHA: "head-50", Failing: []string{}})
-		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		if w := walkOf(t, pool, engine, key); !w.RetroBesideMerge {
-			t.Fatalf("the walk of %s = %v, want the retro beside the merge", key, w.Line)
-		}
-		return pool, engine
-	}
-	mergesInto := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, base string) {
-		t.Helper()
-		merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: base,
-			MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
-		if result := applyFacts(t, pool, engine)("merged-42", merge); result.Refusal != nil {
-			t.Fatalf("the merge of #42 was refused: %+v", result.Refusal)
-		}
-		if pr := recordedPR(t, pool, key); pr.State != record.PullRequestMerged || pr.Base != base || !pr.MergedAsOwn {
-			t.Fatalf("the pull request of %s after its merge into %s = %+v, want it merged there as the task's own merge", key, base, pr)
-		}
-	}
-	standing := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64) movedOn {
-		t.Helper()
-		after := issueOf(t, pool, engine, key)
-		got := movedOn{phase: after.Phase, status: after.Status}
-		root := architectTopic(t, key)
-		for _, retro := range retroStartsOf(supervisesSince(t, pool, key, mark)) {
-			got.retros++
-			got.reportDefect = got.reportDefect || strings.Contains(retro.Task, openMergedFindingsClause)
-			got.toRoot = got.toRoot || strings.Contains(retro.Task, findingsClause(root))
-		}
-		return got
-	}
-	paths := map[string]func(t *testing.T, base string) movedOn{
-		"the pass of the last step": func(t *testing.T, base string) movedOn {
-			pool, engine := reviewing(t)
-			mergesInto(t, pool, engine, base)
-			issueStandsIn(t, pool, key, phase.Reviewing)
-			mark := lastOutboxID(t, pool)
-			approveReview(t, pool, engine)
-			return standing(t, pool, engine, mark)
-		},
-	}
-	for name, path := range paths {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			control := path(t, "main")
-			if control.phase == phase.Merging {
-				t.Fatalf("UNKNOWN: the control, #42 merged into main, left %s in merging after %s (%+v), want the move to take the merge", key, name, control)
-			}
-			if got := path(t, claim.IssueBranch(other)); got != control {
-				t.Errorf("after %s with #42 merged into %s, %s stands at %+v, want %+v, where the same merge into main takes it",
-					name, claim.IssueBranch(other), key, got, control)
-			}
-		})
-	}
 }

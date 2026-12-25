@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -207,67 +206,6 @@ func decodeSupervise(t *testing.T, row outboxRow) record.SuperviseRequest {
 		t.Fatalf("decode supervise row %d: %v", row.id, err)
 	}
 	return request
-}
-
-func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
-	t.Helper()
-	queued := issueOutboxOf(t, pool, key, string(record.OutboxKindTaskAttestationRead))
-	var fact intake.TaskJoined
-	var rowID int64
-	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		at, _ := s.plan.TaskOf(task)
-		if at.StepWait != record.StepWaitAttestation {
-			return nil
-		}
-		run, found, err := engine.store.LatestRun(ctx, tx, key, at.Place.StepPlace(task))
-		if err != nil {
-			return err
-		}
-		if !found || run.Ref.Task() != at.ID {
-			return fmt.Errorf("task %s waits for ancestry without its current stored run", task)
-		}
-		var read record.TaskAttestationRead
-		for _, row := range queued {
-			var payload record.TaskAttestationRead
-			if err := json.Unmarshal(row.payload, &payload); err != nil {
-				return err
-			}
-			if payload.Generation == s.issue.Generation && payload.Task == task && payload.Attempt == at.JoinAttempt &&
-				at.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry) {
-				rowID = row.id
-				read = payload
-				break
-			}
-		}
-		if rowID == 0 {
-			return fmt.Errorf("task %s waits for ancestry without a current queued read", task)
-		}
-		inputs, ready := s.plan.JoinInputs(task)
-		if !ready {
-			return fmt.Errorf("task %s has no passed inputs for its queued ancestry read", task)
-		}
-		evidence, err := engine.store.Attestations(ctx, tx, key, s.issue.Generation)
-		if err != nil {
-			return err
-		}
-		maps.Copy(inputs, s.plan.NeededAttestationHeads(task, evidence))
-		pr, err := engine.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		if pr == nil || pr.HeadSHA != at.JoinedHead || at.JoinedHead == "" {
-			return fmt.Errorf("task %s has no current passed PR head for its ancestry read", task)
-		}
-		fact = intake.TaskJoined{Issue: key, Generation: read.Generation, Task: task, Branch: at.BranchOf(key),
-			Needs: at.Needs, Attempt: read.Attempt, Head: at.JoinedHead, Inputs: maps.Clone(inputs), SourceHeads: inputs,
-			ReadAttestations: true, AttestationPosition: read.AttestationPosition, AttestationEntry: read.AttestationEntry}
-		fact.Inputs["head:"+task] = at.JoinedHead
-		return nil
-	})
-	if rowID != 0 {
-		id := fmt.Sprintf("retro-walk-ancestry:%s:%d", key, rowID)
-		mustTake(t, "the queued ancestry result", applyFactsRaw(t, pool, engine)(id, fact))
-	}
 }
 
 var firstConflictRead = time.Date(2026, 11, 19, 1, 0, 0, 0, time.UTC)
