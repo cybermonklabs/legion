@@ -173,6 +173,7 @@ go_test(
         "staging_push_run_test.go",
         "staging_readiness_test.go",
         "staging_recovery_test.go",
+        "staging_refs_test.go",
         "staging_restart_test.go",
         "staging_resume_test.go",
         "staging_setup_conclusions_test.go",
@@ -188,7 +189,7 @@ go_test(
         "window_checks_parity_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
-    data = glob(["testdata/**"]),  # keep
+    data = glob(["testdata/**"]) + ["//:workflows"],  # keep
     embed = [":mergebot"],
     services = ["postgres"],  # keep
     shards = 2,  # keep
@@ -243,6 +244,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
