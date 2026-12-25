@@ -1,0 +1,63 @@
+name: row328 sizes
+
+# A scratch branch's measurement: for every test at KIT_REF, the runfiles that its sandbox stages
+# (each file one symbolic link there), split into main-repository sources, main-repository
+# generated files and external files, and, for the tests that run through bazel/sh/harness.sh (which
+# copies the runfiles main tree into TEST_TMPDIR), the bytes of the main-repository sources it copies.
+on:
+  push:
+    branches: [infra-8091/scratch-row328-sizes]
+
+permissions:
+  contents: read
+
+env:
+  KIT_REF: 3f670058875b23225304324b64a540573f77a738
+
+jobs:
+  sizes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.KIT_REF }}
+          persist-credentials: false
+
+      - name: Count each test's runfiles
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/sizes
+          mkdir -p "$out"
+          cat > "$out/sizes.cquery" <<'EOF'
+          def format(target):
+              info = providers(target)["DefaultInfo"]
+              runfiles = info.default_runfiles
+              files = runfiles.files.to_list()
+              external = [f for f in files if f.short_path.startswith("../")]
+              main_sources = [f.path for f in files if f.is_source and not f.short_path.startswith("../")]
+              generated = len(files) - len(external) - len(main_sources)
+              links = len(runfiles.symlinks.to_list()) + len(runfiles.root_symlinks.to_list())
+              executable = info.files_to_run.executable
+              exe = executable.short_path if executable else ""
+              copied = "|".join(main_sources) if "bazel/sh/harness.sh" in main_sources else ""
+              return "\t".join([str(target.label), str(len(files)), str(links), str(len(main_sources)), str(generated), str(len(external)), exe, copied])
+          EOF
+          bazel cquery --config=ci 'tests(//...)' --output=starlark --starlark:file="$out/sizes.cquery" > "$out/tests.tsv"
+          echo "cquery exited $?; $(wc -l < "$out/tests.tsv") tests"
+          echo "== the 30 tests with the most runfiles: files, symlinks, main sources, main generated, external, executable"
+          sort -t$'\t' -k2,2 -n -r "$out/tests.tsv" | head -30 | cut -f1-7
+          echo "== tests that hold bazel/sh/harness.sh: main-source bytes it copies into TEST_TMPDIR"
+          while IFS=$'\t' read -r label files links sources generated external exe copied; do
+            [ -n "$copied" ] || continue
+            bytes=$(tr '|' '\0' <<< "$copied" | xargs -0 -r du -cbL 2> /dev/null | tail -1 | cut -f1)
+            printf '%s\t%s\t%s\n' "${bytes:-0}" "$sources" "$label"
+          done < "$out/tests.tsv" | sort -n -r | head -25 | awk -F'\t' '{printf "%10.1f MB  %6d files  %s\n", $1 / 1e6, $2, $3}'
+          cut -f1-7 "$out/tests.tsv" > "$out/tests-counts.tsv"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: row328-sizes
+          path: ${{ runner.temp }}/sizes/tests-counts.tsv
+          retention-days: 30
