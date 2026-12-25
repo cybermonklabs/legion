@@ -43,7 +43,7 @@ func (t Token) Identifier(text string) (string, bool) {
 // It returns -1 on success, or the byte offset of the first token that failed lexing.
 // Tokens from a failed walk can be incomplete.
 func WalkTokens(text string, visit func(Token)) int {
-	return lexSQL(text, true, func(token sqlToken) {
+	return min(-1, lexSQL(text, true, func(token sqlToken) {
 		kind := TokenOther
 		switch token.kind {
 		case sqlSpace:
@@ -62,5 +62,5 @@ func WalkTokens(text string, visit func(Token)) int {
 			kind = TokenWord
 		}
 		visit(Token{Kind: kind, Start: token.start, End: token.end, Name: token.identifier})
-	}, nil)
+	}, nil))
 }
