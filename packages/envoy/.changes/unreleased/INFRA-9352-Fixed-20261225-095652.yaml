@@ -1,17 +1,20 @@
 kind: Fixed
 body: |-
-  A deregistration (`POST /v1/interests/unsubscribe` naming no topic) that keeps the lane topic of
-  a role whose claim carries a later holder epoch than its `holder_epochs` states now answers 200
-  only once the session's interest row holds no topic but the role lanes it keeps: those of the
-  roles it found superseded, and those of roles whose claims it did not weigh. That holds as of its
-  own conditional write of the row, or, when it writes nothing, as of a read of the row from the
-  interest bucket's leader. Before, it removed only the topics its first read of the row found,
-  and wrote nothing when that read held the lane alone, so a topic the session subscribed after
-  that read, or through another listener whose write this listener's copy of the row had not yet
-  seen, stayed in the row, and kept routing to the session. A row this build cannot decode is the
-  exception: once the leader's copy of it confirms that it cannot be decoded, the deregistration
-  leaves it as it is and logs it at WARN, as before. A deregistration that keeps no lane still
-  empties the row, and deletes a row this build cannot decode.
+  A deregistration (`POST /v1/interests/unsubscribe` naming no topic) whose first read of the
+  session's interest row holds the lane topic of a role whose claim carries a later holder epoch
+  than its `holder_epochs` states now answers 200 only once the row holds no topic but the role
+  lanes it keeps: those of the roles it found superseded, and those of roles whose claims it did
+  not read, claims that neither its first read of the row nor the listener's copy of the role
+  claims named, or, when that copy cannot be served, that its scan of the role bucket could not
+  decode. That holds as of its own conditional write of the row, or, when it writes nothing, as of
+  a read of the row from the interest bucket's leader. Before, it removed only the topics its first
+  read of the row found, and wrote nothing when that read held the lane alone, so a topic the
+  session subscribed after that read, or through another listener whose write this listener's copy
+  of the row had not yet seen, stayed in the row, and kept routing to the session. A row this build
+  cannot decode is the exception: once the leader's copy of it confirms that it cannot be decoded,
+  the deregistration leaves it as it is and logs it at WARN, as before. A deregistration whose first
+  read holds no superseded role's lane still empties the row, the lanes of roles whose claims it did
+  not read included, and deletes a row this build cannot decode.
 time: 2026-12-25T09:56:52Z
 custom:
     Issue: INFRA-9352

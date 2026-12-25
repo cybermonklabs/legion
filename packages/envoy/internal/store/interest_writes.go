@@ -490,17 +490,14 @@ type InterestRemoval struct {
 }
 
 func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, weighed, superseded []string, sent kvchunk.Sent) error {
-	supersededLane := func(topic string) bool {
-		role, ok := roleOfTopic(topic)
-		return ok && slices.Contains(superseded, role)
-	}
-	if !slices.ContainsFunc(topics, supersededLane) {
-		return r.removeInterestTopics(ctx, sessionID, nil, sent)
-	}
-	return r.removeInterestTopicsExcept(ctx, sessionID, func(topic string) bool {
+	keep := func(topic string) bool {
 		role, ok := roleOfTopic(topic)
 		return ok && (slices.Contains(superseded, role) || !slices.Contains(weighed, role))
-	}, sent)
+	}
+	if !slices.ContainsFunc(topics, keep) {
+		return r.removeInterestTopics(ctx, sessionID, nil, sent)
+	}
+	return r.removeInterestTopicsExcept(ctx, sessionID, keep, sent)
 }
 
 func (r *Registry) otherFormsHeld(ctx context.Context, sessionID string, topics []string) []string {
@@ -583,7 +580,7 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 		}
 		read, revision, err := r.readRow(ctx, sessionID, from)
 		ends := errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, ErrMalformedInterest)
-		var removing []string
+		kept := []string{}
 		switch {
 		case ends:
 		case err != nil:
@@ -591,8 +588,8 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 		case from == readCache && revision == 0:
 			continue
 		case slices.ContainsFunc(read.Topics, keep):
-			removing = slices.DeleteFunc(slices.Clone(read.Topics), keep)
-			ends = len(removing) == 0
+			kept = slices.DeleteFunc(slices.Clone(read.Topics), func(topic string) bool { return !keep(topic) })
+			ends = len(kept) == len(read.Topics)
 		}
 		if ends {
 			switch {
@@ -604,7 +601,9 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 			}
 			return err
 		}
-		if written, err := r.writeRemovedRow(ctx, sessionID, Remove(read.Interest, removing), revision, read.layout, sent); err != nil || written {
+		item := read.Interest
+		item.Topics = kept
+		if written, err := r.writeRemovedRow(ctx, sessionID, item, revision, read.layout, sent); err != nil || written {
 			return err
 		}
 	}

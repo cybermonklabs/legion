@@ -163,18 +163,18 @@ func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, t
 		}
 	}
 	if viewErr != nil {
-		judged, scannedSuperseded, err := r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
+		tried, scannedSuperseded, err := r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
 		if err != nil {
 			return nil, nil, err
 		}
-		weighed = append(weighed, judged...)
+		weighed = append(weighed, tried...)
 		superseded = append(superseded, scannedSuperseded...)
 		slices.Sort(superseded)
 	}
 	return weighed, superseded, nil
 }
 
-func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) (judged, superseded []string, err error) {
+func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) (tried, superseded []string, err error) {
 	r.logger().Info("role registry fell back to a scan of the role bucket to release a session's claims; its claim view cannot be served",
 		slog.String("session_id", sessionID),
 		slog.String("reason", viewErr.Error()),
@@ -200,6 +200,7 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		}
 		if err := r.roles().RefusesRead(role); err != nil {
 			refusedKeys.met(role, err)
+			tried = append(tried, role)
 			continue
 		}
 		if scanned.Err != nil {
@@ -217,9 +218,9 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		} else if err != nil {
 			return nil, nil, err
 		}
-		judged = append(judged, role)
+		tried = append(tried, role)
 	}
-	return judged, superseded, nil
+	return tried, superseded, nil
 }
 
 type claimsLeft struct {
