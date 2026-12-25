@@ -442,11 +442,14 @@ export class TimelineRead {
       .sort((a, b) => b.effort - a.effort || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   }
 
-  /** The scope's issues by active effort in the window, highest first, after `after`. */
+  /**
+   * The scope's issues by active effort in the window, highest first, after `after`. Every issue
+   * in the scope is listed: none waits for the Timeline step's own tables, which a failed write
+   * leaves behind the generation.
+   */
   issues(after: readonly [number, string] | null, limit: number): Issue[] {
     const all = this.all<Omit<Issue, "effort">>(
-      `WITH ${this.scoped} SELECT issue_key AS key, title, status
-      FROM scoped JOIN issue_ranks USING (issue_key)`
+      `WITH ${this.scoped} SELECT issue_key AS key, title, status FROM scoped`
     );
     return afterPosition(this.byEffort(all), after, limit);
   }
