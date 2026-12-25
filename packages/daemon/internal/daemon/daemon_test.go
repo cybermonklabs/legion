@@ -1587,6 +1587,10 @@ func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored fun
 	return stored == nil || stored() == want
 }
 
+func claimBetweenTurns(c api.OperatorClaim) bool {
+	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateIdle, nil)
+}
+
 func (d *daemon) stored(token claim.Token) func() supervise.ClaimState {
 	return func() supervise.ClaimState {
 		d.t.Helper()
