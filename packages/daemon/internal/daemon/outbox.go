@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -41,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -2568,7 +2568,7 @@ func holderNamed(holder, state string) string {
 	return fmt.Sprintf("holder %s, %s", holder, state)
 }
 
-const stateMessageBound = 900_000
+const stateMessageBound = stateevent.MessageBound
 
 const stateAtLayout = "2006-01-02T15:04:05.000000Z07:00"
 
@@ -2619,7 +2619,7 @@ func stateEventOf(row record.OutboxRow, payload record.OutboxPayload) (json.RawM
 }
 
 func stateCarried(encoded []byte) int {
-	return len(encoded) + bytes.Count(encoded, []byte{'"'}) + bytes.Count(encoded, []byte{'\\'})
+	return stateevent.Carried(encoded)
 }
 
 func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload record.OutboxPayload) error {

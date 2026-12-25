@@ -117,6 +117,7 @@ func maskedBands() []maskedBand {
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)},
 		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},
+		{masked: entryNumber(flowLimitContract), below: entryNumber(flowRunsContract)},
 	}
 }
 
@@ -512,6 +513,13 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		_, readingNarrowings := stateNarrowedStating(t, readingState, statePodAddr+":41000", podClaims(0), readingCaller)
 		wantNarrowings(t, readingNarrowings, readingCaller, narrowingsExpected(readingState, readingCaller))
 		for _, line := range readingNarrowings {
+			told[line.Dropped] = true
+		}
+		flowCaller := entryNumber(flowRunsContract)
+		flowState := narrowingState(t)
+		_, flowNarrowings := stateNarrowedStating(t, flowState, statePodAddr+":41000", podClaims(0), flowCaller)
+		wantNarrowings(t, flowNarrowings, flowCaller, narrowingsExpected(flowState, flowCaller))
+		for _, line := range flowNarrowings {
 			told[line.Dropped] = true
 		}
 		for _, narrowing := range stateNarrowings() {

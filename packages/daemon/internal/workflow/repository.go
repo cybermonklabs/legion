@@ -164,8 +164,26 @@ func (e *Engine) reopenEndsWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo
 	return nil
 }
 
+type followsAgainKey struct{}
+
+// WithFollowsAgain has the repository changes of ctx's transaction note each issue they follow
+// again once it commits, so that FollowsAgain answers inside that transaction.
+func WithFollowsAgain(ctx context.Context) context.Context {
+	return context.WithValue(ctx, followsAgainKey{}, map[string]bool{})
+}
+
+// FollowsAgain reports whether a repository change of ctx's transaction follows key again once the
+// transaction commits, having written nothing of the resolution it was given.
+func FollowsAgain(ctx context.Context, key string) bool {
+	keys, _ := ctx.Value(followsAgainKey{}).(map[string]bool)
+	return keys[key]
+}
+
 func (e *Engine) followOnCommit(ctx context.Context, key string) {
 	if follow := e.cfg.FollowIssue; follow != nil {
+		if keys, ok := ctx.Value(followsAgainKey{}).(map[string]bool); ok {
+			keys[key] = true
+		}
 		pg.OnCommit(ctx, func() { follow(key) })
 	}
 }

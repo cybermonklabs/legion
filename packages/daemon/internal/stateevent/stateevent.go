@@ -16,6 +16,16 @@ const (
 	KindBoot      = "state_boot"
 )
 
+const MessageBound = 900_000
+
+// AdmissionBound leaves room within MessageBound for the message frame and the event fields
+// around one admission block.
+const AdmissionBound = MessageBound - 4096
+
+func Carried(encoded []byte) int {
+	return len(encoded) + bytes.Count(encoded, []byte{'"'}) + bytes.Count(encoded, []byte{'\\'})
+}
+
 type Change struct {
 	Project string        `json:"project"`
 	Run     string        `json:"run"`

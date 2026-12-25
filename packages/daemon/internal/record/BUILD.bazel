@@ -29,6 +29,7 @@ go_library(
         "fact_mark.go",
         "fact_writes.go",
         "flow_boot.go",
+        "flow_entries.go",
         "flow_readings.go",
         "flow_runs.go",
         "forward_merge.go",

@@ -24,6 +24,7 @@ func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
 		projectCommand("clear-p0-bound", "return the P0 bound to legion.yaml's admission_p0_bound", projectClearP0Bound, stdout, stderr),
+		projectCommand("flow-holds", "turn the project's flow holds on or off", projectFlowHolds, stdout, stderr),
 	)
 }
 
@@ -124,6 +125,34 @@ func projectClearP0Bound(c *projectCall) clicmd.Action {
 	}
 }
 
+func projectFlowHolds(c *projectCall) clicmd.Action {
+	on := c.flags.Bool("on", false, "enable flow holds")
+	off := c.flags.Bool("off", false, "disable flow holds")
+	reason := c.flags.String("reason", "", "why the flow holds change (required)")
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("operator-token-file", "reason"); !ok {
+			return code
+		}
+		if *on == *off {
+			return clicmd.Refuse(c.cmd, "give exactly one of --on or --off")
+		}
+		return c.send(ctx, "/flow-holds", api.OperatorFlowHoldsRequest{Holds: on, Reason: *reason}, printFlowHoldsAnswer)
+	}
+}
+
+func printFlowHoldsAnswer(w io.Writer, answer []byte) error {
+	var result api.FlowHoldsAnswer
+	if err := decodeAnswer(answer, &result); err != nil {
+		return err
+	}
+	switchWord := "off"
+	if result.Holds {
+		switchWord = "on"
+	}
+	_, err := fmt.Fprintf(w, "Flow holds: %s\n", switchWord)
+	return err
+}
+
 func printP0BoundAnswer(w io.Writer, answer []byte) error {
 	var bound api.P0BoundView
 	if err := decodeAnswer(answer, &bound); err != nil {
@@ -147,6 +176,35 @@ func boundCount(bound *int) string {
 		return "none"
 	}
 	return strconv.Itoa(*bound)
+}
+
+func printFlowLines(w io.Writer, flow *api.FlowAdmission) {
+	if flow == nil {
+		return
+	}
+	for _, reading := range flow.Repositories {
+		target, limit := "unset", "off"
+		if reading.TargetHours != nil {
+			target = *reading.TargetHours + "h"
+		}
+		if reading.Limit != nil {
+			limit = *reading.Limit
+		}
+		fmt.Fprintf(w, "flow %s: %d in flight, %d delivered in 24h, target %s, limit %s, ",
+			reading.Repo, reading.InFlight, reading.Delivered, target, limit)
+		switch {
+		case len(reading.Reasons) != 0:
+			fmt.Fprintf(w, "unknown (%s)\n", strings.Join(reading.Reasons, ", "))
+		case reading.Holding && reading.Since != nil:
+			fmt.Fprintf(w, "holding since %s\n", reading.Since.Format(time.RFC3339))
+		case reading.Holding:
+			fmt.Fprintln(w, "holding")
+		case !flow.Holds:
+			fmt.Fprintln(w, "holds off")
+		default:
+			fmt.Fprintln(w, "not holding")
+		}
+	}
 }
 
 func p0AdmissionLine(admission api.Admission) string {

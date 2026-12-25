@@ -405,6 +405,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"GET " + ProjectReleaseRoute:                               ownRoutes,
 		"POST /legion/v1/operator/project/p0-bound":                fact,
 		"POST /legion/v1/operator/project/p0-bound/clear":          fact,
+		"POST " + OperatorFlowHoldsRoute:                           fact,
 		"POST /legion/v1/operator/issues/pod-release-confirmation": consents,
 		"GET /legion/v1/operator/issues/pod-release-records":       reads,
 		"/": "the catch-all, which answers no route",

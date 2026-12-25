@@ -358,9 +358,37 @@ type ContractView struct {
 }
 
 type FlowAdmission struct {
+	Holds        bool                 `json:"holds"`
 	Repositories []record.FlowReading `json:"repositories"`
 	Runs         []record.FlowRun     `json:"runs"`
+	Entries      []record.FlowEntry   `json:"entries"`
+	beforeLimit  bool
 }
+
+func (f FlowAdmission) MarshalJSON() ([]byte, error) {
+	if !f.beforeLimit {
+		type wire FlowAdmission
+		if f.Entries == nil {
+			f.Entries = []record.FlowEntry{}
+		}
+		return json.Marshal(wire(f))
+	}
+	type repository struct {
+		Repo      string   `json:"repo"`
+		InFlight  int      `json:"inFlight"`
+		Delivered int      `json:"delivered"`
+		Reasons   []string `json:"reasons"`
+	}
+	rows := make([]repository, len(f.Repositories))
+	for i, r := range f.Repositories {
+		rows[i] = repository{r.Repo, r.InFlight, r.Delivered, r.Reasons}
+	}
+	return json.Marshal(struct {
+		Repositories []repository     `json:"repositories"`
+		Runs         []record.FlowRun `json:"runs"`
+	}{rows, f.Runs})
+}
+
 type Admission struct {
 	Cap         int                `json:"cap"`
 	Flow        *FlowAdmission     `json:"flow,omitempty"`

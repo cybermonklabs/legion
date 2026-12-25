@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    A project can set a flow target for each repository. Legion uses its recorded deliveries from the last 24 hours to limit new runs, without stopping runs that have already begun. `legion state` shows the current reading and `legion state --json` includes the decisions that led to a start or a hold. Operators can turn the holds off or on without changing the slot ceiling or the five admission signals.
+time: 2026-12-23T20:14:49Z
+custom:
+    Issue: INFRA-5899

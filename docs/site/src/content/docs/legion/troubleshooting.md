@@ -485,6 +485,8 @@ Check, in order:
    `admission_cap` (which counts only holders that are not P0), `p0Holders` counts the holders
    that are P0 outside `cap`, and `p0Bound` gives the P0 bound in force.
    A P0 issue needs no free regular slot and starts outside `cap` while below any P0 bound.
+   If the daemon has room under `cap`, check `admission.flow` for the repository's separate [flow limit](/legion/legion/flow-limit/).
+   A repository with a known reading at its limit holds ordinary new starts when flow holds are on.
    A parent whose own first phase waits for its open children is in `blocked`, with each child it
    waits for.
    So is a parent in phase `awaiting_children`, whose phases had started: it holds no slot, `held`

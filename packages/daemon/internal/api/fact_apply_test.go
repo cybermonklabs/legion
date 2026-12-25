@@ -270,6 +270,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"GET " + ProjectReleaseRoute:                             {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
+		"POST " + OperatorFlowHoldsRoute:                         {none: noRequester},
 
 		"POST /legion/v1/issues/pod-release-confirmation":          {none: "it applies no fact: it records a person's confirmation in the store's own table, and " + controller},
 		"GET /legion/v1/issues/pod-release-records":                {none: "a read of an issue's pod release records; " + noFact},

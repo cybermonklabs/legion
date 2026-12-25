@@ -75,9 +75,14 @@ type Engine struct {
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
 	coreEvents            CoreEvents
+	flowResume            func(context.Context, pgx.Tx, record.Issue, int64, time.Time) error
 }
 
 var _ intake.Handler = (*Engine)(nil)
+
+func (e *Engine) UseFlowResume(record func(context.Context, pgx.Tx, record.Issue, int64, time.Time) error) {
+	e.flowResume = record
+}
 
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {

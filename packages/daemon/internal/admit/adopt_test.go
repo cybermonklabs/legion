@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"math/big"
 	"reflect"
 	"slices"
 	"testing"
@@ -116,6 +117,31 @@ func TestAQueuedRootReparentedUnderALiveTreeJoinsItAndTakesNoTreeOfItsOwn(t *tes
 		t.Fatalf("%s = %#v, want its parent recorded as %s", child, got, tree)
 	}
 	assertJoinedAndPlanning(t, pool, child, tree, 2)
+}
+
+func TestFlowAdoptedRootDoesNotStartAtLimit(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	a := quiet(t, 4)
+	const tree, child = "LEGION-168", "LEGION-214"
+	seedOpenTree(t, pool, tree)
+	flowSeedRuns(t, pool, testProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	putIssue(t, pool, queuedRoot(child, tree, "B", 1))
+	seedMirror(t, pool, child, "todo")
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := a.store.PutRankState(t.Context(), tx, testProject,
+			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: fixedNow}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	applyFact(t, pool, a, "adopt-at-limit", intake.ProjectResumed{})
+	if got := issue(t, pool, child); got.Tree != tree || got.Generation != 2 {
+		t.Fatalf("adopted root: got tree %s at generation %d, want %s at generation 2", got.Tree, got.Generation, tree)
+	}
+	if got := openMemberFlowRun(t, pool, child); got != 0 {
+		t.Fatalf("adopted root at the repository limit: got run %d, want no run", got)
+	}
 }
 
 func TestAQueuedRootUnderAFinishedChildOfALiveTreeJoinsTheTree(t *testing.T) {

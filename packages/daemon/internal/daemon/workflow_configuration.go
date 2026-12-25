@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"log/slog"
+	"maps"
+	"math/big"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
@@ -46,6 +49,20 @@ func promptReview(cfg config.Config) prompts.Review {
 		return prompts.ReviewComment
 	}
 	return prompts.ReviewApprove
+}
+
+func flowTargetHours(cfg config.Config) map[string]*big.Rat {
+	configured := cfg.Projects[cfg.Project].FlowTargetHours
+	if len(configured) == 0 || cfg.RepositoryRenames.IsZero() {
+		return configured
+	}
+	targets := maps.Clone(configured)
+	for repo, target := range configured {
+		if partner, paired := cfg.RepositoryRenames.Partner(repo); paired {
+			targets[strings.ToLower(partner.String())] = target
+		}
+	}
+	return targets
 }
 
 func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, core workflow.CoreDoor, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {

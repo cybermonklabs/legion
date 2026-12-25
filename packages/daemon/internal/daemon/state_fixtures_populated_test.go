@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -526,6 +527,12 @@ func populatedDeployment(s *seeding) composition {
 	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "settingsFixtureFile"))
 	cfg.DispatchTokenBroker, cfg.DispatchTokenFile = true, ""
 	cfg.Models = []string{"checker-model"}
+	if cfg.Projects == nil {
+		cfg.Projects = make(map[string]config.Project)
+	}
+	project := cfg.Projects[cfg.Project]
+	project.FlowTargetHours = map[string]*big.Rat{"acme/widgets": big.NewRat(171, 2)}
+	cfg.Projects[cfg.Project] = project
 	for _, booted := range []time.Time{at(18, 14, 3, 27), at(19, 6, 12, 0), at(21, 2, 44, 9), at(22, 9, 15, 2)} {
 		_, err := s.st.RecordBoot(s.ctx, "LEGION", booted)
 		s.must("a boot", err)
@@ -601,11 +608,21 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 		if _, err := tx.Exec(ctx, `insert into flow_legacy_repos (project,repo) values ($1,'acme/widgets')`, c.cfg.Project); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into flow_runs (project,issue,began_at,began_by,ended_at,ended_by,
-			delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number) values
-			($1,'LEGION-212',$2,'admission',null,null,null,null,null,null),
-			($1,'LEGION-207',$2,'admission',$3,'done',$3,'acme/widgets','acme/widgets',1239)`,
-			c.cfg.Project, at(22, 8, 1, 30), at(22, 8, 40, 12))
+		var run int64
+		if err := tx.QueryRow(ctx, `insert into flow_runs (project,issue,began_at,began_by)
+			values ($1,'LEGION-212',$2,'admission') returning id`, c.cfg.Project, at(22, 8, 1, 30)).Scan(&run); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into flow_runs (project,issue,began_at,began_by,ended_at,ended_by,
+			delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number)
+			values ($1,'LEGION-207',$2,'admission',$3,'done',$3,'acme/widgets','acme/widgets',1239)`,
+			c.cfg.Project, at(22, 8, 1, 30), at(22, 8, 40, 12)); err != nil {
+			return err
+		}
+		_, err := record.WriteFlowEntry(ctx, tx, c.cfg.Project, record.FlowStart, record.FlowEntry{
+			At: at(22, 8, 1, 30), Issue: "LEGION-212", RunID: &run, Repo: "acme/widgets",
+			TargetHours: new("85.5"), Limit: new("1"), HoldsOn: true, Known: false, Reasons: []string{"merges-before-record"},
+		})
 		return err
 	})
 	s.in("the live P0 bound", func(ctx context.Context, tx pgx.Tx) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -37,33 +39,97 @@ func (s *Postgres) FlowRunsTx(ctx context.Context, tx pgx.Tx, project string, at
 }
 
 type FlowReading struct {
-	Repo      string   `json:"repo"`
-	InFlight  int      `json:"inFlight"`
-	Delivered int      `json:"delivered"`
-	Reasons   []string `json:"reasons"`
+	Repo        string     `json:"repo"`
+	InFlight    int        `json:"inFlight"`
+	Delivered   int        `json:"delivered"`
+	Reasons     []string   `json:"reasons"`
+	TargetHours *string    `json:"targetHours"`
+	Limit       *string    `json:"limit"`
+	Holding     bool       `json:"holding"`
+	Since       *time.Time `json:"since"`
+	limitCount  int
 }
 
-func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) ([]FlowRun, []FlowReading, error) {
+func (r FlowReading) AtLimit() bool {
+	return r.limitCount > 0 && r.InFlight >= r.limitCount
+}
+
+type FlowSnapshot struct {
+	Runs     []FlowRun
+	Readings []FlowReading
+	names    map[string]string
+}
+
+func (s FlowSnapshot) Repository(repo string) string {
+	if name, ok := s.names[strings.ToLower(repo)]; ok {
+		return name
+	}
+	return repo
+}
+
+func (s FlowSnapshot) flowTargets(targets map[string]*big.Rat) map[string]*big.Rat {
+	if len(s.names) == 0 || len(targets) == 0 {
+		return targets
+	}
+	byCurrent := make(map[string]*big.Rat, len(targets))
+	for repo, target := range targets {
+		byCurrent[strings.ToLower(s.Repository(repo))] = target
+	}
+	return byCurrent
+}
+
+func (s FlowSnapshot) SetTargetHours(targets map[string]*big.Rat) map[string]*big.Rat {
+	targets = s.flowTargets(targets)
+	for i := range s.Readings {
+		r := &s.Readings[i]
+		if target := targets[strings.ToLower(r.Repo)]; target != nil {
+			digits, _ := target.FloatPrec()
+			r.TargetHours = new(target.FloatString(digits))
+			limit, count := signals.FlowLimit(r.Delivered, target)
+			r.Limit, r.limitCount = &limit, count
+		}
+	}
+	return targets
+}
+
+func (s FlowSnapshot) NextAgeOut(targets map[string]*big.Rat, at time.Time) time.Time {
+	var deadline time.Time
+	for _, run := range s.Runs {
+		if run.DeliveredAt == nil || run.DeliveryRepo == nil || targets[strings.ToLower(*run.DeliveryRepo)] == nil {
+			continue
+		}
+		next := run.DeliveredAt.Add(FlowDeliveryWindow)
+		if at.Before(next) && (deadline.IsZero() || next.Before(deadline)) {
+			deadline = next
+		}
+	}
+	return deadline
+}
+
+func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) (FlowSnapshot, error) {
 	runs, err := s.FlowRunsTx(ctx, tx, project, at)
 	if err != nil {
-		return nil, nil, err
+		return FlowSnapshot{}, err
 	}
 	repos, err := FlowRepositoriesTx(ctx, tx, project, at)
 	if err != nil {
-		return nil, nil, err
+		return FlowSnapshot{}, err
 	}
 	names, err := flowRepoNamesTx(ctx, tx, project)
 	if err != nil {
-		return nil, nil, err
+		return FlowSnapshot{}, err
 	}
-	current := func(repo string) string {
-		if len(names) != 0 {
-			if name, ok := names[strings.ToLower(repo)]; ok {
-				return name
+	for _, repo := range repos {
+		key := strings.ToLower(repo)
+		if _, known := names[key]; !known {
+			if names == nil {
+				names = make(map[string]string, len(repos))
 			}
+			names[key] = repo
 		}
-		return repo
 	}
+	snapshot := FlowSnapshot{Runs: runs, names: names}
+	current := snapshot.Repository
 	counts := make(map[string]FlowReading, len(repos))
 	for _, repo := range repos {
 		name := current(repo)
@@ -104,7 +170,8 @@ func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string
 		reading.Reasons = slices.Compact(reading.Reasons)
 		readings = append(readings, reading)
 	}
-	return runs, readings, nil
+	snapshot.Readings = readings
+	return snapshot, nil
 }
 
 func flowRepoNamesTx(ctx context.Context, tx pgx.Tx, project string) (map[string]string, error) {

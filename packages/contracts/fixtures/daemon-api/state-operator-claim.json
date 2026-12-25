@@ -10,8 +10,10 @@
   "admission": {
     "cap": 4,
     "flow": {
+      "holds": true,
       "repositories": [],
-      "runs": []
+      "runs": [],
+      "entries": []
     },
     "p0Holders": 0,
     "p0Bound": {

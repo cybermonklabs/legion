@@ -213,6 +213,12 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	if w.flowWake != nil {
+		group.Go(func() error {
+			w.wakeAtFlowDeadlines(pg.Worker(running, pg.ClassSupervise))
+			return nil
+		})
+	}
 	group.Go(func() error {
 		w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise))
 		return nil

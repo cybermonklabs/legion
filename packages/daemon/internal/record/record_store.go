@@ -14,8 +14,9 @@ import (
 
 type Store interface {
 	InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) error
-	FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) ([]FlowRun, []FlowReading, error)
-	OpenFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string, holdsSlot bool) error
+	FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) (FlowSnapshot, error)
+	FlowOpeningsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]FlowOpening, error)
+	OpenFlowRunID(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string, holdsSlot bool) (int64, error)
 	EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string) error
 	EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, at time.Time, by string) error
 	OpenFlowRunOf(ctx context.Context, tx pgx.Tx, issue Issue) (*FlowRun, error)

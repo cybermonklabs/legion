@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -116,6 +117,7 @@ type source struct {
 	architectStalls architectStallReader
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
 	flowVersion     func() [2]uint64
+	flowTargets     map[string]*big.Rat
 	stateRun        string
 }
 
@@ -136,6 +138,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		runtime:         cfg.Runtime.Name,
 		admissionCap:    cfg.AdmissionCap,
 		p0Bound:         cfg.AdmissionP0Bound,
+		flowTargets:     flowTargetHours(cfg),
 		startedAt:       startedAt,
 		now:             p.clock.Now,
 		secretsLogin:    p.secretsLogin,
@@ -521,14 +524,34 @@ func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.F
 			return nil, err
 		}
 	}
-	runs, readings, err := s.records.FlowReadingsTx(ctx, tx, s.project, at, reasons)
+	snapshot, err := s.records.FlowReadingsTx(ctx, tx, s.project, at, reasons)
 	if err != nil {
 		return nil, err
 	}
-	if runs == nil {
-		runs = []record.FlowRun{}
+	if snapshot.Runs == nil {
+		snapshot.Runs = []record.FlowRun{}
 	}
-	return &api.FlowAdmission{Repositories: readings, Runs: runs}, nil
+	snapshot.SetTargetHours(s.flowTargets)
+	holds, err := store.FlowHoldsTx(ctx, tx, s.project)
+	if err != nil {
+		return nil, err
+	}
+	since, err := record.FlowHeldSinceTx(ctx, tx, s.project)
+	if err != nil {
+		return nil, err
+	}
+	for i := range snapshot.Readings {
+		reading := &snapshot.Readings[i]
+		reading.Holding = holds && len(reading.Reasons) == 0 && reading.AtLimit()
+		if at, ok := since[reading.Repo]; reading.Holding && ok {
+			reading.Since = &at
+		}
+	}
+	entries, err := record.FlowEntriesTx(ctx, tx, s.project, at)
+	if err != nil {
+		return nil, err
+	}
+	return &api.FlowAdmission{Holds: holds, Repositories: snapshot.Readings, Runs: snapshot.Runs, Entries: entries}, nil
 }
 
 func (s *source) StateSnapshotVersion() [2]uint64 {

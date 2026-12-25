@@ -330,18 +330,20 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		}
 	}
 	rows := map[string]row{
-		"ProjectResumed": {rule: runsItsPass, arrange: waiting(intake.ProjectResumed{})},
-		"CatchUpApplied": {rule: runsItsPass, arrange: waiting(intake.CatchUpApplied{})},
-		"DaemonBooted":   {rule: runsItsPass, arrange: waiting(intake.DaemonBooted{Boot: 1})},
-		"TaskConfirmed":  {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
-		"ProjectUpdated": {rule: runsItsPass, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
-		"RankExpired":    {rule: runsItsPass, arrange: waiting(intake.RankExpired{})},
-		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
-		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
-		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
-		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
-		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
-		"MergeRead":      {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
+		"ProjectResumed":   {rule: runsItsPass, arrange: waiting(intake.ProjectResumed{})},
+		"CatchUpApplied":   {rule: runsItsPass, arrange: waiting(intake.CatchUpApplied{})},
+		"DaemonBooted":     {rule: runsItsPass, arrange: waiting(intake.DaemonBooted{Boot: 1})},
+		"TaskConfirmed":    {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
+		"ProjectUpdated":   {rule: runsItsPass, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
+		"RankExpired":      {rule: runsItsPass, arrange: waiting(intake.RankExpired{})},
+		"ControllerTick":   {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
+		"SignalDeadline":   {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
+		"FlowDeadline":     {rule: runsItsPass, arrange: waiting(intake.FlowDeadline{At: fixedNow})},
+		"FlowHoldsChanged": {rule: runsItsPass, arrange: waiting(intake.FlowHoldsChanged{By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "test switch", At: fixedNow})},
+		"P0BoundChanged":   {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
+		"LingerDeadline":   {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
+		"EntrySweep":       {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
+		"MergeRead":        {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
 		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			seedWaiting(t, pool, inventoryRoot, "A")

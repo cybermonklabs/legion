@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -2051,6 +2052,22 @@ func (w *workflowRuntime) oweFollows(every bool, keys map[string]bool) {
 	maps.Copy(w.followOwed, keys)
 }
 
+func (w *workflowRuntime) followWrote(ctx context.Context, left map[string]bool, batch []intake.DispatchIssue) {
+	unread := maps.Clone(left)
+	if unread == nil {
+		unread = map[string]bool{}
+	}
+	for _, issue := range batch {
+		if workflow.FollowsAgain(ctx, issue.Key) {
+			unread[issue.Key] = true
+		}
+	}
+	w.followMu.Lock()
+	w.followReadingEvery, w.followReading = false, unread
+	w.flowReasonVersion.Add(1)
+	w.followMu.Unlock()
+}
+
 func (w *workflowRuntime) followReasons() []string {
 	if w.followRequested.Load() <= w.followApplied.Load() {
 		return nil
@@ -2107,7 +2124,15 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	}
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
+	var returned atomic.Bool
+	defer returned.Store(true)
 	if err := store.TransactScoped(writing, w.pool, "follow Dispatch's resolution", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = context.WithValue(workflow.WithFollowsAgain(record.WithIssueWrites(ctx)), followTransactionKey{}, followTransaction{left: left})
+		intake.OnCommitBeforeNextFact(ctx, func() {
+			if !returned.Load() {
+				w.followWrote(ctx, left, follow)
+			}
+		})
 		current, err := w.records.Issues(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the records for the follow of Dispatch's resolution: %w", err)
@@ -2121,6 +2146,9 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 			if err := w.engine.ApplyRepositoryChange(ctx, tx, *stored, issue); err != nil {
 				return fmt.Errorf("have %s follow the repository Dispatch resolves it to: %w", issue.Key, err)
 			}
+		}
+		if w.admission != nil {
+			return w.admission.PromoteFlowWrites(ctx, tx)
 		}
 		return nil
 	}); err != nil {

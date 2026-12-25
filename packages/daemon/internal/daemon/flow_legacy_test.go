@@ -90,8 +90,12 @@ func TestFlowLegacyMergeIsUnknown(t *testing.T) {
 	want := []string{"acme/a", "acme/linked", "acme/row-only", "acme/snapshot-only"}
 	r.fact("first-boot", intake.DaemonBooted{Boot: 1})
 	r.wantLegacyRepositories(first, want...)
+	r.wantLegacyReadingsUndelivered(want...)
 	r.now = first.Add(10 * time.Hour)
 	r.fact("second-boot", intake.DaemonBooted{Boot: 2})
+	r.wantLegacyRepositories(first, want...)
+	r.wantLegacyReadingsUndelivered(want...)
+	r.now = first.Add(24*time.Hour - time.Second)
 	r.wantLegacyRepositories(first, want...)
 	r.now = first.Add(24 * time.Hour)
 	r.wantLegacyRepositories(first)
@@ -127,6 +131,28 @@ func TestFlowLegacyMergeIsUnknown(t *testing.T) {
 	r.wantDelivery(opened, time.Time{})
 	if !strings.Contains(r.log.String(), `"reason":"merge-before-record"`) {
 		t.Fatalf("undated legacy read: got no legacy delivery judgment, want rejection as a merge before the run record\n%s", &r.log)
+	}
+}
+
+func (r *flowDeliveryRig) wantLegacyReadingsUndelivered(repos ...string) {
+	r.t.Helper()
+	reasons := r.readFlowReasons()
+	delivered := make(map[string]int)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		snapshot, err := r.records.FlowReadingsTx(ctx, tx, r.issue.Project, r.now, reasons)
+		if err != nil {
+			return err
+		}
+		for _, reading := range snapshot.Readings {
+			delivered[reading.Repo] = reading.Delivered
+		}
+		return nil
+	})
+	for _, repo := range repos {
+		got, read := delivered[repo]
+		if !read || got != 0 {
+			r.t.Fatalf("delivered reading of legacy repository %s at %v: got %d (reading present %t), want a reading with 0 delivered", repo, r.now, got, read)
+		}
 	}
 }
 

@@ -10,9 +10,11 @@ import (
 type issueWritesKey struct{}
 
 type issueWrites struct {
-	order   []string
-	seen    map[string]bool
-	records bool
+	order           []string
+	seen            map[string]bool
+	records         bool
+	flowOpportunity bool
+	flowEntries     []FlowEntry
 }
 
 func WithIssueWrites(ctx context.Context) context.Context {
@@ -39,6 +41,20 @@ func noteRecordWrite(ctx context.Context) {
 	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
 		writes.records = true
 	}
+}
+
+func noteFlowOpportunity(ctx context.Context) {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
+		writes.records, writes.flowOpportunity = true, true
+	}
+}
+
+func TakeFlowOpportunity(ctx context.Context) bool {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok && writes.flowOpportunity {
+		writes.flowOpportunity = false
+		return true
+	}
+	return false
 }
 
 func noteRowsWritten(ctx context.Context, tag pgconn.CommandTag) {

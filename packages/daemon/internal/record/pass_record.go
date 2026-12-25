@@ -44,4 +44,6 @@ const (
 	PassedSignal       SlotPassedReason = "signal"
 	PassedTick         SlotPassedReason = "tick"
 	PassedP0Bound      SlotPassedReason = "p0_bound"
+	PassedFlow         SlotPassedReason = "flow"
+	PassedFlowTick     SlotPassedReason = "flow_tick"
 )

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"reflect"
 	"testing"
 	"time"
@@ -123,7 +124,13 @@ func sameServedBlock(t *testing.T, got, want map[string]any) bool {
 	if _, ok := got["rank"].(map[string]any); !ok {
 		t.Fatal("the published admission block has no rank object")
 	}
-	return reflect.DeepEqual(got, want)
+	return reflect.DeepEqual(withoutFlowEventEntries(got), want)
+}
+
+func withoutFlowEventEntries(block map[string]any) map[string]any {
+	block = maps.Clone(block)
+	delete(block, "flowEntries")
+	return block
 }
 
 func assertEachBlockChanged(t *testing.T, events []record.StateAdmission) {

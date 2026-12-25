@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Daemon API entry 20261223184224 adds each repository's exact decimal target and integer limit, current hold, and recorded flow decisions to state and admission events. Older daemon responses remain readable. Only a person switches the flow holds, with `legion project flow-holds`; no grant does.
+time: 2026-12-23T20:14:49Z
+custom:
+    Issue: INFRA-5899

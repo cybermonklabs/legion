@@ -394,6 +394,9 @@ in the daemon's configuration, four by default; an issue that finds no free slot
 a labelled `todo` root takes its place in that line by its delivery rank, Dispatch's one board order
 across every project (below), and not by its priority.
 
+The [flow limit](/legion/legion/flow-limit/) is a separate limit on new runs in a project's repository, based on the repository's recent deliveries.
+It counts runs even when they hold no slot.
+
 A P0 issue, one Dispatch resolves to P0 (its own priority, else the priority of the nearest issue
 above it on its Dispatch parent chain that has one), needs no free slot: it starts at the next
 admission pass outside the cap, and the cap counts only the issues holding a slot that are not P0.

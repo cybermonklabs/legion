@@ -33,6 +33,8 @@ var listedFencedReads = []string{
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
 	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
+	"record Postgres.FlowOpeningsTx",
+	"record FlowHeldSinceTx", "record FlowEntriesTx",
 	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
 }
 
@@ -41,6 +43,14 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 	return map[string]readCall{
 		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
 			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
+		},
+		"record FlowHeldSinceTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := FlowHeldSinceTx(ctx, tx, testpg.Project)
+			return err
+		},
+		"record FlowEntriesTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := FlowEntriesTx(ctx, tx, testpg.Project, time.Now())
+			return err
 		},
 		"record FlowRepositoriesTx": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := FlowRepositoriesTx(ctx, tx, testpg.Project, time.Now())

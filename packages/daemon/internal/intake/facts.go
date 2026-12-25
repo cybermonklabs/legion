@@ -645,6 +645,19 @@ type P0BoundChanged struct {
 
 func (P0BoundChanged) namedIssue() (string, bool) { return "", false }
 
+type FlowHoldsChanged struct {
+	Holds  bool
+	By     store.PauseActor
+	Reason string
+	At     time.Time
+}
+
+func (FlowHoldsChanged) namedIssue() (string, bool) { return "", false }
+
+type FlowDeadline struct{ At time.Time }
+
+func (FlowDeadline) namedIssue() (string, bool) { return "", false }
+
 type PullRequestOpened struct {
 	Repo    string
 	Number  int

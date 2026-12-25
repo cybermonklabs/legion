@@ -310,6 +310,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.controllerTicks = o.controllerTicks
 		workflow.keptSweepTicks = o.keptSweepTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
+		workflow.flowClock = plan.clock
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity

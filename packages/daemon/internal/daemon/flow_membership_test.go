@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"math/big"
+	"net/http"
 	"os"
 	"slices"
 	"testing"
@@ -16,18 +19,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	t.Parallel()
+	replayFlowMembership(t, false)
+}
+
+func TestFlowCountsMatchReferenceQuery(t *testing.T) {
+	t.Parallel()
+	replayFlowMembership(t, true)
+}
+
+const flowOtherRepo = "acme/tools"
+
+func replayFlowMembership(t *testing.T, reference bool) {
+	t.Helper()
 	url := workflowNATS(t)
 	clock := newWaveClock()
 	fixture := loadFlowEnvelopes(t)
 	p := newFlowLive(t, url, "FP", "", clock)
+	p.limits, p.reference = true, reference
+	p.seedFlowRepository("FP-77", flowOtherRepo)
+	p.setFlowHolds(false)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
 		p.move(number, "todo", 2)
@@ -41,6 +61,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	}
 	p.wantInFlight("completed setup runs")
 	p.wantDelivered("completed setup runs", initial...)
+	p.setFlowHolds(true)
 	clock.advance(time.Minute)
 	for _, number := range []int{11, 12, 13, 14} {
 		p.move(number, "todo", 2)
@@ -79,13 +100,30 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.publishPull(fixture, "pr-12-opened", true)
 
 	p.d.stop()
+	bootCount := func() (int, error) {
+		var count int
+		err := p.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events where source='daemon' and event_id like $1`,
+			"boot:"+p.cfg.Project+":%").Scan(&count)
+		return count, err
+	}
+	before, err := bootCount()
+	if err != nil || before < 1 {
+		t.Fatalf("first boot: found %d committed boot facts (%v), want at least one", before, err)
+	}
 	rebindHeldPorts(t, &p.cfg)
 	p.boot()
+	testwait.Until(t, "the second boot fact to commit", func() (int, bool) {
+		count, err := bootCount()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count, count > before
+	})
 	p.wantInFlight("reboot", r11, r12, r13, r14)
 	p.wantDelivered("reboot", initial...)
 
 	p.publishPull(fixture, "pr-12-closed", true)
-	p.publishPull(fixture, "pr-112-opened", true)
+	replacementOpened := p.receivePull(fixture, "pr-112-opened")
 	p.wantInFlight("unmerged close and replacement", r11, r12, r13, r14)
 	p.wantDelivered("unmerged close and replacement", initial...)
 
@@ -104,20 +142,24 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.wantInFlight("backlog", r12, r14)
 	p.wantDelivered("backlog", withEleven...)
 	p.publishPull(fixture, "pr-42-opened", false)
-	p.publishPull(fixture, "pr-42-closed", false)
+	unrelatedApplied := p.receivePull(fixture, "pr-42-closed")
 	p.wantInFlight("unrelated pull request", r12, r14)
 	p.wantDelivered("unrelated pull request", withEleven...)
-	p.publishPull(fixture, "pr-14-closed", false)
+	p.requirePullOutcome("pr-42-closed", unrelatedApplied, false)
+	forkApplied := p.receivePull(fixture, "pr-14-closed")
 	p.wantInFlight("fork merge", r12, r14)
 	p.wantDelivered("fork merge", withEleven...)
+	p.requirePullOutcome("pr-14-closed", forkApplied, false)
 
 	clock.advance(time.Minute)
-	p.publishPull(fixture, "pr-112-closed", true)
+	replacementMerged := p.receivePull(fixture, "pr-112-closed")
 	p.move(12, "done", 20)
 	p.waitStatus("FP-12", "done")
 	withReplacement := append(slices.Clone(withEleven), r12)
 	p.wantInFlight("the replacement's merge and done", r14)
 	p.wantDelivered("the replacement's merge and done", withReplacement...)
+	p.requirePullOutcome("pr-112-opened", replacementOpened, true)
+	p.requirePullOutcome("pr-112-closed", replacementMerged, true)
 
 	p.move(11, "todo", 30)
 	p.waitSlot("FP-11")
@@ -135,7 +177,11 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 
 type flowLive struct {
 	liveProof
-	clock *waveClock
+	clock     supervise.Clock
+	ticks     chan time.Time
+	limits    bool
+	reference bool
+	logs      *syncBuffer
 }
 
 type flowEnvelope struct {
@@ -168,6 +214,11 @@ func loadFlowEnvelopes(t *testing.T) map[string]json.RawMessage {
 
 func (r *flowLive) publishPull(fixture map[string]json.RawMessage, name string, applied bool) {
 	r.t.Helper()
+	r.requirePullOutcome(name, r.receivePull(fixture, name), applied)
+}
+
+func (r *flowLive) receivePull(fixture map[string]json.RawMessage, name string) bool {
+	r.t.Helper()
 	ctx := r.t.Context()
 	var envelope flowEnvelope
 	if err := json.Unmarshal(fixture[name], &envelope); err != nil {
@@ -187,8 +238,16 @@ func (r *flowLive) publishPull(fixture map[string]json.RawMessage, name string, 
 	})
 	var got bool
 	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from processed_events where source='github' and event_id=$1)`,
-		envelope.DedupeKey).Scan(&got); err != nil || got != applied {
-		r.t.Fatalf("%s applies a workflow fact: got %v (%v), want %v", name, got, err, applied)
+		envelope.DedupeKey).Scan(&got); err != nil {
+		r.t.Fatalf("read whether %s applied a workflow fact: %v", name, err)
+	}
+	return got
+}
+
+func (r *flowLive) requirePullOutcome(name string, got, applied bool) {
+	r.t.Helper()
+	if got != applied {
+		r.t.Fatalf("%s applies a workflow fact: got %v, want %v", name, got, applied)
 	}
 }
 
@@ -197,6 +256,7 @@ func newFlowLive(t *testing.T, natsURL, project, dsn string, clock *waveClock) *
 	cfg := workflowConfig(t, natsURL)
 	cfg.Project = project
 	cfg.Projects = map[string]config.Project{project: {}}
+	cfg.Projects[project] = config.Project{FlowTargetHours: map[string]*big.Rat{liveRepo: big.NewRat(171, 2)}}
 	if dsn != "" {
 		cfg.PostgresDSN = dsn
 	}
@@ -216,7 +276,14 @@ func (r *flowLive) boot() {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(r.t)
 	o.clock = r.clock
-	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
+	if r.ticks != nil {
+		o.controllerTicks = r.ticks
+	}
+	log := r.log()
+	if r.logs != nil {
+		log = slog.New(slog.NewJSONHandler(r.logs, nil))
+	}
+	r.d = startDaemonLogging(r.t, r.cfg, o, log)
 }
 
 func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
@@ -297,29 +364,82 @@ func (r *flowLive) runID(key string) int64 {
 
 func (r *flowLive) wantDelivered(step string, want ...int64) {
 	r.t.Helper()
+	flow := r.state().Admission.Flow
+	if flow == nil {
+		r.t.Fatalf("%s: state gave no flow reading", step)
+	}
 	now := r.clock.Now()
-	r.wantRuns(step, "delivered", want, `select id from flow_runs where project=$1 and delivery_repo=$2
-		and delivered_at > $3 and delivered_at <= $4 order by id`, r.cfg.Project, liveRepo, now.Add(-24*time.Hour), now)
+	_, delivered := flowLiveSets(flow, liveRepo, now)
+	r.wantRuns(step, "delivered", want, delivered)
+	if !r.limits {
+		return
+	}
+	wantLimit := max(1, len(want)*171/48)
+	seenA, seenB := false, false
+	for _, reading := range flow.Repositories {
+		switch reading.Repo {
+		case liveRepo:
+			seenA = true
+			if reading.Limit == nil || *reading.Limit != fmt.Sprint(wantLimit) {
+				r.t.Fatalf("%s: flow limit for %s got %+v, want %d after verifying membership", step, liveRepo, reading, wantLimit)
+			}
+		case flowOtherRepo:
+			seenB = true
+			if reading.Limit != nil || reading.TargetHours != nil {
+				r.t.Fatalf("%s: flow limit for %s got %+v, want off", step, flowOtherRepo, reading)
+			}
+		}
+	}
+	if !seenA || !seenB {
+		r.t.Fatalf("%s: got repositories %+v, want readings for %s and %s", step, flow.Repositories, liveRepo, flowOtherRepo)
+	}
+	if r.reference {
+		r.compareFlowReference(step, flow, now, liveRepo, new("85.5"))
+		r.compareFlowReference(step, flow, now, flowOtherRepo, nil)
+	}
 }
 
 func (r *flowLive) wantInFlight(step string, want ...int64) {
 	r.t.Helper()
-	r.wantRuns(step, "in-flight", want, `select r.id from flow_runs r join issues i on i.key=r.issue and i.project=r.project
-		where r.project=$1 and i.repo=$2 and r.ended_at is null order by r.id`, r.cfg.Project, liveRepo)
+	flow := r.state().Admission.Flow
+	if flow == nil {
+		r.t.Fatalf("%s: state gave no flow reading", step)
+	}
+	inFlight, _ := flowLiveSets(flow, liveRepo, r.clock.Now())
+	r.wantRuns(step, "in flight", want, inFlight)
 }
 
-func (r *flowLive) wantRuns(step, what string, want []int64, sql string, args ...any) {
+func (r *flowLive) wantRuns(step, what string, want, got []int64) {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(r.t.Context(), sql, args...)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		r.t.Fatalf("%s: %s run identities: got %v, want %v", step, what, got, want)
+	}
+}
+
+func (r *flowLive) setFlowHolds(holds bool) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodPost, api.OperatorFlowHoldsRoute,
+		api.OperatorFlowHoldsRequest{Holds: &holds, Reason: "exercise the project's live switch"}, true)
+	if status != http.StatusOK {
+		r.t.Fatalf("change flow holds to %t: got HTTP %d %s, want 200", holds, status, body)
+	}
+	flow := r.state().Admission.Flow
+	if flow == nil || flow.Holds != holds {
+		r.t.Fatalf("after change: got %+v, want holds=%t", flow, holds)
+	}
+}
+
+func (r *flowLive) seedFlowRepository(key, repo string) {
+	r.t.Helper()
+	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: key, Tree: key, Title: key, Project: r.cfg.Project,
+			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Admitted, Generation: 1,
+			Status: "todo", DispatchStatus: "todo"})
+	}); err != nil {
+		r.t.Fatal(err)
 	}
 }

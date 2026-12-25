@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The flow-limit fixture test builds each pull_request webhook body from GitHub's documented examples (octokit/webhooks at a pinned commit, copied under internal/contracts/testdata) with only the scenario's values set, and fails when a body lacks a key of its example.
+time: 2026-12-25T11:45:13Z
+custom:
+    Issue: INFRA-5899

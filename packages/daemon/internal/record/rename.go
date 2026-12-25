@@ -246,6 +246,10 @@ func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to stri
 		set current_repo = excluded.current_repo where flow_repo_renames.current_repo <> excluded.current_repo`, project, from, to); err != nil {
 		return RenameWrite{}, fmt.Errorf("record confirmed flow repository name for %s: %w", project, err)
 	}
+	if _, err := tx.Exec(ctx, `update flow_held set repo=$3
+		where project=$1 and lower(repo) in (lower($2), lower($3)) and repo<>$3`, project, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("move the flow holds of %s onto %s: %w", from, to, err)
+	}
 	err := renameFlowRepository(ctx, tx, project, from, to, written.Rows)
 	return written, err
 }

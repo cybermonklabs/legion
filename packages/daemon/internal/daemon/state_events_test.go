@@ -641,17 +641,22 @@ func requireMoreAndBound(t *testing.T, payload any, last bool, label string) int
 
 type admissionStateRig struct {
 	*stateRig
+	engine    *workflow.Engine
 	admission *admit.Admission
 	handlers  []intake.Handler
 }
 
 func newAdmissionStateRig(t *testing.T) *admissionStateRig {
 	t.Helper()
+	return newAdmissionStateRigLogging(t, quietLogger())
+}
+
+func newAdmissionStateRigLogging(t *testing.T, log *slog.Logger) *admissionStateRig {
+	t.Helper()
 	r := &admissionStateRig{stateRig: newStateRig(t)}
-	log := quietLogger()
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
-	r.admission = admit.New(r.records, engine, 1, "LEGION", log)
-	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
+	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
+	r.admission = admit.New(r.records, r.engine, 1, "LEGION", log)
+	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission}
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
 	return r
 }
@@ -813,7 +818,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			if len(before) == 0 {
 				t.Fatal("the first pass published no admission event")
 			}
-			if got, want := before[len(before)-1], r.servedBlock(t); !reflect.DeepEqual(got, want) {
+			if got, want := eventAdmissionBlock(before[len(before)-1]), r.servedBlock(t); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the first pass's event carries the block %v, want the block the state serves, %v", got, want)
 			}
 			tc.change(t, r)
@@ -822,8 +827,8 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			if len(after) != len(before)+1 {
 				t.Fatalf("the change published %d admission events, want one", len(after)-len(before))
 			}
-			got := after[len(after)-1]
-			if reflect.DeepEqual(got, before[len(before)-1]) {
+			got := eventAdmissionBlock(after[len(after)-1])
+			if reflect.DeepEqual(got, eventAdmissionBlock(before[len(before)-1])) {
 				t.Fatalf("the change's event carries the block %v it carried before the change", got)
 			}
 			if want := r.servedBlock(t); !reflect.DeepEqual(got, want) {
@@ -831,6 +836,12 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func eventAdmissionBlock(value any) map[string]any {
+	fields := maps.Clone(value.(map[string]any))
+	delete(fields, "flowEntries")
+	return fields
 }
 
 type listenerEnvelope struct {
