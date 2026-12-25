@@ -361,14 +361,27 @@ export function publishWorkSums(db: Database, full: boolean, from: number, gener
   } else {
     db.run(
       `DELETE FROM work_hours WHERE (host, session_id) IN (
-        SELECT d.host, d.session_id FROM (
-          SELECT host, session_id FROM changed_sessions
-          UNION SELECT host, session_id FROM stage_changed_work
-        ) d LEFT JOIN stage_session_work_history h USING (host, session_id)
-        WHERE h.host IS NULL OR h.disposition = 'recovered'
-        UNION
-        SELECT p.host, p.session_id FROM stage_previous_work_spans p
-        JOIN stage_session_work_history h USING (host, session_id) WHERE h.disposition <> 'recovered'
+        SELECT candidate.host, candidate.session_id FROM (
+          SELECT d.host, d.session_id FROM (
+            SELECT host, session_id FROM changed_sessions
+            UNION SELECT host, session_id FROM stage_changed_work
+          ) d LEFT JOIN stage_session_work_history h USING (host, session_id)
+          WHERE h.host IS NULL OR h.disposition = 'recovered'
+          UNION
+          SELECT p.host, p.session_id FROM stage_previous_work_spans p
+          JOIN stage_session_work_history h USING (host, session_id) WHERE h.disposition <> 'recovered'
+        ) candidate
+        WHERE EXISTS (
+          SELECT 1 FROM stage_work_hours w WHERE (w.host, w.session_id) = (candidate.host, candidate.session_id)
+        ) OR NOT EXISTS (
+          SELECT 1 FROM stage_session_work_coverage c WHERE (c.host, c.session_id) = (candidate.host, candidate.session_id)
+        ) OR (
+          NOT EXISTS (
+            SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (candidate.host, candidate.session_id)
+          ) AND NOT EXISTS (
+            SELECT 1 FROM stage_experiment_memberships e WHERE (e.host, e.session_id) = (candidate.host, candidate.session_id)
+          )
+        )
       )`
     );
   }
