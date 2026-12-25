@@ -27,7 +27,7 @@ func TestTaskCutoverImportRollsBackOnALateMismatchedReport(t *testing.T) {
 			"attempts": []map[string]any{{"id": attemptID, "task": "published-check", "team_run": teamID, "current": true,
 				"launches": []map[string]any{{"number": 1, "session": worker.Token,
 					"binding_id": "8a8117dc-c563-4507-9d64-55ba7d6f8e8c",
-					"placement": map[string]any{"workspace": "issue", "place_key": "default/published-check"}}},
+					"placement":  map[string]any{"workspace": "issue", "place_key": "default/published-check"}}},
 				"report": map[string]any{"id": receiptID, "issue": issue, "run": reportRun, "launch": 1,
 					"summary": "Checked the published result", "session": worker.Token, "status": "applied"}}},
 			"waits": []map[string]any{{"id": "9e526bc7-8b0b-433e-b346-a3d08a3d3b74", "attempt": attemptID,

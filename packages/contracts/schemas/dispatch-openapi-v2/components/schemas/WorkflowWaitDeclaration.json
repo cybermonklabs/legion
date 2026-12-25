@@ -7,10 +7,6 @@
     "ask_revision": {
       "minimum": 1,
       "type": "integer"
-    },
-    "deadline": {
-      "format": "date-time",
-      "type": "string"
     }
   },
   "required": [

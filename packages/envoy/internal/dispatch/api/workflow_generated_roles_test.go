@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -363,6 +364,233 @@ func generatedRoleOccurrence(t *testing.T, f taskSettlementFixture, sourceKey st
 		t.Fatalf("read %d of %d generated tasks for %s", found, len(generated), sourceKey)
 	}
 	return occurrence
+}
+
+func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tasks []map[string]any
+	}{
+		{
+			name: "review waits through a delivery consumer",
+			tasks: []map[string]any{
+				{"id": "source", "role": "implementer", "merges": true},
+				{"id": "consumer", "role": "implementer", "needs": []string{"source"}},
+				{"id": "checker", "role": "reviewer", "attests": []string{"source"}, "needs": []string{"consumer"}},
+			},
+		},
+		{
+			name: "two mergers wait through each other's consumers",
+			tasks: []map[string]any{
+				{"id": "first", "role": "implementer", "merges": true},
+				{"id": "second", "role": "implementer", "merges": true},
+				{"id": "first-consumer", "role": "implementer", "needs": []string{"first"}},
+				{"id": "second-consumer", "role": "implementer", "needs": []string{"second"}},
+				{"id": "first-review", "role": "reviewer", "attests": []string{"first"}, "needs": []string{"second-consumer"}},
+				{"id": "second-review", "role": "reviewer", "attests": []string{"second"}, "needs": []string{"first-consumer"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			unrelated := map[string]any{"id": "unrelated", "role": "reviewer"}
+			rig.setPlan(t, unrelated)
+			attempt := rig.take(t, "unrelated", uuid.NewString())
+			before := rig.snapshot(t)
+			response := rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+				"source": "default", "generation": 2, "tasks": append(slices.Clone(tc.tasks), unrelated),
+			})
+			wantStatus(t, "refuse the plan whose check waits for its own delivery", response, http.StatusBadRequest)
+			if code := responseCode(t, response); code != "PLAN_INPUT" ||
+				!strings.Contains(response.Body.String(), "merge") || !strings.Contains(response.Body.String(), "cycle") {
+				t.Fatalf("refusal does not identify the implicit merge cycle: %s", response.Body.String())
+			}
+			after := rig.snapshot(t)
+			if after.Revision != before.Revision || len(after.Tasks) != 1 || after.Tasks[0].Attempt != attempt {
+				t.Fatalf("refusing the cycle changed the selected plan or unrelated attempt: %+v", after)
+			}
+		})
+	}
+
+	t.Run("review waits through a join that uses ready work", func(t *testing.T) {
+		rig := newTaskWorkflowRig(t)
+		rig.setPlan(t,
+			map[string]any{"id": "source", "role": "implementer", "merges": true},
+			map[string]any{"id": "join", "role": "joiner", "needs": []string{"source"}},
+			map[string]any{"id": "checker", "role": "reviewer", "attests": []string{"source"}, "needs": []string{"join"}},
+		)
+		if snapshot := rig.snapshot(t); len(snapshot.Plan.Tasks) != 3 {
+			t.Fatalf("plan with a ready-work join was not selected: %+v", snapshot.Plan)
+		}
+	})
+}
+
+func TestTaskPlanRetakesMergeCheckWithNoReportedHead(t *testing.T) {
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	join := f.take(t, "join", f.team)
+	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+
+	review := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-head-recovery-reviewer")
+	binding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
+	f.reportFor(t, review, binding, reviewer, report.Facts{Summary: "Review passed without stating its head", Verdict: "pass", Body: "{}"})
+	after := f.workflow(t)
+	kept := taskAttemptIn(t, after, review)
+	if kept.Report == nil || kept.Report.Commit != "" || kept.PassStands || !taskSlotIn(t, after, "review").Ready {
+		t.Fatalf("review needs a new attempt after its receipt omitted the required head: %+v", kept)
+	}
+	if slots := generatedRoleSlots(after, "join", "review"); len(slots) != 0 {
+		t.Fatalf("merge work started while its required review was missing a head: %+v", slots)
+	}
+	if source := taskSlotIn(t, after, "join"); source.Attempt != join || source.Ready {
+		t.Fatalf("missing review evidence returned the completed join: %+v", source)
+	}
+
+	replacement := f.take(t, "review", f.team)
+	f.reportReview(t, replacement, f.confirmAt(t, replacement, reviewer, taskWorkflowHead), reviewer, "pass")
+	after = f.workflow(t)
+	if result := taskAttemptIn(t, after, replacement); !result.PassStands || result.Previous != review {
+		t.Fatalf("the exact-head replacement did not stand in place of %s: %+v", review, result)
+	}
+	if slots := generatedRoleSlots(after, "join", "review"); len(slots) != 2 || !slots[0].Ready || !slots[1].Ready {
+		t.Fatalf("the exact-head replacement review left merge work unavailable: %+v", slots)
+	}
+}
+
+func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	join := f.take(t, "join", f.team)
+	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+	review := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-gate-reviewer")
+	binding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
+	if _, err := f.database.Pool.Exec(t.Context(), `
+		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+		values ($1, $2, 'alice', 1, 'APPROVED', $3, clock_timestamp(), true)`,
+		settlementRepo, settlementPull, taskWorkflowHead); err != nil {
+		t.Fatal(err)
+	}
+	gate := NewGateReader(f.served.deps, nil)
+	beforeReport, err := gate.ResultsAt(t.Context(), f.issue.Key, taskWorkflowHead, settlementRepo, "", settlementPull)
+	if err != nil || !slices.Contains(beforeReport.Failing, "task_check:review") {
+		t.Fatalf("a person's GitHub approval substituted for the authored review: %+v, err=%v", beforeReport, err)
+	}
+	f.reportReview(t, review, binding, reviewer, "pass")
+	requireGatePass := func(stage string) {
+		t.Helper()
+		state, err := gate.ResultsAt(t.Context(), f.issue.Key, taskWorkflowHead, settlementRepo, "", settlementPull)
+		if err != nil || !state.Read || !state.AcceptancePassed || len(state.Failing) != 0 {
+			t.Fatalf("merge gate %s = %+v, err=%v, want the authored binding and its independent review", stage, state, err)
+		}
+	}
+	requireGatePass("before retro")
+	slots := generatedRoleSlots(f.workflow(t), "join", "review")
+	index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" })
+	if index < 0 {
+		t.Fatalf("the current review started no generated retro: %+v", slots)
+	}
+	retro := takeGeneratedRolesTask(t, f, slots[index])
+	worker := f.worker(t, "session-gate-retro")
+	f.reportFor(t, retro, f.confirmAt(t, retro, worker, taskWorkflowHead), worker, report.Facts{Summary: "Retro complete"})
+	requireGatePass("after retro")
+}
+
+func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+	h := mergewindowtest.NewHarness(t, f.database)
+	repo := mergewindowtest.Repo
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+	forward := h.Origin.SHA("m_apart")
+	worktree := h.Origin.Clone(t)
+	checked := h.Origin.Git(t, worktree, "rev-parse", forward+"^2")
+	base := h.Origin.SHA("main")
+	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, repo)
+	readHead := func(head string) {
+		t.Helper()
+		writeHead(t, f.database, repo, settlementPull, head, "open", f.issue.Key)
+		h.Exec(`update pull_request_heads set attribution_complete = true
+			where repo = $1 and number = $2 and issue_key = $3`, repo, settlementPull, f.issue.Key)
+	}
+	f.setPlan(t, joinedTask(), reviewOfJoin("review"))
+	readHead(checked)
+	confirm := func(attempt string, worker tourCaller, head string) {
+		t.Helper()
+		binding := uuid.NewString()
+		wantStatus(t, "confirm the exact current pull head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+			"team_run": f.team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+			"repository": repo, "pull_request": settlementPull, "revision": head, "readiness_revision": f.launchRevision(t, attempt),
+		}), http.StatusOK)
+		if head != checked {
+			return
+		}
+		facts := report.Facts{Summary: "Work finished", Verdict: "pass", Commit: checked}
+		if worker.Token == "session-forward-reviewer" {
+			facts.Body = "{}"
+		}
+		f.reportFor(t, attempt, binding, worker, facts)
+	}
+	join := f.take(t, "join", f.team)
+	confirm(join, f.worker(t, "session-forward-joiner"), checked)
+	review := f.take(t, "review", f.team)
+	confirm(review, f.worker(t, "session-forward-reviewer"), checked)
+	if slots := generatedRoleSlots(f.workflow(t), "join", "review"); len(slots) != 2 {
+		t.Fatalf("same-head review did not qualify both generated tasks: %+v", slots)
+	}
+	deps := f.served.deps
+	deps.GitHub = h.GitHubClient()
+	gate := NewGateReader(deps, h.Evaluator.Worker)
+	ordinary := h.Origin.Commit(t, worktree, checked, "ordinary change", map[string]string{"ordinary.txt": "new code\n"})
+	h.Origin.Push(t, worktree, ordinary)
+	readHead(ordinary)
+	if result, err := gate.ResultsAt(t.Context(), f.issue.Key, ordinary, repo, base, settlementPull); err != nil || result.AcceptancePassed {
+		t.Fatalf("the gate carried a pass over an ordinary commit: %+v, %v", result, err)
+	}
+	if slots := generatedRoleSlots(f.workflow(t), "join", "review"); len(slots) != 0 {
+		t.Fatalf("the ordinary commit made generated work ready: %+v", slots)
+	}
+	readHead(forward)
+	if slots := generatedRoleSlots(f.workflow(t), "join", "review"); len(slots) != 0 {
+		t.Fatalf("the forward head was trusted before the gate verified it: %+v", slots)
+	}
+	if result, err := gate.ResultsAt(t.Context(), f.issue.Key, forward, repo, base, settlementPull); err != nil ||
+		!result.AcceptancePassed || len(result.Failing) != 0 {
+		t.Fatalf("the gate fixture did not verify the actual base merge: %+v, %v", result, err)
+	}
+	after := f.workflow(t)
+	if slots := generatedRoleSlots(after, "join", "review"); len(slots) != 2 || !slots[0].Ready || !slots[1].Ready {
+		t.Fatalf("verified forward merge did not make merger and retro ready: %+v", slots)
+	}
+	if got := taskSlotIn(t, after, "review"); got.Ready || got.Attempt != review {
+		t.Fatalf("verified forward merge reopened the existing review: %+v", got)
+	}
+	if _, err := gate.ResultsAt(t.Context(), f.issue.Key, forward, repo, base, settlementPull); err != nil {
+		t.Fatalf("repeat the same verified pair: %v", err)
+	}
+	if replay := f.workflow(t); replay.Revision != after.Revision {
+		t.Fatalf("replaying the same proof moved the issue revision from %d to %d", after.Revision, replay.Revision)
+	}
+	slots := generatedRoleSlots(after, "join", "review")
+	index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+	if index < 0 {
+		t.Fatalf("verified forward merge produced no merger: %+v", slots)
+	}
+	merger := slots[index]
+	attempt := takeGeneratedRolesTask(t, f, merger)
+	confirm(attempt, f.worker(t, "session-forward-merger"), forward)
+	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, ordinary, repo)
+	if after := f.workflow(t); taskSlotIn(t, after, merger.ID).LaunchReady {
+		t.Fatal("the merger kept its proof after the repository's recorded default-base revision changed")
+	}
 }
 
 func generatedRoleSlots(workflow workflowstore.TaskWorkflow, authored ...string) []workflowstore.TaskSlot {

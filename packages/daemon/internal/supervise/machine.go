@@ -1156,7 +1156,8 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 	if starting.Err() != nil {
 		return err
 	}
-	if errors.Is(err, errTaskPreparation) {
+	var missing runtime.MissingCheckout
+	if errors.Is(err, errTaskPreparation) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
 		return errors.Join(err, m.persist(starting))
 	}
@@ -3011,7 +3012,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if err != nil || exact {
-			return errors.Join(err, m.taskProcessDied(ctx))
+			return errors.Join(err, m.taskProcessDied(ctx, observation.Cause.Kind))
 		}
 	}
 	if retired, err := m.retireWhileChildrenWait(ctx); retired {
@@ -3034,8 +3035,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	return errors.Join(m.persist(ctx), m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) }))
 }
 
-func (m *Machine) taskProcessDied(ctx context.Context) error {
-	if !m.claim.DeathCharged {
+func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
+	if !m.claim.DeathCharged && cause != runtime.DeathMissingCheckout {
 		m.claim.DeathCharged = true
 		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
 			return m.fail(ctx, CauseDied, "deaths with work outstanding ran out")

@@ -104,6 +104,7 @@ var unchangingTypes = map[string]string{
 	"merge_window.stack_lending_changed":        "the merge window's stack lending is not an issue, comment, message or ask",
 	"plan.recorded":                             "a plan record is not an issue, comment, message or ask",
 	"step.recorded":                             "a step record is not an issue, comment, message or ask",
+	"workflow.task.changed":                     "a task wake carries no searchable text",
 	"project.created":                           "a project is not an issue, comment, message or ask",
 	"project.updated":                           "a project is not an issue, comment, message or ask",
 	"project.access_changed":                    "a project's access is not an issue, comment, message or ask",
@@ -124,6 +125,8 @@ var unchangingTypes = map[string]string{
 	"decision.kept":                             "a kept decision is not an issue, comment, message or ask",
 	"priority.updated":                          "a priority is not an issue, comment, message or ask",
 	"github_repository.invalidated":             "repository authority changes no searchable text",
+	"workflow.wait.acknowledged":                "a wait receipt changes no searchable text",
+	"workflow.wait.declared":                    "a wait declaration changes no searchable text",
 }
 
 var errUnreadablePayload = errors.New("the keyword rules cannot read this event's payload")

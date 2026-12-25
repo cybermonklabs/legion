@@ -281,6 +281,11 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	case state.Child != nil:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s runs generation %d, not the recorded %d",
 			name, pod.UID, role, state.Child.Generation, loc.Sandbox.Generation)
+	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitMissingCheckout:
+		ended := observe(runtime.Gone, "pod %s (uid %s) role %s could not prepare the requested checkout for generation %d",
+			name, pod.UID, role, loc.Sandbox.Generation)
+		ended.Cause.Kind = runtime.DeathMissingCheckout
+		return ended
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))

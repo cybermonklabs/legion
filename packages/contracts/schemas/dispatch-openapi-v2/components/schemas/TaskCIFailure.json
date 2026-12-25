@@ -10,6 +10,12 @@
     "head": {
       "type": "string"
     },
+    "log_url": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "repository": {
       "type": "string"
     },
@@ -31,7 +37,8 @@
     "repository",
     "head",
     "check",
-    "serial"
+    "serial",
+    "log_url"
   ],
   "type": "object"
 }

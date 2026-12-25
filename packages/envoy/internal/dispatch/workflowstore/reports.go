@@ -11,47 +11,87 @@ import (
 )
 
 type ReportRun struct {
-	Issue, ID, Task, Kind, Role, Writer, Result string
-	Place                                       int
-	Generation                                  int64
-	StartedAt                                   *time.Time
-	Ended                                       bool
+	Step
+	Writer string
+	Ended  bool
 }
 
 func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (ReportRun, error) {
-	step := ReportRun{Issue: issue, ID: run}
+	var attributes, madeBy []byte
+	var madeAt time.Time
 	err := q.QueryRow(ctx, `
-		select attributes->>'task', attributes->>'kind', attributes->>'role', made_by->>'id',
-		       coalesce(attributes->>'result', ''), (attributes->>'step')::integer,
-		       (attributes->>'generation')::bigint, (attributes->>'started_at')::timestamptz, attributes ? 'ended_at'
+		select attributes, made_by, made_at
 		from workflow_nodes
 		where kind = 'step' and id = $2 and attributes->>'issue' = $1 and made_by->>'kind' = 'session'
-	`, issue, run).Scan(&step.Task, &step.Kind, &step.Role, &step.Writer, &step.Result,
-		&step.Place, &step.Generation, &step.StartedAt, &step.Ended)
-	return step, err
+	`, issue, run).Scan(&attributes, &madeBy, &madeAt)
+	if err != nil {
+		return ReportRun{}, err
+	}
+	step, err := stepFrom(run, attributes, madeBy, madeAt)
+	if err != nil {
+		return ReportRun{}, err
+	}
+	return ReportRun{Step: step, Writer: step.MadeBy.ID, Ended: step.EndedAt != nil}, nil
 }
 
 // Superseded reports whether the issue's current projections have moved past this run.
-// The same-step comparison follows compareRuns even before the newer run binds its launch.
-func (run ReportRun) Superseded(ctx context.Context, q store.Queryer) (bool, error) {
-	var newer bool
-	err := q.QueryRow(ctx, `
-		select exists (
-			select 1 from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-			where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
-			  and t.from_kind in ('step', 'plan')
-			  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
-			  and (
-				(n.attributes->>'generation')::bigint > $2
-				or (t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
-				    and n.attributes->>'task' = $4 and n.attributes->>'kind' = $5
-				    and (n.attributes->>'step')::integer = $6
-				    and ((n.attributes->>'started_at')::timestamptz, n.id collate "C")
-				        > ($7::timestamptz, $8::text collate "C"))
-			  )
-		)
-	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.StartedAt, run.ID).Scan(&newer)
-	return newer, err
+// A projected or bound start ordinal orders same-step runs. Older unbound projections use compareRuns.
+func (run ReportRun) Superseded(ctx context.Context, q store.Queryer, startOrdinal int64) (bool, error) {
+	rows, err := q.Query(ctx, `
+		select n.id, n.attributes, n.made_by, n.made_at, (n.attributes->>'generation')::bigint > $2,
+		       case when t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
+		               and not n.attributes ? 'start_ordinal'
+		            then coalesce((select l.start_no from workflow_run_launches l
+		                 where l.issue_key = $1 and l.run_id = n.id::uuid order by l.launch desc limit 1), 0)
+		            else 0 end
+		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
+		  and t.from_kind in ('step', 'plan')
+		  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
+		  and (
+			(n.attributes->>'generation')::bigint > $2
+			or (t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
+			    and n.attributes->>'task' = $4 and n.attributes->>'kind' = $5
+			    and (n.attributes->>'step')::integer = $6 and n.id <> $7)
+		  )
+	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.ID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var attributes, madeBy []byte
+		var madeAt time.Time
+		var newerGeneration bool
+		var candidateOrdinal int64
+		if err := rows.Scan(&id, &attributes, &madeBy, &madeAt, &newerGeneration, &candidateOrdinal); err != nil {
+			return false, err
+		}
+		if newerGeneration {
+			return true, nil
+		}
+		candidate, err := stepFrom(id, attributes, madeBy, madeAt)
+		if err != nil {
+			return false, err
+		}
+		if candidate.StartedAt == nil {
+			continue
+		}
+		if candidate.StartOrdinal != nil {
+			candidateOrdinal = *candidate.StartOrdinal
+		}
+		if candidateOrdinal > 0 {
+			if candidateOrdinal > startOrdinal {
+				return true, nil
+			}
+			continue
+		}
+		if compareRuns(candidate, run.Step) > 0 {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 type RunLaunch struct {
@@ -60,13 +100,15 @@ type RunLaunch struct {
 	Retired                 bool
 	AgentKey                string
 	Placement               *report.Placement
+	EndResult               string
+	ReadinessRevision       int64
 }
 
-const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired`
+const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0)`
 
 func scanRunLaunch(row pgx.Row) (RunLaunch, error) {
 	var launch RunLaunch
-	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired, &launch.Placement)
+	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired, &launch.EndResult, &launch.ReadinessRevision, &launch.Placement)
 	return launch, err
 }
 
@@ -92,11 +134,11 @@ func (run ReportRun) BindLaunch(ctx context.Context, tx pgx.Tx, launch RunLaunch
 	return err
 }
 
-func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64) error {
+func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64, result string) error {
 	_, err := tx.Exec(ctx, `
-		update workflow_run_launches set retired = true
+		update workflow_run_launches set retired = true, end_result = nullif($4::text, '')
 		where issue_key = $1 and run_id = $2 and launch = $3 and not retired
-	`, issue, run, launch)
+	`, issue, run, launch, result)
 	return err
 }
 

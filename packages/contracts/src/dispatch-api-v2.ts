@@ -8,6 +8,28 @@ import type {
 } from "./dispatch-api-v2.generated";
 
 export type * from "./dispatch-api-v2.generated";
+export {
+  type IssueClosedDisposition,
+  IssueClosedDispositionSchema,
+  PlanCancellationsSchema,
+  type PlanTaskCancellation,
+  PlanTaskCancellationSchema,
+  type PlanTaskFixesDefect,
+  PlanTaskFixesDefectSchema,
+  type PullRequestFinalizedPayload,
+  PullRequestFinalizedPayloadSchema,
+  type TaskSlotCancelReason,
+  TaskSlotCancelReasonSchema,
+  type VerifiedCloseRecord,
+  VerifiedCloseRecordSchema,
+  type VerifiedCloseRefusalCode,
+  VerifiedCloseRefusalCodes,
+  type VerifiedCloseRequest,
+  VerifiedCloseRequestSchema,
+  type VerifiedCloseState,
+  VerifiedCloseStateSchema,
+} from "./dispatch-verified-close";
+export { type WorkflowSnapshot, WorkflowSnapshotFactsSchema } from "./dispatch-workflow-snapshot";
 
 export type WorkflowRunReportInput = Omit<Submission, "session"> & { readonly session?: never };
 

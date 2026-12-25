@@ -22,6 +22,9 @@
     "block_id": {
       "type": "string"
     },
+    "guidance": {
+      "$ref": "#/components/schemas/PlanTaskGuidance"
+    },
     "id": {
       "type": "string"
     },
@@ -49,11 +52,20 @@
     "role": {
       "type": "string"
     },
+    "role_prompt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "steps": {
       "items": {
         "type": "string"
       },
       "type": "array"
+    },
+    "text": {
+      "type": "string"
     },
     "type": {
       "type": "string"
@@ -70,7 +82,9 @@
   "required": [
     "id",
     "needs",
-    "attesters"
+    "attesters",
+    "guidance",
+    "role_prompt"
   ],
   "type": "object"
 }

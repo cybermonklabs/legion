@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -13,14 +14,79 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type IssueHint struct {
-	Issue    string
-	Revision int64
-	Event    int64
-	Kind     string
-	Reload   bool
+	Issue     string
+	Revision  int64
+	Event     int64
+	Kind      string
+	Reload    bool
+	Lifecycle bool
+}
+
+type TaskIssueLifecycle struct {
+	RemovedLabel bool
+	Parked       bool
+	Resumed      bool
+}
+
+type taskLifecyclePayload struct {
+	Key               string   `json:"key"`
+	Status            string   `json:"status"`
+	Changed           []string `json:"changed"`
+	StatusRole        string   `json:"status_role"`
+	LegionLabelChange string   `json:"legion_label_change"`
+}
+
+func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
+	var payload taskLifecyclePayload
+	err := json.Unmarshal(event.Payload, &payload)
+	return payload, err
+}
+
+func taskIssueParked(status string) bool {
+	return dispatch.Parked(status) || status == "triage"
+}
+
+func (p taskLifecyclePayload) canChangeWork() bool {
+	return p.LegionLabelChange == "removed" ||
+		slices.Contains(p.Changed, "status") && (taskIssueParked(p.Status) || p.Status == "todo")
+}
+
+// ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
+func ReadTaskIssueLifecycle(ctx context.Context, read func(context.Context, string, int64) (json.RawMessage, bool, error), hint IssueHint) (TaskIssueLifecycle, error) {
+	if !hint.Lifecycle || hint.Kind != "issue.updated" {
+		return TaskIssueLifecycle{}, nil
+	}
+	raw, found, err := read(ctx, hint.Issue, hint.Event)
+	if err != nil || !found {
+		return TaskIssueLifecycle{}, err
+	}
+	var event dispatchEvent
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return TaskIssueLifecycle{}, fmt.Errorf("decode Dispatch lifecycle event %d: %w", hint.Event, err)
+	}
+	payload, err := taskLifecyclePayloadOf(event)
+	if err != nil {
+		return TaskIssueLifecycle{}, fmt.Errorf("decode the issue of Dispatch lifecycle event %d: %w", hint.Event, err)
+	}
+	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind ||
+		event.IssueKey != hint.Issue || payload.Key != hint.Issue {
+		return TaskIssueLifecycle{}, fmt.Errorf("Dispatch lifecycle event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+	}
+	if payload.LegionLabelChange == "removed" {
+		return TaskIssueLifecycle{RemovedLabel: true}, nil
+	}
+	if !slices.Contains(payload.Changed, "status") {
+		return TaskIssueLifecycle{}, nil
+	}
+	personOrController := event.Actor.Kind == "user" && event.Actor.ID != "" || payload.StatusRole == "controller"
+	return TaskIssueLifecycle{
+		Parked:  personOrController && taskIssueParked(payload.Status),
+		Resumed: personOrController && payload.Status == "todo",
+	}, nil
 }
 
 func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, error) {
@@ -64,6 +130,12 @@ func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, erro
 	switch event.Type {
 	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed":
 		hint.Reload = true
+	case "issue.updated":
+		payload, err := taskLifecyclePayloadOf(event)
+		if err != nil {
+			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
+		}
+		hint.Lifecycle = payload.canChangeWork()
 	}
 	return hint, true, nil
 }
@@ -161,36 +233,45 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	}
 }
 
-func (r consumerRun) acknowledgeTaskWake(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
-	wake, isWake := decoded.Fact.(ListenerWake)
-	token := claim.Token(wake.Role)
-	issue, named := token.Issue()
-	project, _ := token.Project()
-	if r.spec.HandoffIssue == nil || !isWake || wake.Kind != ListenerWakeRole || !wake.Kept ||
-		!named || !strings.EqualFold(project, r.spec.Project) || !projectIssueKey(issue, r.spec.Project) {
+func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
+	if r.spec.HandoffIssue == nil {
 		return acknowledged(ctx, message, metadata, r, failed, true)
 	}
-	hint := IssueHint{Issue: issue, Kind: ListenerWakeRole, Reload: true}
+	hint := r.sourceIssueHint(decoded.Fact)
+	if !projectIssueKey(hint.Issue, r.spec.Project) {
+		return acknowledged(ctx, message, metadata, r, failed, true)
+	}
 	if !r.spec.HandoffIssue(ctx, hint, func(err error) {
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			r.returnTaskWake(message, err)
+			r.returnTaskSource(message, err)
 			return
 		}
 		acknowledged(ctx, message, metadata, r, failed, true)
 	}) {
-		r.returnTaskWake(message, nil)
+		r.returnTaskSource(message, nil)
 	}
 	return false
 }
 
-func (r consumerRun) returnTaskWake(message jetstream.Msg, cause error) {
+func (r consumerRun) sourceIssueHint(fact Fact) IssueHint {
+	wake, ok := fact.(ListenerWake)
+	token := claim.Token(wake.Role)
+	issue, _ := token.Issue()
+	project, _ := token.Project()
+	if ok && wake.Kind == ListenerWakeRole && wake.Kept && strings.EqualFold(project, r.spec.Project) {
+		return IssueHint{Issue: issue, Kind: ListenerWakeRole, Reload: true}
+	}
+	return IssueHint{}
+}
+
+func (r consumerRun) returnTaskSource(message jetstream.Msg, cause error) {
 	if cause != nil {
-		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not reconcile a retained role wake", message, "error", cause)
+		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not reconcile the issue affected by a retained event", message, "error", cause)
 	}
 	if err := message.NakWithDelay(r.spec.NakDelay); err != nil {
-		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return a role wake to JetStream", message, "error", err)
+		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
 	}
 }

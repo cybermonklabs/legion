@@ -14,14 +14,14 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Auth: authAny, Versions: onlyV2,
-		Sight: sightPath,
+		Sight:       sightPath,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
-		Handler: s.importTaskWorkflow, Resource: "workflow-import", Kind: kindItem,
-		Body: requestBody{Kind: bodyJSON, Type: workflowstore.TaskWorkflowImport{}},
+		Handler:     s.importTaskWorkflow, Resource: "workflow-import", Kind: kindItem,
+		Body:  requestBody{Kind: bodyJSON, Type: workflowstore.TaskWorkflowImport{}},
 		Shape: routeShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		NoCommand: "program-only:workflow-import",
-		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
+		Refusals:  documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
 	}
 })
 

@@ -133,74 +133,20 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 }
 
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
-	if !s.reviewRoundOpen() {
-		if by == byPush || by == byReopen {
-			_, err := e.applyDirectReview(ctx, tx, s, pr)
-			return err
-		}
+	if !s.reviewRoundOpen() || s.walk.Wait == record.StepWaitVerifying {
 		return nil
 	}
-	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
-	pending := batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
-		return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
-	})
-	var reviewer record.PhaseRow
-	var pulls roundPulls
-	var before round
-	if !pending {
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
-		found := e.withPull(pulls, prior)
-		if batch != nil {
-			for _, held := range batch.priors {
-				found = e.withPull(found, held)
-			}
-		}
-		before = e.reviewRound(s.roundAt(), reviewer, found)
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
 	}
-	applied := false
-	if by == byPush || by == byReopen {
-		var err error
-		if applied, err = e.applyDirectReview(ctx, tx, s, pr); err != nil {
-			return err
-		}
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
 	}
-	switch {
-	case pending:
-		return nil
-	case batch != nil:
-		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
-		return nil
-	case applied:
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
-	}
-	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
-	return err
+	before := e.reviewRound(s.roundAt(), reviewer, e.withPull(pulls, prior))
+	return e.tellStuckRound(ctx, tx, s, reviewer, e.reviewRound(s.roundAt(), reviewer, pulls), before, by)
 }
-
-type heldRound struct {
-	scope  TaskScope
-	before round
-	by     string
-}
-
-type heldBatch struct {
-	rounds []heldRound
-	priors map[PullRequestKey]record.PullRequest
-}
-
-type heldRoundsKey struct{}
 
 func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMerged) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
@@ -440,16 +386,6 @@ func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.Pull
 	}
 	_, err = e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, %s before this run began, is recorded no more", name, what))
 	return true, err
-}
-
-func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, s TaskScope, closed string) error {
-	issue := s.issue
-	judged, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its last open pull request %s closed without a merge", closed))
-	if err != nil || judged.moved || judged.waits || len(judged.holds) > 0 {
-		return err
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("pull request %s of %s closed without merging while its task %q was in %s", closed, issue.Key, s.Task(), s.at())})
 }
 
 func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullRequestDequeued) (intake.Result, error) {

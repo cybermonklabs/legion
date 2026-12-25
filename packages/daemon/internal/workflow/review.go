@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,8 +158,6 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return walk.Owner(issue, false), nil
 }
 
-const answerSkew = 10 * time.Second
-
 func (e *Engine) CommentReviews() bool {
 	return e.cfg.CommentReviews
 }
@@ -224,78 +221,10 @@ func takeBackPushedDecision(pr *record.PullRequest) bool {
 	return true
 }
 
-func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
-	kept := pr.DirectReview
-	if !keptReviewAt(*pr) || !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
-		return false, nil
-	}
-	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, err
-	}
-	if raised := entry.StartedAt; !kept.Order.SubmittedAt.IsZero() && !raised.IsZero() && kept.Order.SubmittedAt.Before(raised.Add(-answerSkew)) {
-		return false, nil
-	}
-	own, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return false, err
-	}
-	var decision *record.ReviewDecision
-	if kept.Decision != nil && !slices.Contains(pr.DismissedReviewIDs, kept.Order.ID) {
-		of := *kept.Decision
-		decision = &of
-	}
-	switch {
-	case e.roundsOwn(own, *pr):
-		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return false, err
-		}
-		if decision != nil {
-			decision.PullRequest = &record.StepPullRequest{Repo: pr.Repo, Number: pr.Number}
-		}
-		reviewer.Decision = decision
-		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-			return false, err
-		}
-	case worksLinks(s) && pr.Linked:
-		pr.ReviewDecision = decision
-	default:
-		return false, nil
-	}
-	applyOrder(pr, kept.Order, "")
-	return true, e.putPullRequest(ctx, tx, *pr)
-}
-
-func keptReviewAt(pr record.PullRequest) bool {
-	kept := pr.DirectReview
-	if kept == nil || kept.Head != pr.HeadSHA || kept.Order.ID != pr.ReviewSeen.ID || pr.ReviewAppliedHead == "" || pr.ReviewAppliedHead == pr.HeadSHA {
-		return false
-	}
-	fence, fenced := pr.ReviewFences[kept.Head]
-	return !fenced || kept.Order.After(fence)
-}
-
-func applyOrder(target *record.PullRequest, order record.ReviewOrder, copiedAt string) {
-	if at, prior := target.ReviewAppliedHead, target.ReviewApplied; at != "" && !order.After(prior) {
-		if fence, ok := target.ReviewFences[at]; !ok || prior.After(fence) {
-			fences := maps.Clone(target.ReviewFences)
-			if fences == nil {
-				fences = map[string]record.ReviewOrder{}
-			}
-			fences[at] = prior
-			target.ReviewFences = fences
-		}
-	}
-	target.ReviewApplied, target.ReviewAppliedHead = order, copiedAt
-}
-
 const (
 	byCompletion       = "the reviewer's completion"
-	byPush             = "a push"
 	byMerge            = "the pull request's merge"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
-	byReopen           = "the pull request's reopen"
 )
 
 func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
@@ -594,18 +523,25 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:
-		if r.cause == stuckMergeState {
-			return false, e.tellStuckMergeState(ctx, tx, s, row, r, by)
-		}
-		if r.stuckAs(before) {
-			return false, nil
-		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
-		}
-		return false, e.tellStuckReview(ctx, tx, s, r, by)
+		return false, e.tellStuckRound(ctx, tx, s, row, r, before, by)
 	}
 	return false, nil
+}
+
+func (e *Engine) tellStuckRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, after, before round, by string) error {
+	if after.outcome != roundStuck {
+		return nil
+	}
+	if after.cause == stuckMergeState {
+		return e.tellStuckMergeState(ctx, tx, s, row, after, by)
+	}
+	if after.stuckAs(before) {
+		return nil
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+		return err
+	}
+	return e.tellStuckReview(ctx, tx, s, after, by)
 }
 
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r round, by string) error {

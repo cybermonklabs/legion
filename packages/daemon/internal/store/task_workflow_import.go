@@ -51,16 +51,16 @@ type LegacyTaskRun struct {
 	EndCommit   string     `json:"end_commit"`
 	PRRepo      string     `json:"pr_repo"`
 	PRNumber    int        `json:"pr_number"`
-	Record     struct {
-		ID       string     `json:"id"`
-		Type     string     `json:"type"`
-		Session  string     `json:"session"`
-		Model    string     `json:"model"`
-		EndedAt  *time.Time `json:"ended_at"`
-		EndCommit string    `json:"endCommit"`
-		Result   string     `json:"result"`
-		Report   string     `json:"report"`
-		ReturnTo *int       `json:"returned_to"`
+	Record      struct {
+		ID        string     `json:"id"`
+		Type      string     `json:"type"`
+		Session   string     `json:"session"`
+		Model     string     `json:"model"`
+		EndedAt   *time.Time `json:"ended_at"`
+		EndCommit string     `json:"endCommit"`
+		Result    string     `json:"result"`
+		Report    string     `json:"report"`
+		ReturnTo  *int       `json:"returned_to"`
 	} `json:"record"`
 	Wait *struct {
 		ID        string     `json:"id"`
@@ -93,11 +93,11 @@ type LegacyTaskSource struct {
 }
 
 type LegacyTaskBinding struct {
-	Run       string
-	Number    uint64
-	Session   string
-	ID        string
-	Retired   bool
+	Run     string
+	Number  uint64
+	Session string
+	ID      string
+	Retired bool
 }
 
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
@@ -165,7 +165,6 @@ type ImportedTaskProcess struct {
 	Claim      string
 	Session    string
 	Generation uint64
-	Placement  *report.Placement
 	DeliveryID string
 }
 
@@ -173,10 +172,11 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, p := range processes {
 			if _, err := tx.Exec(ctx, `insert into task_agent_launches
-				(issue, task_key, attempt, launch, binding_id, claim_token, placement, session, process_generation)
-				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9)
+				(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, process_locator)
+				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8,
+					(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
 				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
-				p.Claim, p.Placement, p.Session, int64(p.Generation)); err != nil {
+				p.Claim, p.Session, int64(p.Generation)); err != nil {
 				return err
 			}
 			if p.DeliveryID != "" {

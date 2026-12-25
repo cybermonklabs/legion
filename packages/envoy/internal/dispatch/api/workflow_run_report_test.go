@@ -49,7 +49,8 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	}
 
 	prefix := "/api/v2/issues/" + issue
-	older, current := uuid.NewString(), uuid.NewString()
+	older := uuid.NewString()
+	const current = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 	stepPath := func(run string) string { return prefix + "/steps/" + run }
 	runPath := func(run string) string { return prefix + "/runs/" + run }
 	launchPath := func(run string, launch int) string { return fmt.Sprintf("%s/launches/%d", runPath(run), launch) }
@@ -326,8 +327,8 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	}
 	wantStatus(t, "project completion of the run",
 		daemon.send(t, http.MethodPut, stepPath(current), implementerEnd(daemonSessionOf(brokerTestProject), "passed", stepEnd)), http.StatusOK)
-	replacement := uuid.NewString()
-	start(replacement, withFields(started, map[string]any{"started_at": stepEnd.Add(time.Second)}))
+	const replacement = "11111111-1111-4111-8111-111111111111"
+	start(replacement, withFields(started, map[string]any{"started_at": stepEnd}))
 	replacementBinding := uuid.NewString()
 	bind(replacement, 1, 3, replacementBinding)
 	if got := decodeBody[receipt](t, wantStatus(t, "read the earlier returned receipt after replacement",
@@ -365,40 +366,75 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 
 func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t)
-	issue := rig.issue(t, nil, "", "")
-	daemon := rig.credential(t, legionDaemonToken)
-	worker := newBrokerCaller(t)
-	token := liveNamedToken(worker.jkt)
-	token.Session = "ses-replaced-before-binding"
-	rig.broker.Says("reporting-worker", token)
-	prefix := "/api/v2/issues/" + issue
-	oldRun, newRun, binding := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	started := implementerStart(daemonSessionOf(brokerTestProject))
 
-	wantStatus(t, "project the first run",
-		daemon.send(t, http.MethodPut, prefix+"/steps/"+oldRun, started), http.StatusOK)
-	wantStatus(t, "bind only the first launch", daemon.send(t, http.MethodPut, prefix+"/runs/"+oldRun+"/launches/1",
-		map[string]any{"session": token.Session, "start": 1, "binding_id": binding}), http.StatusOK)
-	wantStatus(t, "project the replacement's start before the old run's end",
-		daemon.send(t, http.MethodPut, prefix+"/steps/"+newRun, withFields(started, map[string]any{"started_at": stepEnd})), http.StatusOK)
+	for _, test := range []struct {
+		name        string
+		first       time.Time
+		replacement time.Time
+		ordinal     bool
+		bind        bool
+	}{
+		{"ordinary start times", stepStart, stepEnd, false, false},
+		{"starts within one microsecond", stepStart.Add(100 * time.Nanosecond), stepStart.Add(200 * time.Nanosecond), false, false},
+		{"year zero starts", time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(0, 1, 2, 0, 0, 0, 0, time.UTC), false, false},
+		{"equal times refuse the lower ordinal report", stepStart, stepStart, true, false},
+		{"equal times bind the later ordinal", stepStart, stepStart, true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rig := newLegionStatusRig(t)
+			issue := rig.issue(t, nil, "", "")
+			daemon := rig.credential(t, legionDaemonToken)
+			worker := newBrokerCaller(t)
+			token := liveNamedToken(worker.jkt)
+			token.Session = "ses-replaced-before-binding"
+			rig.broker.Says("reporting-worker", token)
+			prefix := "/api/v2/issues/" + issue
+			binding := uuid.NewString()
+			oldRun := "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+			newRun := "11111111-1111-4111-8111-111111111111"
+			started := implementerStart(daemonSessionOf(brokerTestProject))
+			first := withFields(started, map[string]any{"started_at": test.first})
+			replacement := withFields(started, map[string]any{"started_at": test.replacement})
+			if test.ordinal {
+				first["start_ordinal"], replacement["start_ordinal"] = 1, 2
+			}
 
-	if got := countRows(t, rig.database, `select count(*) from workflow_nodes
-		where kind = 'step' and id in ($1, $2) and attributes ? 'started_at' and not attributes ? 'ended_at'`, oldRun, newRun); got != 2 {
-		t.Fatalf("projected open runs = %d, want 2", got)
-	}
-	if got := countRows(t, rig.database, `select count(*) from workflow_run_launches where issue_key = $1`, issue); got != 1 {
-		t.Fatalf("launch bindings = %d, want the original binding only", got)
-	}
-	wantStatus(t, "refuse the old launch's first report",
-		rig.serve(worker.presenting(t, http.MethodPut, prefix+"/runs/"+oldRun+"/report", "reporting-worker", map[string]any{
-			"launch": 1, "binding_id": binding, "summary": "Finished work",
-			"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Finished work"}`,
-		})), http.StatusConflict)
-	if got := countRows(t, rig.database, `select count(*) from workflow_run_reports where issue_key = $1`, issue); got != 0 {
-		t.Fatalf("stored %d reports after refusing the superseded launch", got)
-	}
-	if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`, issue); got != 0 {
-		t.Fatalf("published %d acceptance events after refusing the superseded launch", got)
+			wantStatus(t, "project the first run",
+				daemon.send(t, http.MethodPut, prefix+"/steps/"+oldRun, first), http.StatusOK)
+			wantStatus(t, "bind only the first launch", daemon.send(t, http.MethodPut, prefix+"/runs/"+oldRun+"/launches/1",
+				map[string]any{"session": token.Session, "start": 1, "binding_id": binding}), http.StatusOK)
+			wantStatus(t, "project the replacement's start before the old run's end",
+				daemon.send(t, http.MethodPut, prefix+"/steps/"+newRun, replacement), http.StatusOK)
+
+			if got := countRows(t, rig.database, `select count(*) from workflow_nodes
+				where kind = 'step' and id in ($1, $2) and attributes ? 'started_at' and not attributes ? 'ended_at'`, oldRun, newRun); got != 2 {
+				t.Fatalf("projected open runs = %d, want 2", got)
+			}
+			if got := countRows(t, rig.database, `select count(*) from workflow_run_launches where issue_key = $1`, issue); got != 1 {
+				t.Fatalf("launch bindings = %d, want the original binding only", got)
+			}
+			if test.bind {
+				wantStatus(t, "refuse binding the replacement with a different start ordinal", daemon.send(t, http.MethodPut,
+					prefix+"/runs/"+newRun+"/launches/1", map[string]any{
+						"session": token.Session, "start": 3, "binding_id": uuid.NewString(),
+					}), http.StatusConflict)
+				wantStatus(t, "bind the replacement at the higher start ordinal", daemon.send(t, http.MethodPut,
+					prefix+"/runs/"+newRun+"/launches/1", map[string]any{
+						"session": token.Session, "start": 2, "binding_id": uuid.NewString(),
+					}), http.StatusOK)
+				return
+			}
+			wantStatus(t, "refuse the old launch's first report",
+				rig.serve(worker.presenting(t, http.MethodPut, prefix+"/runs/"+oldRun+"/report", "reporting-worker", map[string]any{
+					"launch": 1, "binding_id": binding, "summary": "Finished work",
+					"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Finished work"}`,
+				})), http.StatusConflict)
+			if got := countRows(t, rig.database, `select count(*) from workflow_run_reports where issue_key = $1`, issue); got != 0 {
+				t.Fatalf("stored %d reports after refusing the superseded launch", got)
+			}
+			if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`, issue); got != 0 {
+				t.Fatalf("published %d acceptance events after refusing the superseded launch", got)
+			}
+		})
 	}
 }

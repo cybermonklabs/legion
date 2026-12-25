@@ -1,0 +1,45 @@
+{
+  "properties": {
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/TaskImportAttempt"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "import_id": {
+      "type": "string"
+    },
+    "notices": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowNotice"
+      },
+      "type": "array"
+    },
+    "person_wait": {
+      "$ref": "#/components/schemas/TaskImportPersonWait"
+    },
+    "plan": {
+      "$ref": "#/components/schemas/TaskImportPlan"
+    },
+    "stopped_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "waits": {
+      "items": {
+        "$ref": "#/components/schemas/TaskImportWait"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "import_id",
+    "attempts"
+  ],
+  "type": "object"
+}
