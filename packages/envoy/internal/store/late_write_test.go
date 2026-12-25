@@ -139,8 +139,44 @@ func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 		t.Fatalf("the role is held by %q at revision %d after the late soft claim (answered %v): the claim read on no record landed over the release made after its read",
 			stood.HolderSessionID, stood.Revision, err)
 	}
-	if !errors.Is(err, natsgo.ErrKeyExists) {
-		t.Fatalf("the late soft claim answered %v, want its write's refusal (nats.ErrKeyExists)", err)
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, natsgo.ErrKeyExists) {
+		t.Fatalf("the late soft claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never another writer's win", err)
+	}
+}
+
+func TestALateOutrightClaimOverAReleaseMadeAfterItsReadAnswersItsWriteUnknown(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg, _ := coldRegistry(t, conn)
+	const (
+		role     = "legion-implementer"
+		claimant = "ses_late_outright_claimant"
+		other    = "ses_claimed_and_released_under_the_outright_claim"
+	)
+	raw := reg.roleKV.Legacy()
+	late := &lateKeyWrite{KeyValue: raw, key: role, late: func() {
+		createdAndDeleted(t, raw, role, []byte(`{"holder_session_id":"`+other+`"}`))
+	}}
+	reg.roleKV = withTwin(late, reg.roleKV)
+
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+		SessionID: claimant,
+		MachineID: "example-host",
+		Role:      role,
+	})
+	if late.writes == 0 {
+		t.Fatal("the claim never reached its write, so nothing overtook it")
+	}
+	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
+		t.Fatalf("the role is held by %q at revision %d after the late outright claim (answered %v): the claim read on no record landed over the release made after its read",
+			stood.HolderSessionID, stood.Revision, err)
+	}
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, natsgo.ErrKeyExists) || errors.Is(err, ErrRoleClaimContended) {
+		t.Fatalf("the late outright claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never success, another writer's win or a contended claim", err)
+	}
+	if row := registeredRow(t, reg, claimant); len(row.Topics) != 0 {
+		t.Fatalf("%s's interest record follows %v after its claim answered the unknown, want no topic: only a claim that holds the role keeps its role topic", claimant, row.Topics)
 	}
 }
 
@@ -210,7 +246,7 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 }
 
 // If this test fails because it is brittle, delete it.
-func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing.T) {
+func TestALateConditionalClaimOverAClaimAndItsReleaseAnswersItsWriteUnknown(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -239,12 +275,12 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing
 	if err == nil {
 		t.Fatal("the late conditional claim answered success: it landed over the release made after its read")
 	}
-	var mismatch *ErrRoleClaimRevisionMismatch
-	if !errors.As(err, &mismatch) || mismatch.Expected != 0 || mismatch.Actual != 0 || mismatch.Holder != "" {
-		t.Fatalf("the late conditional claim answered %v (%+v), want a mismatch whose required and read revisions are both 0 and that names no holder", err, mismatch)
+	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
+		t.Fatalf("the role is held by %q at revision %d after the late conditional claim (answered %v): it landed over the release made after its read",
+			stood.HolderSessionID, stood.Revision, err)
 	}
-	want := "role " + role + "'s claim changed after this claim read it at revision 0: its conditional write lost to a write that landed since"
-	if got := mismatch.Error(); got != want {
-		t.Fatalf("the late conditional claim's refusal reads %q, want %q", got, want)
+	var mismatch *ErrRoleClaimRevisionMismatch
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.As(err, &mismatch) {
+		t.Fatalf("the late conditional claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never a mismatch that says another writer won", err)
 	}
 }
