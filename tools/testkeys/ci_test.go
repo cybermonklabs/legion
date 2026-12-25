@@ -218,6 +218,11 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 			t.Fatalf("the reasons a stored pass did not cover are %v, want %v for %q (TestRan's second pass came from a shard attempt that failed, so none is stored under its new key)", third.refused, want, reason)
 		}
 	}
+	raw, ok, err = st.Get(context.Background(), passKey(target, "TestRan/sub", "k3"))
+	var kept passRecord
+	if err != nil || !ok || json.Unmarshal(raw, &kept) != nil || kept.Inputs == nil || !kept.Inputs.Complete {
+		t.Fatalf("the third run, which recorded nothing, left TestRan/sub's pass as %+v (%v), want the pass with its complete record", kept, err)
+	}
 }
 
 func TestTheReportNamesTheVariableThatKeptAPassFromCovering(t *testing.T) {

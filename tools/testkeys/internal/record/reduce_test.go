@@ -1,6 +1,7 @@
 package record
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -300,6 +301,29 @@ func TestAnEnvironmentStraceCutMakesTheRecordIncomplete(t *testing.T) {
 `+run).Tests["TestA"]
 	if cut == nil || cut.Complete || !strings.Contains(cut.Reason, "environment in full") {
 		t.Fatalf("a run whose environment strace cut recorded %+v, want an incomplete record that says why", cut)
+	}
+}
+
+func TestPerRunPathsInTheEnvironmentKeepItsRecordTheSame(t *testing.T) {
+	layout := layoutOf(t, nil)
+	envOf := func(tmp, bin string) map[string]string {
+		t.Helper()
+		red := reduceText(t, layout, `100 execve("@ROOT@/lib.test", ["@ROOT@/lib.test"], ["TEST_TMPDIR=`+tmp+`", "HOME=`+tmp+`", "PATH=`+tmp+`/undeclared-tools.`+filepath.Base(tmp)+`:`+bin+`", "OLDPWD=@ROOT@/lib", "TESTKEYS_MARKS=1"]) = 0
+100 newfstatat(AT_FDCWD<@ROOT@/lib>, "/.testkeys-mark/run/TestA", 0x1, 0) = -1 ENOENT (No such file or directory)
+100 newfstatat(AT_FDCWD<@ROOT@/lib>, "/.testkeys-mark/end/TestA", 0x1, 0) = -1 ENOENT (No such file or directory)
+`)
+		in := red.Tests["TestA"]
+		if in == nil || !in.Complete {
+			t.Fatalf("TestA recorded %+v, want a complete record", in)
+		}
+		return in.EnvMap()
+	}
+	first, second := envOf("@ROOT@/tmp/a1x", "/usr/bin"), envOf("@ROOT@/tmp/b2y", "/usr/bin")
+	if len(first) != 3 || !maps.Equal(first, second) {
+		t.Fatalf("two runs that differ only in their scratch directory recorded %v and %v, want the same HOME, PATH and OLDPWD", first, second)
+	}
+	if other := envOf("@ROOT@/tmp/a1x", "/opt/bin"); other["PATH"] == first["PATH"] || other["HOME"] != first["HOME"] {
+		t.Fatalf("a PATH with another directory recorded %v against %v, want only PATH to differ", other, first)
 	}
 }
 

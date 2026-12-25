@@ -277,8 +277,8 @@ index 0000000..bc3bc13
 +
 +// MarkCases lets a tracer tell which test a call belongs to: with TESTKEYS_MARKS=1 each test
 +// stats /.testkeys-mark/run/<name> as it starts, then its working directory's path under
-+// /.testkeys-mark/cwd, and /.testkeys-mark/end/<name> as its function returns. A tracer of file
-+// calls sees a stat with no stop at every write of the run, which a test's status line needs.
++// /.testkeys-mark/cwd, and /.testkeys-mark/end/<name> after its subtests and cleanups end, so a
++// tracer of file calls needs no stop at each write, as reading the tests' status lines would.
 +func MarkCases(tests []testing.InternalTest) []testing.InternalTest {
 +	if os.Getenv("TESTKEYS_MARKS") != "1" {
 +		return tests
@@ -292,7 +292,7 @@ index 0000000..bc3bc13
 +			if wd, err := syscall.Getwd(); err == nil {
 +				os.Stat("/.testkeys-mark/cwd" + wd)
 +			}
-+			defer os.Stat("/.testkeys-mark/end/" + name)
++			t.Cleanup(func() { os.Stat("/.testkeys-mark/end/" + name) })
 +			f(t)
 +		}}
 +	}

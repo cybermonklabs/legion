@@ -247,7 +247,8 @@ func parseMarker(line string, framed bool) (kind, name string, ok bool) {
 }
 
 // MarkDir is where a test binary built with Legion's rules_go patch stats marker paths when
-// TESTKEYS_MARKS=1: run/<test> as a top-level test starts and end/<test> as its function returns.
+// TESTKEYS_MARKS=1: run/<test> as a top-level test starts and end/<test> after its subtests and
+// cleanups end.
 const MarkDir = "/.testkeys-mark/"
 
 func statMark(c *call) (kind, name string, ok bool) {
@@ -797,6 +798,12 @@ func (r *reducer) envRecord(env map[string]string) ([]Env, map[string]Service) {
 			}
 		}
 	}
+	scratch := map[string]string{}
+	for _, name := range scratchVars {
+		if v := env[name]; v != "" && filepath.IsAbs(v) {
+			scratch[filepath.Clean(v)] = name
+		}
+	}
 	var out []Env
 	for name, value := range env {
 		if _, ok := RunVars[name]; ok {
@@ -805,10 +812,32 @@ func (r *reducer) envRecord(env map[string]string) ([]Env, map[string]Service) {
 		if image, ok := byVar[name]; ok {
 			value = "service " + image
 		}
-		out = append(out, Env{Name: name, Hash: hashString(value)})
+		out = append(out, Env{Name: name, Hash: hashString(r.stable(value, scratch))})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, byAddr
+}
+
+func (r *reducer) stable(value string, scratch map[string]string) string {
+	parts := strings.Split(value, string(filepath.ListSeparator))
+	for i, part := range parts {
+		if !filepath.IsAbs(part) {
+			continue
+		}
+		part = filepath.Clean(part)
+		dir := ""
+		for d := range scratch {
+			if under(part, d) && len(d) > len(dir) {
+				dir = d
+			}
+		}
+		if dir != "" {
+			parts[i] = "$" + scratch[dir]
+		} else {
+			parts[i] = r.name(part)
+		}
+	}
+	return strings.Join(parts, string(filepath.ListSeparator))
 }
 
 func (r *reducer) dependence(own []string) {

@@ -442,6 +442,9 @@ func (r *report) compare(ctx context.Context, st store.Store, root, target, comm
 		if !ran || !o.fresh || !o.whole || o.result != "passed" || same {
 			continue
 		}
+		if prev != nil && prev.Inputs != nil && prev.Inputs.Complete && (o.inputs == nil || !o.inputs.Complete) {
+			continue
+		}
 		rec := passRecord{Format: passFormat, State: "candidate", Target: target, Test: t.Name, Key: t.Key, Binary: r.keys.Binary, Commit: commit,
 			Run: run, Shard: o.shard, Attempt: o.attempt, Inputs: o.inputs, At: time.Now().UTC()}
 		value, _ := json.Marshal(rec)

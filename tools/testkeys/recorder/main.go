@@ -65,7 +65,11 @@ func run(args []string) int {
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
 	}
-	recs, why := traced(o)
+	var recs *record.Records
+	why := "the test runs its own strace (LEGION_PREPUSH_STRACE), which cannot trace under another tracer"
+	if os.Getenv("LEGION_PREPUSH_STRACE") == "" {
+		recs, why = traced(o)
+	}
 	if recs == nil {
 		recs = &record.Records{Format: record.Format, Mode: "normal", Exit: untraced(o),
 			Base: &record.Inputs{Format: record.Format, Reason: why}}

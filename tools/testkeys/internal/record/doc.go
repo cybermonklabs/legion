@@ -14,18 +14,18 @@
 //
 // A test binary that Legion's rules_go patch builds marks each top-level test when
 // TESTKEYS_MARKS=1: it stats /.testkeys-mark/run/<test> as the test starts and
-// /.testkeys-mark/end/<test> as its function returns, so a run with Options.Marks traces no
-// write. Its test process is the first process to stat a start marker, and a subtest takes its
-// top-level test's record. Any other binary runs with -test.v=test2json, and its test process is
-// the first process to print a framed test start. The processes that started the test process,
-// such as rules_go's converter, run it, and a process it starts that marks or prints starts of
-// its own runs its own tests. What the test process does, it does for the tests that run then
-// and run no subtest of their own; tests that run in parallel share it. A process the test
-// process starts belongs to the tests that ran when it started, and one started before any test,
-// such as a server TestMain starts, belongs to the run as a whole, whose record joins every
-// test's. A test's record holds its own, its subtests', its ancestors' own and the run's. Without
-// framing a subtest's end prints only with its parent's, so a subtest then takes its whole
-// top-level test's record.
+// /.testkeys-mark/end/<test> after its subtests and cleanups end, so a run with Options.Marks
+// traces no write. Its test process is the first process to stat a start marker, and a subtest
+// takes its top-level test's record. Any other binary runs with -test.v=test2json, and its test
+// process is the first process to print a framed test start. The processes that started the
+// test process, such as rules_go's converter, run it, and a process it starts that marks or
+// prints starts of its own runs its own tests. What the test process does, it does for the
+// tests that run then and run no subtest of their own; tests that run in parallel share it. A
+// process the test process starts belongs to the tests that ran when it started, and one started
+// before any test, such as a server TestMain starts, belongs to the run as a whole, whose record
+// joins every test's. A test's record holds its own, its subtests', its ancestors' own and the
+// run's. Without framing a subtest's end prints only with its parent's, so a subtest then takes
+// its whole top-level test's record.
 //
 // A record leaves out the kernel's views (/proc, /sys, /dev), the directories a Bazel test action
 // has to itself (scratch), the paths the run wrote before it read them, and the binary under
@@ -42,5 +42,8 @@
 // it, which only a declared image can name.
 //
 // A Go process reads its environment from memory, so strace sees no read of it: a record holds
-// the test process's whole environment, by the hash of each value, but for RunVars.
+// the test process's whole environment, by the hash of each value, but for RunVars. A value is
+// hashed with each absolute path in it, alone or in a list, named as the record names paths, and
+// a path in a scratch directory by that directory's variable, since its name changes each run.
+// A record whose environment strace did not print in full is incomplete.
 package record

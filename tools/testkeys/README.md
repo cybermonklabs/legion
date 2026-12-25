@@ -48,13 +48,13 @@ A Go test whose environment holds `GO_TEST_RUN_FROM_BAZEL=1`, which is every Go 
 Any other test runs as before, and the recorder never changes a test's exit status: when strace cannot start the test, the test runs without it and the record says why.
 A pull request's `ci` job runs no recorder, so a test whose key changed in a pull request runs there unrecorded.
 
-With `TESTKEYS_MARKS=1`, the test main that Legion's rules_go patch generates stats `/.testkeys-mark/run/<test>` as each top-level test starts and `/.testkeys-mark/end/<test>` as its function returns, so strace splits the trace by test and stops at no write.
+With `TESTKEYS_MARKS=1`, the test main that Legion's rules_go patch generates stats `/.testkeys-mark/run/<test>` as each top-level test starts and `/.testkeys-mark/end/<test>` after its subtests and cleanups end, so strace splits the trace by test and stops at no write.
 A subtest takes its top-level test's record.
 
 A test's record holds:
 
 - each path it looked at, found or not, with what it found: absent, a file by the hash of its content, a directory, a listed directory by its names, or a link;
-- the environment of the test process, by the hash of each value, less the variables in `record.RunVars`, which Bazel or the runner sets anew for each run, each listed with its reason;
+- the environment of the test process, by the hash of each value, less the variables in `record.RunVars`, which Bazel or the runner sets anew for each run, each listed with its reason; a path in a value is hashed by its name in the record, and a path in a scratch directory by that directory's variable, so a value such as `PATH` or `HOME` that names a fresh directory of each run hashes the same in every run;
 - the paths it created, changed or removed outside the run's scratch directories.
 
 What the run did before its first test (the loader's libraries, package initialization, `TestMain`'s setup) joins every test's record.
