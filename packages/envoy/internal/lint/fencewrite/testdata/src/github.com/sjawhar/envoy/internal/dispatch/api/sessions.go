@@ -23,6 +23,7 @@ func (s *server) postSession(w http.ResponseWriter, r *http.Request) {
 	_ = s.docs.Save(ctx)
 	_ = pgx.BeginFunc(context.Background(), s.pool, func(tx pgx.Tx) error { return tx.Exec(ctx, "insert into sessions (id) values ($1)") })
 	_ = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return tx.Exec(ctx, "insert into sessions (id) values ($1)") })
+	_ = pgx.BeginTxFunc(context.Background(), s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return tx.Exec(ctx, "insert into sessions (id) values ($1)") })
 	s.ensureSearchTermStats()
 	s.refreshStats(context.Background())
 	commit((*store.Pool).Begin(s.pool, context.Background()))

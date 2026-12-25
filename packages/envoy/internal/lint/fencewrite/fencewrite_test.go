@@ -103,30 +103,30 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 // is not the request's: one begun on context.Background(), through a method value of the pool or a
 // method expression handed it; on store.WithFenceStep with a nil step and with the step of a
 // context made from nothing; on a context a function of another package returns made from nothing
-// (docs.Service.Detach); pgx's BeginFunc handed the pool and context.Background(); a transaction
-// of another package whose context parameter a daemon route hands context.Background()
-// (docs.Service.Apply); a retry whose write, held in a variable, runs on the server's lifetime, a
-// field no reached function fills (retryRecord); the mention sender's lane, whose context is such
-// a field (mentionSender.serve's), in each callback a constructor's parameter fills its field
-// with; a struct literal whose embedded context is made from nothing; a function handed a
-// context made in a function fencewrite.Allowed names and one made in another, which is judged by
-// the other (refreshStats); context.Background() handed through a method expression, whose
-// receiver is its first argument, to a method that begins a transaction on it (server.begin) and
-// to a function of another package that derives the context it returns (docs.Service.Derive);
-// context.Background() in the reread keyedRereads names for a /api/v1 route
-// (rereadMessageReply); context.Background() in a goroutine's literal of a function Allowed
-// does not name (docs.Service.closeElsewhere); and context.Background() handed to a clock's
-// WithTimeout through the clock interface.
-// Not reported: the request's context, through a method value or a method expression, one derived
-// from it in another package (docs.Service.Derive), through store.WithoutBeforeCommit or by a
-// struct literal that embeds it, store.WithFenceStep with legion.TransactionStep's step or with the
-// step store.FenceStepOf reads off the request's context (retryRecordFenced), a function only
-// an allowed function hands its context (refreshTerms), one handed only the context a
-// goroutine's literal of an allowed function makes (docs.Service.closeRoom), and the context a
-// clock's WithTimeout or WithDeadline derives from the request's, through the clock interface and
-// through a function of package clock that takes a narrower interface of its own (postClocked):
-// the clock the server holds is the fake, whose contexts embed no context, and the clock's
-// contract, not the fake, decides what the context derives from.
+// (docs.Service.Detach); pgx's BeginFunc and BeginTxFunc handed the pool and context.Background();
+// a transaction of another package whose context parameter a daemon route hands
+// context.Background() (docs.Service.Apply); a retry whose write, held in a variable, runs on the
+// server's lifetime, a field no reached function fills (retryRecord); the mention sender's lane,
+// whose context is such a field (mentionSender.serve's), in each callback a constructor's parameter
+// fills its field with; a struct literal whose embedded context is made from nothing; a function
+// handed a context made in a function fencewrite.Allowed names and one made in another, which is
+// judged by the other (refreshStats); context.Background() handed through a method expression,
+// whose receiver is its first argument, to a method that begins a transaction on it (server.begin)
+// and to a function of another package that derives the context it returns (docs.Service.Derive);
+// context.Background() in the reread keyedRereads names for a /api/v1 route (rereadMessageReply);
+// context.Background() in a goroutine's literal of a function Allowed does not name
+// (docs.Service.closeElsewhere); and context.Background() handed to a clock's WithTimeout through
+// the clock interface. Not reported: the request's context, through a method value or a method
+// expression, one derived from it in another package (docs.Service.Derive), through
+// store.WithoutBeforeCommit or by a struct literal that embeds it, store.WithFenceStep with
+// legion.TransactionStep's step or with the step store.FenceStepOf reads off the request's context
+// (retryRecordFenced), a function only an allowed function hands its context (refreshTerms), one
+// handed only the context a goroutine's literal of an allowed function makes
+// (docs.Service.closeRoom), and the context a clock's WithTimeout or WithDeadline derives from the
+// request's, through the clock interface and through a function of package clock that takes a
+// narrower interface of its own (postClocked): the clock the server holds is the fake, whose
+// contexts embed no context, and the clock's contract, not the fake, decides what the context
+// derives from.
 func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), contextual)
@@ -155,8 +155,9 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("api/sessions.go", 18, "api.server.postSession", "store.WithFenceStep with a step that is not the request's at internal/dispatch/api/sessions.go:18"),
 		tx("api/sessions.go", 21, "api.server.postSession", background("docs/docs.go", 39)),
 		tx("api/sessions.go", 24, "api.server.postSession", background("api/sessions.go", 24)),
-		tx("api/sessions.go", 28, "api.server.postSession", background("api/sessions.go", 28)),
-		tx("api/sessions.go", 48, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:27, which hands it "+background("api/sessions.go", 27)),
+		tx("api/sessions.go", 26, "api.server.postSession", background("api/sessions.go", 26)),
+		tx("api/sessions.go", 29, "api.server.postSession", background("api/sessions.go", 29)),
+		tx("api/sessions.go", 49, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:28, which hands it "+background("api/sessions.go", 28)),
 		tx("docs/docs.go", 16, "docs.Service.Apply", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:22, which hands it "+background("api/sessions.go", 22)),
 		tx("docs/docs.go", 70, "docs.Service.removeRoom", "the parameter ctx, which the function literal at internal/dispatch/docs/docs.go:58 in docs.Service.closeElsewhere's call at internal/dispatch/docs/docs.go:59, "+
 			"which hands it "+background("docs/docs.go", 59)),

@@ -29,3 +29,17 @@ func BeginFunc(ctx context.Context, db interface {
 	}
 	return tx.Commit(ctx)
 }
+
+// BeginTxFunc runs fn in a transaction db begins on ctx with options.
+func BeginTxFunc(ctx context.Context, db interface {
+	BeginTx(ctx context.Context, options TxOptions) (Tx, error)
+}, options TxOptions, fn func(Tx) error) error {
+	tx, err := db.BeginTx(ctx, options)
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}

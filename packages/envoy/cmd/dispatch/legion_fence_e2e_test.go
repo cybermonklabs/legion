@@ -40,7 +40,7 @@ const servedFenceBucket = "example-fence-files"
 
 var servedFenceWriteTables = []string{
 	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
-	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
+	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issue_sessions", "issues", "legion_fences", "message_block_state",
 	"message_blocks", "messages", "project_role_holder_marks", "projects", "request_keys",
 }
 
