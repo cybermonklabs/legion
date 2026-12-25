@@ -95,6 +95,27 @@ try {
 
   await click("Expand TEST-1");
   await text("Architect");
+  await find('section[aria-label="Issue hours"][data-state="available"]');
+  const issueHoursSummary = String(
+    await evaluate(`document.querySelector('section[aria-label="Issue hours"] p')?.innerText`)
+  );
+  assert.match(issueHoursSummary, /4\.6 h of 2,?170 h active effort/);
+  assert.match(issueHoursSummary, /1,?244 of 2,?682 sessions/);
+  assert.doesNotMatch(issueHoursSummary, /not measured yet/);
+  assert.match(
+    String(await evaluate(`document.querySelector('section[aria-label="Issue hours"]').innerText`)),
+    /Waiting in split sessions:\s*1 h/
+  );
+  assert.deepEqual(
+    await evaluate(`Array.from(
+      document.querySelectorAll('section[aria-label="Issue hours"] tbody tr'),
+      row => Array.from(row.cells, cell => cell.textContent.trim())
+    )`),
+    [
+      ["Direct", "1 h", "0.5 h"],
+      ["Inherited", "2 h", "0.4 h"],
+    ]
+  );
   await click("Expand Architect for TEST-1");
   await text("Review browser evidence");
   await click("Inspect Review browser evidence");
@@ -105,18 +126,22 @@ try {
   await text("Fixture compaction");
   await click("Transcript", "tab");
   await text("A transcript entry from the fixture.");
+  const detailRequests = (await evaluate(
+    'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
+  )) as [string, string | null, string | null, boolean][];
   assert.deepEqual(
-    await evaluate(
-      'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
-    ),
-    // The first transcript page starts when the session panel opens, before the Events tab.
+    detailRequests.slice(0, 2).sort(([a], [b]) => a.localeCompare(b)),
     [
+      ["issue-time", "fixture-generation", "24", false],
       ["roles", "fixture-generation", "24", false],
-      ["sessions", "fixture-generation", "24", false],
-      ["transcript", "fixture-generation", "24", false],
-      ["markers", "fixture-generation", "24", false],
     ]
   );
+  // The first transcript page starts when the session panel opens, before the Events tab.
+  assert.deepEqual(detailRequests.slice(2), [
+    ["sessions", "fixture-generation", "24", false],
+    ["transcript", "fixture-generation", "24", false],
+    ["markers", "fixture-generation", "24", false],
+  ]);
   await click("Close inspector");
   assert.equal(
     await evaluate('document.activeElement.getAttribute("aria-label")'),
@@ -440,6 +465,24 @@ try {
     await evaluate(`document.querySelector('[aria-label="Collapse ${changing}"]') !== null`),
     true,
     "The reload kept the expanded row, so the lane drew again in place"
+  );
+  await find('section[aria-label="Issue hours"][data-state="available"]');
+  const singularIssueHours = String(
+    await evaluate(`document.querySelector('section[aria-label="Issue hours"] p')?.innerText`)
+  );
+  assert.match(singularIssueHours, /1 h of 1\.5 h active effort/);
+  assert.match(singularIssueHours, /1 of 2 sessions/);
+  await browser("click", 'section[aria-label="Issue hours"] details.coverage summary');
+  await text("1 session not measured yet.");
+  const coverageOverhang = await evaluate(`(() => {
+    const panel = document.querySelector('section[aria-label="Issue hours"]');
+    const detail = panel.querySelector('details[open] .coverage-detail');
+    return detail.getBoundingClientRect().bottom -
+      panel.closest('[data-index]').getBoundingClientRect().bottom;
+  })()`);
+  assert.ok(
+    typeof coverageOverhang === "number" && coverageOverhang <= 1,
+    `Coverage extends ${coverageOverhang} px beyond the measured issue-hours lane`
   );
   console.log("PASS /timeline redraw: a lane draws again when its data changes in place");
 } finally {

@@ -10,7 +10,12 @@ import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
 import { belongingPeriods, hasSessionSpans } from "../../model/session-spans";
-import { readWork, verifiedWorkCoverage } from "../../model/work-sums";
+import {
+  readWork,
+  transcriptCoverage,
+  verifiedWorkCoverage,
+  workIncomplete,
+} from "../../model/work-sums";
 import {
   type Bindings,
   experimentScopeSql,
@@ -74,30 +79,8 @@ type CoverageTarget =
   | { issue: string; role: string }
   | { issue: string; host: string; sessionId: string };
 
-const transcriptCoverage = `transcript_coverage AS (
-  SELECT host, max(complete_through) AS transcript_through
-  FROM coverage WHERE source = 'transcripts' GROUP BY host
-)`;
 const inWindow = "from_at < $to AND to_at > $from";
 
-/**
- * A session whose last record is this close to its certified time may still be running. Replayed
- * on 16 earlier import cuts of the INFRA sessions, with the hour of lag the preview has: of the
- * sessions with a record in the hour after the cut, a 15-minute margin caught 73 %, and this one
- * 89 %; 0.49 % of the sessions it called complete had such a record.
- */
-export const openSessionMs = 60 * 60_000;
-
-/**
- * A session's work inside the window may be missing, so it is incomplete, when it has no certified
- * time, or when the window reaches past its certified time and its last record is later than, or
- * within `openSessionMs` of, that time: its certification stops before its own last record, or it
- * may have run on after the import's newest record. The import's lag alone marks no session: the
- * page states it once as the time activity is measured through. `w` is the session's verified work
- * coverage and `s` its span; a session with no span counts as running to the window's end.
- */
-const workIncomplete = `w.complete_through IS NULL
-  OR ($to > w.complete_through AND coalesce(s.to_at, $to) > w.complete_through - ${openSessionMs})`;
 const sessionKeys = "SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each($keys)";
 
 export class TimelineRead {
