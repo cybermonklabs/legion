@@ -34,7 +34,7 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 
 const AttestationCaller = "attestation"
 
-func (s *completionWork) readAttestation(ctx context.Context, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64) (*intake.AttestationRead, *completionProblem) {
+func (s *completionWork) readAttestation(ctx context.Context, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, completionKey func(pass int) string) (*intake.AttestationRead, *completionProblem) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, nil
@@ -53,6 +53,32 @@ func (s *completionWork) readAttestation(ctx context.Context, p completionPositi
 	row, run := p.roleRow(role), p.roleEntry(role)
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
 		return nil, nil
+	}
+	if completionKey != nil && task.StepWait == record.StepWaitNone && record.AttestingStep(step) && !row.CompletedAt.IsZero() {
+		const unavailable = "could not read whether this completion was already received"
+		earlier := make([]string, 0, p.pass)
+		for pass := range p.pass {
+			earlier = append(earlier, completionKey(pass))
+		}
+		applied, err := intake.Applied(ctx, s.pool, "api", earlier)
+		if err != nil {
+			s.log.ErrorContext(ctx, "api: read whether an earlier pass took this completion", "issue", p.issue.Key, "error", err)
+			return nil, retryingCompletion(http.StatusInternalServerError, "RECORD_UNAVAILABLE", unavailable)
+		}
+		for _, key := range earlier {
+			if !applied[key] {
+				continue
+			}
+			refused, err := spentOnRefusal(ctx, s.pool, p.issue.Key, key)
+			if err != nil {
+				s.log.ErrorContext(ctx, "api: read whether the workflow core refused a completion", "issue", p.issue.Key, "error", err)
+				return nil, retryingCompletion(http.StatusInternalServerError, "RECORD_UNAVAILABLE", unavailable)
+			}
+			if !refused {
+				return nil, retryingCompletion(http.StatusConflict, "ATTESTATION_WAITING", "this step started again after it took this completion; "+
+					"the completion its earlier run sent stands; this call recorded nothing")
+			}
+		}
 	}
 	switch {
 	case task.StepWait == record.StepWaitNone:

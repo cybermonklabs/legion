@@ -176,7 +176,7 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 }
 
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
-	if _, err := pool.Exec(ctx, `
+	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = case
@@ -186,7 +186,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	`, repoFull, sha, notBefore, renamed, now.Add(CommitPullSettledFor)); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if err := execDiscoveryWrite(ctx, pool, `
 		delete from commit_pull_reads where (repo, sha) in (
 			select repo, sha from commit_pull_reads where not_before <= $1 for update skip locked
 		)
@@ -194,6 +194,18 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 		return fmt.Errorf("sweep the expired answered reads: %w", err)
 	}
 	return nil
+}
+
+func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, sql, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {

@@ -1290,6 +1290,67 @@ func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 	}
 }
 
+func TestGoalCheckNoticeOnlyPublishesForItsRootsOpening(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-1"
+	for _, tc := range []struct {
+		name, issue string
+		stale       bool
+		ended       bool
+	}{
+		{name: "older opening", issue: root, stale: true},
+		{name: "ended opening", issue: root, ended: true},
+		{name: "reparented", issue: "LEGION-2"},
+		{name: "same opening", issue: root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			opening := fmt.Sprintf("%s:1:%d", tc.issue, now.UnixMicro())
+			queued := opening
+			if tc.stale {
+				queued = fmt.Sprintf("%s:1:%d", tc.issue, now.Add(-time.Hour).UnixMicro())
+			}
+			if !tc.ended {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutGoalCheck(ctx, tx, record.GoalCheck{
+						Issue: tc.issue, Opening: opening, Generation: 1, OpenedAt: now, DueAt: now.Add(time.Hour),
+					})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.issue, record.Notice{
+				Kind: record.GoalCheckNotice, Role: claim.RoleArchitect, Reason: "Run the goal check.",
+				GoalCheck: &record.NoticeGoalCheck{Opening: queued},
+			}, now))
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaimOn(t, sup, root, supervise.StateReady, "ses_architect")
+			publisher := &outboxPublisher{}
+			var logs bytes.Buffer
+			runner := &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records,
+				notices: publisher, supervisor: sup, log: slog.New(slog.NewJSONHandler(&logs, nil)),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("execute goal-check notice: %v", err)
+			}
+			var want []string
+			if !tc.stale && !tc.ended && tc.issue == root {
+				want = []string{architectTopic(t, root)}
+			} else if !strings.Contains(logs.String(), `"opening":"`+queued+`"`) {
+				t.Errorf("notice drop did not log opening %q: %s", queued, logs.String())
+			}
+			if got := publisher.topics(); !slices.Equal(got, want) {
+				t.Errorf("goal-check notice published to %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4294,24 +4355,17 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
-	if a.remove == nil {
-		return nil
-	}
-	return a.remove(ctx, working, store)
-}
-
-func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
+func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	copies, err := workspace.TaskCopies(working)
-	if err != nil {
+	if err != nil || a.remove == nil {
 		return err
 	}
 	for _, task := range copies {
-		if err := a.Remove(ctx, task, store, log); err != nil {
+		if err := a.remove(ctx, task, store); err != nil {
 			return err
 		}
 	}
-	return a.Remove(ctx, working, store, log)
+	return a.remove(ctx, working, store)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
@@ -4348,6 +4402,7 @@ type outboxClaimStore struct {
 	claims     map[claim.Token]supervise.Claim
 	deliveries map[claim.Token]supervise.Delivery
 	supervisetest.Holds
+	supervisetest.AnsweredMarks
 	refused        error
 	onPut          func(supervise.Claim)
 	retirementMark int64

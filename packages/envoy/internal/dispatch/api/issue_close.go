@@ -494,7 +494,7 @@ func readerCloseRecord(record issueCloseRecord, sees func(string) bool) issueClo
 	return record
 }
 
-func (s *server) readCloseChecks(ctx context.Context, issueKey string) ([]displaymodel.CheckBlock, error) {
+func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) ([]displaymodel.CheckBlock, error) {
 	artifact, held, repo, err := s.verificationDocumentOfRead(ctx, issueKey)
 	if err != nil || !held {
 		return nil, err

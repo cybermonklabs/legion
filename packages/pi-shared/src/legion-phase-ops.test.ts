@@ -871,7 +871,7 @@ test("submit_review mints a grant and posts the review, its inline comments and 
 });
 
 test("submit_review refuses a missing or malformed launch head before minting a grant", async () => {
-  for (const head of [undefined, "", "not-a-head"]) {
+  for (const head of [undefined, "", "not-a-head", "b".repeat(63), "B".repeat(64)]) {
     const { ops, routes } = runtime();
     await expect(
       executePhaseOp(
@@ -881,6 +881,23 @@ test("submit_review refuses a missing or malformed launch head before minting a 
     ).rejects.toThrow("LEGION_REVIEW_HEAD");
     expect(routes).toEqual([]);
   }
+});
+
+test("submit_review posts the 64-digit launch head of a SHA-256 repository", async () => {
+  const head = "c".repeat(64);
+  const { ops, posted } = runtime();
+  await expect(
+    executePhaseOp(
+      { ...ops, env: { LEGION_REVIEW_HEAD: head } },
+      { op: "submit_review", event: "approve" }
+    )
+  ).resolves.toEqual(REVIEW_ANSWER);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    event: "approve",
+    body: "",
+    head,
+  });
 });
 
 test("submit_review never substitutes the pane head for a named pull request", async () => {
@@ -1502,7 +1519,7 @@ test("a root architect's handoff_complete with a field problem is refused for th
     [{ op: "handoff_complete", summary: "x", plan_rating: 4 }, "plan_rating without plan_reason"],
     [
       { op: "handoff_complete", phase: "plan" },
-      'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
+      'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, task_report, failed_tasks, merged_pull_request',
     ],
   ] as const) {
     await expect(executePhaseOp(root.ops, input)).rejects.toThrow(message);
@@ -1583,7 +1600,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, task_report, failed_tasks, merged_pull_request',
     ],
   ] as const;
   for (const [input, message] of refusals) {

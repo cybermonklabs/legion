@@ -111,7 +111,10 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
     ),
-    small = ["web/src/features/push"],
+    small = [
+        "web/src/components/list",
+        "web/src/features/push",
+    ],
 )
 
 test_suite(
@@ -163,6 +166,7 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = "test:harness",
+    tools = ["node"],
 )
 
 bun_test(
@@ -413,6 +417,7 @@ filegroup(
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-helpers.ts",
         "e2e/fake-broker-launcher.ts",
+        "e2e/fake-broker-pane.ts",
         "e2e/fake-broker-token.ts",
         "e2e/fake-embedder-helpers.ts",
         "e2e/fake-envoy.ts",
@@ -431,11 +436,13 @@ filegroup(
         "e2e/harness-ports.ts",
         "e2e/harness-processes.ts",
         "e2e/harness-real-broker.ts",
+        "e2e/harness-reaper.ts",
         "e2e/harness-signin.ts",
         "e2e/harness-start.ts",
         "e2e/http-relay.ts",
         "e2e/keyed-writes.ts",
         "e2e/local-instance-support.ts",
+        "e2e/loopback-listener.ts",
         "e2e/measure.ts",
         "e2e/migration-tables.ts",
         "e2e/one-pixel-png.ts",
@@ -455,11 +462,10 @@ filegroup(
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
-        "scripts/shell-quote.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
-    ] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
+    ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
 )
 
@@ -684,6 +690,7 @@ _BROWSER_GROUPS = [
         "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
         "number": number,
         "seconds": BROWSER_SPLIT_SPECS[spec]["seconds"] // len(BROWSER_SPLIT_SPECS[spec]["shards"]),
+        "size": BROWSER_SPLIT_SPECS[spec].get("size", "medium"),
         "specs": [spec],
         "split": "%d/%d" % (
             index + 1,
@@ -763,6 +770,7 @@ filegroup(
 _REAL_BROWSER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
+    "e2e/migrate-database.sh",
     "e2e/run-server.sh",
     "//packages/dispatch:e2e/tools/dispatch-browser-wait-for-store.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -772,10 +780,17 @@ _REAL_BROWSER_DATA = [
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
+_BROWSER_BUILT_RUNFILES = {
+    "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+}
+
+_FULL_SHARD_WORKERS = 4
+
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
-        size = "medium",
+        size = group.get("size", "medium"),
         command = [
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [
@@ -809,6 +824,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+            "DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS),
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         } if group["mode"] == "real" else {}),
@@ -821,10 +837,9 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         overlay = ":e2e_%s_closure" % group["id"],
         tags = [
             "browser",
-            "cpu:16",
+            "cpu:%d" % _FULL_SHARD_WORKERS,
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = ["node"] + ([
@@ -864,6 +879,12 @@ _STUB_ENGINE_SPECS = {
         _STUB_ENGINE_SPEC,
         "e2e/nav.stub.e2e.ts",
     ],
+}
+
+_STUB_ENGINE_CPUS = {
+    "stub-firefox": 3,
+    "stub-webkit": 2,
+    "stub-webkit-iphone": 3,
 }
 
 [
@@ -920,8 +941,8 @@ filegroup(
         overlay = ":" + project.replace("-", "_") + "_closure",
         tags = [
             "browser",
+            "cpu:%d" % _STUB_ENGINE_CPUS[project],
             "e2e-project:" + project,
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = [
@@ -964,9 +985,8 @@ bun_script_test(
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
+        "cpu:4",
         "e2e-project:chromium-alone",
-        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -989,12 +1009,12 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + ["e2e/answer-parties.bus.e2e.ts"],
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
+        "cpu:2",
         "e2e-project:chromium-bus",
-        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -1021,9 +1041,8 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "browser",
-        "cpu:16",
+        "cpu:3",
         "e2e-project:firefox-alone",
-        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -1054,9 +1073,8 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "browser",
-        "cpu:16",
+        "cpu:4",
         "e2e-project:webkit-alone",
-        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -1089,8 +1107,7 @@ bun_script_test(
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1112,11 +1129,11 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + ["e2e/search-tiers.e2e.ts"],
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
         "requires-userns",
         "x86_64",
     ],
@@ -1151,6 +1168,34 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ],
 )
 
+bun_script_test(
+    name = "e2e_going_agent",
+    size = "small",
+    before = _HOST_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-card-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-agent-answer.e2e.ts",
+        "e2e/going-answer.e2e.ts",
+        "e2e/going-card-ci.sh",
+        ":e2e_harness_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
 _MULTIPROCESS_PHASES = [
     (
         "dashboard_%d" % shard,
@@ -1168,6 +1213,11 @@ _MULTIPROCESS_PHASES = [
     (
         "define_recovery",
         ["define-recovery"],
+        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+    ),
+    (
+        "define_repeated_recovery",
+        ["define-repeated-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
     ),
     (
@@ -1246,8 +1296,7 @@ bun_script_test(
     ],
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:9",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1302,11 +1351,13 @@ bun_script_test(
     ],
     deadline = 59,
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_VERIFIED_GITHUB_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
+    },
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1344,11 +1395,13 @@ bun_script_test(
     ] + glob(["e2e/__screenshots__/**"]),
     deadline = 210,
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_VISUAL_RUNTIME": "$(rlocationpath :e2e_visual_runtime)",
+    },
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
         "x86_64",
     ],
     tools = [
@@ -1407,10 +1460,9 @@ _LAYOUT_SHARDS = 26
         overlay = API_GENERATED,
         tags = [
             "browser",
-            "cpu:16",
+            "cpu:8",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1445,8 +1497,8 @@ filegroup(
         ],
     ) + [
         "package.json",
-        "scripts/shell-quote.ts",
         "tsconfig.json",
+        "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -1474,6 +1526,31 @@ filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["e2e/acceptance/outside-agent-codex-install.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "verification_results_proof",
+    srcs = glob(
+        [
+            "e2e/fake-github*.ts",
+            "e2e/harness-*.ts",
+            "e2e/testdata/github-provider/**/*.json",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "e2e/configurations.ts",
+        "e2e/fake-envoy.ts",
+        "e2e/fake-envoy-publish.ts",
+        "e2e/loopback-listener.ts",
+        "e2e/playwright-argv.ts",
+        "package.json",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["e2e/fake-listener-account-token"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
