@@ -802,7 +802,7 @@ func retirementsDurable(ctx context.Context, store *bus.Client) error {
 	if err != nil {
 		return err
 	}
-	want := bus.ConsumerSettingsOf(topology.CatchupRetirementsFixedSettings().Config)
+	want := bus.DeclaredConsumerSettings(topology.CatchupRetirementsFixedSettings())
 	if !durable.ConsumerSettings.Equal(want) {
 		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t, delivers from the first request %t, filters on %q and has MaxAckPending %d, AckWait %s and MaxDeliver %d: the service requires the durable storage provisions, pulled %t, taking an explicit acknowledgement %t, delivering from the first request %t, filtering on %q, with MaxAckPending %d, AckWait %s and MaxDeliver %d, and never creates or changes it",
 			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.DeliverAll, durable.FilterSubjects, durable.MaxAckPending, durable.AckWait, durable.MaxDeliver,

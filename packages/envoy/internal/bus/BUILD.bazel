@@ -175,6 +175,7 @@ go_test(
         "consumer_info_time_test.go",
         "consumer_list_capture_test.go",
         "consumer_names_test.go",
+        "consumer_settings_test.go",
         "consumer_update_test.go",
         "core_messages_live_test.go",
         "core_permission_test.go",

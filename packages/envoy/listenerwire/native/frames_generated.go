@@ -96,6 +96,12 @@ const (
 	RoleCopyMsgIDPrefix = "role-copy:"
 )
 
+// FanoutMaxPartitions is the largest partition count fan-out runs, above the 128 at which its
+// benchmark stops: a readiness entry whose partitions is above it, or whose owner_phases holds more
+// than FanoutMaxPartitions + 1 entries, the router's slot among them, shows no ownership.
+// Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = 256
+
 // The fan-out series that catch-up's alert rules read.
 const (
 	FanoutHoldSecondsSeries   = "envoy_fanout_hold_seconds"

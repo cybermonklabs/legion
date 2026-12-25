@@ -1198,3 +1198,30 @@ func TestDispatchsRemovalRefusesAFoundChangeThatIsNotItsUnfollow(t *testing.T) {
 		validation()
 	})
 }
+
+// Dispatch's removal of a topic that a held context follows answers as the session's own unfollow
+// does while the hold stands: unavailable with the hold's 10-second retry, counted once under
+// reason context_held, with no write, and the context still follows the topic.
+func TestDispatchsRemovalOfAHeldContextAnswersTheHoldsRetry(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c := d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	putContextHold(t, d.r, c, listenerwire.CatchupContextHold{Replica: "1111111111111111", Attempt: "2222222222222222"}, 0)
+	last := d.bucketLast()
+	request := removal(rigSession, newChangeID(), alphaTopic)
+	answer := d.remove(request)
+	if answer.RequestID != request.RequestID || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable ||
+		answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != uint64(catchup.ContextHoldRenewEvery/time.Millisecond) {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("the removal of a held context was answered %s, want unavailable with the hold's %s retry", raw, catchup.ContextHoldRenewEvery)
+	}
+	if n := counter(t, d.a.service, `envoy_catchup_unavailable_answers_total{reason="context_held"}`); n != 1 {
+		t.Errorf("context_held = %d, want one", n)
+	}
+	if after := d.bucketLast(); after != last {
+		t.Errorf("the held removal moved the bucket's last sequence from %d to %d, want no write", last, after)
+	}
+	if !following(t, c, alphaTopic) {
+		t.Error("after the held removal C1 no longer follows T1")
+	}
+}

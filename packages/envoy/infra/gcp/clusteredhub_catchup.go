@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The rows of envoy-catchup's settings table (packages/envoy/internal/catchup/settings.go,
@@ -221,9 +222,9 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 // newClusteredHubCatchup resolves the catch-up service: nil without catchup. It refuses, each a
 // core.InputError naming the input, an empty or absent builds, an image not pinned by digest, an
 // image whose digest no entry of builds names, so that no pin goes below catch-up's first
-// production build, fewer than two replicas, no
-// natsAudience, one without authCallout or one checkNatsAudience refuses, no identity or one that is
-// not one NATS subject token, a context cap below two
+// production build, fewer than two replicas, no natsAudience, one without authCallout or one
+// checkNatsAudience refuses, no identity or one the role chain's builder refuses
+// (native.RoleChainReplyPrefix), as envoy-catchup does at its start, a context cap below two
 // or above listenerwire.CatchupSlotsMax, a duration that is not a Go duration at or above its row's
 // minimum, a page bound below one byte, the sender limit core.CheckSenderLimit refuses, and a
 // dispatchHealthUrl that is not an absolute http or https URL with a host and no user. The rule
@@ -267,9 +268,9 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if c.Identity == "" {
 		return nil, core.InputErrorf("catchup.identity", "catchup.identity is required: the catch-up identity the deployed grant of catchup-answer names, under whose reply prefix envoy-catchup takes the answers to its own requests as %s", catchupIdentitySetting)
 	}
-	if strings.ContainsAny(c.Identity, ".*> \t\r\n") {
-		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q must be one NATS subject token, with no dot, wildcard or white space: envoy-catchup reads it as %s and refuses to start on any other",
-			c.Identity, catchupIdentitySetting)
+	if _, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, c.Identity); err != nil {
+		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q must be one NATS subject token of at most %d bytes, with no dot, wildcard, white space or control character: envoy-catchup builds its reply prefix from %s with the role chain's builder and refuses to start on any identity that builder refuses",
+			c.Identity, native.RoleChainIdentityMaxBytes, catchupIdentitySetting)
 	}
 	if c.ContextCap < clusteredHubCatchupMinContextCap {
 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",

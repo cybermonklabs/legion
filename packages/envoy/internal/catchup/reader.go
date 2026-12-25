@@ -430,7 +430,7 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 		return out, nil
 	}
 	reader, err := s.store.OpenReader(ctx, native.MailboxStream, f.filter, f.start+1,
-		bus.WithReaderIdle(s.settings.ReadBound+readerIdleMargin), bus.WithReaderName(readerPrefix))
+		bus.WithReaderIdle(s.settings.ReadBound+readerIdleMargin), bus.WithReaderName(readerPrefix), bus.WithoutEmptyPullCount())
 	if err != nil {
 		return s.endedOr(ctx, out, fmt.Errorf("make a reader of %s from %d: %w", f.filter, f.start+1, err))
 	}

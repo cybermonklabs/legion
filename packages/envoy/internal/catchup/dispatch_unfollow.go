@@ -30,7 +30,7 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 	identity := strings.TrimPrefix(req.Subject(), strings.TrimSuffix(listenerwire.CatchupDispatchUnfollowPattern, "*"))
 	unavailable := func(cause string, err error) (listenerwire.CatchupDispatchUnfollowAnswer, bool) {
 		s.logger.Warn("catch-up answers Dispatch's removal unavailable: "+cause, "identity", identity, "session", request.SessionID, "change", request.Change, "error", err)
-		return refuse(unavailableRefusal())
+		return refuse(s.unavailableAnswer(err))
 	}
 	if !native.ValidNativeSessionID(request.SessionID) {
 		s.logger.Warn("catch-up refuses Dispatch's removal of a session that is not native", "identity", identity, "session", request.SessionID, "change", request.Change)
@@ -81,6 +81,9 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 					}
 				case c.h.registered() && followsNamedForm(c.h, named):
 					committed, counted, err = s.dispatchCommit(ctx, c, texts)
+					if err == nil && counted {
+						err = s.committedRemoval(ctx, conn, c, request.Change, named)
+					}
 					if err == nil && counted {
 						s.logger.Info("catch-up committed Dispatch's removal of a session's follow", "identity", identity, "asker_kind", request.Asker.Kind, "asker", request.Asker.ID,
 							"session", request.SessionID, "context", c.h.cid, "change", request.Change, "derived_change", c.derived, "requested_topics", texts, "seq", committed)
@@ -294,6 +297,15 @@ func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts [
 		return 0, false, noFollowInForce(err)
 	}
 	return commit.Seq, true, nil
+}
+
+func (s *Service) committedRemoval(ctx context.Context, conn *bus.Client, c dispatchContext, changeID string, named map[string]string) error {
+	h, err := s.readHead(ctx, conn, c.h.sid, c.h.cid)
+	if err != nil {
+		return err
+	}
+	_, err = s.dispatchContext(ctx, conn, h, changeID, named)
+	return err
 }
 
 func noFollowInForce(err error) error {

@@ -185,6 +185,12 @@ type Hooks struct {
 	BudgetSpeedUp           int64
 	CollectionRecordWriting func(context.Context, string) error
 	ConditionalWrite        func(context.Context, string, string, uint64) error
+	// WorkDropping is called when a stop of serving starts its stop of the queue's and the owner
+	// retirements' consumptions (dropWork), before it waits for any start or stop of them that runs.
+	WorkDropping func(ctx context.Context)
+	// WorkSettled is told, at the end of each start (takeWork) and each stop (dropWork) of those
+	// consumptions, whether both run.
+	WorkSettled func(ctx context.Context, running bool)
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
@@ -267,11 +273,20 @@ func SetHooks(cfg *Config, h Hooks) {
 		budgetSpeedUp:           h.BudgetSpeedUp,
 		collectionRecordWriting: h.CollectionRecordWriting,
 		conditionalWrite:        conditionalWrite,
+		workDropping:            h.WorkDropping,
+		workSettled:             h.WorkSettled,
 		pinnedURLs:              slices.Clone(h.PinnedURLs),
 		answerURLs:              slices.Clone(h.AnswerURLs),
 		sendingURLs:             slices.Clone(h.SendingURLs),
 		owedObserving:           new(atomic.Int64),
 	}
+}
+
+// SetReplyPrefixForTest has s's reply-prefix cause hold or not (setServing), as the hub's refusal
+// of the answering connection's reply prefix and a later ping it takes turn it, so a test closes
+// s's serving gate and opens it again.
+func SetReplyPrefixForTest(s *Service, holds bool) {
+	s.setServing(servingReplyPrefix, holds, "a test turns the reply-prefix cause")
 }
 
 // HandlersRunning is how many of s's endpoint handlers run now.

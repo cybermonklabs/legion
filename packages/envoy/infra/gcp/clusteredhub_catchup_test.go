@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // clusteredCatchupName is the catch-up service's name under clusteredArgs, <name>-catchup: its
@@ -438,6 +439,19 @@ func TestTheCatchupComponentRendersItsIdentity(t *testing.T) {
 	withCatchup(args).Identity = "catchup-of-the-hub"
 	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredCatchupName), "catchup"))
 	require.Equal(t, "catchup-of-the-hub", env["ENVOY_CATCHUP_IDENTITY"])
+}
+
+// An identity of 1,973 bytes, the longest token the role chain's builder takes and so the longest
+// envoy-catchup starts on, renders as ENVOY_CATCHUP_IDENTITY; one byte more is refused by name
+// (TestClusteredNatsHubResolverRefusesInvalidInputs).
+func TestTheCatchupComponentRendersTheLongestIdentityTheProgramTakes(t *testing.T) {
+	t.Parallel()
+	identity := strings.Repeat("a", native.RoleChainIdentityMaxBytes)
+	require.Len(t, identity, 1973)
+	args := clusteredArgs()
+	withCatchup(args).Identity = identity
+	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredCatchupName), "catchup"))
+	require.Equal(t, identity, env["ENVOY_CATCHUP_IDENTITY"])
 }
 
 // The Deployment rolls with maxUnavailable 0 and maxSurge 1, so a release whose replicas never

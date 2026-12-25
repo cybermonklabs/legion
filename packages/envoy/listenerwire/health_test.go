@@ -3,9 +3,11 @@ package listenerwire_test
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestTheHealthAnswerKeepsItsWireFields(t *testing.T) {
@@ -92,5 +94,27 @@ func assertHealthFields(t *testing.T, raw []byte, contract map[string]string) {
 		if got, present := fields[key]; !present || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s = %#v (present %t), want %#v", key, got, present, want)
 		}
+	}
+}
+
+// The contracts' largest partition count, native.FanoutMaxPartitions, is 256, and the largest
+// readiness body at it, with the router's slot and every slot in fan-out's longest phase, encodes to
+// exactly the bytes ReadinessHealthMaxBytes states.
+func TestTheReadinessBodyMaximumIsStatedAtFanoutMaxPartitions(t *testing.T) {
+	t.Parallel()
+	if native.FanoutMaxPartitions != 256 {
+		t.Fatalf("native.FanoutMaxPartitions = %d, want 256", native.FanoutMaxPartitions)
+	}
+	body := listenerwire.Health{Partitions: native.FanoutMaxPartitions, Service: listenerwire.FanoutReadinessService, Status: listenerwire.HealthHealthy}
+	for p := range native.FanoutMaxPartitions {
+		body.OwnerPhases = append(body.OwnerPhases, listenerwire.FanoutOwnerPhase{Slot: strconv.Itoa(p), Phase: "acquiring"})
+	}
+	body.OwnerPhases = append(body.OwnerPhases, listenerwire.FanoutOwnerPhase{Slot: listenerwire.FanoutRouterSlot, Phase: "acquiring"})
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the largest readiness body: %v", err)
+	}
+	if stated := listenerwire.ReadinessHealthMaxBytes(native.FanoutMaxPartitions, true); len(encoded) != stated {
+		t.Errorf("the largest readiness body at %d partitions with the router encodes to %d bytes, where ReadinessHealthMaxBytes states %d", native.FanoutMaxPartitions, len(encoded), stated)
 	}
 }

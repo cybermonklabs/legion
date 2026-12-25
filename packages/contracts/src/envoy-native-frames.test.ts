@@ -21,6 +21,7 @@ import {
   encodeStoredReadPage,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
+  FANOUT_MAX_PARTITIONS,
   FANOUT_MSG_ID_PREFIX,
   type FanoutMarkerInput,
   type FanoutMarkerKind,
@@ -1044,6 +1045,12 @@ describe("Nats-Time-Stamp", () => {
     ]) {
       expect(parseNatsTimeStamp(text)).toBeUndefined();
     }
+  });
+});
+
+describe("FANOUT_MAX_PARTITIONS", () => {
+  test("is 256, the largest partition count a readiness entry shows ownership at", () => {
+    expect(FANOUT_MAX_PARTITIONS).toBe(256);
   });
 });
 

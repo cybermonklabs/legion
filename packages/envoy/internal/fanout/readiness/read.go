@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -25,9 +26,6 @@ const (
 	// partition 0's five-minute puts, so one missed put does not read as not owned, plus the bound on
 	// the skew between the reader's clock and the server's that stored it.
 	Freshness = 10*time.Minute + contracts.ClockSkewBound
-	// maxPartitions is the largest partition count fan-out runs: an entry that carries more names a
-	// layout no fan-out runs, so its list proves no ownership.
-	maxPartitions = 256
 )
 
 // Ownership is a read's answer: whether fan-out owns its partitions, and where it does not, why.
@@ -88,11 +86,14 @@ func (r *Reader) Read(ctx context.Context, conn *bus.Client, now time.Time) (Own
 	if body.Partitions < 1 {
 		return notOwned("fan-out's readiness entry at %d carries no partition count", entry.Sequence)
 	}
-	if body.Partitions > maxPartitions {
-		return notOwned("fan-out's readiness entry at %d carries %d partitions, above the %d fan-out runs", entry.Sequence, body.Partitions, maxPartitions)
+	if body.Partitions > native.FanoutMaxPartitions {
+		return notOwned("fan-out's readiness entry at %d carries %d partitions, above the %d of native.FanoutMaxPartitions", entry.Sequence, body.Partitions, native.FanoutMaxPartitions)
 	}
 	if len(body.OwnerPhases) == 0 {
 		return notOwned("fan-out's readiness entry at %d lists no slot's owner phase", entry.Sequence)
+	}
+	if len(body.OwnerPhases) > native.FanoutMaxPartitions+1 {
+		return notOwned("fan-out's readiness entry at %d lists %d owner phases, above the %d of native.FanoutMaxPartitions partitions and %s", entry.Sequence, len(body.OwnerPhases), native.FanoutMaxPartitions+1, listenerwire.FanoutRouterSlot)
 	}
 	listed := make(map[string]bool, len(body.OwnerPhases))
 	partitions := 0

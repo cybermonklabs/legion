@@ -278,6 +278,9 @@ type hooks struct {
 	keyWindow       time.Duration
 	keyDrop         time.Duration
 	keySightingRead func(sid string, outcome keyOutcome)
+
+	workDropping func(ctx context.Context)
+	workSettled  func(ctx context.Context, running bool)
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -498,5 +501,17 @@ func (h hooks) conditional(ctx context.Context, kind writeKind, subject string, 
 func (h hooks) keySightingSettled(sid string, outcome keyOutcome) {
 	if h.keySightingRead != nil {
 		h.keySightingRead(sid, outcome)
+	}
+}
+
+func (h hooks) workDrops(ctx context.Context) {
+	if h.workDropping != nil {
+		h.workDropping(ctx)
+	}
+}
+
+func (h hooks) workSettles(ctx context.Context, running func() bool) {
+	if h.workSettled != nil {
+		h.workSettled(ctx, running())
 	}
 }

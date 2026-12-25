@@ -52,6 +52,7 @@ import {
   FANOUT_COPY_TTL,
   FANOUT_HOLD_OLDEST_AGE_SERIES,
   FANOUT_HOLD_SECONDS_SERIES,
+  FANOUT_MAX_PARTITIONS,
   FANOUT_MSG_ID_PREFIX,
   FRAME_HEADER,
   FRAME_ITEM_TYPES,
@@ -246,6 +247,12 @@ ${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
   ["FanoutMsgIDPrefix", FANOUT_MSG_ID_PREFIX],
   ["RoleCopyMsgIDPrefix", ROLE_COPY_MSG_ID_PREFIX],
 ])}
+// FanoutMaxPartitions is the largest partition count fan-out runs, above the 128 at which its
+// benchmark stops: a readiness entry whose partitions is above it, or whose owner_phases holds more
+// than FanoutMaxPartitions + 1 entries, the router's slot among them, shows no ownership.
+// Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = ${FANOUT_MAX_PARTITIONS}
+
 ${constBlock("// The fan-out series that catch-up's alert rules read.", [
   ["FanoutHoldSecondsSeries", FANOUT_HOLD_SECONDS_SERIES],
   ["FanoutHoldOldestAgeSeries", FANOUT_HOLD_OLDEST_AGE_SERIES],

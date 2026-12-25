@@ -541,7 +541,8 @@ type FanoutOwnerPhase struct {
 // ReadinessHealthMaxBytes is the encoded size of the largest readiness body fan-out stores with
 // partitions partitions, and the router's slot where router is set: Status healthy, Service
 // FanoutReadinessService, Partitions, one OwnerPhases entry for each slot in fan-out's longest
-// phase, and Google and OIDC null.
+// phase, and Google and OIDC null. The body's encoded maximum is its value at
+// native.FanoutMaxPartitions with the router.
 func ReadinessHealthMaxBytes(partitions int, router bool) int {
 	const entry = len(`{"slot":"","phase":""}`) + len(fanoutLongestPhase)
 	size := len(`{"google":null,"oidc":null,"owner_phases":[],"partitions":,"service":"","status":""}`) +

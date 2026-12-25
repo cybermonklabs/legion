@@ -524,6 +524,66 @@ func TestAClientSharingOpenBatchesWaitsForThePlacesTheOneBeforeLeftOpen(t *testi
 	}
 }
 
+// A batch whose first message the stream takes only after the batch has returned unanswered keeps
+// its place until openBatchTimeout after the stream's late answer, since the stream holds a batch
+// open that long after the last message it takes: the first messages of two batches are held on
+// their way to the server past their callers' one-second deadline, and sent on once a third batch,
+// queued behind the two, has given up at its own one-second deadline; a fourth batch then waits for
+// a place and sends nothing until openBatchTimeout after they were sent on, the server drops both
+// held batches at its timeout, and the fourth commits.
+func TestABatchWhoseFirstMessageArrivesLateKeepsItsPlaceUntilTheStreamDropsIt(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_LATE"
+	owner, _ := batchStream(t, stream, "batch.>")
+	advisories := abandoned(t, owner, stream)
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	client := serverClient(t, proxy.URL())
+	held := []*testnats.Withheld{proxy.Withhold("batch.0.a", ""), proxy.Withhold("batch.1.a", "")}
+	unanswered := make(chan error, 2)
+	for n := range 2 {
+		go func() {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+			defer cancel()
+			_, err := client.PublishBatch(ctx, stream, batchPair(n))
+			unanswered <- err
+		}()
+	}
+	for _, w := range held {
+		testwait.Receive(t, "a batch's first message held on its way to the server", w.Held())
+	}
+	for range 2 {
+		if err := testwait.Receive(t, "a batch whose first message is held", unanswered); err == nil {
+			t.Fatal("a batch whose first message never reached the server committed")
+		}
+	}
+	queued := make(chan struct{}, 1)
+	client.batchQueued = func() { queued <- struct{}{} }
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	_, err := client.PublishBatch(ctx, stream, batchPair(2))
+	cancel()
+	if err == nil {
+		t.Fatal("a third batch took a place while the two held batches kept theirs")
+	}
+	testwait.Receive(t, "the third batch to wait for a place", queued)
+	sentOn := time.Now()
+	for _, w := range held {
+		w.Release()
+	}
+	places := watchPlaces(client)
+	if _, err := client.PublishBatch(testwait.Context(t), stream, batchPair(3)); err != nil {
+		t.Fatalf("the batch after the two held ones: %v", err)
+	}
+	places.heldOpen(t, "the batch after two whose first messages reached the stream late", sentOn)
+	for range 2 {
+		if advisory := testwait.Receive(t, "the server to drop a held batch", advisories); advisory.Reason != "timeout" {
+			t.Errorf("the server dropped a held batch for %q, want its timeout", advisory.Reason)
+		}
+	}
+	if last := streamLast(t, owner, stream); last != 2 {
+		t.Errorf("the batches stored up to %d, want only the two messages of the one that committed", last)
+	}
+}
+
 // A bucket's stream at its byte limit refuses a two-message batch at its commit with
 // ErrBucketFull beside ErrStreamRefused: nats-server v2.15.4 answers the commit 10077, "maximum
 // bytes exceeded", and stores neither message, so the stream's last sequence does not move.

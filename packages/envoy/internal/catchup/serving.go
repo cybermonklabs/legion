@@ -214,6 +214,7 @@ func (s *Service) onStopServing(stop func(ctx context.Context)) {
 func (s *Service) takeWork(ctx context.Context) error {
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
+	defer s.hooks.workSettles(ctx, s.working)
 	if !s.serving() || s.stopped() {
 		return nil
 	}
@@ -236,12 +237,29 @@ func (s *Service) takeWork(ctx context.Context) error {
 	return nil
 }
 
-// dropWork stops the queue's and the owner retirements' consumptions: each pulls no more and
-// returns once its handlers have sent their outcomes.
+// dropWork stops the queue's and the owner retirements' consumptions where the replica serves
+// nothing once it holds workMu: each pulls no more and returns once its handlers have sent their
+// outcomes. A stop of serving runs it on a goroutine of its own, as the next registration runs its
+// takeWork, so whichever takes workMu last decides from the gate as it stands then: a stop that
+// comes once the replica serves again keeps both consumptions, which that takeWork found running
+// or started.
 func (s *Service) dropWork() {
+	ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+	defer cancel()
+	s.hooks.workDrops(ctx)
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
+	defer s.hooks.workSettles(ctx, s.working)
+	if s.serving() && !s.stopped() {
+		return
+	}
 	s.dropWorkLocked()
+}
+
+func (s *Service) working() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.consumption != nil && s.retirements != nil
 }
 
 func (s *Service) dropWorkLocked() {
