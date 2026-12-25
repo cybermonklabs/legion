@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# rt ARGS...: the remote-test runner holding one of N build-Job slots (default 12).
+lockdir="$TMPDIR/tester9444/locks"
+n=${RT_SLOTS:-12}
+while :; do
+  for s in $(seq 1 "$n"); do
+    exec {fd}>"$lockdir/rt-slot-$s.lock"
+    if flock -n "$fd"; then
+      "$LEGION_REMOTE_TEST" "$@"
+      exit $?
+    fi
+    exec {fd}>&-
+  done
+  sleep 10
+done

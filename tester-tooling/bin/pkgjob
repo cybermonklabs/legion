@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# pkgjob TAG REF MEM LABEL...: one --bazel builds Job at REF with every LABEL (c-owning's Job for one Bazel package);
+# log at logs/TAG.log; exit and labels to logs/exits. pkgresults.py reads each label's status from the log.
+set -u
+tag=$1 ref=$2 mem=$3; shift 3
+logs=$TMPDIR/tester9444/logs
+args=()
+for l in "$@"; do args+=(--bazel "$l"); done
+start=$(date +%s)
+"$TMPDIR/tester9444/bin/rt" --ref "$ref" --owner engineering --project infra --out "$logs/$tag.log" --title "t9444-$tag" ${mem:+--mem "$mem"} "${args[@]}" > "$logs/$tag.log.client" 2>&1
+rc=$?
+echo "$rc $(( $(date +%s) - start ))s $tag $ref pkg:$*" >> "$logs/exits"
+exit $rc

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# fetchart TAG: download the artifact archive the runner stored for Job TAG (the URI, size and sha256 its
+# log names), check its size and sha256, and extract it under art/TAG. Prints the test.log paths.
+set -eu
+d=$TMPDIR/tester9444
+tag=$1
+line=$(grep -aoE -- '--bazel: stored [a-z]+://[^ ]+artifacts\.tar\.gz, [0-9]+ bytes, sha256 [0-9a-f]+' "$d/logs/$tag.log" | tail -1)
+[ -n "$line" ] || { echo "no stored archive in logs/$tag.log" >&2; exit 1; }
+uri=$(echo "$line" | awk '{print $3}' | tr -d ,)
+size=$(echo "$line" | awk '{print $4}')
+sum=$(echo "$line" | awk '{print $7}')
+out=$d/art/$tag
+mkdir -p "$out"
+[ -f "$out/artifacts.tar.gz" ] || gcloud storage cp -q "$uri" "$out/artifacts.tar.gz" >/dev/null 2>&1
+[ "$(stat -c %s "$out/artifacts.tar.gz")" = "$size" ] || { echo "size mismatch" >&2; exit 1; }
+[ "$(sha256sum "$out/artifacts.tar.gz" | cut -d' ' -f1)" = "$sum" ] || { echo "sha256 mismatch" >&2; exit 1; }
+[ -d "$out/ordinary" ] || tar -xzf "$out/artifacts.tar.gz" -C "$out"
+echo "$sum" > "$out/.verified"
+find "$out" -name test.log

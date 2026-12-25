@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# job TAG REF LABEL [MEM] [extra rt args...]: one --bazel Job; log at logs/TAG.log; exit to logs/exits.
+set -u
+tag=$1 ref=$2 label=$3 mem=${4:-}
+shift 3; [ $# -gt 0 ] && shift
+logs=$TMPDIR/tester9444/logs
+out=$logs/$tag.log
+start=$(date +%s)
+"$TMPDIR/tester9444/bin/rt" --ref "$ref" --owner engineering --project infra --out "$out" --title "t9444-$tag" ${mem:+--mem "$mem"} "$@" --bazel "$label" > "$out.client" 2>&1
+rc=$?
+echo "$rc $(( $(date +%s) - start ))s $tag $ref $label" >> "$logs/exits"
+exit $rc

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# queue LISTFILE: one bin/job per line "TAG REF LABEL [MEM] [extra...]", at most MAX (12) at once, 20 s apart.
+set -u
+max=${MAX:-12}
+while read -r tag ref label mem extra; do
+  [ -z "$tag" ] && continue
+  case $tag in \#*) continue;; esac
+  while [ "$(jobs -rp | wc -l)" -ge "$max" ]; do wait -n; done
+  "$TMPDIR/tester9444/bin/job" "$tag" "$ref" "$label" ${mem:-} $extra &
+  sleep 20
+done < "$1"
+wait
