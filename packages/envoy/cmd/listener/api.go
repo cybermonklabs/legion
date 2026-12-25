@@ -2265,6 +2265,14 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusConflict, answer)
 				return
 			}
+			if errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrNoLeaderAnswer) || errors.Is(err, bus.ErrWriteUnknown) {
+				w.Header().Set("Retry-After", "1")
+				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+					Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, err),
+					Code:  listenerwire.CodeRoleClaimNotWritten,
+				})
+				return
+			}
 			if err != nil {
 				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 				return

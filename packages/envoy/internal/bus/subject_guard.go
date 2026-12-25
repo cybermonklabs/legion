@@ -49,10 +49,14 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 		"Subjects a stream's leader lists in its index but whose last message it cannot read, by stream and writer; each read wrote nothing")
 }
 
+// Requester sends a request and waits for its answer within ctx.
+type Requester interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+// JetStreamAPI supplies the leader reads and counter of the expected-empty guard.
 type JetStreamAPI struct {
-	Requests interface {
-		RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
-	}
+	Requests   Requester
 	Prefix     string
 	Unreadable *metrics.Counter
 }
@@ -155,25 +159,14 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 	if err != nil {
 		return false, false, err
 	}
-	if !leaderRuleHolds(page.Cluster, answer.Data) {
+	if !leaderRuleHolds(page.Cluster, page.Config.Replicas) {
 		return false, false, nil
 	}
 	return page.State.Subjects[subject] > 0, true, nil
 }
 
-func leaderRuleHolds(cluster *jetstream.ClusterInfo, answer []byte) bool {
-	if answeredByLeader(cluster) != nil {
-		return false
-	}
-	if cluster.LeaderSince != nil {
-		return true
-	}
-	var info struct {
-		Config struct {
-			Replicas int `json:"num_replicas"`
-		} `json:"config"`
-	}
-	return json.Unmarshal(answer, &info) == nil && info.Config.Replicas <= 1
+func leaderRuleHolds(cluster *jetstream.ClusterInfo, replicas int) bool {
+	return answeredByLeader(cluster) == nil && (cluster.LeaderSince != nil || replicas <= 1)
 }
 
 func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
@@ -229,7 +222,7 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 		return none, valueHeld(stream, subject, read.Seq)
 	}
 	written, err := write(ctx, read.Seq)
-	if !refusedAsWrongLastSequence(err) {
+	if !isWrongLastSequence(err) {
 		return written, err
 	}
 	return none, readAfterRefusal(ctx, api, stream, subject, writer, err)
@@ -237,16 +230,6 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 
 func valueHeld(stream, subject string, seq uint64) error {
 	return fmt.Errorf("bus: stream %s, subject %s holds a value at sequence %d: %w", stream, subject, seq, ErrSubjectExists)
-}
-
-func refusedAsWrongLastSequence(err error) bool {
-	var legacy *nats.APIError
-	if errors.As(err, &legacy) {
-		return legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant
-	}
-	var current *jetstream.APIError
-	return errors.As(err, &current) &&
-		(current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
 }
 
 func readAfterRefusal(ctx context.Context, api JetStreamAPI, stream, subject, writer string, refused error) error {
@@ -268,26 +251,15 @@ func readAfterRefusal(ctx context.Context, api JetStreamAPI, stream, subject, wr
 // it, so the write was not sent.
 var ErrChangedSinceRead = errors.New("the subject changed since the writer read it")
 
-// CreateIfAbsentKeepingRead is CreateIfAbsent for a writer that read the subject empty and keeps
-// that read: a role claim (row A4) and a consumer-repair claim (row A16). A delete or purge marker
-// the guard finds is a release made since that read, so it answers ErrChangedSinceRead and never
-// writes at the marker's revision, which could land over a newer claim's release. A write the
-// stream refuses as wrong last sequence is read again and answered as CreateIfAbsent answers it.
+// CreateIfAbsentKeepingRead is CreateIfAbsent for a writer that keeps its earlier read of an empty
+// subject. A delete or purge marker is a release since that read: adopting its revision could
+// overwrite a newer claim's release.
 func CreateIfAbsentKeepingRead[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context) (A, error)) (A, error) {
-	var none A
-	read, err := ReadSubject(ctx, api, stream, subject, writer)
-	if err != nil {
-		return none, err
-	}
-	switch {
-	case read.Listed && read.Marker:
-		return none, fmt.Errorf("bus: stream %s, subject %s holds a marker at sequence %d: %w", stream, subject, read.Seq, ErrChangedSinceRead)
-	case read.Listed:
-		return none, valueHeld(stream, subject, read.Seq)
-	}
-	written, err := write(ctx)
-	if !refusedAsWrongLastSequence(err) {
-		return written, err
-	}
-	return none, readAfterRefusal(ctx, api, stream, subject, writer, err)
+	return CreateIfAbsent(ctx, api, stream, subject, writer, func(ctx context.Context, expected uint64) (A, error) {
+		if expected != 0 {
+			var none A
+			return none, fmt.Errorf("bus: stream %s, subject %s holds a marker at sequence %d: %w", stream, subject, expected, ErrChangedSinceRead)
+		}
+		return write(ctx)
+	})
 }
