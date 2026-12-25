@@ -4,7 +4,7 @@
 # must fail: TestAnExtraServersAnswerDoesNotStandInForAMissingOne
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -198,6 +198,9 @@
+@@ -216,6 +216,9 @@
  	if err != nil {
  		return nil, err
  	}
@@ -14,7 +14,7 @@
  	passes := make(map[string]pass, len(raws))
  	answered := make([]string, 0, len(raws))
  	var problems []string
-@@ -208,7 +211,7 @@
+@@ -226,7 +229,7 @@
  		}
  		name := a.Server.Name
  		answered = append(answered, name)
@@ -23,9 +23,9 @@
  			problems = append(problems, strconv.Quote(name)+" is no declared server")
  			continue
  		}
-@@ -223,7 +226,7 @@
- 		passes[name] = pass{id: a.Server.ID, accounts: accounts}
+@@ -242,7 +245,7 @@
  	}
+ 	loud := len(problems) > 0
  	for _, server := range r.o.Servers {
 -		if _, ok := passes[server]; !ok {
 +		if _, ok := passes[server]; !ok && false {
