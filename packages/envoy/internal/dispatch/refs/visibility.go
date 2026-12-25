@@ -48,8 +48,8 @@ import (
 // Beside its predicate, each entry that resolves names its kind's access rule (nodeKind.access):
 // whether the reader's viewer may read a node of the kind, by the project or the conversation the
 // node belongs to. A loader binds it only where the viewer does not see every row (readerAccess),
-// so a read that sees every row sends the statement it sent before, and init refuses a kind that
-// resolves with no rule, so a new kind cannot reach a reader by omission (registryRefusal).
+// and init refuses a kind that resolves with no rule, so a new kind cannot reach a reader by
+// omission (registryRefusal).
 // TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
 // store resolves, in both directions, and holds every read's own SQL to predicates this file
 // rendered.

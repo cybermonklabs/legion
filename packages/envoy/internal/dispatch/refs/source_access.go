@@ -74,16 +74,10 @@ func heldAccess(args *[]any, who model.Actor, kind, idExpr, seen string, byRefKe
 func everyReader(string, string, bool, func() string) string { return everyRowTrue }
 
 func issueSourceReadable(id, _ string, _ bool, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
 	return access.IssueProjectClause(id, viewer())
 }
 
 func artifactSourceReadable(id, _ string, byRefKey bool, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
 	named := `source_document.id = ` + store.CastableUUID(id)
 	if byRefKey {
 		named = `source_document.ref_key = ` + id
@@ -115,9 +109,6 @@ func documentReadable(alias, seen string, viewer func() string) string {
 }
 
 func componentSourceReadable(id, _ string, _ bool, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
 	return `exists (select 1 from components source_component
 			where source_component.project_key = split_part(` + id + `, '/', 1)
 			and source_component.project_key || '/' || source_component.id = ` + id + `
@@ -125,30 +116,18 @@ func componentSourceReadable(id, _ string, _ bool, viewer func() string) string 
 }
 
 func personSourceReadable(id, _ string, _ bool, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
 	return access.PersonClause(id, viewer())
 }
 
 func sessionSourceReadable(id, _ string, _ bool, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
 	return access.SessionClause(id, viewer())
 }
 
 func roleSourceReadable(id, _ string, _ bool, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
 	return access.RoleClause(id, viewer())
 }
 
 func pageSourceReadable(id, _ string, _ bool, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
 	role, session := graphstore.RolePageID(""), graphstore.SessionPageID("")
 	return `(case when starts_with(` + id + `, '` + role + `') then ` + access.RoleClause(pageSubject(id, role), viewer()) + `
 			when starts_with(` + id + `, '` + session + `') then ` + access.SessionClause(pageSubject(id, session), viewer()) + `
@@ -160,9 +139,6 @@ func pageSubject(id, prefix string) string {
 }
 
 func resultSourceReadable(id, _ string, _ bool, viewer func() string) string {
-	if viewer == nil {
-		return everyRowTrue
-	}
 	return `exists (select 1 from check_results source_result where source_result.id = ` + store.CastableUUID(id) +
 		` and ` + access.ResultClause("source_result", viewer()) + ` offset 0)`
 }
@@ -170,9 +146,6 @@ func resultSourceReadable(id, _ string, _ bool, viewer func() string) string {
 func itemSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id, _ string, _ bool, viewer func() string) string {
-		if viewer == nil {
-			return everyRowTrue
-		}
 		owners, rule := itemReadable(kind, "source_item", viewer())
 		return `exists (select 1 from ` + tables.items + ` source_item` + owners + ` where source_item.id = ` + store.CastableUUID(id) +
 			` and ` + rule + ` offset 0)`
@@ -182,9 +155,6 @@ func itemSourceReadable(kind ItemKind) sourceAccessRule {
 func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id, _ string, _ bool, viewer func() string) string {
-		if viewer == nil {
-			return everyRowTrue
-		}
 		owners, rule := itemReadable(kind, "source_item", viewer())
 		return `exists (select 1 from ` + tables.blocks + ` source_block
 			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + owners + `
@@ -203,9 +173,6 @@ func itemReadable(kind ItemKind, alias, viewer string) (owners, rule string) {
 
 func storeSourceReadable(kind string) sourceAccessRule {
 	return func(id, _ string, _ bool, viewer func() string) string {
-		if viewer == nil {
-			return everyRowTrue
-		}
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
 			and ` + access.StoreNodeClause("source_node.project_key", "source_node.parties", viewer()) + ` offset 0)`
