@@ -129,7 +129,7 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
 		return MergeResult{}, err
 	}
-	_, applyErr := r.exec(ctx, env, patch, "apply", "--cached", "--3way", "--whitespace=nowarn", "-")
+	_, applyErr := r.exec(ctx, env, patch, "apply", "--cached", "--whitespace=nowarn", "-")
 	if applyErr != nil && exitCode(applyErr) != 1 {
 		return MergeResult{}, applyErr
 	}
