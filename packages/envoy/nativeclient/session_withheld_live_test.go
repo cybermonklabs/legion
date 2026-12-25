@@ -132,7 +132,7 @@ func (s *mailboxCatchup) serve(t *testing.T, cid string, pair native.ContextReti
 		if err != nil {
 			return nil, err
 		}
-		answer, err := s.tailAnswer(ctx, req.RequestID, pair)
+		answer, err := s.tailAnswer(ctx, cid, req.RequestID, pair)
 		if err != nil {
 			return nil, err
 		}
@@ -195,12 +195,16 @@ func (s *mailboxCatchup) tail(ctx context.Context) (uint64, time.Time, error) {
 }
 
 // tailAnswer is the answer of tail check id: registered at pair, its triple captured now.
-func (s *mailboxCatchup) tailAnswer(ctx context.Context, id string, pair native.ContextRetirementPair) (listenerwire.CatchupTailAnswer, error) {
+func (s *mailboxCatchup) tailAnswer(ctx context.Context, cid, id string, pair native.ContextRetirementPair) (listenerwire.CatchupTailAnswer, error) {
 	last, at, err := s.tail(ctx)
 	if err != nil {
 		return listenerwire.CatchupTailAnswer{}, err
 	}
 	identity, through := s.current()
+	last, err = tailMailbox(ctx, s.leader, cid, identity, pair, last)
+	if err != nil {
+		return listenerwire.CatchupTailAnswer{}, err
+	}
 	return listenerwire.CatchupTailAnswer{RequestID: id, Result: &listenerwire.CatchupTailResult{
 		MailboxStreamID: identity, RestoredThrough: through, TailSeq: last, TailAt: at, Registration: tailRegistrationOf(pair, s.identity, at),
 	}}, nil
@@ -249,7 +253,7 @@ func (s *mailboxCatchup) read(ctx context.Context, cid string, req listenerwire.
 	var frames []*nats.Msg
 	for seq := last + 1; seq <= tailSeq; seq++ {
 		item, err := s.leader.MessageAt(ctx, native.MailboxStream, seq)
-		if errors.Is(err, nats.ErrMsgNotFound) {
+		if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, bus.ErrNoMessage) {
 			continue
 		}
 		if err != nil {
@@ -285,7 +289,7 @@ func (s *mailboxCatchup) read(ctx context.Context, cid string, req listenerwire.
 	}
 	s.reads.add(served)
 	return frames, listenerwire.CatchupCatchupAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupFramesResult{
-		MailboxStreamID: identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last,
+		MailboxStreamID: identity, TailSeq: last, TailAt: at, LastFrameSeq: last,
 	}}, nil
 }
 

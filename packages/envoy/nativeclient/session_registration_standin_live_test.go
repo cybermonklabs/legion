@@ -3,8 +3,10 @@
 package nativeclient_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -213,6 +215,10 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 		mu.Lock()
 		pair := native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}
 		mu.Unlock()
+		last, err = tailMailbox(ctx, leader, r.ctx, identity, pair, last)
+		if err != nil {
+			return nil, err
+		}
 		return listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupTailResult{
 			MailboxStreamID: identity, TailSeq: last, TailAt: at, Registration: tailRegistrationOf(pair, identity, at),
 		}})
@@ -262,10 +268,13 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 		}
 		for seq := last + 1; seq <= tailSeq; seq++ {
 			item, err := leader.MessageAt(ctx, native.MailboxStream, seq)
+			if errors.Is(err, bus.ErrNoMessage) {
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
-			if item.Subject != r.mailbox {
+			if item.Subject != r.mailbox && (req.ReadSeq == nil || !strings.HasPrefix(item.Subject, native.SessionMailboxPrefix+liveSession+".")) {
 				continue
 			}
 			header, err := native.BuildServiceFrame(native.ServiceFrame{
@@ -288,7 +297,7 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 			return nil, err
 		}
 		return listenerwire.EncodeCatchup(listenerwire.CatchupCatchupAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupFramesResult{
-			MailboxStreamID: identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last,
+			MailboxStreamID: identity, TailSeq: last, TailAt: at, LastFrameSeq: last,
 		}})
 	})
 	return s

@@ -1054,8 +1054,8 @@ func (r *liveRig) registrationOn(tap *wireTap) listenerwire.CatchupRegisterResul
 //     gap, and the gap writes no position: the write after the registration's is copy 1's receipt,
 //     at repeats 0;
 //   - no copy above the watermark: the stream holds a copy of another session's alone, so the read
-//     returns no copy, and its answer carries the gap with first_seq its tail L + 1. The host is
-//     shown that gap alone before the read's end is written, with mailbox_seq 0 and repeats 0.
+//     returns no copy, and its answer carries the gap with first_seq the captured stream tail + 1.
+//     The host is shown that gap alone before the read's end is written, with mailbox_seq 0 and repeats 0.
 //
 // Catches: a library that takes the void watermark as no gap, which loses the mail retention took
 // in silence; one that reports the gap only once the answer comes, after the copy whose frame came
@@ -1103,22 +1103,22 @@ func TestLibsVMergedViewARegistrationAnswerWithNoWatermarkMakesTheFirstReadRepor
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: peerSession, ContextID: peerCtx, Data: r.envelope(50)})
+		captured := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: peerSession, ContextID: peerCtx, Data: r.envelope(50)})
 		tap := newWireTap()
 		r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 			tap.on(cfg)
 		})
 		_, _, prefix := r.subjects()
 		_, _, read := r.readResult(tap, serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), prefix, 0)
-		if read.LastFrameSeq != 0 || read.Gap == nil || read.Gap.Kind != native.GapKindRetention || read.Gap.FirstSeq != read.TailSeq+1 {
-			t.Fatalf("the read was answered %+v, want no frame and the retention gap from its tail %d plus one", read, read.TailSeq)
+		if read.LastFrameSeq != 0 || read.Gap == nil || read.Gap.Kind != native.GapKindRetention || read.Gap.FirstSeq != captured+1 {
+			t.Fatalf("the read was answered %+v, want no frame and the retention gap from captured stream tail %d plus one", read, captured)
 		}
 		end := r.positionOf(r.ctx, "the read's end written", func(p native.NativePosition) bool {
 			return p.ReadSeq >= read.TailSeq && p.Outcome == native.OutcomeAccounted
 		})
 		calls := r.host.calls.all()
-		if len(calls) != 1 || calls[0].gap == nil || calls[0].gap.Kind != native.GapKindRetention || calls[0].gap.FirstSeq != read.TailSeq+1 {
-			t.Fatalf("with the read's end written the host was shown %q, want the retention gap from the tail %d plus one alone", shown(calls), read.TailSeq)
+		if len(calls) != 1 || calls[0].gap == nil || calls[0].gap.Kind != native.GapKindRetention || calls[0].gap.FirstSeq != captured+1 {
+			t.Fatalf("with the read's end written the host was shown %q, want the retention gap from captured stream tail %d plus one alone", shown(calls), captured)
 		}
 		if a := r.registrationOn(tap); a.AccountedSeq != 0 || !a.AccountedAt.IsZero() {
 			t.Fatalf("the registration was answered %+v, want no watermark", a)

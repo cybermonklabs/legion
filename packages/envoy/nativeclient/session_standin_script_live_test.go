@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -50,6 +49,7 @@ type scriptedCatchup struct {
 	restoredThrough *uint64
 	// reads is each read request the stand-in served.
 	reads []listenerwire.CatchupCatchupRequest
+	now   func() time.Time
 }
 
 // restore has the stand-in serve ENVOY_MAILBOXES as the stream identity, which a restore through
@@ -80,7 +80,7 @@ type scriptedCall struct {
 // events.
 func startScriptedCatchup(t *testing.T, r *liveRig, events *recorded[string], others ...string) *scriptedCatchup {
 	t.Helper()
-	s := &scriptedCatchup{r: r, calls: &recorded[*scriptedCall]{}, events: events, failures: &recorded[error]{},
+	s := &scriptedCatchup{r: r, calls: &recorded[*scriptedCall]{}, events: events, failures: &recorded[error]{}, now: time.Now,
 		identity: r.writer.MailboxIdentity(), taken: map[*scriptedCall]bool{}}
 	ctx := testwait.Context(t)
 	conn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
@@ -146,7 +146,7 @@ func mailboxOfLive(t *testing.T, cid string) string {
 // answer. As the catch-up service does, it reads the watermark of the context's position: where
 // the stream no longer holds a sequence above its accounted_seq that the read passes, a copy gone
 // by retention, the read reports a retention gap, on the frame of the first copy it returns above
-// accounted_seq, or in its answer at its tail plus one where it returns none.
+// accounted_seq, or in its answer at the captured stream tail plus one where it returns none.
 func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *bus.Client, sender *nats.Conn, cid, mailbox, live string) error {
 	req, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupRequest](msg.Data)
 	if err != nil {
@@ -171,25 +171,29 @@ func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *
 		return err
 	}
 	var items []bus.SubjectMessage
-	lost := false
-	prefix := native.SessionMailboxPrefix + liveSession + "."
-	for seq := last + 1; seq <= tailSeq; seq++ {
-		item, err := leader.MessageAt(ctx, native.MailboxStream, seq)
-		if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, bus.ErrNoMessage) {
-			lost = lost || seq > accounted
-			continue
+	filter := mailbox
+	if merged {
+		filter = native.SessionMailboxPrefix + liveSession + ".*"
+	}
+	lost, err := s.streamLostAbove(ctx, leader, last, tailSeq, accounted)
+	if err != nil {
+		return err
+	}
+	for next := last + 1; next <= tailSeq; {
+		item, err := leader.NextBySubject(ctx, native.MailboxStream, filter, next)
+		if errors.Is(err, bus.ErrNoMessage) || item.Sequence > tailSeq {
+			break
 		}
 		if err != nil {
 			return err
 		}
-		if item.Subject == mailbox || (merged && strings.HasPrefix(item.Subject, prefix)) {
-			items = append(items, item)
-		}
+		items = append(items, item)
+		next = item.Sequence + 1
 	}
 	gapDue := lost
 	identity, _ := s.served()
 	for _, item := range items {
-		carries := gapDue && item.Sequence > accounted
+		carries := gapDue && item.Sequence > accounted && len(item.Header[native.HeaderMarker]) == 0
 		header, err := native.BuildServiceFrame(native.ServiceFrame{
 			Kind:         native.FrameKindCatchup,
 			Stored:       native.StoredCopy{Subject: item.Subject, Sequence: item.Sequence, StoredAt: item.Time, Headers: item.Header},
@@ -210,7 +214,7 @@ func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *
 	if err := sender.FlushWithContext(ctx); err != nil {
 		return err
 	}
-	result := &listenerwire.CatchupFramesResult{MailboxStreamID: identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last}
+	result := &listenerwire.CatchupFramesResult{MailboxStreamID: identity, TailSeq: last, TailAt: at, LastFrameSeq: last}
 	if gapDue {
 		result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: tailSeq + 1}
 	}
@@ -224,26 +228,97 @@ func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *
 	return msg.Respond(body)
 }
 
-// accountedSeq is the accounted_seq of the watermark that context cid's position holds at the
-// positions stream's leader, 0 for no position or one under another mailbox stream identity, whose
-// watermark the catch-up service does not take.
-func (s *scriptedCatchup) accountedSeq(ctx context.Context, cid string) (uint64, error) {
+func (s *scriptedCatchup) streamLostAbove(ctx context.Context, leader *bus.Client, start, captured, accounted uint64) (bool, error) {
+	from := max(start, accounted) + 1
+	if from > captured {
+		return false, nil
+	}
+	stream, err := s.r.operator.Stream(ctx, native.MailboxStream)
+	if err != nil {
+		return false, err
+	}
+	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
+	if err != nil {
+		return false, err
+	}
+	if info.State.Msgs == 0 || from < info.State.FirstSeq || slices.ContainsFunc(info.State.Deleted, func(seq uint64) bool { return seq >= from && seq <= captured }) {
+		return true, nil
+	}
+	newest, err := leader.LastBySubject(ctx, native.MailboxStream, ">")
+	if errors.Is(err, bus.ErrNoMessage) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return newest.Sequence < captured, nil
+}
+
+func mailboxPosition(ctx context.Context, leader *bus.Client, cid string) (native.NativePosition, error) {
 	key, err := native.NativePositionKeySubject(liveSession, cid)
 	if err != nil {
-		return 0, err
+		return native.NativePosition{}, err
 	}
-	stream, err := s.r.operator.Stream(ctx, positionsStream)
+	msg, err := leader.LastBySubject(ctx, positionsStream, key)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return native.NativePosition{}, nil
+	}
 	if err != nil {
-		return 0, err
+		return native.NativePosition{}, err
 	}
-	msg, err := stream.GetLastMsgForSubject(ctx, key)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	if op := nats.Header(msg.Header).Get("KV-Operation"); op == "DEL" || op == "PURGE" {
+		return native.NativePosition{}, nil
+	}
+	return native.DecodeNativePosition(msg.Data)
+}
+
+func mailboxTail(ctx context.Context, leader *bus.Client, cid string, ownOnly bool, captured uint64) (uint64, error) {
+	filter := native.SessionMailboxPrefix + liveSession + ".*"
+	if ownOnly {
+		var err error
+		filter, err = native.SessionMailboxSubject(liveSession, cid)
+		if err != nil {
+			return 0, err
+		}
+	}
+	item, err := leader.LastBySubject(ctx, native.MailboxStream, filter)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
-	p, err := native.DecodeNativePosition(msg.Data)
+	if item.Sequence <= captured {
+		return item.Sequence, nil
+	}
+	var last uint64
+	for last < captured {
+		item, err = leader.NextBySubject(ctx, native.MailboxStream, filter, last+1)
+		if errors.Is(err, bus.ErrNoMessage) || item.Sequence > captured {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+		last = item.Sequence
+	}
+	return last, nil
+}
+
+func tailMailbox(ctx context.Context, leader *bus.Client, cid, identity string, pair native.ContextRetirementPair, captured uint64) (uint64, error) {
+	p, err := mailboxPosition(ctx, leader, cid)
+	if err != nil {
+		return 0, err
+	}
+	ownOnly := p.Activated && p.MailboxStreamID == identity && p.RegistrationSeq == pair.Seq && p.RegistrationStream == pair.Stream
+	return mailboxTail(ctx, leader, cid, ownOnly, captured)
+}
+
+// accountedSeq is the accounted_seq of the watermark that context cid's position holds at the
+// positions stream's leader, 0 for no position or one under another mailbox stream identity, whose
+// watermark the catch-up service does not take.
+func (s *scriptedCatchup) accountedSeq(ctx context.Context, cid string) (uint64, error) {
+	p, err := mailboxPosition(ctx, &bus.Client{Conn: s.r.operator.Conn()}, cid)
 	if identity, _ := s.served(); err != nil || p.MailboxStreamID != identity {
 		return 0, err
 	}
@@ -252,7 +327,10 @@ func (s *scriptedCatchup) accountedSeq(ctx context.Context, cid string) (uint64,
 
 // tail is ENVOY_MAILBOXES's last sequence and the time read just before it.
 func (s *scriptedCatchup) tail(ctx context.Context) (uint64, time.Time, error) {
-	at := time.Now().UTC()
+	s.mu.Lock()
+	now := s.now
+	s.mu.Unlock()
+	at := now().UTC()
 	mailboxes, err := s.r.operator.Stream(ctx, native.MailboxStream)
 	if err != nil {
 		return 0, time.Time{}, err
@@ -365,6 +443,10 @@ func (s *scriptedCatchup) tailRegistered(t *testing.T, c *scriptedCall, pair nat
 		t.Fatal(err)
 	}
 	identity, restoredThrough := s.served()
+	last, err = tailMailbox(testwait.Context(t), &bus.Client{Conn: s.r.operator.Conn()}, c.ctx, identity, pair, last)
+	if err != nil {
+		t.Fatal(err)
+	}
 	reg := tailRegistrationOf(pair, identity, at)
 	reg.AccountedSeq, reg.AccountedAt = accountedSeq, accountedAt
 	c.answer(encoded(t, listenerwire.CatchupTailAnswer{RequestID: c.tailID(t), Result: &listenerwire.CatchupTailResult{

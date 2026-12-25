@@ -132,7 +132,7 @@ func (v *restoredView) serve(req listenerwire.CatchupCatchupRequest) []nativecli
 	}
 	return append(effects, r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
 		RequestID: req.RequestID,
-		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: streamB, TailSeq: v.tailSeq(), TailAt: r.now, LastFrameSeq: last},
+		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: streamB, TailSeq: max(from, v.tailSeq(req.MailboxSeq != nil)), TailAt: r.now, LastFrameSeq: last},
 	}})...)
 }
 
@@ -143,15 +143,23 @@ func (v *restoredView) tail(id string) []nativeclient.Effect {
 	if v.inForce != nil {
 		reg = *v.inForce
 	}
+	p := r.view()
+	ownOnly := p.Activated && p.MailboxStreamID == streamB && p.RegistrationSeq == reg.Seq && p.RegistrationStream == reg.Stream
 	through := v.through
 	return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, RestoredThrough: &through, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: id,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: v.tailSeq(), TailAt: r.now, Registration: reg},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: v.tailSeq(ownOnly), TailAt: r.now, Registration: reg},
 	}})
 }
 
-func (v *restoredView) tailSeq() uint64 {
-	return v.frames[len(v.frames)-1].seq
+func (v *restoredView) tailSeq(ownOnly bool) uint64 {
+	for i := len(v.frames) - 1; i >= 0; i-- {
+		f := v.frames[i]
+		if !f.gone && (!ownOnly || f.own) {
+			return f.seq
+		}
+	}
+	return 0
 }
 
 // want requires the context activated at point, and the host shown exactly the copies of inView,
