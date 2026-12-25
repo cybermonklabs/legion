@@ -129,9 +129,12 @@ func checkStackRules(out *result, rules *[]branchRule) {
 			}
 			for _, check := range rule.Parameters.RequiredChecks {
 				switch {
-				case check.Context != checknames.MergeBotCheck && check.IntegrationID != nil && *check.IntegrationID == legionAppID:
-					out.unread("main's rules require %s from App %d, which posts only merge-bot in the run, so nothing would post %s", check.Context, legionAppID, check.Context)
 				case check.Context != checknames.MergeBotCheck:
+					from := "any App"
+					if check.IntegrationID != nil {
+						from = fmt.Sprintf("App %d", *check.IntegrationID)
+					}
+					out.unread("main's rules require %s from %s (ruleset %d): the profile %s requires merge-bot from App %d alone", check.Context, from, rule.RulesetID, stackProfileCutover, legionAppID)
 				case check.IntegrationID == nil:
 					mergeBot = true
 					out.unread("main's rules require merge-bot from any App, not App %d", legionAppID)

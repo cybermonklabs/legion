@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const stackProfileCutover = "cutover"
+
 const (
 	caseNoMergeMethod  = "no-merge-method"
 	caseLowerUnchecked = "lower-layer-unchecked"

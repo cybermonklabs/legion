@@ -2,25 +2,37 @@
 
 Run this check only on a repository authorized for disposal.
 It does not deploy the candidate, install Apps, push branches, or change or restore rules.
-The operator supplies the actual main-built Dispatch, listener and merge-window images, equivalently scoped identities with no bypass, and a disposable repository that can exercise both the bot and native queue routes.
+The operator supplies the actual main-built Dispatch, listener and merge-window images, equivalently scoped identities with no bypass, and a disposable repository that can exercise the routes of the profile it judges.
 Keep the authorization and the image-build and deployment records with the results.
 Restore and read back the scratch rules even if a check fails.
 
 ```
 probe=packages/envoy/testdata/merge-verdict/github-probe.sh
-bash "$probe" --repo OWNER/DISPOSABLE --candidate candidate.json --record evidence-dir
+bash "$probe" --repo OWNER/DISPOSABLE --profile legion --candidate candidate.json --record evidence-dir
 ```
 
+`--profile` selects the rules that the judge reads, and judging requires it:
+
+- `legion` has the rules of `required-set`'s profile `cutover`: `merge-bot` from the bot's App alone is the required check, and no target has a merge queue.
+  `ci` is not required there, and the judge refuses a target that requires `ci-ok`, `ci` or any other check beside `merge-bot`.
+  It runs every arm but `queue`, and records `queue` as not applicable, with its reason.
+  It needs no `enqueue` actor and no `native` route, and refuses an `enqueue` actor.
+- `queue` is for a repository that holds a merge queue: it needs both the `bot` and `native` routes and the `enqueue` actor, and runs every arm.
+
+`evidence.json` records the profile under `profile`, and the judge refuses evidence of another profile or of none.
+A pass names the profile, and on `legion` names the `queue` arm as not applicable with its reason.
+
 `candidate.json` names the repository and numeric GitHub repository ID, authorization link, exact source commit, image digests (`dispatch`, `listener`, `window`), `actors` and their `actor_app_ids`, target profiles under `rules`, and every serving route under `routes`.
-The actor keys are `read`, `stage`, `post`, `merge` and `enqueue`; their values are GitHub App bot logins and numeric App IDs, respectively.
+The actor keys are `read`, `stage`, `post` and `merge`, and on the profile `queue` also `enqueue`; their values are GitHub App bot logins and numeric App IDs, respectively.
 A target profile contains the generic approval count (`approvals`), code-owner rule flag (`codeowners`), required context names with their producing App IDs (`checks`), and queue rule flag (`queue`).
 Under `effective_rules`, list the complete intended GitHub branch rules, including every parameter, with the three ruleset source fields omitted and the rule objects sorted by their canonical JSON encoding.
 Under `bypass_actors`, list the intended applicable bypass entries, sorted by the same encoding; no entry can grant a candidate App bypass.
 A route names its authorized webhook `source`, numeric `app_id`, image role, disposable candidate Dispatch URL, and `deployment_id` for the deployment from which the operator reads its listener and database evidence.
 Do not include tokens in these files.
 
-Use separate scratch targets for squash, native queue and zero generic approvals.
-Make the ordinary and wrong-App negatives at a fixed head and base, with all other required checks—including `merge-bot`—passing.
+Use separate scratch targets for squash, native queue and zero generic approvals; the profile `legion` has no native queue target.
+On the profile `queue`, make the ordinary and wrong-App negatives at a fixed head and base, with all other required checks—including `merge-bot`—passing.
+On the profile `legion`, GitHub must refuse each of them by a rule that the profile holds: `ordinary` keeps the required review unmet while `merge-bot` from the pinned App passes, and the candidate leaves the head out as `not_approved`; `wrong_app` has `merge-bot` from another App passing and none from the pinned App, with the review and every other input met.
 Use the same head and base before and after review changes and before and after adding an optional failure.
 For the changes-requested control, keep the required number of approvals from reviewers with write permission at the same head.
 For the conflict control, keep the head fixed and advance the target with a commit that creates the conflict.
@@ -55,11 +67,11 @@ The final judge uses the rules-reader credential for the rule read-back, and a s
 | Arm | Required observation |
 | --- | --- |
 | `self_check` | An absent self-check allows selection, but GitHub refuses the pinned squash. The real staging run passes, the candidate posts the self-check for the tested head, and the pinned squash leaves the tested tree. |
-| `ordinary`, `wrong_app`, `review` | GitHub refuses the missing check, a green check from the wrong App, the missing approving review, and the changes-requested review. The matched passing arms merge. |
+| `ordinary`, `wrong_app`, `review` | GitHub refuses the missing check, a green check from the wrong App, the missing approving review, and the changes-requested review. On the profile `legion`, `ordinary` is the unmet required review with `merge-bot` passing, and `wrong_app` is a green `merge-bot` from another App only. The matched passing arms merge. |
 | `optional`, `draft`, `conflict` | An optional failed check still allows a merge. A draft and a conflicting head do not enter and GitHub rejects each actual merge request. |
 | `fresh_base` | A target-base change invalidates the old verdict at the same head. The reader can take the head again only with a new base observation. |
 | `codeowner` | At zero generic approvals, GitHub refuses the owned head without owner approval and merges the same head once its owner approves. An unowned head merges without approval. Two null review decisions are not proof of owner-filtered holders or slots. |
-| `queue` | Two candidates meet the independent inputs. An old failed window check recovers. A terminal enqueue adds the only free entry without displacing existing entries. |
+| `queue` | Two candidates meet the independent inputs. An old failed window check recovers. A terminal enqueue adds the only free entry without displacing existing entries. Not applicable on the profile `legion`, which records it so with its reason. |
 | `two_member` | One passing staging covers two squash units. The second bears a new base observation after the first merge. Each commit has its expected parent and the last tree equals the tested tree. |
 | `stack` | Every layer is read at its real target. GitHub's terminal async response and the first-parent chain confirm the stack; a request accepted for scheduling is not a terminal result. |
 | Route delivery | For every route, record a real commit-status delivery and an applicable rule change from GitHub, and the matching candidate source and delivery identifier. |
@@ -111,3 +123,4 @@ Compare the repository's effective rules and intended GitHub App IDs, not just t
 
 An incomplete arm, permission error, missing delivery, or a response that does not identify a terminal outcome is unknown and exits nonzero.
 The fixture mode is offline and prints `PASS fixture`, which cannot authorize a rollout.
+`github-probe_test.py` tests the profiles offline: run `python3 -m unittest github-probe_test` in this directory.

@@ -43,7 +43,6 @@ type stackStandIn struct {
 	failGroupCall       bool
 	conflictMovedHead   bool
 	wrongTree           bool
-	checksWait          time.Duration
 	reviewToken         string
 	authorToken         string
 	codeOwners          map[string]string
@@ -397,8 +396,6 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				return
 			}
 			answer(http.StatusOK, map[string]any{"id": number(), "name": "merge-bot", "app": map[string]any{"id": app, "slug": "legion-implementer"}})
-		case strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/check-runs"):
-			answer(http.StatusOK, map[string]any{"total_count": 0, "check_runs": []any{}})
 		case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "merge-async" && r.Method == http.MethodPut:
 			n := number()
 			body["number"] = n
@@ -471,7 +468,7 @@ func fastStackBounds(t *testing.T, wait time.Duration) {
 
 func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	t.Helper()
-	fastStackBounds(t, cmp.Or(s.checksWait, 30*time.Second))
+	fastStackBounds(t, 30*time.Second)
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
 	t.Setenv("GH_TOKEN", standToken)
@@ -479,7 +476,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	t.Setenv("GH_AUTHOR_TOKEN", s.authorToken)
 	record := filepath.Join(t.TempDir(), "stack.json")
 	s.record = record
-	args := []string{"github-stack", "--repo", "acme/spike", "--github-api", server.URL, "--record", record}
+	args := []string{"github-stack", "--repo", "acme/spike", "--profile", "cutover", "--github-api", server.URL, "--record", record}
 	if s.fault != "" {
 		args = append(args, "--"+s.fault)
 	}
@@ -497,7 +494,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	replay := run(t.Context(), []string{"github-stack", "--from-file", record}, &stdout, &stderr)
+	replay := run(t.Context(), []string{"github-stack", "--from-file", record, "--profile", "cutover"}, &stdout, &stderr)
 	return code, out, replay
 }
 
@@ -715,15 +712,16 @@ func TestGithubStackStandIn(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a required check that never passes stops the run before any post", func(t *testing.T) {
+	t.Run("main's rules that also require pr-title refuse the run before any write", func(t *testing.T) {
 		s := newStackStandIn(t)
 		rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
 		required := stackValue(rules, 1, "parameters").(map[string]any)
 		required["required_status_checks"] = append(required["required_status_checks"].([]any), map[string]any{"context": "pr-title", "integration_id": 15368})
-		s.rules, s.checksWait = rules, 300*time.Millisecond
-		code, out, _ := runStackAgainst(t, s)
-		if code != 3 || len(s.checks) != 0 || !strings.Contains(out, "pr-title") {
-			t.Fatalf("live exit %d, posts on %v: %s", code, s.checks, out)
+		s.rules = rules
+		code, out, replay := runStackAgainst(t, s)
+		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+		if code != 3 || replay != 3 || len(writes) != 0 || !strings.Contains(out, "main's rules require pr-title from App 15368") {
+			t.Fatalf("live exit %d, replay exit %d, writes %v: %s", code, replay, writes, out)
 		}
 	})
 	t.Run("GitHub refusing a moved head with HTTP 409 passes, and leaves merge-bot failure on its heads", func(t *testing.T) {
