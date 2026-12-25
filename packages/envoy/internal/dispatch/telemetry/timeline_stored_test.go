@@ -327,7 +327,7 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 }
 
 func TestTimelineHistoryAndCredits(t *testing.T) {
-	store := migratedStore(t)
+	store := migratedStoreNoReader(t)
 	// The cases read live views and the insert-triggered change feed, not refreshed rows.
 	holdTimelineRefreshes(t, store)
 	runStoreCases(t, store,
@@ -443,8 +443,20 @@ SELECT '%s', '%s', '', 'acme/history-%d', 'pr', 'synchronize', %d, now64(3, 'UTC
 
 func dispatchRow(t *testing.T, store *telemetrytest.Store, table string, id int, kind, project, issue, at, payload string) {
 	t.Helper()
-	statement := fmt.Sprintf("INSERT INTO events.%s (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at) "+
-		"VALUES (%d, '%s', '%s', '%s', '', 'user', 'ann@example.com', '%s', '%s', '', '%s', '', [], now64(3))", table, id, kind, project, issue, at, payload, project)
+	insertDispatchRows(t, store, table, dispatchValues(id, kind, project, issue, at, payload))
+}
+
+func dispatchValues(id int, kind, project, issue, at, payload string) string {
+	return fmt.Sprintf("(%d, '%s', '%s', '%s', '', 'user', 'ann@example.com', '%s', '%s', '', '%s', '', [], now64(3))", id, kind, project, issue, at, payload, project)
+}
+
+func insertDispatchRows(t *testing.T, store *telemetrytest.Store, table string, rows ...string) {
+	t.Helper()
+	if len(rows) == 0 {
+		return
+	}
+	statement := "INSERT INTO events." + table + " (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at) VALUES " +
+		strings.Join(rows, ", ")
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
@@ -472,11 +484,38 @@ func historyPair(t *testing.T, store *telemetrytest.Store, historyFirst bool, id
 	dispatchRow(t, store, historyEvents, id, kind, history.project, history.issue, at, history.payload)
 }
 
+type historyBatch struct {
+	earlyHistory, live, lateHistory []string
+}
+
+func (b *historyBatch) liveRow(id int, kind, project, issue, at, payload string) {
+	b.live = append(b.live, dispatchValues(id, kind, project, issue, at, payload))
+}
+
+func (b *historyBatch) pair(historyFirst bool, id int, kind, at string, history, live historyCopy) {
+	values := dispatchValues(id, kind, history.project, history.issue, at, history.payload)
+	if historyFirst {
+		b.earlyHistory = append(b.earlyHistory, values)
+	} else {
+		b.lateHistory = append(b.lateHistory, values)
+	}
+	b.liveRow(id, kind, live.project, live.issue, at, live.payload)
+}
+
+func (b *historyBatch) flush(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	insertDispatchRows(t, store, historyEvents, b.earlyHistory...)
+	insertDispatchRows(t, store, liveEvents, b.live...)
+	insertDispatchRows(t, store, historyEvents, b.lateHistory...)
+	*b = historyBatch{}
+}
+
 func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.Store) {
 	const filed, asked, defaulted = "2026-12-15 09:00:00", "2026-12-15 10:00:00", "2026-12-15 08:00:00"
 	const credited, defaultChange = "issue.pull_request_attribution_changed", "settings.project_default_assignee.updated"
-	dispatchRow(t, store, liveEvents, 9100900, "project.created", "PUB", "", filed, `{"visibility":"public"}`)
-	dispatchRow(t, store, liveEvents, 9100901, "project.created", "PRIV", "", filed, `{"visibility":"private"}`)
+	var batch historyBatch
+	batch.liveRow(9100900, "project.created", "PUB", "", filed, `{"visibility":"public"}`)
+	batch.liveRow(9100901, "project.created", "PRIV", "", filed, `{"visibility":"private"}`)
 	issue := func(project, key, title string) historyCopy { return historyCopy{project, key, wholeIssue(key, title)} }
 	credit := func(project, key string, number int) historyCopy {
 		return historyCopy{project, key, fmt.Sprintf(`{"repo":"acme/history","number":%d,"to":"%s"}`, number, key)}
@@ -487,33 +526,37 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	waitingIssue := func(project string, id int) {
 		t.Helper()
 		key := project + "-1"
-		dispatchRow(t, store, liveEvents, id, "issue.created", project, key, filed, wholeIssue(key, key+" title"))
-		dispatchRow(t, store, liveEvents, id+1, "ask.opened", project, key, asked, `{"id":"a1","kind":"question","state":"open","asked_of":""}`)
+		batch.liveRow(id, "issue.created", project, key, filed, wholeIssue(key, key+" title"))
+		batch.liveRow(id+1, "ask.opened", project, key, asked, `{"id":"a1","kind":"question","state":"open","asked_of":""}`)
 	}
 	for i, project := range []string{"HA", "HB", "HC", "HE", "HF", "HG", "HH"} {
 		waitingIssue(project, 9101000+10*i)
 	}
+	batch.flush(t, store)
 
-	historyPair(t, store, true, 9100001, "issue.created", filed, issue("HX", "HX-1", "HX-1 history"), issue("HX", "HX-1", "HX-1 live"))
-	historyPair(t, store, false, 9100002, "issue.created", filed, issue("HX", "HX-2", "HX-2 history"), issue("HX", "HX-2", "HX-2 live"))
-	dispatchRow(t, store, historyEvents, 9100003, "issue.created", "HX", "HX-3", filed, wholeIssue("HX-3", "HX-3 history"))
-	historyPair(t, store, true, 9100011, credited, asked, credit("HX", "HX-3", 1), credit("HX", "HX-1", 1))
-	historyPair(t, store, false, 9100012, credited, asked, credit("HX", "HX-3", 2), credit("HX", "HX-2", 2))
-	dispatchRow(t, store, historyEvents, 9100013, credited, "HX", "HX-3", asked, credit("HX", "HX-3", 3).payload)
-	historyPair(t, store, true, 9100021, defaultChange, defaulted, assignee("HA", "history@example.com"), assignee("HA", "live@example.com"))
-	historyPair(t, store, false, 9100022, defaultChange, defaulted, assignee("HB", "history@example.com"), assignee("HB", "live@example.com"))
-	dispatchRow(t, store, historyEvents, 9100023, defaultChange, "HC", "", defaulted, assignee("HC", "history@example.com").payload)
-	historyPair(t, store, true, 9100007, "issue.created", filed, issue("PUB", "PUB-7", "PUB-7 history"), issue("PRIV", "PRIV-7", "PRIV-7 live"))
-	historyPair(t, store, false, 9100008, "issue.created", filed, issue("PUB", "PUB-8", "PUB-8 history"), issue("PRIV", "PRIV-8", "PRIV-8 live"))
-	historyPair(t, store, true, 9100017, credited, asked, credit("PUB", "PUB-7", 7), credit("PRIV", "PRIV-7", 7))
-	historyPair(t, store, false, 9100018, credited, asked, credit("PUB", "PUB-8", 8), credit("PRIV", "PRIV-8", 8))
-	historyPair(t, store, true, 9100027, defaultChange, defaulted, assignee("HE", "history@example.com"), assignee("HF", "live@example.com"))
-	historyPair(t, store, false, 9100028, defaultChange, defaulted, assignee("HH", "history@example.com"), assignee("HG", "live@example.com"))
+	batch.pair(true, 9100001, "issue.created", filed, issue("HX", "HX-1", "HX-1 history"), issue("HX", "HX-1", "HX-1 live"))
+	batch.pair(false, 9100002, "issue.created", filed, issue("HX", "HX-2", "HX-2 history"), issue("HX", "HX-2", "HX-2 live"))
+	batch.pair(true, 9100011, credited, asked, credit("HX", "HX-3", 1), credit("HX", "HX-1", 1))
+	batch.pair(false, 9100012, credited, asked, credit("HX", "HX-3", 2), credit("HX", "HX-2", 2))
+	batch.pair(true, 9100021, defaultChange, defaulted, assignee("HA", "history@example.com"), assignee("HA", "live@example.com"))
+	batch.pair(false, 9100022, defaultChange, defaulted, assignee("HB", "history@example.com"), assignee("HB", "live@example.com"))
+	batch.earlyHistory = append(batch.earlyHistory,
+		dispatchValues(9100003, "issue.created", "HX", "HX-3", filed, wholeIssue("HX-3", "HX-3 history")),
+		dispatchValues(9100013, credited, "HX", "HX-3", asked, credit("HX", "HX-3", 3).payload),
+		dispatchValues(9100023, defaultChange, "HC", "", defaulted, assignee("HC", "history@example.com").payload),
+	)
+	batch.pair(true, 9100007, "issue.created", filed, issue("PUB", "PUB-7", "PUB-7 history"), issue("PRIV", "PRIV-7", "PRIV-7 live"))
+	batch.pair(false, 9100008, "issue.created", filed, issue("PUB", "PUB-8", "PUB-8 history"), issue("PRIV", "PRIV-8", "PRIV-8 live"))
+	batch.pair(true, 9100017, credited, asked, credit("PUB", "PUB-7", 7), credit("PRIV", "PRIV-7", 7))
+	batch.pair(false, 9100018, credited, asked, credit("PUB", "PUB-8", 8), credit("PRIV", "PRIV-8", 8))
+	batch.pair(true, 9100027, defaultChange, defaulted, assignee("HE", "history@example.com"), assignee("HF", "live@example.com"))
+	batch.pair(false, 9100028, defaultChange, defaulted, assignee("HH", "history@example.com"), assignee("HG", "live@example.com"))
 	noIssue := func(copy historyCopy) historyCopy { return historyCopy{copy.project, "", copy.payload} }
-	historyPair(t, store, true, 9100031, "issue.created", filed, issue("PUB", "PUB-31", "PUB-31 history"), noIssue(issue("PRIV", "PRIV-31", "PRIV-31 live")))
-	historyPair(t, store, false, 9100032, "issue.created", filed, issue("PUB", "PUB-32", "PUB-32 history"), noIssue(issue("PRIV", "PRIV-32", "PRIV-32 live")))
-	historyPair(t, store, true, 9100033, credited, asked, credit("PUB", "PUB-33", 33), noIssue(credit("PRIV", "PRIV-33", 33)))
-	historyPair(t, store, false, 9100034, credited, asked, credit("PUB", "PUB-34", 34), noIssue(credit("PRIV", "PRIV-34", 34)))
+	batch.pair(true, 9100031, "issue.created", filed, issue("PUB", "PUB-31", "PUB-31 history"), noIssue(issue("PRIV", "PRIV-31", "PRIV-31 live")))
+	batch.pair(false, 9100032, "issue.created", filed, issue("PUB", "PUB-32", "PUB-32 history"), noIssue(issue("PRIV", "PRIV-32", "PRIV-32 live")))
+	batch.pair(true, 9100033, credited, asked, credit("PUB", "PUB-33", 33), noIssue(credit("PRIV", "PRIV-33", 33)))
+	batch.pair(false, 9100034, credited, asked, credit("PUB", "PUB-34", 34), noIssue(credit("PRIV", "PRIV-34", 34)))
+	batch.flush(t, store)
 
 	check := func(when string) {
 		t.Helper()
@@ -559,10 +602,11 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	for _, twin := range twins {
 		restores = append(restores, historyControlFeed(t, store, twin, "0 AS source_rank", "2 AS source_rank"))
 	}
-	historyPair(t, store, true, 9100004, "issue.created", filed, issue("HX", "HX-4", "HX-4 history"), issue("HX", "HX-4", "HX-4 live"))
-	historyPair(t, store, true, 9100014, credited, asked, credit("HX", "HX-3", 4), credit("HX", "HX-4", 4))
+	batch.pair(true, 9100004, "issue.created", filed, issue("HX", "HX-4", "HX-4 history"), issue("HX", "HX-4", "HX-4 live"))
+	batch.pair(true, 9100014, credited, asked, credit("HX", "HX-3", 4), credit("HX", "HX-4", 4))
 	waitingIssue("HD", 9101100)
-	historyPair(t, store, true, 9100024, defaultChange, defaulted, assignee("HD", "history@example.com"), assignee("HD", "live@example.com"))
+	batch.pair(true, 9100024, defaultChange, defaulted, assignee("HD", "history@example.com"), assignee("HD", "live@example.com"))
+	batch.flush(t, store)
 	control("with history ranked above live, events.issue_lives of HX-4", "SELECT title FROM events.issue_lives WHERE project = 'HX' AND issue_key = 'HX-4'", "HX-4 live")
 	control("with history ranked above live, events.pull_request_credits of pull request 4", "SELECT issue_key FROM events.pull_request_credits WHERE repo = 'acme/history' AND number = 4", "HX-4")
 	control("with history ranked above live, events.person_waits of HD", "SELECT person FROM events.person_waits WHERE project = 'HD'", "live@example.com")
@@ -572,10 +616,11 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	for _, superseding := range []string{"issue_facts_superseded_mv", "pull_request_credit_events_superseded_mv", "project_default_assignees_superseded_mv"} {
 		restores = append(restores, historyControlFeed(t, store, superseding))
 	}
-	historyPair(t, store, true, 9100009, "issue.created", filed, issue("PUB", "PUB-9", "PUB-9 history"), issue("PRIV", "PRIV-9", "PRIV-9 live"))
-	historyPair(t, store, true, 9100019, credited, asked, credit("PUB", "PUB-9", 9), credit("PRIV", "PRIV-9", 9))
+	batch.pair(true, 9100009, "issue.created", filed, issue("PUB", "PUB-9", "PUB-9 history"), issue("PRIV", "PRIV-9", "PRIV-9 live"))
+	batch.pair(true, 9100019, credited, asked, credit("PUB", "PUB-9", 9), credit("PRIV", "PRIV-9", 9))
 	waitingIssue("HI", 9101200)
-	historyPair(t, store, true, 9100029, defaultChange, defaulted, assignee("HI", "history@example.com"), assignee("HJ", "live@example.com"))
+	batch.pair(true, 9100029, defaultChange, defaulted, assignee("HI", "history@example.com"), assignee("HJ", "live@example.com"))
+	batch.flush(t, store)
 	control("with no superseding views, events.issue_lives of PUB-9", "SELECT count() FROM events.issue_lives WHERE project = 'PUB' AND issue_key = 'PUB-9'", "0")
 	control("with no superseding views, events.pull_request_credits of pull request 9 under PUB", "SELECT count() FROM events.pull_request_credits WHERE project = 'PUB' AND repo = 'acme/history' AND number = 9", "0")
 	control("with no superseding views, events.person_waits of HI", "SELECT person FROM events.person_waits WHERE project = 'HI'", "unknown")
@@ -585,10 +630,11 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	for _, twin := range twins {
 		restores = append(restores, historyControlFeed(t, store, twin, "source_rank = 1 AND is_deleted = 0", "source_rank = 9 AND is_deleted = 0"))
 	}
-	historyPair(t, store, false, 9100010, "issue.created", filed, issue("PUB", "PUB-10", "PUB-10 history"), issue("PRIV", "PRIV-10", "PRIV-10 live"))
-	historyPair(t, store, false, 9100020, credited, asked, credit("PUB", "PUB-10", 10), credit("PRIV", "PRIV-10", 10))
+	batch.pair(false, 9100010, "issue.created", filed, issue("PUB", "PUB-10", "PUB-10 history"), issue("PRIV", "PRIV-10", "PRIV-10 live"))
+	batch.pair(false, 9100020, credited, asked, credit("PUB", "PUB-10", 10), credit("PRIV", "PRIV-10", 10))
 	waitingIssue("HK", 9101300)
-	historyPair(t, store, false, 9100030, defaultChange, defaulted, assignee("HK", "history@example.com"), assignee("HL", "live@example.com"))
+	batch.pair(false, 9100030, defaultChange, defaulted, assignee("HK", "history@example.com"), assignee("HL", "live@example.com"))
+	batch.flush(t, store)
 	control("with twins that find no live row, events.issue_lives of PUB-10", "SELECT count() FROM events.issue_lives WHERE project = 'PUB' AND issue_key = 'PUB-10'", "0")
 	control("with twins that find no live row, events.pull_request_credits of pull request 10 under PUB", "SELECT count() FROM events.pull_request_credits WHERE project = 'PUB' AND repo = 'acme/history' AND number = 10", "0")
 	control("with twins that find no live row, events.person_waits of HK", "SELECT person FROM events.person_waits WHERE project = 'HK'", "unknown")
@@ -600,8 +646,9 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	for _, twin := range []string{"issue_facts_history_mv", "pull_request_credit_events_history_mv"} {
 		restores = append(restores, historyControlFeed(t, store, twin, liveNoIssue, ""))
 	}
-	historyPair(t, store, false, 9100035, "issue.created", filed, issue("PUB", "PUB-35", "PUB-35 history"), noIssue(issue("PRIV", "PRIV-35", "PRIV-35 live")))
-	historyPair(t, store, false, 9100036, credited, asked, credit("PUB", "PUB-36", 36), noIssue(credit("PRIV", "PRIV-36", 36)))
+	batch.pair(false, 9100035, "issue.created", filed, issue("PUB", "PUB-35", "PUB-35 history"), noIssue(issue("PRIV", "PRIV-35", "PRIV-35 live")))
+	batch.pair(false, 9100036, credited, asked, credit("PUB", "PUB-36", 36), noIssue(credit("PRIV", "PRIV-36", 36)))
+	batch.flush(t, store)
 	control("with twins that do not look in events.dispatch_events, events.issue_lives of PUB-35", "SELECT count() FROM events.issue_lives WHERE project = 'PUB' AND issue_key = 'PUB-35'", "0")
 	control("with twins that do not look in events.dispatch_events, events.pull_request_credits of pull request 36 under PUB", "SELECT count() FROM events.pull_request_credits WHERE project = 'PUB' AND repo = 'acme/history' AND number = 36", "0")
 	restoreAll(restores)
@@ -614,9 +661,9 @@ func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetr
 		t.Helper()
 		return store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.issue_lives_public WHERE project = '"+project+"'")
 	}
+	var batch historyBatch
 	withIssue := func(project string, id int) {
-		t.Helper()
-		dispatchRow(t, store, liveEvents, id, "issue.created", project, project+"-1", at, wholeIssue(project+"-1", project+"-1 title"))
+		batch.liveRow(id, "issue.created", project, project+"-1", at, wholeIssue(project+"-1", project+"-1 title"))
 	}
 	visibility := func(project, value string) historyCopy {
 		return historyCopy{project, "", `{"visibility":"` + value + `"}`}
@@ -628,8 +675,9 @@ func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetr
 		}
 	}
 
-	dispatchRow(t, store, liveEvents, 9200001, "project.created", "HP", "", at, `{"visibility":"public"}`)
+	batch.liveRow(9200001, "project.created", "HP", "", at, `{"visibility":"public"}`)
 	withIssue("HP", 9200002)
+	batch.flush(t, store)
 	if got := shown("HP"); got != "1" {
 		t.Fatalf("legion_reader reads %s issues of HP, public by its live event, want 1", got)
 	}
@@ -637,30 +685,30 @@ func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetr
 	want("HP", "0", "private by a later event only in the history")
 	dispatchRow(t, store, historyEvents, 9200011, "project.created", "HQ", "", at, `{"visibility":"public"}`)
 	withIssue("HQ", 9200012)
+	batch.flush(t, store)
 	want("HQ", "1", "public by an event only in the history")
 
 	for i, project := range []string{"VP1", "VP2", "VP3", "VP4", "VX", "VY", "VZ", "VW", "VP5"} {
-		dispatchRow(t, store, liveEvents, 9200100+i, "project.created", project, "", at, `{"visibility":"public"}`)
+		batch.liveRow(9200100+i, "project.created", project, "", at, `{"visibility":"public"}`)
 		withIssue(project, 9200200+i)
 	}
-	historyPair(t, store, false, 9200301, changed, at, visibility("VP1", "public"), visibility("VP1", "private"))
-	historyPair(t, store, false, 9200302, changed, at, visibility("VP2", "private"), visibility("VP2", "public"))
-	historyPair(t, store, true, 9200303, changed, at, visibility("VP3", "public"), visibility("VP3", "private"))
-	historyPair(t, store, true, 9200304, changed, at, visibility("VP4", "private"), visibility("VP4", "public"))
-	dispatchRow(t, store, liveEvents, 9200305, changed, "VY", "", at, `{"visibility":"private"}`)
-	dispatchRow(t, store, liveEvents, 9200306, changed, "VW", "", at, `{"visibility":"private"}`)
-	historyPair(t, store, false, 9200307, changed, at, visibility("VY", "public"), visibility("VX", "private"))
-	historyPair(t, store, true, 9200308, changed, at, visibility("VW", "public"), visibility("VZ", "private"))
+	batch.liveRow(9200305, changed, "VY", "", at, `{"visibility":"private"}`)
+	batch.liveRow(9200306, changed, "VW", "", at, `{"visibility":"private"}`)
+	batch.flush(t, store)
+	batch.pair(false, 9200301, changed, at, visibility("VP1", "public"), visibility("VP1", "private"))
+	batch.pair(false, 9200302, changed, at, visibility("VP2", "private"), visibility("VP2", "public"))
+	batch.pair(true, 9200303, changed, at, visibility("VP3", "public"), visibility("VP3", "private"))
+	batch.pair(true, 9200304, changed, at, visibility("VP4", "private"), visibility("VP4", "public"))
+	batch.pair(false, 9200307, changed, at, visibility("VY", "public"), visibility("VX", "private"))
+	batch.pair(true, 9200308, changed, at, visibility("VW", "public"), visibility("VZ", "private"))
+	batch.flush(t, store)
 	check := func(when string) {
 		t.Helper()
-		want("VP1", "0", when+", live private, then the same event public in the history")
-		want("VP2", "1", when+", live public, then the same event private in the history")
-		want("VP3", "0", when+", the same event public in the history, then live private")
-		want("VP4", "1", when+", the same event private in the history, then live public")
-		want("VX", "0", when+", made private by the live copy of an event")
-		want("VY", "0", when+", private by its own live event, then public by the history copy of VX's event")
-		want("VZ", "0", when+", made private by the live copy of an event, after its history copy")
-		want("VW", "0", when+", private by its own live event, and public by the history copy of VZ's event")
+		const query = "SELECT project, count() FROM events.issue_lives_public " +
+			"WHERE project IN ('VP1', 'VP2', 'VP3', 'VP4', 'VX', 'VY', 'VZ', 'VW') GROUP BY project ORDER BY project"
+		if got, want := store.Query(t, telemetrytest.Reader, query), "VP2\t1\nVP4\t1"; got != want {
+			t.Errorf("%s, legion_reader reads these projects and issue counts after conflicting visibility events: got %q, want %q", when, got, want)
+		}
 	}
 	check("before a merge")
 	admin := store.Client(telemetrytest.Admin)
@@ -689,10 +737,11 @@ func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetr
 	}
 	restore()
 	for i, project := range []string{"VX6", "VY6"} {
-		dispatchRow(t, store, liveEvents, 9200120+i, "project.created", project, "", at, `{"visibility":"public"}`)
+		batch.liveRow(9200120+i, "project.created", project, "", at, `{"visibility":"public"}`)
 		withIssue(project, 9200220+i)
 	}
-	dispatchRow(t, store, liveEvents, 9200310, changed, "VY6", "", at, `{"visibility":"private"}`)
+	batch.liveRow(9200310, changed, "VY6", "", at, `{"visibility":"private"}`)
+	batch.flush(t, store)
 	restoreTwin = historyControlFeed(t, store, "project_visibility_history_mv", "source_rank = 1 AND is_snapshot = 0", "source_rank = 9 AND is_snapshot = 0")
 	historyPair(t, store, false, 9200311, changed, at, visibility("VY6", "public"), visibility("VX6", "private"))
 	restoreTwin()
@@ -704,8 +753,9 @@ func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetr
 	restore()
 
 	restore = historyControlFeed(t, store, "project_visibility_history_mv")
-	dispatchRow(t, store, liveEvents, 9200021, "project.created", "HR", "", at, `{"visibility":"public"}`)
+	batch.liveRow(9200021, "project.created", "HR", "", at, `{"visibility":"public"}`)
 	withIssue("HR", 9200022)
+	batch.flush(t, store)
 	dispatchRow(t, store, historyEvents, 9200023, changed, "HR", "", at, `{"visibility":"private"}`)
 	if got := shown("HR"); got != "1" {
 		t.Errorf("control: with no history twin of events.project_visibility_mv, legion_reader reads %s issues of HR, private only in the history, want 1 (the leak the twin closes)", got)
@@ -745,11 +795,15 @@ func historyCheckFindsACrossKeyPairUntilTheRepair(t *testing.T, store *telemetry
 	}
 	const filed, defaulted = "2026-12-15 09:00:00", "2026-12-15 08:00:00"
 	const credited, defaultChange = "issue.pull_request_attribution_changed", "settings.project_default_assignee.updated"
-	dispatchRow(t, store, liveEvents, 9300900, "project.created", "PUB", "", filed, `{"visibility":"public"}`)
-	dispatchRow(t, store, liveEvents, 9300901, "project.created", "PRIV", "", filed, `{"visibility":"private"}`)
-	historyPair(t, store, true, 9300001, "issue.created", filed,
+	var batch historyBatch
+	batch.liveRow(9300900, "project.created", "PUB", "", filed, `{"visibility":"public"}`)
+	batch.liveRow(9300901, "project.created", "PRIV", "", filed, `{"visibility":"private"}`)
+	batch.flush(t, store)
+	batch.pair(true, 9300001, "issue.created", filed,
 		historyCopy{"HX", "HX-1", wholeIssue("HX-1", "HX-1 history")}, historyCopy{"HX", "HX-1", wholeIssue("HX-1", "HX-1 live")})
-	dispatchRow(t, store, historyEvents, 9300002, "issue.created", "HX", "HX-2", filed, wholeIssue("HX-2", "HX-2 history"))
+	batch.earlyHistory = append(batch.earlyHistory,
+		dispatchValues(9300002, "issue.created", "HX", "HX-2", filed, wholeIssue("HX-2", "HX-2 history")))
+	batch.flush(t, store)
 	const none = "issue_facts\t0\nproject_default_assignees\t0\npull_request_credit_events\t0"
 	if got := pairs(); got != none {
 		t.Fatalf("before any race, the check reads %q, want %q", got, none)
@@ -760,15 +814,16 @@ func historyCheckFindsACrossKeyPairUntilTheRepair(t *testing.T, store *telemetry
 		"issue_facts_superseded_mv", "pull_request_credit_events_superseded_mv", "project_default_assignees_superseded_mv"} {
 		restores = append(restores, historyControlFeed(t, store, view))
 	}
-	historyPair(t, store, false, 9300011, "issue.created", filed,
+	batch.pair(false, 9300011, "issue.created", filed,
 		historyCopy{"PUB", "PUB-11", wholeIssue("PUB-11", "PUB-11 history")}, historyCopy{"PRIV", "PRIV-11", wholeIssue("PRIV-11", "PRIV-11 live")})
-	historyPair(t, store, false, 9300012, credited, filed,
+	batch.pair(false, 9300012, credited, filed,
 		historyCopy{"PUB", "PUB-11", `{"repo":"acme/history","number":12,"to":"PUB-11"}`},
 		historyCopy{"PRIV", "PRIV-11", `{"repo":"acme/history","number":12,"to":"PRIV-11"}`})
-	historyPair(t, store, false, 9300013, defaultChange, defaulted,
+	batch.pair(false, 9300013, defaultChange, defaulted,
 		historyCopy{"PUB", "", `{"assignee":"history@example.com"}`}, historyCopy{"PRIV", "", `{"assignee":"live@example.com"}`})
-	historyPair(t, store, false, 9300014, "issue.created", filed,
+	batch.pair(false, 9300014, "issue.created", filed,
 		historyCopy{"PUB", "PUB-14", wholeIssue("PUB-14", "PUB-14 history")}, historyCopy{"PRIV", "", wholeIssue("PRIV-14", "PRIV-14 live")})
+	batch.flush(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range []string{
 		"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank) " +
