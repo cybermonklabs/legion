@@ -174,6 +174,108 @@ func TestNextBySubjectAnswersNoMessageOnlyWhereTheLeaderShowsTheEnd(t *testing.T
 	}
 }
 
+// The newest message on ">" is the newest the stream still holds once newer ones have left, on a
+// subject of one token and on a longer one alike, and a read on ">" past it ends with ErrNoMessage. A
+// stream that holds none, whose last sequence stays, answers ErrNoMessage to both.
+func TestTheNewestMessageOnAnySubjectIsTheNewestStillHeld(t *testing.T) {
+	t.Parallel()
+	for _, storage := range []jetstream.StorageType{jetstream.FileStorage, jetstream.MemoryStorage} {
+		for _, row := range []struct {
+			name     string
+			subjects []string
+			// left counts the newest messages that leave the stream.
+			left int
+		}{
+			{name: "the_last_message", subjects: []string{"one", "scan.mailbox.a"}},
+			{name: "a_longer_subject_after_a_removal", subjects: []string{"one", "scan.mailbox.a", "scan.b"}, left: 1},
+			{name: "a_subject_of_one_token_after_a_removal", subjects: []string{"scan.mailbox.a", "one", "scan.b"}, left: 1},
+			{name: "only_longer_subjects", subjects: []string{"scan.a", "scan.mailbox.a", "scan.b", "scan.b"}, left: 2},
+			{name: "only_a_subject_of_one_token", subjects: []string{"one", "one", "one"}, left: 1},
+			{name: "no_message", subjects: []string{"one", "scan.a"}, left: 2},
+		} {
+			t.Run(storage.String()+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				const name = "SUBJECT_ANY"
+				client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{Name: name, Subjects: []string{"one", "scan.>"}, Storage: storage})
+				var stored []uint64
+				for _, subject := range row.subjects {
+					stored = append(stored, storeMessage(t, js, subject, nil, subject))
+				}
+				ctx := testwait.Context(t)
+				stream, err := js.Stream(ctx, name)
+				if err != nil {
+					t.Fatalf("open stream %s: %v", name, err)
+				}
+				held := len(stored) - row.left
+				for _, seq := range stored[held:] {
+					if err := stream.DeleteMsg(ctx, seq); err != nil {
+						t.Fatalf("delete the message at %d: %v", seq, err)
+					}
+				}
+				newest, err := client.LastBySubject(ctx, name, ">")
+				if held == 0 {
+					if !errors.Is(err, ErrNoMessage) {
+						t.Errorf("LastBySubject(>) of an emptied stream = %d, %v; want ErrNoMessage", newest.Sequence, err)
+					}
+				} else if err != nil || newest.Sequence != stored[held-1] || newest.Subject != row.subjects[held-1] {
+					t.Errorf("LastBySubject(>) = %s at %d, %v; want %s at %d", newest.Subject, newest.Sequence, err, row.subjects[held-1], stored[held-1])
+				}
+				read, err := readOn(ctx, client, name, ">")
+				if !errors.Is(err, ErrNoMessage) || !slices.Equal(read, stored[:held]) {
+					t.Errorf("the read on > read %v, ended with %v; want %v and ErrNoMessage", read, err, stored[:held])
+				}
+			})
+		}
+	}
+}
+
+// Where the newest message has left, a newer message that the leader cannot read is never passed
+// over for an older one on a subject of one token: the newest message on ">" and a read on ">" past
+// the older one both answer ErrUnreadableSubject until the message's block opens again.
+func TestTheNewestMessageOnAnySubjectIsNotOneBelowAnUnreadableOne(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	const name, long = "SUBJECT_ANY_BLOCK", "scan.block"
+	server, uri := testnats.Start(t)
+	_, js := streamOn(t, uri, jetstream.StreamConfig{Name: name, Subjects: []string{"one", long}, Storage: jetstream.FileStorage, MaxBytes: 100_000})
+	messages := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", name, "msgs")
+	older := storeMessage(t, js, "one", nil, "older")
+	var filled []uint64
+	for opened := false; !opened; {
+		filled = append(filled, storeMessage(t, js, long, nil, string(make([]byte, 10_000))))
+		_, err := os.Stat(filepath.Join(messages, "3.blk"))
+		opened = err == nil
+	}
+	// The third block holds the newest message alone, whose removal leaves the newest in the second.
+	unreadable, newest := filled[len(filled)-2], filled[len(filled)-1]
+	stream, err := js.Stream(testwait.Context(t), name)
+	if err != nil {
+		t.Fatalf("open stream %s: %v", name, err)
+	}
+	if err := stream.DeleteMsg(testwait.Context(t), newest); err != nil {
+		t.Fatalf("delete the message at %d: %v", newest, err)
+	}
+	server.Stop(t)
+	block := filepath.Join(messages, "2.blk")
+	makeUnopenable(t, block)
+	server.Start(t)
+	client := serverClient(t, uri)
+	ctx := testwait.Context(t)
+	if below, err := client.LastBySubject(ctx, name, "one"); err != nil || below.Sequence != older {
+		t.Fatalf("the message below the unopenable block = %d, %v; want %d, in a block that opens", below.Sequence, err, older)
+	}
+	if message, err := client.LastBySubject(ctx, name, ">"); !errors.Is(err, ErrUnreadableSubject) {
+		t.Errorf("LastBySubject(>) over an unreadable message = %s at %d, %v; want ErrUnreadableSubject", message.Subject, message.Sequence, err)
+	}
+	if read, err := readOn(ctx, client, name, ">"); !errors.Is(err, ErrUnreadableSubject) || errors.Is(err, ErrNoMessage) {
+		t.Errorf("the read on > over an unreadable message ended with %v after %v, want ErrUnreadableSubject", err, read)
+	}
+	restorePermissions(t, block)
+	if message, err := client.LastBySubject(ctx, name, ">"); err != nil || message.Sequence != unreadable {
+		t.Errorf("LastBySubject(>) once the block opens = %d, %v; want %d", message.Sequence, err, unreadable)
+	}
+}
+
 // readOn reads each message on filter from the stream's first by NextBySubject, and answers their
 // sequences and the error that ended the read.
 func readOn(ctx context.Context, client *Client, stream, filter string) ([]uint64, error) {
