@@ -446,24 +446,36 @@ func TestAClientsLegacyJetStreamHandleWaitsItsJetStreamDefaultTimeoutOrElseItsRe
 			if got := client.jetStreamWait(); got != row.want {
 				t.Fatalf("the client's JetStream wait = %s, want %s", got, row.want)
 			}
-			js := client.JS()
-			for {
-				switch wrapped := js.(type) {
-				case refusalReads:
-					js = wrapped.JetStreamContext
-					continue
-				case contextRequests:
-					js = wrapped.JetStreamContext
-					continue
-				}
-				break
-			}
+			js := innermost(client.JS())
 			handle, ok := js.(namedRequests)
 			if !ok {
 				t.Fatalf("the client's legacy JetStream handle wraps a %T, want the bus's namedRequests", js)
 			}
 			if handle.bucketCreateWait != row.want {
 				t.Fatalf("the client's legacy JetStream handle is built with MaxWait %s, want %s", handle.bucketCreateWait, row.want)
+			}
+		})
+	}
+}
+
+func TestAClientsJetStreamWaitTakesNoWaitOfZeroOrLess(t *testing.T) {
+	t.Parallel()
+	const option, requestWait = 7 * time.Minute, 3 * time.Minute
+	for _, row := range []struct {
+		name   string
+		client *Client
+		want   time.Duration
+	}{
+		{name: "no client", want: RequestTimeout},
+		{name: "a zero option and request wait", client: &Client{}, want: RequestTimeout},
+		{name: "a negative option", client: &Client{jetStreamDefaultTimeout: -option, requestWait: requestWait}, want: requestWait},
+		{name: "a negative request wait", client: &Client{requestWait: -requestWait}, want: RequestTimeout},
+		{name: "both negative", client: &Client{jetStreamDefaultTimeout: -option, requestWait: -requestWait}, want: RequestTimeout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := row.client.jetStreamWait(); got != row.want {
+				t.Fatalf("the client's JetStream wait = %s, want %s", got, row.want)
 			}
 		})
 	}

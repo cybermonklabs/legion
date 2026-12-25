@@ -44,11 +44,7 @@ func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
 }
 
 func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
-	wait := c.jetStreamWait()
-	if wait <= 0 {
-		return nil
-	}
-	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(wait)}
+	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(c.jetStreamWait())}
 }
 
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
