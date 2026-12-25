@@ -706,6 +706,13 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards, case_caps = case_caps)
 
+def _of_deps(build):
+    """`of`'s deps, as a value a list adds to: native.existing_rule gives a sequence attribute as a
+    tuple, which no list concatenates, while a deps written as a select stays a select, which does
+    and which list() refuses."""
+    deps = build.get("deps", [])
+    return list(deps) if type(deps) == "tuple" else deps
+
 def go_tagged_inner(name, of, tag, data = None, deps = [], visibility = None, x_defs = {}, standalone = False, cdeps = []):
     """Compile `of`'s test sources and dependencies with the selected build tag.
 
@@ -746,8 +753,7 @@ def go_tagged_inner(name, of, tag, data = None, deps = [], visibility = None, x_
         srcs = build["srcs"],
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
-        # native.existing_rule gives a sequence attribute as a tuple, which no list concatenates.
-        deps = list(build.get("deps", [])) + list(deps),
+        deps = _of_deps(build) + list(deps),
         data = data,
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
