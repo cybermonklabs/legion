@@ -99,7 +99,7 @@ func TestEachEntryPointCallsTheSharedCheckInAFormItTakes(t *testing.T) {
 		{
 			name: "the text",
 			call: func(ctx context.Context, guard *Guard) error {
-				return guard.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n\na clean body\n"})
+				return guard.Text(ctx, TextRequest{Text: "a clean title\n\na clean body\n"})
 			},
 			want: "checked check-public-text -- -\n",
 		},
@@ -179,7 +179,7 @@ func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
 			Visibility: answers(Public, nil),
 			Env:        append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir(), CheckerVar+"="+theChecker),
 		})
-		err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
+		err := guard.Text(bound(t), TextRequest{Text: "a clean title\n"})
 		failed := setupFailure(t, err)
 		if failed.Why != WhyNoCheck {
 			t.Errorf("the setup failure is %q, want the missing check", failed.Error())
@@ -187,7 +187,7 @@ func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
 	})
 	t.Run("the check exits 2", func(t *testing.T) {
 		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), cannotFinish), Public)
-		err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
+		err := guard.Text(bound(t), TextRequest{Text: "a clean title\n"})
 		failed := setupFailure(t, err)
 		if !strings.Contains(failed.Why, "exit 2") {
 			t.Errorf("the setup failure is %q, want it to name the status", failed.Error())
@@ -264,7 +264,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 		got, err := os.ReadFile(record)
 		return err == nil && len(got) > 0
 	}
-	text := TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}
+	text := TextRequest{Text: "a clean title\n"}
 	for _, tc := range []struct {
 		name, program, checker string
 	}{

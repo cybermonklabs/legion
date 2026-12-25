@@ -41,7 +41,6 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanTheExit(t *testing.T) {
 			}{
 				{name: "enclosing gh", kind: ghKindRun, request: ghKindGuardRead, guard: true},
 				{name: "standalone visibility", kind: ghKindGuardRead, request: ghKindGuardRead},
-				{name: "pre-push visibility", kind: ghKindPrePush, request: ghKindPrePush, guard: true},
 				{name: "credential", kind: ghKindCredential, request: ghKindCredential},
 			} {
 				t.Run(owner.name, func(t *testing.T) {

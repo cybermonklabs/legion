@@ -149,7 +149,7 @@ func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
 				if at, broken := BrokenAt(resolved); !broken || at != checkName {
 					t.Fatalf("Resolve = %v, want a broken setup at %s", resolved, checkName)
 				}
-				failed := setupFailure(t, guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}))
+				failed := setupFailure(t, guard.Text(bound(t), TextRequest{Text: "a clean title\n"}))
 				says(t, failed, WhyNoCheck, source.said+" names "+checkName+", which is no absolute path")
 				if ran, _ := os.ReadFile(record); len(ran) != 0 {
 					t.Fatalf("a check of the name ran: %q", ran)
@@ -293,24 +293,6 @@ func TestTheVisibilityReadIsTheOneTheSharedCheckMakes(t *testing.T) {
 	}
 }
 
-func TestADestinationTheParserRefusesReadsNoVisibility(t *testing.T) {
-	t.Parallel()
-	var asked []string
-	guard := New(Options{
-		Check:      leakguardtest.Write(t, t.TempDir(), passes),
-		Visibility: answers(Public, &asked),
-		Env:        fixtureenv.Isolated(t.TempDir()),
-	})
-	err := guard.Text(bound(t), TextRequest{Repo: "-invented-org/invented-repo", Text: "a clean title\n"})
-	failed := setupFailure(t, err)
-	if !strings.Contains(failed.Why, "no repository GitHub serves") {
-		t.Errorf("the setup failure is %q, want it to say the destination is no repository", failed.Error())
-	}
-	if len(asked) != 0 {
-		t.Errorf("the visibility of %q was read, want no read at all", asked)
-	}
-}
-
 func TestAChildCannotBeAskedForACredential(t *testing.T) {
 	t.Parallel()
 	record := filepath.Join(t.TempDir(), "record")
@@ -323,7 +305,7 @@ func TestAChildCannotBeAskedForACredential(t *testing.T) {
 exit 0
 `
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), reports), Public, "STANDIN_RECORD="+record)
-	if err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}); err != nil {
+	if err := guard.Text(bound(t), TextRequest{Text: "a clean title\n"}); err != nil {
 		t.Fatalf("a clean text: %v", err)
 	}
 	read, err := os.ReadFile(record)
@@ -778,37 +760,4 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
-	t.Parallel()
-	neverAnswers := func(t *testing.T, name string) string {
-		dir := t.TempDir()
-		if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexec sleep 86400\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
-	}
-	t.Run("the gh visibility read", func(t *testing.T) {
-		guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), neverAnswers(t, "gh"))})
-		ctx := holdCheck(t, guard, 2*time.Second)
-		var err error
-		ctx.answered(t, "the text whose gh visibility read never answers", func() {
-			err = guard.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
-		})
-		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh"))
-	})
-	t.Run("a git read of the push's records", func(t *testing.T) {
-		guard := gitFirst(t, `case " $* " in
-*" ls-remote "*) exit 0 ;;
-*" config "*) exit 1 ;;
-esac
-exec sleep 86400
-`)
-		req := aPushOf(t, map[string]string{"README.md": "one\n"}).req
-		ctx := holdCheck(t, guard, 2*time.Second)
-		var err error
-		ctx.answered(t, "the push whose git read never answers", func() { err = guard.Push(ctx, req) })
-		says(t, setupFailure(t, err), "what the push adds could not be read: "+stopSaid(t, ctx, err, "git"))
-	})
 }

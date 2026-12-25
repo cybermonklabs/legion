@@ -95,7 +95,6 @@ type Record struct {
 }
 
 type TextRequest struct {
-	Repo string
 	Text string
 }
 

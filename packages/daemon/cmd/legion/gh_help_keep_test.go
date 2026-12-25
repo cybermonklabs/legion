@@ -269,9 +269,8 @@ func TestLegionGhRunsOneGhProcessForARepeatedAPICall(t *testing.T) {
 		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), "GH_STANDIN_VISIBILITY": "private",
 	}
 	args := []string{"api", "repos/acme/widgets", "--jq", ".full_name"}
-	read := strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ")
 	want := [][]string{
-		{"--help", "api --help", read, strings.Join(args, " ")},
+		{"--help", "api --help", strings.Join(args, " ")},
 		{strings.Join(args, " ")},
 	}
 	for i, want := range want {

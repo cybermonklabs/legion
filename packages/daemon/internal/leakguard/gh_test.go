@@ -69,12 +69,9 @@ func TestStandardInputPastTheBoundIsASetupFailure(t *testing.T) {
 		visibility Visibility
 		refused    bool
 	}{
-		{"a check that asks, to a public destination", leakguardtest.Reading(0, ""), Public, true},
-		{"a check that asks, to a private destination", leakguardtest.Reading(0, ""), Private, true},
-		{"a check that clears without asking, to a public destination", passes, Public, true},
-		{"a check that clears without asking, to a private destination", passes, Private, false},
-		{"no shared check, to a public destination", "", Public, true},
-		{"no shared check, to a private destination", "", Private, false},
+		{"a check that asks", leakguardtest.Reading(0, ""), Public, true},
+		{"a check that clears without asking", passes, Public, false},
+		{"no shared check", "", Public, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check, extra := "", []string{"PATH=" + t.TempDir()}

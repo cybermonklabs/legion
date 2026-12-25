@@ -186,7 +186,7 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 		write func(t *testing.T, ctx context.Context, g *Guard) error
 	}{
 		{"a text", func(t *testing.T, ctx context.Context, g *Guard) error {
-			return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+			return g.Text(ctx, TextRequest{Text: "a title\n"})
 		}},
 		{"a push", func(t *testing.T, ctx context.Context, g *Guard) error {
 			return g.Push(ctx, PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
@@ -311,7 +311,7 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 		t.Fatalf("the copy's base is the TMPDIR of this test, so this row proves nothing")
 	}
 	text := func(t *testing.T, g *Guard) error {
-		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		return g.Text(bound(t), TextRequest{Text: "a title\n"})
 	}
 	push := func(t *testing.T, g *Guard) error {
 		return g.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
@@ -405,7 +405,7 @@ func TestACallersPrivateCopyBaseIsWhereTheCopyIsMade(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(unwritable, 0o755) })
 	text := func(g *Guard) error {
-		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		return g.Text(bound(t), TextRequest{Text: "a title\n"})
 	}
 	guard := func(t *testing.T, check, digest, record, base string) *Guard {
 		env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "LEAK_CHECK_RECORD="+record)

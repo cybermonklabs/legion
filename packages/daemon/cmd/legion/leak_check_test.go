@@ -176,40 +176,6 @@ func legionLeakCheckPrePush(t *testing.T, dir string, env map[string]string, lin
 	return code, stderr.String()
 }
 
-func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T) {
-	t.Parallel()
-	root, defaultDir := gitCredentialBundle(t)
-	help, err := filepath.Abs(ghHelpDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stub := filepath.Join(t.TempDir(), "gh")
-	if err := execfile.Write(stub, []byte(ghStandInPrefix(help)+"exit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	record := filepath.Join(t.TempDir(), "gh")
-	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
-	answer := derivedForkRead(t, "not-a-fork.http", `"full_name": "Outside-Org/sample-library"`, `"full_name": "acme/widgets"`)
-	curl := newFakeGitHub(t, "ghs_acme_write", printsAnswer(answer, 0))
-	bin := gitWithNoAdvertisedTips(t)
-	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
-		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-		"PATH":              strings.Join([]string{bin, ghWrapperDir(t), os.Getenv("PATH")}, string(os.PathListSeparator)),
-		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
-		"GH_STANDIN_RECORD": record, leakguard.RunByRealGhVar: stub,
-		testCurlEnv: curl.program,
-	}, line, "https://github.com/acme/widgets.git")
-	if code != leakguard.StatusClean || printed != "" {
-		t.Errorf("legion leak-check pre-push under %s = exit %d, stderr %q; want exit 0 and nothing printed", leakguard.RunByRealGhVar, code, printed)
-	}
-	if want := "visibility " + strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ") + "\n"; readRecord(t, record) != want {
-		t.Errorf("gh recorded %q, want the guard's REST read, %q", readRecord(t, record), want)
-	}
-	if got := len(curl.runs(t)); got != 1 {
-		t.Errorf("curl ran %d times, want one fork lookup", got)
-	}
-}
-
 func gitWithNoAdvertisedTips(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -222,73 +188,6 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 		t.Fatal(err)
 	}
 	return bin
-}
-
-func TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead(t *testing.T) {
-	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
-	bin := gitWithNoAdvertisedTips(t)
-	visibilityArgs := strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ")
-	if err := execfile.Write(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n[ \"$*\" = "+shellWord(visibilityArgs)+" ] || exit 1\nprintf 'public\\n'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const token = "ghs_acme_write"
-	curl := newFakeGitHub(t, token, curlNotFound(t))
-	useForkRead(t, curl.program, forkReadBound)
-
-	t.Chdir(dir)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GH_TOKEN", token)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
-
-	code, printed := leakCheck(t, line, "pre-push", "origin", "https://github.com/acme/widgets.git")
-	const want = "legion leak-check: the push to origin: the fork parent of acme/widgets was not read, " +
-		"so only the destination's tips count as held: the fork lookup: " +
-		"GitHub answered the read of acme/widgets with the status 404 (Not Found)\n"
-	if code != leakguard.StatusClean || printed != want {
-		t.Errorf("legion leak-check pre-push = exit %d, stderr %q; want exit 0, stderr %q", code, printed, want)
-	}
-}
-
-func TestLeakCheckPrePushWithAnotherGhFirstOnPathReadsTheVisibilityWithThatGh(t *testing.T) {
-	t.Parallel()
-	root, defaultDir := gitCredentialBundle(t)
-	help, err := filepath.Abs(ghHelpDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const token = "ghs_acme_write"
-	bin := gitWithNoAdvertisedTips(t)
-	if err := execfile.Write(filepath.Join(bin, "gh"), []byte(ghStandInPrefix(help)+
-		"if [ \"$*\" = 'auth git-credential get' ]; then\n  cat >/dev/null\n  printf 'username=x-access-token\\npassword="+token+"\\n'\n  exit 0\nfi\n"+
-		"exit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	record := filepath.Join(t.TempDir(), "gh")
-	real := filepath.Join(t.TempDir(), "gh")
-	if err := execfile.Write(real, []byte("#!/bin/sh\necho \"LEGION_GH_PATH ran $*\" >>\"$GH_STANDIN_RECORD\"\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
-	answer := derivedForkRead(t, "not-a-fork.http", `"full_name": "Outside-Org/sample-library"`, `"full_name": "acme/widgets"`)
-	curl := newFakeGitHub(t, token, printsAnswer(answer, 0))
-	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
-		"PATH": bin + ":" + os.Getenv("PATH"), "LEGION_GH_PATH": real, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
-		"GH_STANDIN_RECORD": record,
-		testCurlEnv:         curl.program,
-	}, line, "https://github.com/acme/widgets.git")
-	if code != leakguard.StatusClean || printed != "" {
-		t.Errorf("legion leak-check pre-push with another gh first on PATH = exit %d, stderr %q; want exit 0 and nothing printed", code, printed)
-	}
-	if want := "visibility " + strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ") + "\n"; readRecord(t, record) != want {
-		t.Errorf("the gh stand-ins recorded %q, want the guard's REST read by the gh first on PATH alone, %q", readRecord(t, record), want)
-	}
-	if got := len(curl.runs(t)); got != 1 {
-		t.Errorf("curl ran %d times, want one fork lookup", got)
-	}
 }
 
 func TestASignalToLeakChecksGroupStopsTheSharedCheck(t *testing.T) {

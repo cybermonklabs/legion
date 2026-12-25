@@ -37,7 +37,6 @@ const (
 	ghKindRun ghCallKind = iota
 	ghKindCredential
 	ghKindGuardRead
-	ghKindPrePush
 )
 
 const (
@@ -237,7 +236,7 @@ func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status 
 }
 
 func (c *ghCallRecord) countRequest(kind ghCallKind, graphql bool) {
-	guard := c.kind != ghKindGuardRead && (kind == ghKindGuardRead || kind == ghKindPrePush)
+	guard := c.kind != ghKindGuardRead && kind == ghKindGuardRead
 	switch {
 	case guard && graphql:
 		c.guardGraphQL++
@@ -399,13 +398,6 @@ func (c *ghCallRecord) end(status int) {
 		}
 	case ghKindGuardRead:
 		if c.handGuardCounts() {
-			return
-		}
-	case ghKindPrePush:
-		c.mu.Lock()
-		made := c.gh.REST + c.gh.GraphQL + c.guardREST + c.guardGraphQL
-		c.mu.Unlock()
-		if made == 0 {
 			return
 		}
 	}

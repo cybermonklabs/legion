@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -100,22 +98,6 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 		return setupFailure("the repository the hook runs in could not be read", err)
 	}
 	environ := ghRoutedEnviron(os.Environ())
-	env := clicmd.EnvironmentOf(environ)
-	call := newGhCall(env, stderr)
-	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
-	call.repository = leakguard.RepoFromURL(url)
-	if readEnv := clicmd.EnvironmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
-		dir := env["GH_CONFIG_DIR"]
-		owner, name, _ := strings.Cut(call.repository, "/")
-		if call.repository != "" {
-			if routed, err := ghroute.DirFor(env["LEGION_GH_OWNERS_DIR"], owner, name); err == nil {
-				dir = routed
-			}
-		}
-		call.owner = ghCallOwner(readEnv, dir, owner)
-		call.appSlug = ghAppSlug(readEnv)
-	}
-	defer func() { call.end(status) }()
 	guard := leakguard.New(leakguardOptions(leakguard.Options{
 		Env: environ, Stderr: stderr,
 	}))

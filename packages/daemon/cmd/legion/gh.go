@@ -123,9 +123,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			guardEnv = environ
 		}
 		guard := leakguard.New(leakguardOptions(leakguard.Options{
-			OnCurl: call.curlRead(ghKindGuardRead),
 			OnStep: steps.write,
-			GhRead: ghGuardRead(env, relays, nil),
 			Env:    guardEnv,
 		}))
 		guardCtx := beforeGh

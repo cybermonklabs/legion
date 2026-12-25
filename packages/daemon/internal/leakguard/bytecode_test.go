@@ -224,7 +224,7 @@ var bytecodeShapes = []struct {
 	write      func(ctx context.Context, g *Guard) error
 }{
 	{"a text", "check-public-text", func(ctx context.Context, g *Guard) error {
-		return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		return g.Text(ctx, TextRequest{Text: "a title\n"})
 	}},
 	{"a gh call", "gh-guard", func(ctx context.Context, g *Guard) error {
 		_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}})
