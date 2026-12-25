@@ -75,7 +75,7 @@ func startCluster(t testing.TB, name string, runs int) *cluster {
 		fmt.Sprintf("  %q {\n    jetstream: enabled\n    users = [ { nkey: %q, %s } ]\n  }", hubAccount, hubKey, everything),
 		fmt.Sprintf("  %q {\n    users = [ { nkey: %q, %s } ]\n  }", sysAccount, sysKey, everything),
 	}
-	for i := range runs {
+	for i := range runs + 1 {
 		seed, public := testnats.User(t)
 		name := fmt.Sprintf("RUN%02d", i+1)
 		c.accounts = append(c.accounts, &runAccount{name: name, seed: seed, public: public})
