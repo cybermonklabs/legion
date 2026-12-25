@@ -164,40 +164,50 @@ func sameInstant(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-const lockHeadKeysSQL = `with named as (
-		select repo, id, sha from unnest($1::text[], $2::bigint[], $3::text[]) as h (repo, id, sha)
-		union
-		select r.repo, r.repository_id, coalesce(nullif(r.head_sha, ''), o.sha)
-			from unnest($4::text[], $5::bigint[], $6::text[]) as o (kind, id, sha)
+const lockHeadKeysSQL = `with given as (
+		select kind, id, repo, repo_id, sha
+		from unnest($4::text[], $5::bigint[], $6::text[], $7::bigint[], $8::text[]) as o (kind, id, repo, repo_id, sha)
+	), objects as (
+		select distinct kind, id from given
+	), facts as (
+		select kind, id, repo, repo_id, sha from given
+		union all
+		select o.kind, o.id, r.repo, coalesce(r.repository_id, 0), r.head_sha from objects o
 			join ci_check_runs r on o.kind = 'check_run' and r.check_run_id = o.id
-		union
-		select s.repo, s.repository_id, coalesce(nullif(s.head_sha, ''), o.sha)
-			from unnest($4::text[], $5::bigint[], $6::text[]) as o (kind, id, sha)
+		union all
+		select o.kind, o.id, s.repo, s.repository_id, s.head_sha from objects o
 			join ci_check_suites s on o.kind = 'check_suite' and s.check_suite_id = o.id
-		union
-		select w.repo, 0, coalesce(nullif(w.head_sha, ''), o.sha)
-			from unnest($4::text[], $5::bigint[], $6::text[]) as o (kind, id, sha)
+		union all
+		select o.kind, o.id, w.repo, 0, w.head_sha from objects o
 			join ci_workflow_runs w on o.kind = 'workflow_run' and w.run_id = o.id
-		union
-		select j.repo, 0, coalesce(nullif(j.head_sha, ''), o.sha)
-			from unnest($4::text[], $5::bigint[], $6::text[]) as o (kind, id, sha)
+		union all
+		select o.kind, o.id, j.repo, 0, j.head_sha from objects o
 			join ci_workflow_jobs j on o.kind = 'workflow_job' and j.job_id = o.id
+	), commits as (
+		select distinct kind, id, sha from facts where sha <> ''
 	), heads as (
-		select repo, coalesce(nullif(id, 0), case when $7 then ci_evidence_repository_id(repo) end) as id, sha
-		from named where repo <> '' and sha <> ''
+		select repo, id, sha from unnest($1::text[], $2::bigint[], $3::text[]) as h (repo, id, sha) where repo <> '' and sha <> ''
+		union
+		select f.repo, 0, c.sha from facts f join commits c on c.kind = f.kind and c.id = f.id where f.repo <> ''
+	), ids as (
+		select coalesce(nullif(id, 0), case when $9 then ci_evidence_repository_id(repo) end) as id, sha from heads
+		union
+		select f.repo_id, c.sha from facts f join commits c on c.kind = f.kind and c.id = f.id where f.repo_id <> 0
 	)
 	select pg_advisory_xact_lock(hashtext('ci_lane_head_holds'), k)
 	from (
 		select hashtext(lower(repo) || '@' || sha) as k from heads
 		union
-		select hashtext('id:' || id || '@' || sha) from heads where id is not null
+		select hashtext('id:' || id || '@' || sha) from ids where id is not null
 	) keys
 	order by k`
 
 type objectKey struct {
-	kind string
-	id   int64
-	sha  string
+	kind   string
+	id     int64
+	repo   string
+	repoID int64
+	sha    string
 }
 
 const lockObjectKeysSQL = `select pg_advisory_xact_lock(hashtext('ci_lane_objects'), k)
@@ -226,11 +236,14 @@ func lockHeadKeys(ctx context.Context, tx pgx.Tx, heads []headKey, objects []obj
 	for i, head := range heads {
 		repos[i], ids[i], shas[i] = head.repo, head.repoID, head.sha
 	}
-	kinds, objectIDs, objectSHAs := make([]string, len(objects)), make([]int64, len(objects)), make([]string, len(objects))
+	kinds, objectIDs := make([]string, len(objects)), make([]int64, len(objects))
+	objectRepos, objectRepoIDs, objectSHAs := make([]string, len(objects)), make([]int64, len(objects)), make([]string, len(objects))
 	for i, object := range objects {
-		kinds[i], objectIDs[i], objectSHAs[i] = object.kind, object.id, object.sha
+		kinds[i], objectIDs[i] = object.kind, object.id
+		objectRepos[i], objectRepoIDs[i], objectSHAs[i] = object.repo, object.repoID, object.sha
 	}
-	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, ids, shas, kinds, objectIDs, objectSHAs, lookUpIDs); err != nil {
+	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, ids, shas, kinds, objectIDs, objectRepos, objectRepoIDs, objectSHAs,
+		lookUpIDs); err != nil {
 		return fmt.Errorf("cievents: lock the holds of %d heads and %d stored objects: %w", len(heads), len(objects), err)
 	}
 	return nil

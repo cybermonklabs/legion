@@ -92,35 +92,15 @@ type headKey struct {
 }
 
 func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Message) error {
-	type object struct {
-		kind string
-		id   int64
-	}
-	type names struct {
-		repos map[string]int64
-		shas  map[string]bool
-	}
 	var heads []headKey
 	var objects []objectKey
-	written := map[object]*names{}
 	add := func(repo string, repoID int64, sha string) {
 		if repo = clean(repo); repo != "" && clean(sha) != "" {
 			heads = append(heads, headKey{repo: repo, repoID: repoID, sha: clean(sha)})
 		}
 	}
 	write := func(kind string, id int64, repo string, repoID int64, sha string) {
-		objects = append(objects, objectKey{kind: kind, id: id, sha: clean(sha)})
-		o := written[object{kind, id}]
-		if o == nil {
-			o = &names{repos: map[string]int64{}, shas: map[string]bool{}}
-			written[object{kind, id}] = o
-		}
-		if repo = clean(repo); repo != "" {
-			o.repos[repo] = max(o.repos[repo], repoID)
-		}
-		if sha = clean(sha); sha != "" {
-			o.shas[sha] = true
-		}
+		objects = append(objects, objectKey{kind: kind, id: id, repo: clean(repo), repoID: repoID, sha: clean(sha)})
 	}
 	for _, msg := range msgs {
 		if r := msg.Receipt; r != nil {
@@ -145,13 +125,6 @@ func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Messag
 				if target.Object > 0 {
 					write(handler.Kind, target.Object, target.Repo, target.RepoID, target.SHA)
 				}
-			}
-		}
-	}
-	for _, o := range written {
-		for repo, repoID := range o.repos {
-			for sha := range o.shas {
-				add(repo, repoID, sha)
 			}
 		}
 	}
