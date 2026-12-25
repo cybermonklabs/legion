@@ -466,7 +466,10 @@ func TestAZeroRateNeedsNoCharge(t *testing.T) {
 // The burst bounds back-to-back charges, and the rate refills them: at sixty messages a minute and
 // a burst of five, five charges at one moment are counted and a sixth is refused
 // sender_rate_limited with the second until the budget holds a message again; a second later one
-// more is counted; ten minutes later the budget holds the burst and no more.
+// more is counted. A refill keeps the part of an interval it leaves over: a second and a half after
+// that one more is counted and the next waits the other half second, and a second and a half later
+// again two are counted and the next waits a whole second. Ten minutes later the budget holds the
+// burst and no more.
 func TestTheBurstBoundsBackToBackCharges(t *testing.T) {
 	r := newBudgetRig(t, 60, 5)
 	r.start(0)
@@ -480,6 +483,17 @@ func TestTheBurstBoundsBackToBackCharges(t *testing.T) {
 	r.clock.advance(time.Second)
 	s.counted()
 	s.limited()
+	r.clock.advance(1500 * time.Millisecond)
+	s.counted()
+	if retry := s.limited(); retry != 500 {
+		t.Errorf("once a second and a half refilled one message, the charge after it retries after %d ms, want the other 500", retry)
+	}
+	r.clock.advance(1500 * time.Millisecond)
+	s.counted()
+	s.counted()
+	if retry := s.limited(); retry != 1000 {
+		t.Errorf("once another second and a half refilled two messages, the charge after them retries after %d ms, want 1000", retry)
+	}
 	r.clock.advance(10 * time.Minute)
 	for range 5 {
 		s.counted()
@@ -662,33 +676,59 @@ func TestAWriteOnARecordThatExpiresUnderItRetriesOnZero(t *testing.T) {
 }
 
 // An empty budget answers unavailable with the reason sender_rate_limited and the wait until it
-// holds one message again, and writes nothing: at one message a minute and a burst of 1, a charge
-// spends the burst; at that moment on the clock the endpoint answers the next that, with 60,000 ms,
-// and the package answers it Limited with a minute, and the stored record is the one written
-// before, message and sequence alike. After the answered wait the next charge is counted, written
-// on that record.
+// holds one message again, in milliseconds rounded up, and writes nothing: at 7 messages a minute
+// and a burst of 2, which gain a message every 60/7 seconds, about 8,571.43 ms, two charges spend the
+// burst; at that moment on the clock the endpoint answers the next that, with 8,572 ms, and the
+// package answers it Limited with the interval itself. A millisecond before the answered wait ends
+// the endpoint still answers that, with the 1 ms left, and the stored record is the one written
+// before the refusals, message and sequence alike. At the wait's end the next charge is counted,
+// written on that record.
 func TestAnEmptyBudgetAnswersUnavailableAndRecordsNothing(t *testing.T) {
-	r := newBudgetRig(t, 1, 1)
+	const interval = time.Minute / 7
+	r := newBudgetRig(t, 7, 2)
 	r.start(0)
 	s := r.sender(0, senderA)
 	s.counted()
+	s.counted()
 	before, _, _ := r.written(senderA)
 	retry := s.limited()
-	if retry != uint64(time.Minute/time.Millisecond) {
-		t.Errorf("the charge of an empty budget retries after %d ms, want the minute until it holds a message again", retry)
+	if retry != 8572 {
+		t.Errorf("the charge of an empty budget retries after %d ms, want 8572, the %v until it holds a message again rounded up", retry, interval)
 	}
-	budget := r.budget(senderbudget.Limit{PerMinute: 1, Burst: 1})
-	if charge := charged(t, budget, senderA); !charge.Limited || charge.RetryAfter != time.Minute || charge.Counted {
-		t.Errorf("the package's charge of an empty budget answered %+v, want it limited with a retry of 1m0s", charge)
+	budget := r.budget(senderbudget.Limit{PerMinute: 7, Burst: 2})
+	if charge := charged(t, budget, senderA); !charge.Limited || charge.RetryAfter != interval || charge.Counted {
+		t.Errorf("the package's charge of an empty budget answered %+v, want it limited with a retry of %v", charge, interval)
+	}
+	r.clock.advance(time.Duration(retry-1) * time.Millisecond)
+	if left := s.limited(); left != 1 {
+		t.Errorf("a charge 1 ms before the answered wait ends retries after %d ms, want 1", left)
 	}
 	after, _, _ := r.written(senderA)
 	if after.Sequence != before.Sequence || !bytes.Equal(after.Data, before.Data) {
 		t.Errorf("the refused charges left the record %s at %d, want %s at %d", after.Data, after.Sequence, before.Data, before.Sequence)
 	}
-	r.clock.advance(time.Duration(retry) * time.Millisecond)
+	r.clock.advance(time.Millisecond)
 	s.counted()
 	if msg, _, _ := r.written(senderA); condition(msg) != strconv.FormatUint(before.Sequence, 10) {
 		t.Errorf("the charge after the answered wait was written conditional on %q, want %d, the record the refused charges left", condition(msg), before.Sequence)
+	}
+}
+
+// A balance above the burst, written under a larger one, comes down to the burst: at one message a
+// minute, a charge under a burst of 6 leaves 5 messages; one under a burst of 4 at the same moment
+// leaves 3; and one under a burst of 2 half an interval later, when no message has refilled, leaves 1.
+func TestABalanceAboveALoweredBurstComesDownToIt(t *testing.T) {
+	r := newBudgetRig(t, 0, 0)
+	for _, step := range []struct {
+		later time.Duration
+		burst int
+		left  uint64
+	}{{0, 6, 5}, {0, 4, 3}, {30 * time.Second, 2, 1}} {
+		r.clock.advance(step.later)
+		counted(t, r.budget(senderbudget.Limit{PerMinute: 1, Burst: step.burst}), senderA)
+		if balance := r.balance(senderA); balance != step.left {
+			t.Fatalf("a charge under a burst of %d, %v after the last, left the balance %d, want %d", step.burst, step.later, balance, step.left)
+		}
 	}
 }
 
@@ -696,7 +736,8 @@ func TestAnEmptyBudgetAnswersUnavailableAndRecordsNothing(t *testing.T) {
 // at one message a minute and a burst of 3, a replica's charge writes the record at t with 2
 // messages; a charge on a replica whose clock is 5 minutes behind t is counted and leaves 1 at the
 // same t; and the first replica's next charge, half an interval after t, finds no refill: it leaves
-// 0 at t, and the charge after it is refused for the other half.
+// 0 at t, and the charge after it is refused for the other half. Each of the three writes, made at,
+// before and after t on its own clock, carries a TTL of one refill time, 3 minutes.
 func TestAChargeOnAClockBehindKeepsTheRecordsTime(t *testing.T) {
 	r := newBudgetRig(t, 0, 0)
 	limit := senderbudget.Limit{PerMinute: 1, Burst: 3}
@@ -705,8 +746,8 @@ func TestAChargeOnAClockBehindKeepsTheRecordsTime(t *testing.T) {
 	at := uint64(r.clock.now().UnixMicro())
 	requireRecord := func(what string, balance uint64) {
 		t.Helper()
-		if _, record, _ := r.written(senderA); record != (listenerwire.CatchupBudgetRecord{Balance: balance, RefilledMicros: at}) {
-			t.Fatalf("%s left the record %+v, want the balance %d at %d", what, record, balance, at)
+		if _, record, ttl := r.written(senderA); record != (listenerwire.CatchupBudgetRecord{Balance: balance, RefilledMicros: at}) || ttl != 3*time.Minute {
+			t.Fatalf("%s left the record %+v with the TTL %v, want the balance %d at %d with 3m0s", what, record, ttl, balance, at)
 		}
 	}
 	counted(t, first, senderA)
