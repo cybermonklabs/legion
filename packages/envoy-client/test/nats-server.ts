@@ -126,7 +126,7 @@ export function natsHookDeadline(hookMs: number): number {
 
 export const NATS_START_HOOK_MS = 510_000;
 
-export const NATS_REMOVAL_MS = 270_000;
+const NATS_REMOVAL_MS = 270_000;
 
 const NATS_CLIENTS_READ_MS = 30_000;
 

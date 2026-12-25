@@ -63,13 +63,7 @@ import {
 import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
 import { randomId128 } from "../../src/native/ids";
-import {
-  connectedClients,
-  docker,
-  NATS_AUTH_TIMEOUT_SECONDS,
-  NATS_REMOVAL_MS,
-  reason,
-} from "../nats-server";
+import { connectedClients, docker, NATS_AUTH_TIMEOUT_SECONDS, reason } from "../nats-server";
 import type { CatchupLayout, CatchupPlan, CatchupService, PlannedStream } from "./catchup-service";
 import { REGISTRATION_STREAM_ID } from "./frame-builders";
 
@@ -90,10 +84,9 @@ import { REGISTRATION_STREAM_ID } from "./frame-builders";
  * the service's, which reads each of its stores at its start. A file whose rows run on the
  * stand-ins gives no service and keeps that layout.
  *
- * A test file makes one cluster, at the scope that uses it, starts it in a `beforeAll` bounded by
- * NATS_START_HOOK_MS and stops it in an `afterAll` bounded by NATS_STOP_HOOK_MS (both from
- * `test/nats-server.ts`), and closes every connection it opened before the stop: `clusterHooks`
- * in session-harness.ts registers both hooks.
+ * A test file makes one cluster, at the scope that uses it, starts it in a `beforeAll` and stops
+ * it in an `afterAll`, and closes every connection it opened before the stop: `clusterHooks` in
+ * session-harness.ts registers both hooks and bounds each.
  *
  * Two ways to run it:
  * - Under Docker (a requires-docker Bazel target, which sets LEGION_E2E=1 and loads the image): one
@@ -120,6 +113,10 @@ const SERVER_BIN =
  * that binary. A test file hands it to its `describe.skipIf`.
  */
 export const nativeClusterEnabled = LEGION_E2E === "1" || SERVER_BIN !== undefined;
+
+/** The part of a stop's deadline its removal keeps (the servers' ends, or the container's
+ *  `docker rm`): the reads of the servers' clients end before it. */
+const REMOVAL_MS = 15_000;
 
 /**
  * The image the cluster runs under Docker: ghcr.io/cybermonklabs/legion/ci's copy of
@@ -1425,7 +1422,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       admin = undefined;
       // The reads end before the removal's own bound, and the removal runs whatever they gave.
       const window = AbortSignal.timeout(
-        Math.max(1, Math.ceil(deadline - NATS_REMOVAL_MS - performance.now()))
+        Math.max(1, Math.ceil(deadline - REMOVAL_MS - performance.now()))
       );
       const reads = await Promise.all(
         servers.map((server, index) =>

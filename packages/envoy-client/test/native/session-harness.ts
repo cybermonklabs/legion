@@ -46,7 +46,7 @@ import {
   startNativeSession,
 } from "../../src/native/session";
 import type { NatsDialPlan } from "../../src/nats-connection";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../nats-server";
+import { natsHookDeadline } from "../nats-server";
 import {
   type NativeCluster,
   type NativeSessionUser,
@@ -59,9 +59,9 @@ import type { DrivenClock } from "./driven-clock";
 import { REGISTRATION_STREAM } from "./frame-builders";
 import { serveRetries } from "./unavailable-retries";
 
-/** The room a cluster file's teardown keeps for its stand-ins' drains and its connections'
- *  closes, before the cluster's stop. */
-export const CLOSE_MS = 5_000;
+/** The bound of each hook `clusterHooks` registers: the native commands' Bun `--timeout`
+ *  (package.json's test:native, BUILD.bazel's native parts), which bounds a hook that names none. */
+const CLUSTER_HOOK_MS = 45_000;
 
 /** Where each row's driven clock starts, milliseconds since the Unix epoch. */
 export const START_MS = 1_800_000_000_000;
@@ -80,19 +80,17 @@ export interface ClusterHooks {
 }
 
 /**
- * Registers the cluster's start and stop in the `describe` that calls it: a `beforeAll`, bounded
- * by NATS_START_HOOK_MS, that starts `cluster`, then its catch-up service where it has one
- * (`catchup-service.ts`), and runs `hooks.ready`; and an `afterAll`, bounded by CLOSE_MS and
- * NATS_STOP_HOOK_MS, that runs `hooks.close`, stops the catch-up service, closes every connection
- * of the list it returns and stops the cluster, whose stop fails while a client is still
- * connected, the service's own among them. Each store connection `ready` opens is in that list,
- * and a row adds each connection of its own.
+ * Registers the cluster's start and stop in the `describe` that calls it, each hook bounded by
+ * CLUSTER_HOOK_MS: a `beforeAll` that starts `cluster`, then its catch-up service where it has one
+ * (`catchup-service.ts`), and runs `hooks.ready`; and an `afterAll` that runs `hooks.close`, stops
+ * the catch-up service, closes every connection of the list it returns and stops the cluster,
+ * whose stop fails while a client is still connected, the service's own among them. Each store
+ * connection `ready` opens is in that list, and a row adds each connection of its own.
  */
 export function clusterHooks(cluster: NativeCluster, hooks: ClusterHooks): NatsConnection[] {
   const open: NatsConnection[] = [];
-  const stopHookMs = CLOSE_MS + NATS_STOP_HOOK_MS;
   beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
+    const deadline = natsHookDeadline(CLUSTER_HOOK_MS);
     await cluster.start(deadline);
     await cluster.catchup?.start(cluster, deadline);
     await hooks.ready(async (user) => {
@@ -102,9 +100,9 @@ export function clusterHooks(cluster: NativeCluster, hooks: ClusterHooks): NatsC
       open.push(connection);
       return connection;
     });
-  }, NATS_START_HOOK_MS);
+  });
   afterAll(async () => {
-    const deadline = natsHookDeadline(stopHookMs);
+    const deadline = natsHookDeadline(CLUSTER_HOOK_MS);
     await hooks.close();
     try {
       await cluster.catchup?.stop(deadline);
@@ -112,7 +110,7 @@ export function clusterHooks(cluster: NativeCluster, hooks: ClusterHooks): NatsC
       await Promise.all(open.map((connection) => connection.close().catch(() => {})));
       await cluster.stop(deadline);
     }
-  }, stopHookMs);
+  });
   return open;
 }
 
