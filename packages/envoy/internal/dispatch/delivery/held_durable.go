@@ -319,7 +319,7 @@ func (d *heldDurable) fenced() bool {
 	d.mu.Lock()
 	delivery := d.delivering
 	d.mu.Unlock()
-	return delivery != nil && errors.Is(context.Cause(delivery.handling), duty.ErrFenced)
+	return delivery == nil && errors.Is(context.Cause(context.Background()), duty.ErrFenced)
 }
 
 func (d *heldDurable) check(ctx context.Context) {
