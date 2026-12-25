@@ -1,3 +1,4 @@
+import { dlopen } from "bun:ffi";
 import { jest, mock, setSystemTime } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -59,6 +60,30 @@ const keyOf = (attempt: number): string => handledAttemptKey(MESSAGE, attempt);
 const DIRECT = `notifications.agent.${SESSION}`;
 const fixtureToken = fixtureSecret("ord");
 const orderConfigFile = "/nonexistent-home-for-envoy-tests/envoy.json";
+
+const { symbols } = dlopen("libc.so.6", {
+  clock_gettime: { args: ["i32", "ptr"], returns: "i32" },
+});
+const clockValue = new BigInt64Array(2);
+const phases = new Map<string, { count: number; total: number; max: number }>();
+
+export function orderTime(): number {
+  if (symbols.clock_gettime(1, clockValue) !== 0) throw new Error("clock_gettime failed");
+  return Number(clockValue[0]) * 1e3 + Number(clockValue[1]) / 1e6;
+}
+
+export function recordOrderPhase(name: string, start: number): void {
+  const elapsed = orderTime() - start;
+  const phase = phases.get(name) ?? { count: 0, total: 0, max: 0 };
+  phase.count++;
+  phase.total += elapsed;
+  phase.max = Math.max(phase.max, elapsed);
+  phases.set(name, phase);
+}
+
+export function orderPhases(): string {
+  return JSON.stringify(Object.fromEntries(phases));
+}
 
 class HeldCall<T> {
   readonly #gate = Promise.withResolvers<T>();
@@ -200,6 +225,7 @@ export class PiOrderDriver implements HostDriver {
   }
 
   static async start(kind: AttemptKind): Promise<PiOrderDriver> {
+    const start = orderTime();
     const stateRoot = process.env.DISPATCH_STATE_DIR;
     if (stateRoot === undefined)
       throw new Error("Pi orders require the harness's DISPATCH_STATE_DIR");
@@ -210,6 +236,7 @@ export class PiOrderDriver implements HostDriver {
     const driver = new PiOrderDriver(kind, directory);
     try {
       await driver.#startProcess();
+      recordOrderPhase("start", start);
       return driver;
     } catch (error) {
       await driver.close();
@@ -262,10 +289,13 @@ export class PiOrderDriver implements HostDriver {
 
   #persist(process: PiProcess): void {
     if (process.dead) throw new Error(`dead Pi generation ${process.generation} appended a row`);
+    const start = orderTime();
     writeFileSync(this.#file, JSON.stringify(process.entries));
+    recordOrderPhase("transcript-write", start);
   }
 
   async #startProcess(): Promise<void> {
+    const begin = orderTime();
     const fixture = createPi();
     const inputs: HeldCall<UserInputResult>[] = [];
     const textByTag = new Map<string, string>();
@@ -280,6 +310,9 @@ export class PiOrderDriver implements HostDriver {
       }
       return input.promise;
     });
+    const read = orderTime();
+    const entries = existsSync(this.#file) ? JSON.parse(readFileSync(this.#file, "utf8")) : [];
+    recordOrderPhase("transcript-read", read);
     const process: PiProcess = {
       generation: this.dispatch.generation,
       fetch: this.dispatch.fetch,
@@ -287,7 +320,7 @@ export class PiOrderDriver implements HostDriver {
       host,
       textByTag,
       inputs,
-      entries: existsSync(this.#file) ? JSON.parse(readFileSync(this.#file, "utf8")) : [],
+      entries,
       start: new HeldCall<void>(),
       intervals: [],
       context: sessionContext(SESSION),
@@ -344,9 +377,13 @@ export class PiOrderDriver implements HostDriver {
         process.aborted = true;
       }
     );
+    recordOrderPhase("process-setup", begin);
     await processScope.run(process, async () => {
+      const importStart = orderTime();
       const specifier = `../extensions/envoy.ts?attempt-orders-pi-${this.kind}`;
       const { default: extension }: EnvoyModule = await import(specifier);
+      recordOrderPhase("import", importStart);
+      const init = orderTime();
       await extension({
         ...fixture.pi,
         appendEntry: (type: string, data: unknown) => {
@@ -357,7 +394,10 @@ export class PiOrderDriver implements HostDriver {
         sendUserInput: host.sendUserInput,
         getCommands: () => [],
       } as unknown as PiApi);
+      recordOrderPhase("extension", init);
+      const session = orderTime();
       await this.#emit(process, "session_start");
+      recordOrderPhase("session-start", session);
       const agent = natsState.controls.get(DIRECT);
       const control = natsState.controls.get(agentStreamControlSubject(SESSION));
       if (agent === undefined || control === undefined)
@@ -365,7 +405,9 @@ export class PiOrderDriver implements HostDriver {
       process.agent = agent;
       process.control = control;
       control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+      const agentStart = orderTime();
       await this.#emit(process, "agent_start");
+      recordOrderPhase("agent-start", agentStart);
     });
     await this.flush();
   }
@@ -554,6 +596,7 @@ export class PiOrderDriver implements HostDriver {
     ]);
   }
   async flush(): Promise<void> {
+    const start = orderTime();
     let previous: string | undefined;
     await turnsUntil(
       "the Pi extension to reach its next external gate",
@@ -576,6 +619,7 @@ export class PiOrderDriver implements HostDriver {
           }),
       }
     );
+    recordOrderPhase("flush", start);
   }
 
   async settle(): Promise<boolean> {

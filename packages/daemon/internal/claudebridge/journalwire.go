@@ -528,10 +528,19 @@ func dirsUp(dir, root string) []string {
 }
 
 func (t *transcriptRows) sync(file *os.File) error {
-	if t.fsync != nil {
-		return t.fsync(file)
+	start := time.Now()
+	var err error
+	switch {
+	case t.fsync != nil:
+		err = t.fsync(file)
+	case os.Getenv("PROBE_BRIDGE_TRANSCRIPT_SYNC") == "simulate":
+	default:
+		err = file.Sync()
 	}
-	return file.Sync()
+	if os.Getenv("PROBE_BRIDGE_TRANSCRIPT_SYNC") != "" {
+		fmt.Fprintf(os.Stderr, "bridge sync %s %s %d %v\n", os.Getenv("PROBE_BRIDGE_TRANSCRIPT_SYNC"), file.Name(), time.Since(start).Microseconds(), err)
+	}
+	return err
 }
 
 func fileInode(file *os.File) (transcriptInode, error) {

@@ -13,7 +13,12 @@ import { ATTEMPT_KINDS } from "@legion/pi-shared/test/attempt-table";
 import { captureEnvironment, type EnvironmentRestore } from "@legion/test-fixtures/environment";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { PiOrderDriver } from "./attempt-orders-pi-driver";
+import {
+  orderPhases,
+  orderTime,
+  PiOrderDriver,
+  recordOrderPhase,
+} from "./attempt-orders-pi-driver";
 import { useExtensionHarness } from "./extension-harness";
 
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, command: 500 };
@@ -22,11 +27,16 @@ let restoreTmpdir: EnvironmentRestore | undefined;
 afterAll(() => {
   restoreTmpdir?.();
   restoreTmpdir = undefined;
+  console.log(`pi phases ${orderPhases()}`);
 });
-const memoryTmpdir = temporaryDirectory("pi-attempt-orders-", { root: memoryRoot(), real: true });
+const memoryTmpdir = temporaryDirectory("pi-attempt-orders-", {
+  root: process.env.PROBE_PI_TMP_ROOT ?? memoryRoot(),
+  real: true,
+});
 beforeAll(() => {
   restoreTmpdir ??= captureEnvironment(["TMPDIR"]);
   process.env.TMPDIR = memoryTmpdir;
+  console.log(`pi fixture TMPDIR=${memoryTmpdir}`);
 });
 useExtensionHarness();
 const shard = orderShard();
@@ -52,10 +62,18 @@ for (const { kind, plan } of plans) {
   for (const held of plan.orders) {
     const name = formatShardOrder(held);
     test(name, async () => {
+      const start = orderTime();
       try {
-        await runOrder(held.order, await PiOrderDriver.start(kind));
+        const driver = await PiOrderDriver.start(kind);
+        const run = orderTime();
+        await runOrder(held.order, driver);
+        recordOrderPhase("run-order", run);
       } catch (error) {
         throw new Error(`${name}\n${messageFor(error)}`, { cause: error });
+      } finally {
+        recordOrderPhase("order", start);
+        if (orderTime() - start > 500)
+          console.log(`pi slow case ${orderTime() - start} ms: ${name}`);
       }
     });
   }
