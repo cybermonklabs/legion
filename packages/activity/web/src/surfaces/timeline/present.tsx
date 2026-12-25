@@ -1,3 +1,9 @@
+import {
+  type Receipt,
+  workComparisonSource,
+  workNotMeasuredSource,
+  workRemeasurementSource,
+} from "../../../../shared/contract";
 import type { Summary, TimeParts } from "../../../../shared/timeline";
 import { cellHours, hours } from "../../format-hours";
 
@@ -97,4 +103,29 @@ export function measuredThroughLabel(through: string | null | undefined, windowT
   return through && Date.parse(through) < Date.parse(windowTo)
     ? `measured through ${stamp(through)} UTC`
     : null;
+}
+
+export function ActiveEffort({ receipt, totals }: { receipt: Receipt; totals: Summary["totals"] }) {
+  const coverage = workCoverageLabel(totals.partialWorkSessions, totals.sessions);
+  const through = measuredThroughLabel(totals.activityThrough, receipt.window.to);
+  const unknown = unknownTimeLabel(totals.timeByPart);
+  return (
+    <span>
+      Active effort: {activeEffortLabel(totals.timeByPart, totals.partialWorkSessions)}
+      {coverage && <small className="work-coverage-note"> ({coverage})</small>}
+      {through && <small className="work-coverage-note"> ({through})</small>}
+      {unknown && <small className="work-coverage-note"> ({unknown})</small>}
+      {receipt.coverage.map(({ source, detail }) =>
+        detail &&
+        (source === workComparisonSource ||
+          source === workRemeasurementSource ||
+          source === workNotMeasuredSource) ? (
+          <small key={source} className="work-coverage-note">
+            {" "}
+            ({detail})
+          </small>
+        ) : null
+      )}
+    </span>
+  );
 }

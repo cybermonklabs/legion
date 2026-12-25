@@ -11,7 +11,9 @@ import type { ReadModel } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
+  currentWorkHistory,
   readWork,
+  remeasurementOverlaps,
   transcriptCoverage,
   verifiedWorkCoverage,
   type Work,
@@ -23,6 +25,7 @@ import {
   idleHostMs,
   iso,
   readHostCoverage,
+  readProjectWorkFall,
   type SelectionRead,
 } from "../../selection";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
@@ -59,6 +62,7 @@ export type Membership = {
   startedAt: number;
   endedAt: number;
   evidence: string;
+  workBeingMeasuredAgain?: true;
 };
 type Issue = {
   key: string;
@@ -257,12 +261,21 @@ export class TimelineRead {
         population = this.rowPopulation([target.issue]);
       }
     }
+    const periods = `WITH ${this.scoped}, population AS (${population.sql})
+      SELECT host, session_id, from_at, to_at FROM population WHERE ${inWindow}${filter}`;
     const coverage = readHostCoverage(this.db, this.selection, {
-      sql: `WITH ${this.scoped}, population AS (${population.sql})
-        SELECT host, session_id FROM population WHERE ${inWindow}${filter}`,
+      sql: `SELECT host, session_id FROM (${periods})`,
+      periods,
       bindings: { ...this.bindings, ...population.values },
     });
-    return { ...this.receipt, coverage: [...this.receipt.coverage, ...coverage] };
+    return {
+      ...this.receipt,
+      coverage: [
+        ...this.receipt.coverage,
+        ...coverage,
+        ...(target === undefined ? readProjectWorkFall(this.db, this.selection) : []),
+      ],
+    };
   }
 
   private metrics(
@@ -639,15 +652,20 @@ export class TimelineRead {
     limit: number
   ): Membership[] {
     const [at, host, sessionId] = after ?? [Number.MIN_SAFE_INTEGER, "", ""];
-    return this.all<Membership>(
-      // A row with several claim periods in the window is one session row.
-      `SELECT DISTINCT p.host, p.session_id AS sessionId, p.title, s.from_at AS startedAt, s.to_at AS endedAt,
-        p.evidence
+    return this.all<Membership & { measuringAgain: number | null }>(
+      `WITH ${currentWorkHistory}
+      SELECT p.host, p.session_id AS sessionId, p.title, s.from_at AS startedAt, s.to_at AS endedAt,
+        p.evidence, max(${remeasurementOverlaps}) AS measuringAgain
       FROM (${this.members(`${this.memberKey} = $issue AND role IS $role`)}) p
       JOIN ${this.spans} s USING (host, session_id)
+      LEFT JOIN current_work_history h USING (host, session_id)
+      LEFT JOIN session_work_coverage w USING (host, session_id)
       WHERE p.from_at < $to AND p.to_at > $from AND (s.from_at, p.host, p.session_id) > ($at, $host, $sessionId)
+      GROUP BY p.host, p.session_id
       ORDER BY s.from_at, p.host, p.session_id LIMIT $limit`,
       { issue, role: role === unrecordedRole ? null : role, at, host, sessionId, limit }
+    ).map(({ measuringAgain, ...row }) =>
+      measuringAgain === 1 ? { ...row, workBeingMeasuredAgain: true } : row
     );
   }
 

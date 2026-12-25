@@ -259,7 +259,7 @@ test("a host interval receipt counts each member session once, by cause, activit
       },
       ...transcripts,
     ]);
-    // A writer from before counted work stamps its spans but not the counted work.
+    // Counted work of another generation, with current spans: the counted work is unknown.
     model.db.run(
       "UPDATE generation SET id = 'from-a-rolled-back-writer', session_spans_generation_id = 'from-a-rolled-back-writer'"
     );

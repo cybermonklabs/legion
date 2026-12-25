@@ -684,16 +684,21 @@ test("a later experiments page has only its rows and the selection's receipt", a
     const body = await read(
       `&generation=${first.receipt.generation}&cursor=${encodeURIComponent(first.experiments?.next ?? "")}`
     );
-    // No totals, density or bucket size, and no hosts' coverage lines: those are the first
-    // page's alone.
+    // Only the page with totals contains host and work coverage notices.
     expect(Object.keys(body).sort()).toEqual(["experiments", "issues", "receipt"]);
     const second = timelineMoreSchema.parse(body);
     expect(second.experiments?.rows.map(({ id }) => id)).toEqual(["trial-50", "trial-51"]);
     expect(first.receipt.coverage.some(({ source }) => source === "transcripts")).toBe(true);
+    expect(first.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "work not measured yet",
+        detail: "52 sessions are not measured yet and not counted.",
+      })
+    );
     expect(second.receipt).toEqual({
       ...first.receipt,
       coverage: first.receipt.coverage.filter(
-        ({ source }) => source !== "intervals" && source !== "transcripts"
+        ({ source }) => !["intervals", "transcripts", "work not measured yet"].includes(source)
       ),
     });
   } finally {
@@ -1447,7 +1452,10 @@ test("keeps saved work when an eligible recovery payload retreats during window 
       `SELECT r.revision, c.complete_through FROM interval_revisions r
        JOIN session_work_coverage c USING (host, session_id)`
     );
-    expect(saved.get()).toEqual({ revision: "7", complete_through: 1_735_689_760_000 });
+    expect(saved.get()).toEqual({ revision: "7", complete_through: 1_735_689_780_000 });
+    expect(
+      model.db.query("SELECT to_at FROM session_work_history WHERE session_id = 'pending'").get()
+    ).toEqual({ to_at: 1_735_689_760_000 });
     const handle = createHandler(routes({ model, sources }));
     const total = async () => {
       const response = await handle(
@@ -1468,10 +1476,11 @@ test("keeps saved work when an eligible recovery payload retreats during window 
   }
 });
 
-test("withdraws saved work when proof-only recovery finds an uncovered reset", async () => {
+test("keeps saved work with a remeasurement notice when the reset fence blocks recovery", async () => {
   const model = openModel(":memory:", migrations);
   const signal = new AbortController().signal;
   let reset = false;
+  let payloads = 0;
   const sources = {
     ...workRefreshSources(["pending"]),
     async *intervalRevisions() {
@@ -1483,7 +1492,11 @@ test("withdraws saved work when proof-only recovery finds an uncovered reset", a
         yield { host: "worker", sessionId: "pending", revision: "4", completeThrough: t + 180_000 };
     },
     async *recoverableWork() {
+      payloads++;
       yield { ...workGroup("pending", t + 195_000, "4"), completeThrough: t + 180_000 };
+    },
+    async *workReplacements() {
+      if (reset) yield { host: "worker", sessionId: "pending" };
     },
   };
   try {
@@ -1498,11 +1511,18 @@ test("withdraws saved work when proof-only recovery finds an uncovered reset", a
       new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
     );
     expect(response.status).toBe(200);
-    expect(summarySchema.parse(await response.json()).totals).toMatchObject({
-      timeByPart: null,
+    const result = summarySchema.parse(await response.json());
+    expect(result.totals).toMatchObject({
+      timeByPart: { work: 120_000 },
       partialWorkSessions: 1,
     });
-    expect(model.db.query("SELECT * FROM session_work_coverage").all()).toEqual([]);
+    expect(result.receipt.coverage.map(({ source }) => source)).toContain(
+      "work being measured again"
+    );
+    expect(payloads).toBe(1);
+    expect(model.db.query("SELECT complete_through FROM session_work_coverage").all()).toEqual([
+      { complete_through: t + 180_000 },
+    ]);
   } finally {
     model.close();
   }
@@ -1519,7 +1539,7 @@ test.each([
   async (kind) => {
     const model = openModel(":memory:", migrations);
     const signal = new AbortController().signal;
-    let phase: "fresh" | "failure" | "reset" = "fresh";
+    let phase: "fresh" | "failure" | "reset" | "recertified" = "fresh";
     let refusals = 0;
     let freshReads = 0;
     const expanded = kind === "proof on full refresh";
@@ -1571,28 +1591,33 @@ test.each([
         return ["transcripts", "intervals"].map((source) => ({
           source,
           host: "worker",
-          through: span.to,
+          through: phase === "fresh" ? t + 150_000 : span.to,
           state: "complete" as const,
           detail: null,
         }));
+      },
+      async *workReplacements() {
+        if (phase === "reset") yield { host: "worker", sessionId: "saved" };
       },
       async *intervalRevisions() {
         yield {
           host: "worker",
           sessionId: "saved",
-          revision: phase === "fresh" ? "7" : "8",
-          certified: phase === "fresh",
+          revision: phase === "fresh" ? "7" : phase === "recertified" ? "9" : "8",
+          certified: phase === "fresh" || phase === "recertified",
         };
         if (phase !== "fresh")
           yield { host: "worker", sessionId: "cold", revision: "8", certified: false };
       },
       async *intervals(cut) {
         if (
-          phase === "fresh" &&
+          (phase === "fresh" || phase === "recertified") &&
           (!cut.sessions || cut.sessions.some((key) => key.sessionId === "saved"))
         ) {
           freshReads++;
-          yield workGroup("saved", t + 180_000, "7");
+          yield phase === "recertified"
+            ? workGroup("saved", t + 120_000, "9")
+            : workGroup("saved", t + 180_000, "7");
         }
       },
     };
@@ -1674,8 +1699,27 @@ test.each([
 
       phase = "reset";
       await publish(3);
-      expect((await summary()).totals).toMatchObject({ timeByPart: null, partialWorkSessions: 2 });
-      expect(model.db.query("SELECT session_id FROM session_work_coverage").all()).toEqual([]);
+      const reset = await summary();
+      expect(reset.totals).toMatchObject({ timeByPart: { work: 89_000 }, partialWorkSessions: 1 });
+      expect(reset.receipt.coverage.map(({ source }) => source)).toContain(
+        "work being measured again"
+      );
+      expect(model.db.query("SELECT session_id FROM session_work_coverage").all()).toEqual([
+        { session_id: "saved" },
+      ]);
+      expect(refusals).toBe(3);
+      phase = "recertified";
+      await publish(4);
+      const recertified = await summary();
+      expect(recertified.totals).toMatchObject({
+        timeByPart: { work: 60_000 },
+        partialWorkSessions: 1,
+      });
+      expect(recertified.receipt.coverage.map(({ source }) => source)).not.toContain(
+        "work being measured again"
+      );
+      expect(freshReads).toBe(cold ? 2 : 3);
+      expect(refusals).toBe(3);
     } finally {
       model.close();
       await server.stop(true);
@@ -1711,6 +1755,10 @@ test("shares the recovery budget across recovery stages and resumes newest work 
   const log = spyOn(console, "error").mockImplementation(() => {});
   const sources: Sources = {
     ...base,
+    async coverage(cut, signal) {
+      const rows = await base.coverage(cut, signal);
+      return attempt === 0 ? rows.map((row) => ({ ...row, through: t + 150_000 })) : rows;
+    },
     async *memberships(cut, signal) {
       for await (const row of base.memberships(cut, signal))
         yield row.sessionId === "y-membership" ? { ...row, endedAt: t + 210_000 } : row;
@@ -1870,26 +1918,59 @@ test.each([
     const signal = new AbortController().signal;
     const expanded = kind === "equal after left expansion";
     const freshRetry = kind.startsWith("fresh certificate");
-    let phase: "fresh" | "failed" | "older" | "repaired" | "reset" = "fresh";
+    let phase: "fresh" | "failed" | "older" | "repaired" | "reset" | "recertified" = "fresh";
     const recoveryPayloads: string[] = [];
     const normalPayloads: string[] = [];
     const sources: Sources = {
       ...workRefreshSources(["saved"]),
+      async coverage() {
+        return [
+          {
+            source: "transcripts",
+            host: "worker",
+            through: phase === "fresh" ? t + 150_000 : span.to,
+            state: "complete",
+            detail: null,
+          },
+        ];
+      },
+      async *workReplacements() {
+        if (phase === "reset") yield { host: "worker", sessionId: "saved" };
+      },
       async *intervalRevisions() {
         yield {
           host: "worker",
           sessionId: "saved",
-          revision: phase === "fresh" ? "9" : freshRetry && phase === "older" ? "7" : "11",
+          revision:
+            phase === "fresh"
+              ? "9"
+              : freshRetry && phase === "older"
+                ? "7"
+                : phase === "recertified"
+                  ? "12"
+                  : "11",
           certified:
-            phase === "fresh" || (freshRetry && (phase === "older" || phase === "repaired")),
+            phase === "fresh" ||
+            phase === "recertified" ||
+            (freshRetry && (phase === "older" || phase === "repaired")),
         };
       },
       async *intervals(cut) {
-        if (phase !== "fresh" && !(freshRetry && (phase === "older" || phase === "repaired")))
+        if (
+          phase !== "fresh" &&
+          phase !== "recertified" &&
+          !(freshRetry && (phase === "older" || phase === "repaired"))
+        )
           return;
         if (cut.sessions?.every(({ sessionId }) => sessionId !== "saved")) return;
-        const revision = phase === "fresh" ? "9" : phase === "older" ? "7" : "11";
-        const end = phase === "fresh" ? t + 180_000 : phase === "older" ? t + 120_000 : t + 125_000;
+        const [revision, end] =
+          phase === "recertified"
+            ? (["12", t + 130_000] as const)
+            : phase === "fresh"
+              ? (["9", t + 180_000] as const)
+              : phase === "older"
+                ? (["7", t + 120_000] as const)
+                : (["11", t + 125_000] as const);
         normalPayloads.push(revision);
         yield workGroup("saved", end, revision);
       },
@@ -1976,8 +2057,28 @@ test.each([
         expect(savedState.get()).toMatchObject({ revision: "11", cause: "recovery_unavailable" });
         phase = "reset";
         await publish(5);
-        expect(savedState.get()).toBeNull();
-        expect(await totals()).toMatchObject({ timeByPart: null, partialWorkSessions: 1 });
+        expect(savedState.get()).toMatchObject({ revision: "11", cause: null });
+        expect(await totals()).toMatchObject({ timeByPart: { work: 65_000 } });
+        const response = await handle(
+          new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+        );
+        const receipt = summarySchema.parse(await response.json()).receipt;
+        expect(receipt.coverage.map(({ source }) => source)).toContain("work being measured again");
+        expect(recoveryPayloads).toEqual(["11"]);
+        phase = "recertified";
+        await publish(6);
+        expect(savedState.get()).toMatchObject({ revision: "12", cause: null });
+        expect(await totals()).toMatchObject({
+          timeByPart: { work: 70_000 },
+          partialWorkSessions: 0,
+        });
+        const updated = await handle(
+          new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+        );
+        expect(
+          summarySchema.parse(await updated.json()).receipt.coverage.map(({ source }) => source)
+        ).not.toContain("work being measured again");
+        expect(normalPayloads).toEqual(["9", "12"]);
         expect(recoveryPayloads).toEqual(["11"]);
       }
     } finally {

@@ -51,7 +51,9 @@ export function publishSessionSpans(db: Database, full: boolean, from: number, t
       ${full ? "" : `WHERE (host, session_id) IN (${changed})`}
       GROUP BY host, session_id
     ) GROUP BY host, session_id
-    HAVING min(max(to_at), ?2) > max(min(from_at), ?1)`,
+    HAVING min(max(to_at), ?2) > max(min(from_at), ?1)
+    ON CONFLICT (host, session_id) DO UPDATE SET
+      from_at = min(from_at, excluded.from_at), to_at = max(to_at, excluded.to_at)`,
     [from, to]
   );
 }

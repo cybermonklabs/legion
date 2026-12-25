@@ -1,7 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { workTimeParts } from "../../../shared/timeline";
 import { belongingPeriods } from "../../model/session-spans";
-import { workHourMs as H, type Work, workWithin } from "../../model/work-sums";
+import {
+  workHourMs as H,
+  verifiedWorkCoverage,
+  type Work,
+  workWithin,
+} from "../../model/work-sums";
 
 /** `issue`, `project` and `experiment` name one target each; `all` has the empty target. */
 export type TargetKind = "issue" | "project" | "all" | "experiment";
@@ -97,13 +102,24 @@ export function publishTargetWork(db: Database, generation: string) {
       add("project", row.project, row.host, row.session_id, period);
     }
   }
-  const frontier = new Map<string, number>();
-  for (const { host, session_id, complete_through } of db
-    .query<{ host: string; session_id: string; complete_through: number }, []>(
-      "SELECT host, session_id, complete_through FROM session_work_coverage"
-    )
+  const frontier = new Map<string, { through: number; from: number | null; to: number | null }>();
+  for (const row of db
+    .query<
+      {
+        host: string;
+        session_id: string;
+        complete_through: number;
+        retained_from: number | null;
+        retained_to: number | null;
+      },
+      []
+    >(`WITH ${verifiedWorkCoverage} SELECT * FROM verified_work_coverage`)
     .iterate())
-    frontier.set(`${host}\u0000${session_id}`, complete_through);
+    frontier.set(`${row.host}\u0000${row.session_id}`, {
+      through: row.complete_through,
+      from: row.retained_from,
+      to: row.retained_to,
+    });
   const insertTie = db.query("INSERT INTO timeline_ties VALUES (?, ?, ?, ?, ?, ?, ?)");
   // A tie's partial hours decode the session's changes inside that hour. One session's
   // segments repeat across its issue, project and all-project ties, so decode each once.
@@ -113,12 +129,14 @@ export function publishTargetWork(db: Database, generation: string) {
   const decoded = new Map<string, { state: string; tag: string; ms: number }[]>();
   const partial = new Map<string, number>();
   for (const tie of ties.values()) {
-    const through = frontier.get(`${tie.host}\u0000${tie.session}`);
+    const measured = frontier.get(`${tie.host}\u0000${tie.session}`);
     for (const [a, b] of merge(tie.periods)) {
-      const workTo = through === undefined ? null : Math.min(b, through);
+      const workFrom = Math.max(a, measured?.from ?? a);
+      const workTo =
+        measured === undefined ? null : Math.min(b, measured.through, measured.to ?? b);
       insertTie.run(tie.kind, tie.target, tie.host, tie.session, a, b, workTo);
-      if (workTo === null || workTo <= a) continue;
-      for (const [lo, hi] of partialSegments(a, workTo)) {
+      if (workTo === null || workTo <= workFrom) continue;
+      for (const [lo, hi] of partialSegments(workFrom, workTo)) {
         const hour = floorHour(lo);
         const key = `${tie.host}\u0000${tie.session}\u0000${lo}\u0000${hi}`;
         let parts = decoded.get(key);
@@ -141,11 +159,17 @@ export function publishTargetWork(db: Database, generation: string) {
     }
   }
   // Whole hours inside a tie's measured part add as stored.
-  db.run(`INSERT INTO timeline_target_hours
+  db.run(
+    `INSERT INTO timeline_target_hours
     SELECT t.kind, t.target, w.hour, w.state, w.classifier_tag, sum(w.ms)
-    FROM timeline_ties t CROSS JOIN work_hours w ON w.host = t.host AND w.session_id = t.session_id
-      AND w.hour >= (t.from_at + ${H - 1}) / ${H} * ${H} AND w.hour <= t.work_to - ${H}
-    GROUP BY t.kind, t.target, w.hour, w.state, w.classifier_tag`);
+    FROM timeline_ties t
+    LEFT JOIN session_work_history h ON (h.host, h.session_id, h.generation_id) = (t.host, t.session_id, ?)
+    CROSS JOIN work_hours w ON w.host = t.host AND w.session_id = t.session_id
+      AND w.hour >= (max(t.from_at, coalesce(h.from_at, t.from_at)) + ${H - 1}) / ${H} * ${H}
+      AND w.hour <= t.work_to - ${H}
+    GROUP BY t.kind, t.target, w.hour, w.state, w.classifier_tag`,
+    [generation]
+  );
   const upsert = db.query(`INSERT INTO timeline_target_hours VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT DO UPDATE SET ms = ms + excluded.ms`);
   for (const [key, ms] of partial) {
@@ -172,16 +196,21 @@ export function publishTargetWork(db: Database, generation: string) {
  * segment start and end, hour, kind, JSON list of targets.
  */
 export function targetEdgeSql(kind: TargetKind): string {
+  const measuredFrom = "max(t.from_at, coalesce(h.from_at, t.from_at))";
+  const history = `LEFT JOIN session_work_history h
+    ON (h.host, h.session_id) = (t.host, t.session_id) AND h.generation_id = (SELECT id FROM generation)`;
   const columns = `t.target, w.state, w.classifier_tag, w.slope, w.edges, w.hour,
-      max(?1, t.from_at) AS lo, min(?2, t.work_to) AS hi`;
-  const overlap = "t.work_to > ?1 AND t.work_to > t.from_at AND t.from_at < ?2";
+      max(?1, ${measuredFrom}) AS lo, min(?2, t.work_to) AS hi`;
+  const overlap = `t.work_to > ?1 AND t.work_to > ${measuredFrom} AND ${measuredFrom} < ?2`;
   return kind === "all" || kind === "project"
     ? `SELECT ${columns} FROM work_hours w CROSS JOIN timeline_ties t
         ON t.kind = ?4 AND t.host = w.host AND t.session_id = w.session_id
-        WHERE w.hour = ?3 AND t.target = ?5 ->> '$[0]' AND ${overlap}`
+        ${history} WHERE w.hour = ?3 AND t.target = ?5 ->> '$[0]' AND ${overlap}`
     : `SELECT ${columns} FROM json_each(?5) k CROSS JOIN timeline_ties t
-          ON t.kind = ?4 AND t.target = k.value AND ${overlap}
-        CROSS JOIN work_hours w ON w.host = t.host AND w.session_id = t.session_id AND w.hour = ?3`;
+          ON t.kind = ?4 AND t.target = k.value
+        ${history}
+        CROSS JOIN work_hours w ON w.host = t.host AND w.session_id = t.session_id AND w.hour = ?3
+        WHERE ${overlap}`;
 }
 
 /** Work per target in [from, to), in the order `readWork` returns it, or undefined when the

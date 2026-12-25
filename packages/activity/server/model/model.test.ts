@@ -328,6 +328,14 @@ test("replaces work sums for changed classifier revisions even with no new activ
       };
   };
   input.changedSessions = async function* () {};
+  input.coverage = async (cut) =>
+    ["a", "b"].map((host) => ({
+      source: "transcripts",
+      host,
+      through: cut.to,
+      state: "complete",
+      detail: null,
+    }));
   input.intervalRevisions = async function* (cut) {
     const revision = cut.to === first.to ? "7" : "8";
     yield { host: "a", sessionId: "same", revision, certified: true };
@@ -344,14 +352,16 @@ test("replaces work sums for changed classifier revisions even with no new activ
       host: "a",
       sessionId: "same",
       classified: { from: 20, to: 40 },
-      intervals: [{ from: 20, to: 40, state, classifier: "v1" }],
+      intervals: [
+        { from: 20, to: 40, state, classifier: "v1", revision: cut.to === first.to ? "7" : "8" },
+      ],
     };
     if (cut.to === first.to)
       yield {
         host: "b",
         sessionId: "same",
         classified: { from: 20, to: 40 },
-        intervals: [{ from: 20, to: 40, state: "tool", classifier: "v1" }],
+        intervals: [{ from: 20, to: 40, state: "tool", classifier: "v1", revision: "4" }],
       };
   };
   try {
@@ -359,6 +369,7 @@ test("replaces work sums for changed classifier revisions even with no new activ
     await model.refresh(input, second, signal());
     expect(model.db.query("SELECT host, state, ms FROM work_hours ORDER BY host").all()).toEqual([
       { host: "a", state: "interrupted", ms: 20 },
+      { host: "b", state: "tool", ms: 20 },
     ]);
   } finally {
     model.close();
@@ -922,7 +933,7 @@ test("publishes the member sessions whose work is not counted and leaves the hos
   }
 });
 
-test("an incremental publish rechecks changed sessions and drops a withdrawn proof", async () => {
+test("an incremental publish rechecks changed sessions and keeps their previous proof while waiting", async () => {
   const model = openModel(":memory:");
   const keys = ["stable", "changed", "newly-certified", "no-longer-certified"];
   const data: Sources = {
@@ -998,7 +1009,16 @@ test("an incremental publish rechecks changed sessions and drops a withdrawn pro
       { session_id: "stable" },
     ]);
     await model.refresh(data, second, signal());
-    expect(certificates()).toEqual([{ session_id: "newly-certified" }, { session_id: "stable" }]);
+    expect(
+      model.db
+        .query("SELECT session_id, complete_through FROM session_work_coverage ORDER BY session_id")
+        .all()
+    ).toEqual([
+      { session_id: "changed", complete_through: first.to },
+      { session_id: "newly-certified", complete_through: second.to },
+      { session_id: "no-longer-certified", complete_through: first.to },
+      { session_id: "stable", complete_through: second.to },
+    ]);
   } finally {
     model.close();
   }

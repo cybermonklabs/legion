@@ -255,17 +255,24 @@ test("the edge read seeks the hour's rows for a project and the targets' ties fo
         )
         .all(0, 1, 0, kind, "[]")
         .map(({ detail }) => detail);
+    const retainedHistoryPlan = [
+      expect.stringMatching(/^SEARCH h USING PRIMARY KEY \(host=\? AND session_id=\?\) LEFT-JOIN$/),
+      expect.stringMatching(/^SCALAR SUBQUERY \d+$/),
+      "SCAN generation",
+    ];
     for (const kind of ["project", "all"] as const)
       expect(plan(kind)).toEqual([
         expect.stringMatching(/^SEARCH w USING INDEX work_hours_hour \(hour=\?\)$/),
         expect.stringMatching(
           /^SEARCH t USING INDEX timeline_ties_session \(kind=\? AND host=\? AND session_id=\?/
         ),
+        ...retainedHistoryPlan,
       ]);
     for (const kind of ["issue", "experiment"] as const)
       expect(plan(kind)).toEqual([
         expect.stringMatching(/^SCAN k/),
         expect.stringMatching(/^SEARCH t USING PRIMARY KEY \(kind=\? AND target=\?/),
+        ...retainedHistoryPlan,
         expect.stringMatching(/^SEARCH w USING .*\((?=.*hour=\?)(?=.*host=\?)(?=.*session_id=\?)/),
       ]);
   } finally {
