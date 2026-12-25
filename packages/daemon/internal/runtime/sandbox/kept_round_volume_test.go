@@ -106,6 +106,30 @@ func TestPlacedRoundReadsItsOwnKeptVolumeAfterDisplacement(t *testing.T) {
 	}
 }
 
+func TestAGoneTaskSandboxsRoundReportsNoKeptVolumeOfTheSharedPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
+	g.spawn(rootSpec(t))
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+	opened := g.sandbox(task.Sandbox.Name).CreationTimestamp.Add(time.Second)
+	if !g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.PodUID, opened) {
+		t.Fatal("the task's volume is not kept while its Sandbox is there")
+	}
+	if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, task.Sandbox.Name); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the task's Sandbox gone from the runtime's store", func() bool {
+		u, _ := g.r.storedObject(task.Sandbox.Name)
+		return u == nil
+	})
+	if !g.r.IssueKeepsVolume(testTree, opened) {
+		t.Fatal("the shared pod's volume is not kept")
+	}
+	if g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.PodUID, opened) {
+		t.Error("the round over the task pod whose Sandbox is gone reports a kept volume, the shared pod's")
+	}
+}
+
 func TestPlacedRoundChecksCacheWhenItsOwnVolumeWillBeReset(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())

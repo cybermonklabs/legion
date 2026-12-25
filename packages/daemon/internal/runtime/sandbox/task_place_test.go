@@ -88,6 +88,39 @@ func TestPlacedPodDoesNotAdoptAReadyWarmPod(t *testing.T) {
 	}
 }
 
+func TestAPlacedPodsReplacementWaitsForTheCacheTheVirtualIssuePodDoesNotNeed(t *testing.T) {
+	t.Parallel()
+	g := newWarmRig(t, 1, withWaitsToTheirSpan())
+	g.awaitReadyGuests(1)
+	issue := g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+	task := g.spawn(spec)
+	if virtual, err := g.r.VirtualWorkspaceOf(issue); !virtual || err != nil {
+		t.Fatalf("the issue pod's virtual workspace = %t, %v; want a virtual issue pod", virtual, err)
+	}
+	if err := g.r.EnsureRepositoryCache(g.ctx, spec.Repository); err != nil {
+		t.Fatal(err)
+	}
+	cacheStored(g, spec.Repository)
+	if status, found := g.r.RepositoryCache(spec.Repository); !found || status.Ready {
+		t.Fatalf("repository cache = %+v, found %t; want a cache that is not ready", status, found)
+	}
+	for _, tc := range []struct {
+		name, pod string
+		waits     bool
+	}{
+		{"the virtual issue pod", issue.Sandbox.PodUID, false},
+		{"the task pod, whose replacement makes a new clone", task.Sandbox.PodUID, true},
+	} {
+		if err := g.r.IssueRepositoryCacheWaitOf(testTree, tc.pod, spec.Repository); (err != nil) != tc.waits {
+			t.Errorf("the round's opening over %s waits for the cache with %v; want a wait %t", tc.name, err, tc.waits)
+		}
+		if err := g.r.CheckIssueRepositoryCacheOf(g.ctx, testTree, tc.pod, spec.Repository); (err != nil) != tc.waits {
+			t.Errorf("the round's final check over %s answers %v; want a wait %t", tc.name, err, tc.waits)
+		}
+	}
+}
+
 func TestPlacedPodUsesItsOwnKeptVolume(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
