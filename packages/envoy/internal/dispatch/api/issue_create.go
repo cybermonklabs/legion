@@ -496,7 +496,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The spec's writes are queued here with its version, its task count and its index,
 	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
-	key := fmt.Sprintf("%s-%d", input.Project, number)
+	key := fmt.Sprintf("%s-%d", input.Project+"X", number)
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
