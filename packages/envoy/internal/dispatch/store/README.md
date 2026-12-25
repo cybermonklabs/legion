@@ -659,7 +659,19 @@ The release that drops it deploys in this order:
 
 1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
 
-2. The deployment proves that every process of a build before that release has ended: for each such container, the runtime's exit record and the kubelet's record of the container's death, bound to the container's identity and its pod's build, read from the cluster's node logs.
+2. Prove that every process of a build before that release has ended.
+   For each container, bind one of these records to its pod and that pod's build:
+
+   - The runtime's exit record and the kubelet's record of the container's death, from the cluster's node logs.
+     Both records must identify the same container.
+   - The kubelet status manager's final, successful delete of the pod in the cluster's audit log, with grace period `0` and the matching pod UID.
+     The authenticated caller must be the kubelet of the node that ran the pod (`system:node:<node>`).
+     The status manager sends this delete only after termination has finished and no container of the pod can still run.
+     A mirror pod delete does not count.
+   - The completed deletion of the Compute Engine virtual machine that ran the pod's node, recorded in the Compute Engine audit log.
+     No process outlives its virtual machine.
+
+   A pod delete by any other identity, including a person, the pod garbage collector or a controller, is a deletion request for this check, not proof.
    A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails goes on serving (`processes.Registration`), and an idle one scans nothing.
    Unknown or contradictory state stops the release.
 
