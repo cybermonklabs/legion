@@ -28,20 +28,31 @@ type provenanceRig struct {
 	created  time.Time
 }
 
-func newProvenanceRig(t *testing.T, ctx context.Context, pool *store.Pool, created time.Time, names ...string) provenanceRig {
-	t.Helper()
-	settings, err := PutSettings(ctx, pool, DeliverySettings{
+func provenanceSettings(names []string) DeliverySettings {
+	return DeliverySettings{
 		DeployRepo:           "acme/widgets",
 		DeployWorkflowPath:   ".github/workflows/deploy.yml",
 		ProductionJobNames:   names,
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors:    []string{"octocat"},
 		ExcludedRepos:        []string{},
-	}, model.Actor{Kind: "system", ID: "delivery-test"})
+	}
+}
+
+func newProvenanceRig(t *testing.T, ctx context.Context, pool *store.Pool, created time.Time, names ...string) provenanceRig {
+	t.Helper()
+	settings, err := PutSettings(ctx, pool, provenanceSettings(names), model.Actor{Kind: "system", ID: "delivery-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return provenanceRig{t: t, ctx: ctx, pool: pool, settings: settings, created: created}
+}
+
+func newPreviousProvenanceRig(t *testing.T, ctx context.Context, pool *store.Pool, created time.Time, names ...string) (provenanceRig, previousRelease) {
+	t.Helper()
+	previous := previousRelease{t: t, ctx: ctx, pool: pool}
+	settings := previous.settings(provenanceSettings(names))
+	return provenanceRig{t: t, ctx: ctx, pool: pool, settings: settings, created: created}, previous
 }
 
 func (r provenanceRig) at(minutes int) time.Time {
@@ -206,8 +217,7 @@ func TestAQueuedAttemptsBorrowedStartFromBeforeTheUpgradeNamesNoAttempt(t *testi
 	t.Parallel()
 	database := storetest.OpenBeforeDeliveryProvenance(t)
 	ctx := t.Context()
-	r := newProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), "widgets-release / widgets-release")
-	previous := previousRelease{t: t, ctx: ctx, pool: database.Pool}
+	r, previous := newPreviousProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), "widgets-release / widgets-release")
 	production := r.settings.ProductionJobNames[0]
 
 	previous.run(previousRun(100, 1, r.created, r.at(1), r.done(10)))
@@ -277,8 +287,7 @@ func TestAReRunThatFinishesAfterTheUpgradeMovesTheDeployOnce(t *testing.T) {
 			t.Parallel()
 			database := storetest.OpenBeforeDeliveryProvenance(t)
 			ctx := t.Context()
-			r := newProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us, eu)
-			previous := previousRelease{t: t, ctx: ctx, pool: database.Pool}
+			r, previous := newPreviousProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us, eu)
 			previous.run(previousRun(100, 1, r.created, r.at(1), r.done(10)))
 			test.before(r, previous)
 			if err := database.Migrate(ctx); err != nil {
@@ -578,8 +587,7 @@ func TestTheRepairReadsTheStartACorrectionToItsAttemptNeeds(t *testing.T) {
 	database := storetest.OpenBeforeDeliveryProvenance(t)
 	ctx := t.Context()
 	const a, b = "widgets-release / a", "widgets-release / b"
-	r := newProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), b)
-	previous := previousRelease{t: t, ctx: ctx, pool: database.Pool}
+	r, previous := newPreviousProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), b)
 	previous.run(previousRun(100, 2, r.created, r.at(20), nil))
 	previous.jobs("acme/widgets", 100, []DeliveryRunJob{
 		previousJob(100, a, r.at(21), r.done(25), DeliveryJobConclusionSuccess),
@@ -753,8 +761,7 @@ func TestARepairReadsNoStartForAPassBeforeTheUpgradeThatDecidesNothing(t *testin
 	database := storetest.OpenBeforeDeliveryProvenance(t)
 	ctx := t.Context()
 	const us, eu = "widgets-release / us", "widgets-release / eu"
-	r := newProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us, eu)
-	previous := previousRelease{t: t, ctx: ctx, pool: database.Pool}
+	r, previous := newPreviousProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us, eu)
 	previous.run(previousRun(100, 1, r.created, r.at(1), r.done(10)))
 	previous.jobs("acme/widgets", 100, []DeliveryRunJob{
 		previousJob(100, us, r.at(2), r.done(5), DeliveryJobConclusionSuccess),
@@ -797,8 +804,7 @@ func TestTheRepairReadsTheStartAPreviousReleasesDeployNeeds(t *testing.T) {
 	database := storetest.OpenBeforeDeliveryProvenance(t)
 	ctx := t.Context()
 	const us, eu = "widgets-release / us", "widgets-release / eu"
-	r := newProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us)
-	previous := previousRelease{t: t, ctx: ctx, pool: database.Pool}
+	r, previous := newPreviousProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us)
 	previous.run(previousRun(100, 2, r.created, r.at(20), nil))
 	previous.jobs("acme/widgets", 100, []DeliveryRunJob{
 		previousJob(100, us, r.at(21), r.done(25), DeliveryJobConclusionSuccess),
@@ -1072,8 +1078,7 @@ func TestALaterAttemptBeforeTheUpgradeMovesNoDeploy(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenBeforeDeliveryProvenance(t)
 	ctx := t.Context()
-	r := newProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), provenanceJob)
-	previous := previousRelease{t: t, ctx: ctx, pool: database.Pool}
+	r, previous := newPreviousProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), provenanceJob)
 	previous.run(previousRun(100, 1, r.created, r.at(1), r.done(10)))
 	previous.jobs("acme/widgets", 100, []DeliveryRunJob{previousJob(100, provenanceJob, r.at(2), r.done(5), DeliveryJobConclusionSuccess)})
 	if written := previous.deploys(r.settings); written != 1 {

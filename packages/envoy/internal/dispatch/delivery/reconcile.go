@@ -1,6 +1,8 @@
-// Reconcile refreshes stored delivery facts, lists the pull-request checks workflow's runs, which
-// the listener also relays, and reads the runs a recorded catch-up owes (DeliveryCheckCatchup). The
-// webhook redelivery sweep recovers missed merge and deploy-run deliveries.
+// Reconcile refreshes stored delivery facts, replays owed webhook envelopes, imports the recorded
+// ranges of PR-checks history (delivery_check_history) and reads the runs a recorded catch-up owes
+// (DeliveryCheckCatchup). It does not list recent workflow runs: the listener relays every run of
+// the PR-checks workflow the delivery timeline reads, and the webhook redelivery sweep recovers
+// missed merge and deploy-run deliveries.
 package delivery
 
 import (
@@ -293,8 +295,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
 	r.catchUpChecks(ctx, owner, repo, settings, now)
-	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
-	r.backfillChecksRuns(ctx, owner, repo, settings, now)
+	record("import PR-checks history", r.backfillChecksRuns(ctx, owner, repo, settings, now))
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
 	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, r.events, AttributionResolveBatch); err != nil {
 		record("attribute stored pull requests", err)
@@ -571,105 +572,29 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	return nil
 }
 
-const runsWindow = 100
-
 const checksRunsStep = "runs/pr_checks/production"
 
 func previousRunsStep(kind DeliveryRunKind) string {
 	return "runs/" + string(kind)
 }
 
-type jobReads struct {
-	read, skipped int
-}
-
-func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo string, settings DeliverySettings, until time.Time) error {
-	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
-	if sameWorkflow(workflowPath, settings.DeployWorkflowPath) {
-		return nil
-	}
-	var reads jobReads
-	defer func() {
-		slog.Info("dispatch delivery: reconcile workflow run jobs", "jobs_read", reads.read, "jobs_skipped", reads.skipped)
-	}()
-	production := settings.Production()
-	scope := runsStepScope(repoFull, workflowPath, production)
-	since, err := r.runsStepSince(ctx, DeliveryRunKindPRChecks, repoFull, workflowPath, scope, until)
-	if err != nil {
+func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, skipJobs map[int64]bool) error {
+	stored, err := storeCheckRun(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run), run.Status, run.UpdatedAt)
+	if err != nil || !stored.jobsDue || skipJobs[run.RunID] {
 		return err
-	}
-
-	var failures []string
-	attempted := 0
-	blocked := false
-
-	visit := func(windowUntil time.Time, runs []FetchedRun) error {
-		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
-		if err != nil {
-			blocked = true
-			return fmt.Errorf("list PR-checks runs whose jobs the pass skips: %w", err)
-		}
-		windowFailed := false
-		for _, run := range runs {
-			attempted++
-			err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs, &reads)
-			if err == nil {
-				continue
-			}
-			slog.Warn("dispatch delivery: reconcile run", "repo", repoFull, "run_id", run.RunID, "error", err)
-			failures = append(failures, fmt.Sprintf("run %d: %s", run.RunID, err))
-			windowFailed = true
-			if limited, ok := githubapp.AsRateLimit(err); ok {
-				blocked = true
-				return fmt.Errorf("%d of %d PR-checks runs attempted before a rate limit stopped the rest: %s: %w",
-					len(failures), attempted, strings.Join(failures, "; "), limited)
-			}
-		}
-		if windowFailed {
-			blocked = true
-		}
-		if blocked {
-			return nil
-		}
-		if err := RecordReconcileProgress(ctx, r.pool, checksRunsStep, scope, windowUntil); err != nil {
-			blocked = true
-			failures = append(failures, fmt.Sprintf("record PR-checks progress: %s", err))
-		}
-		return nil
-	}
-
-	if listErr := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
-		return fmt.Errorf("list PR-checks workflow runs: %w", listErr)
-	}
-	if len(failures) > 0 {
-		return fmt.Errorf("%d of %d PR-checks runs failed: %s", len(failures), attempted, strings.Join(failures, "; "))
-	}
-	return nil
-}
-
-func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, skipJobs map[int64]bool, reads *jobReads) error {
-	stored, err := storeRunNotOlder(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run))
-	if err != nil || !stored.jobsDue {
-		return err
-	}
-	if skipJobs[run.RunID] {
-		if reads != nil {
-			reads.skipped++
-		}
-		return nil
-	}
-	if reads != nil {
-		reads.read++
 	}
 	if run.RunAttempt == nil {
 		err = r.storeUnnumberedJobs(ctx, owner, repo, repoFull, production, run.RunID)
 	} else {
 		err = storeAttemptJobs(ctx, pageRetry(r.clock), r.pool, r.github, repoFull, production, owner, repo, run)
 	}
-	if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
+	switch {
+	case errors.Is(err, ErrRunNotFound), errors.Is(err, githubapp.ErrNoInstallation):
 		if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, err.Error()); markErr != nil {
 			slog.Warn("dispatch delivery: mark run jobs unfetchable", "repo", repoFull, "run_id", run.RunID, "error", markErr)
 		}
+		return nil
+	case errors.Is(err, ErrRunAttemptMoved):
 		return nil
 	}
 	return err

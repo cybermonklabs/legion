@@ -134,8 +134,8 @@ func (r *checksRig) storeAsThePoll(id int64) {
 	if err != nil {
 		r.t.Fatalf("read run %d as the poll lists it: %v", id, err)
 	}
-	if err := r.reconcile.storeListedCheckRun(r.ctx, owner, name, r.settings.DeployRepo, r.settings.Production(), fetched, nil, nil); err != nil {
-		r.t.Fatalf("store run %d as the poll does: %v", id, err)
+	if err := r.previousBuildPoll(fetched, nil); err != nil {
+		r.t.Fatalf("store run %d as the previous build's poll does: %v", id, err)
 	}
 	r.github.take()
 }
@@ -147,18 +147,17 @@ func (r *checksRig) storeAsThePollWithUnfinishedJobs(id int64) {
 	if err != nil {
 		r.t.Fatalf("read run %d as the poll lists it: %v", id, err)
 	}
-	if err := r.reconcile.storeListedCheckRun(r.ctx, owner, name, r.settings.DeployRepo, r.settings.Production(), fetched, nil, nil); !errors.Is(err, errJobsNotProved) {
-		r.t.Fatalf("store run %d as the poll does while its jobs are unfinished: %v, want the run stored and its jobs refused as unproved", id, err)
+	if err := r.previousBuildPoll(fetched, nil); !errors.Is(err, errJobsNotProved) {
+		r.t.Fatalf("store run %d as the previous build's poll does while its jobs are unfinished: %v, want the run stored and its jobs refused as unproved", id, err)
 	}
 	r.github.take()
 }
 
 func (r *checksRig) storeAsThePollWhileItsJobsAreGone(answer map[string]any) {
 	r.t.Helper()
-	owner, name := r.ownerAndName()
 	run := fetchedOf(r.t, answer)
-	if err := r.reconcile.storeListedCheckRun(r.ctx, owner, name, r.settings.DeployRepo, r.settings.Production(), run, nil, nil); err != nil {
-		r.t.Fatalf("store run %d attempt %s as the poll does while GitHub answers its jobs listing with 404: %v", run.RunID, describeCount(run.RunAttempt), err)
+	if err := r.previousBuildPoll(run, nil); err != nil {
+		r.t.Fatalf("store run %d attempt %s as the previous build's poll does while GitHub answers its jobs listing with 404: %v", run.RunID, describeCount(run.RunAttempt), err)
 	}
 	r.github.take()
 	r.requireJobsUnfetchable(run.RunID)
@@ -200,13 +199,7 @@ func (r *checksRig) saveSettings(what string, settings DeliverySettings) {
 		r.t.Fatalf("%s: %v", what, err)
 	}
 	r.settings = saved
-	if err := StartBackfillProgress(r.ctx, r.pool, checksBackfillStep, runsProgressScope(saved.DeployRepo, saved.PRChecksWorkflowPath), checksStart, checksStart); err != nil {
-		r.t.Fatalf("finish the checks backfill of %s: %v", saved.PRChecksWorkflowPath, err)
-	}
-	scope := runsStepScope(saved.DeployRepo, saved.PRChecksWorkflowPath, saved.Production())
-	if err := RecordReconcileProgress(r.ctx, r.pool, checksRunsStep, scope, checksStart.Add(-10*time.Minute)); err != nil {
-		r.t.Fatalf("record the poll's progress over %s: %v", saved.PRChecksWorkflowPath, err)
-	}
+	recordChecksProgress(r.t, r.ctx, r.pool, runsStepScope(saved.DeployRepo, saved.PRChecksWorkflowPath, saved.Production()), checksStart.Add(-10*time.Minute))
 }
 
 func (r *checksRig) requireNoRequest(when string) {
@@ -251,10 +244,10 @@ func (r *checksRig) requireFinalJobsProof(id int64) {
 	}
 	skip, err := ListRunIDsSkippingJobs(r.ctx, r.pool, r.settings.DeployRepo, []FetchedRun{{RunID: id, RunAttempt: stored.run.RunAttempt, CompletedAt: stored.run.CompletedAt}})
 	if err != nil {
-		r.t.Fatalf("the five-minute listing's skip set for run %d: %v", id, err)
+		r.t.Fatalf("the jobs skip set (ListRunIDsSkippingJobs) for run %d: %v", id, err)
 	}
 	if marked := r.jobsMarkedUnfetchable(id); !skip[id] || marked {
-		r.t.Fatalf("run %d holds no final jobs proof of its stored attempt %s that its job rows still match (skipped %v, jobs marked unfetchable %v), want one: the five-minute listing must skip its jobs for that proof",
+		r.t.Fatalf("run %d holds no final jobs proof of its stored attempt %s that its job rows still match (skipped %v, jobs marked unfetchable %v), want one: ListRunIDsSkippingJobs must skip its jobs for that proof",
 			id, describeCount(stored.run.RunAttempt), skip[id], marked)
 	}
 }
@@ -263,10 +256,10 @@ func (r *checksRig) requirePollSkips(id int64, when string) {
 	r.t.Helper()
 	skip, err := ListRunIDsSkippingJobs(r.ctx, r.pool, r.settings.DeployRepo, []FetchedRun{fetchedOf(r.t, r.github.answerOf(id))})
 	if err != nil {
-		r.t.Fatalf("%s: the five-minute listing's skip set for run %d: %v", when, id, err)
+		r.t.Fatalf("%s: the jobs skip set (ListRunIDsSkippingJobs) for run %d: %v", when, id, err)
 	}
 	if !skip[id] || r.jobsMarkedUnfetchable(id) {
-		r.t.Fatalf("%s: the five-minute listing's own rule does not skip the jobs of run %d as GitHub lists it on its final jobs proof (skipped %v), want it skipped: only the stored row's kind or completion may make the run a gap",
+		r.t.Fatalf("%s: ListRunIDsSkippingJobs, the skip rule of the previous build's poll and of the history import, does not skip the jobs of run %d as GitHub lists it on its final jobs proof (skipped %v), want it skipped: only the stored row's kind or completion may make the run a gap",
 			when, id, skip[id])
 	}
 }
@@ -400,16 +393,17 @@ func requireUnavailableLines(t *testing.T, records *logtest.Recorder, what, repo
 	}
 }
 
-// TestDeliveryCheckCatchUpStoresTheDroppedCompletionOfAStoredRun: the poll stored a PR-checks run
-// in progress, created in the poll's window, and the run completed after the poll's last pass; its
-// completion envelope reached an old listener pod, which published nothing. A relay of another run
-// is stored from its envelope. A pass with no request, while GitHub still reports the run in
-// progress, makes only the poll's listing and leaves no request: check 2 before the listing stops,
+// TestDeliveryCheckCatchUpStoresTheDroppedCompletionOfAStoredRun: the poll (the previous build's
+// five-minute listing) stored a PR-checks run in progress, created in the poll's window, and the
+// run completed after the poll's last pass; its completion envelope reached an old listener
+// pod, which published nothing. A relay of another run is stored from its envelope. A pass with no
+// request, while GitHub still reports the run in progress, makes no GitHub request and leaves no
+// request: this release lists no PR-checks runs on a timer, and check 2 before the listing stops,
 // the catch-up's, fails, as no enumeration finished. After an operator's request the next pass
-// lists the poll's window up to the request time once, finds the stored run as the one gap, reads
-// that run once and its completed attempt's jobs once by number, stores both with the final jobs
-// proof, and leaves enumerated_at at the pass time, gaps 1 and open 0; the poll's own listing then
-// finds the run proved and reads nothing more. The pass after it makes no catch-up request.
+// lists the poll's window, from the progress the poll recorded less reconcileOverlap, up to the
+// request time once, finds the stored run as the one gap, reads that run once and its completed
+// attempt's jobs once by number, stores both with the final jobs proof, and leaves enumerated_at at
+// the pass time, gaps 1 and open 0. The pass after it makes no GitHub request.
 func TestDeliveryCheckCatchUpStoresTheDroppedCompletionOfAStoredRun(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -423,8 +417,7 @@ func TestDeliveryCheckCatchUpStoresTheDroppedCompletionOfAStoredRun(t *testing.T
 	rig.relayCompletion(relayed, 1)
 	rig.requireCompleted(relayed, 1, relayedDone)
 
-	requireAsked(t, "the pass before any request", rig.pass(checksStart),
-		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+	requireAsked(t, "the pass before any request", rig.pass(checksStart))
 	rig.requireRunning(dropped, 1)
 	rig.requireNoRequest("before any request")
 
@@ -433,16 +426,15 @@ func TestDeliveryCheckCatchUpStoresTheDroppedCompletionOfAStoredRun(t *testing.T
 	requested, at := checksStart.Add(time.Minute), checksStart.Add(5*time.Minute)
 	rig.request(requested)
 	requireAsked(t, "the pass after the request", rig.pass(at),
-		rig.listing(checksStart.Add(-time.Hour), requested),
+		rig.listing(checksStart.Add(-70*time.Minute), requested),
 		rig.runRead(dropped),
-		rig.attemptJobs(dropped, 1),
-		rig.listing(checksStart.Add(-time.Hour), at))
+		rig.attemptJobs(dropped, 1))
 	rig.requireCompleted(dropped, 1, done)
 	rig.requireFinalJobsProof(dropped)
 	rig.requireEnumerated("after the request's pass", requested, at, 1, 0)
 
 	later := at.Add(5 * time.Minute)
-	requireAsked(t, "the pass after the finished request", rig.pass(later), rig.listing(at.Add(-time.Hour), later))
+	requireAsked(t, "the pass after the finished request", rig.pass(later))
 	rig.requireEnumerated("after the next pass", requested, at, 1, 0)
 }
 
@@ -450,7 +442,7 @@ func TestDeliveryCheckCatchUpStoresTheDroppedCompletionOfAStoredRun(t *testing.T
 // them, the poll stored two PR-checks runs in progress, and each run's completion envelope reached
 // an old listener pod, which published nothing. The poll's window now starts at its progress less
 // reconcileOverlap, 70 minutes before the pass; one run was created 5 minutes before that start, the
-// other 5 minutes after it. The old poll lists no run created before its window, so the drain cannot
+// other 5 minutes after it. The poll lists no run created before its window, so the drain cannot
 // have dropped anything the poll would have stored of that run: after an operator's request the pass
 // reads only the run inside the window, once with its attempt's numbered jobs, and stores it
 // completed with the proof. No GitHub request of the pass names the earlier run, which stays stored
@@ -474,8 +466,7 @@ func TestDeliveryCheckCatchUpReadsNoStoredRunCreatedBeforeThePollWindow(t *testi
 	requireAsked(t, "the pass after the request", rig.pass(checksStart),
 		rig.listing(since, requested),
 		rig.runRead(inside),
-		rig.attemptJobs(inside, 1),
-		rig.listing(since, checksStart))
+		rig.attemptJobs(inside, 1))
 	rig.requireRunning(before, 1)
 	rig.requireCompleted(inside, 1, done)
 	rig.requireEnumerated("after the request's pass", requested, checksStart, 1, 0)
@@ -484,15 +475,14 @@ func TestDeliveryCheckCatchUpReadsNoStoredRunCreatedBeforeThePollWindow(t *testi
 // TestDeliveryCheckCatchUpStoresARunWithNoStoredRowFromTheListing: a run created and completed
 // after the poll's last pass, whose envelopes both reached an old listener pod, has no row. Before
 // the request no catch-up row exists, so check 2 before the listing stops fails, and the pass
-// before the run makes only the poll's listing. After the request, the next pass's one listing up
-// to the request time names the run as a gap; the catch-up reads the run by its id, as it reads
-// every gap, stores it, and reads that attempt's jobs once by number; the poll's own listing then
-// finds the run's jobs proved and reads nothing more. The request ends with gaps 1 and open 0, and
-// the pass after it makes no catch-up request.
+// before the run makes no GitHub request. After the request, the next pass's one listing up to the
+// request time names the run as a gap; the catch-up reads the run by its id, as it reads every gap,
+// stores it, and reads that attempt's jobs once by number. The request ends with gaps 1 and open 0,
+// and the pass after it makes no GitHub request.
 func TestDeliveryCheckCatchUpStoresARunWithNoStoredRowFromTheListing(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
-	requireAsked(t, "the pass before the run", rig.pass(checksStart), rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+	requireAsked(t, "the pass before the run", rig.pass(checksStart))
 	rig.requireNoRequest("before any request")
 
 	const unseen = 9201
@@ -505,26 +495,25 @@ func TestDeliveryCheckCatchUpStoresARunWithNoStoredRowFromTheListing(t *testing.
 	requested, at := checksStart.Add(4*time.Minute), checksStart.Add(5*time.Minute)
 	rig.request(requested)
 	requireAsked(t, "the pass after the request", rig.pass(at),
-		rig.listing(checksStart.Add(-time.Hour), requested),
+		rig.listing(checksStart.Add(-70*time.Minute), requested),
 		rig.runRead(unseen),
-		rig.attemptJobs(unseen, 1),
-		rig.listing(checksStart.Add(-time.Hour), at))
+		rig.attemptJobs(unseen, 1))
 	rig.requireCompleted(unseen, 1, done)
 	rig.requireEnumerated("after the request's pass", requested, at, 1, 0)
 
 	later := at.Add(5 * time.Minute)
-	requireAsked(t, "the pass after the finished request", rig.pass(later), rig.listing(at.Add(-time.Hour), later))
+	requireAsked(t, "the pass after the finished request", rig.pass(later))
 	rig.requireEnumerated("after the next pass", requested, at, 1, 0)
 }
 
 // TestDeliveryCheckCatchUpStoresARerunTheListingNamesAtItsAttempt: the intake stored attempt 1 of a
 // run in the poll's window from its relayed completion, completed, with attempt 1's final jobs proof
 // from that attempt's numbered listing, and every envelope of the rerun's attempt 2 reached an old
-// listener pod. The pass before the request reads nothing but the poll's listing, which still names
-// attempt 1, and records no request. After the request the catch-up's one listing names attempt 2: a
-// proof for attempt 1 does not hide it, so it is a gap. The catch-up reads the run by its id, which
-// GitHub answers at attempt 2, stores it and reads attempt 2's jobs once (/attempts/2/jobs), and the
-// row ends as completed attempt 2 with attempt 2's final jobs proof, gaps 1 and open 0.
+// listener pod. The pass before the request makes no GitHub request and records no request. After
+// the request the catch-up's one listing names attempt 2: a proof for attempt 1 does not hide it,
+// so it is a gap. The catch-up reads the run by its id, which GitHub answers at attempt 2, stores it
+// and reads attempt 2's jobs once (/attempts/2/jobs), and the row ends as completed attempt 2 with
+// attempt 2's final jobs proof, gaps 1 and open 0. The pass after it makes no GitHub request.
 func TestDeliveryCheckCatchUpStoresARerunTheListingNamesAtItsAttempt(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -534,7 +523,7 @@ func TestDeliveryCheckCatchUpStoresARerunTheListingNamesAtItsAttempt(t *testing.
 	rig.relayCompletion(rerun, 1)
 	rig.requireCompleted(rerun, 1, firstDone)
 
-	requireAsked(t, "the pass before the rerun", rig.pass(checksStart), rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+	requireAsked(t, "the pass before the rerun", rig.pass(checksStart))
 	rig.requireNoRequest("before any request")
 
 	secondStart, secondDone := checksStart.Add(time.Minute), checksStart.Add(3*time.Minute)
@@ -542,23 +531,22 @@ func TestDeliveryCheckCatchUpStoresARerunTheListingNamesAtItsAttempt(t *testing.
 	requested, at := checksStart.Add(4*time.Minute), checksStart.Add(5*time.Minute)
 	rig.request(requested)
 	requireAsked(t, "the pass after the request", rig.pass(at),
-		rig.listing(checksStart.Add(-time.Hour), requested),
+		rig.listing(checksStart.Add(-70*time.Minute), requested),
 		rig.runRead(rerun),
-		rig.attemptJobs(rerun, 2),
-		rig.listing(checksStart.Add(-time.Hour), at))
+		rig.attemptJobs(rerun, 2))
 	rig.requireCompleted(rerun, 2, secondDone)
 	rig.requireFinalJobsProof(rerun)
 	rig.requireEnumerated("after the request's pass", requested, at, 1, 0)
 
 	later := at.Add(5 * time.Minute)
-	requireAsked(t, "the pass after the finished request", rig.pass(later), rig.listing(at.Add(-time.Hour), later))
+	requireAsked(t, "the pass after the finished request", rig.pass(later))
 }
 
 // TestDeliveryCheckCatchUpReadsNothingOfARunStoredCompleteAtTheListedAttempt is the control: the
 // intake stored a run in the poll's window, from its relayed completion, completed at the attempt
 // GitHub lists, with that attempt's final jobs proof from its numbered listing. The catch-up's
-// listing names it, and it is no gap: the request's pass makes the catch-up's one listing and the
-// poll's, reads no run and no jobs, and ends with gaps 0 and open 0.
+// listing names it, and it is no gap: the request's pass makes the catch-up's one listing alone,
+// reads no run and no jobs, and ends with gaps 0 and open 0. No other pass makes a GitHub request.
 func TestDeliveryCheckCatchUpReadsNothingOfARunStoredCompleteAtTheListedAttempt(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -567,19 +555,18 @@ func TestDeliveryCheckCatchUpReadsNothingOfARunStoredCompleteAtTheListedAttempt(
 	rig.putChecksRun(complete, 1, created, created, &done)
 	rig.relayCompletion(complete, 1)
 
-	requireAsked(t, "the pass before any request", rig.pass(checksStart), rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+	requireAsked(t, "the pass before any request", rig.pass(checksStart))
 	rig.requireNoRequest("before any request")
 
 	requested, at := checksStart.Add(4*time.Minute), checksStart.Add(5*time.Minute)
 	rig.request(requested)
 	requireAsked(t, "the pass after the request", rig.pass(at),
-		rig.listing(checksStart.Add(-time.Hour), requested),
-		rig.listing(checksStart.Add(-time.Hour), at))
+		rig.listing(checksStart.Add(-70*time.Minute), requested))
 	rig.requireCompleted(complete, 1, done)
 	rig.requireEnumerated("after the request's pass", requested, at, 0, 0)
 
 	later := at.Add(5 * time.Minute)
-	requireAsked(t, "the pass after the finished request", rig.pass(later), rig.listing(at.Add(-time.Hour), later))
+	requireAsked(t, "the pass after the finished request", rig.pass(later))
 }
 
 // TestDeliveryCheckCatchUpLeavesTheRequestUnenumeratedWhenItsListingFails: a stored PR-checks run
@@ -601,7 +588,7 @@ func TestDeliveryCheckCatchUpLeavesTheRequestUnenumeratedWhenItsListingFails(t *
 
 	rig.github.answerListingsWith(http.StatusInternalServerError)
 	since := checksStart.Add(-70 * time.Minute)
-	requireAsked(t, "the pass whose listings fail", rig.pass(checksStart), rig.listing(since, requested), rig.listing(since, checksStart))
+	requireAsked(t, "the pass whose listings fail", rig.pass(checksStart), rig.listing(since, requested))
 	rig.requireRunning(running, 1)
 	rig.requireUnenumerated("after the failed listing", requested)
 
@@ -610,8 +597,7 @@ func TestDeliveryCheckCatchUpLeavesTheRequestUnenumeratedWhenItsListingFails(t *
 	requireAsked(t, "the pass after GitHub recovers", rig.pass(at),
 		rig.listing(since, requested),
 		rig.runRead(running),
-		rig.attemptJobs(running, 1),
-		rig.listing(since, at))
+		rig.attemptJobs(running, 1))
 	rig.requireCompleted(running, 1, done)
 	rig.requireEnumerated("after the pass that enumerated", requested, at, 1, 0)
 }
@@ -621,7 +607,6 @@ func TestDeliveryCheckCatchUpLeavesTheRequestUnenumeratedWhenItsListingFails(t *
 // read. The gap stays open (gaps 1, open 1), and the run stays as stored. The next pass makes no
 // second listing: it reads the run again, stores its completion and its attempt's jobs, and leaves
 // open 0, with enumerated_at still the first pass's. The pass after that makes no catch-up request.
-// The catch-up step runs alone: the old poll, later in a pass, lists the same run.
 func TestDeliveryCheckCatchUpKeepsAGapWhoseRunReadFailedForTheNextPass(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -652,9 +637,9 @@ func TestDeliveryCheckCatchUpKeepsAGapWhoseRunReadFailedForTheNextPass(t *testin
 }
 
 // TestDeliveryCheckCatchUpRunsNoReadWhereTheChecksWorkflowIsTheDeployWorkflow: where both settings
-// name one workflow, deploy wins and the poll lists no checks, so a catch-up request is not acted on:
-// a pass with a request and a stored PR-checks run in the poll's window left running makes no GitHub
-// request with an installation token, and the request keeps no enumerated_at.
+// name one workflow, deploy wins and no PR-checks run is listed, so a catch-up request is not acted
+// on: a pass with a request and a stored PR-checks run in the poll's window left running makes no
+// GitHub request with an installation token, and the request keeps no enumerated_at.
 func TestDeliveryCheckCatchUpRunsNoReadWhereTheChecksWorkflowIsTheDeployWorkflow(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -726,8 +711,7 @@ func TestDeliveryCheckCatchUpKeepsTheGapOfARunGitHubStillReportsRunning(t *testi
 
 	requireAsked(t, "the pass while GitHub reports the run running", rig.pass(checksStart),
 		rig.listing(checksStart.Add(-70*time.Minute), requested),
-		rig.runRead(running),
-		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+		rig.runRead(running))
 	rig.requireRunning(running, 1)
 	rig.requireEnumerated("while GitHub reports the run running", requested, checksStart, 1, 1)
 
@@ -736,8 +720,7 @@ func TestDeliveryCheckCatchUpKeepsTheGapOfARunGitHubStillReportsRunning(t *testi
 	at := checksStart.Add(5 * time.Minute)
 	requireAsked(t, "the pass after the run completed", rig.pass(at),
 		rig.runRead(running),
-		rig.attemptJobs(running, 1),
-		rig.listing(checksStart.Add(-time.Hour), at))
+		rig.attemptJobs(running, 1))
 	rig.requireCompleted(running, 1, done)
 	rig.requireEnumerated("after the run completed", requested, checksStart, 1, 0)
 }
@@ -746,7 +729,7 @@ func TestDeliveryCheckCatchUpKeepsTheGapOfARunGitHubStillReportsRunning(t *testi
 // poll's window, has completed, but its attempt's jobs listing still holds a job that has not
 // finished. The jobs write carries no final proof, so the gap stays open (gaps 1, open 1). Once the
 // job has finished, the next pass reads the run and its jobs again, stores the jobs with the proof,
-// and open is 0. The catch-up step runs alone: the old poll, later in a pass, lists the same run.
+// and open is 0.
 func TestDeliveryCheckCatchUpKeepsTheGapOfARunWhoseJobsAreUnfinished(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -781,8 +764,7 @@ func TestDeliveryCheckCatchUpKeepsTheGapOfARunWhoseJobsAreUnfinished(t *testing.
 // the poll's window, stays open after a failed run read. The next read of it meets a repository the
 // App is not installed on, as during a temporary loss of the installation: that is no recovery of
 // the run, so the gap stays open (open 1) and the run stays as stored. Once the App is installed
-// again, a pass reads the run and its jobs, and open is 0. The catch-up step runs alone: the old
-// poll, later in a pass, lists the same run.
+// again, a pass reads the run and its jobs, and open is 0.
 func TestDeliveryCheckCatchUpKeepsTheGapOfARunReadWhileTheAppIsNotInstalled(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -820,8 +802,7 @@ func TestDeliveryCheckCatchUpKeepsTheGapOfARunReadWhileTheAppIsNotInstalled(t *t
 // with no read of the catch-up's own: the pass reads the run by its id and attempt 2's numbered jobs.
 // It does not write attempt 2 over attempt 3, nor prove attempt 2's jobs: the row stays completed
 // attempt 3, with attempt 3's proof and jobs, and the gap stays open, as no read of the catch-up
-// proved the attempt it read (gaps 1, open 1). The old poll does not run here, so only the catch-up
-// writes.
+// proved the attempt it read (gaps 1, open 1). Only the catch-up writes here.
 func TestDeliveryCheckCatchUpLeavesANewerStoredAttemptOverAStaleListing(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -846,9 +827,10 @@ func TestDeliveryCheckCatchUpLeavesANewerStoredAttemptOverAStaleListing(t *testi
 // TestDeliveryCheckCatchUpReadsAgainARunWhoseStoredJobsNoLongerMatchTheirProof is the control of
 // TestDeliveryCheckCatchUpReadsNoRunThePollWouldSkip: the poll stored a completed run in its window
 // with attempt 1's final jobs proof from that attempt's numbered listing, but a stored job row has
-// changed since that proof, so the rows no longer match its digest. The poll's skip rule would read
-// the run's jobs again, and the catch-up does not trust that proof either: the run is a gap, read
-// once with its attempt's jobs, which restores the job, and the request ends with gaps 1 and open 0.
+// changed since that proof, so the rows no longer match its digest. The poll's skip rule
+// (ListRunIDsSkippingJobs) would read the run's jobs again, and the catch-up does not trust that
+// proof either: the run is a gap, read once with its attempt's jobs, which restores the job, and the
+// request ends with gaps 1 and open 0.
 func TestDeliveryCheckCatchUpReadsAgainARunWhoseStoredJobsNoLongerMatchTheirProof(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -866,8 +848,7 @@ func TestDeliveryCheckCatchUpReadsAgainARunWhoseStoredJobsNoLongerMatchTheirProo
 	requireAsked(t, "the pass after the request", rig.pass(checksStart),
 		rig.listing(checksStart.Add(-70*time.Minute), requested),
 		rig.runRead(proved),
-		rig.attemptJobs(proved, 1),
-		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+		rig.attemptJobs(proved, 1))
 	rig.requireCompleted(proved, 1, done)
 	if stored, _ := readStoredRun(t, rig.ctx, rig.pool, rig.settings.DeployRepo, proved); len(stored.jobs) != 1 ||
 		stored.jobs[0].Conclusion == nil || *stored.jobs[0].Conclusion != DeliveryJobConclusionSuccess {
@@ -879,8 +860,8 @@ func TestDeliveryCheckCatchUpReadsAgainARunWhoseStoredJobsNoLongerMatchTheirProo
 // TestDeliveryCheckCatchUpActsOnNoRequestOfAWorkflowTheSettingsNoLongerName: an operator requested a
 // catch-up while the settings named PR-checks workflow A, and a stored run of A in the poll's window
 // was left running. The settings then name workflow B. The request belongs to A, so the next pass
-// neither enumerates it nor reads anything for it: it makes only the poll's listing of B, the request
-// keeps no enumerated_at, and the run stays as stored.
+// neither enumerates it nor reads anything for it: it makes no GitHub request, the request keeps no
+// enumerated_at, and the run stays as stored.
 func TestDeliveryCheckCatchUpActsOnNoRequestOfAWorkflowTheSettingsNoLongerName(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -894,21 +875,9 @@ func TestDeliveryCheckCatchUpActsOnNoRequestOfAWorkflowTheSettingsNoLongerName(t
 
 	other := rig.settings
 	other.PRChecksWorkflowPath = ".github/workflows/checks-b.yml"
-	saved, err := PutSettings(rig.ctx, rig.pool, other, model.Actor{Kind: "system", ID: "delivery-test"})
-	if err != nil {
-		t.Fatalf("name workflow B as the PR-checks workflow: %v", err)
-	}
-	rig.settings = saved
-	if err := StartBackfillProgress(rig.ctx, rig.pool, checksBackfillStep, runsProgressScope(saved.DeployRepo, saved.PRChecksWorkflowPath), checksStart, checksStart); err != nil {
-		t.Fatalf("finish workflow B's checks backfill: %v", err)
-	}
-	scope := runsStepScope(saved.DeployRepo, saved.PRChecksWorkflowPath, saved.Production())
-	if err := RecordReconcileProgress(rig.ctx, rig.pool, checksRunsStep, scope, checksStart.Add(-10*time.Minute)); err != nil {
-		t.Fatalf("record the poll's progress over workflow B: %v", err)
-	}
+	rig.saveSettings("name workflow B as the PR-checks workflow", other)
 
-	requireAsked(t, "a pass after the settings named workflow B", rig.pass(checksStart),
-		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+	requireAsked(t, "a pass after the settings named workflow B", rig.pass(checksStart))
 	rig.requireRunning(running, 1)
 	rig.requireUnenumerated("after the pass", requested)
 }
@@ -918,8 +887,7 @@ func TestDeliveryCheckCatchUpActsOnNoRequestOfAWorkflowTheSettingsNoLongerName(t
 // proof, from the attempt's numbered listing, are then stored by the intake from its relayed
 // completion. A stored proof closes no gap: only the catch-up's own read of the run by its id and of
 // that attempt's whole numbered jobs listing does, so the next pass reads both and closes the gap
-// (open 0, closed 1). The catch-up step runs alone: the old poll, later in a pass, lists the same
-// run.
+// (open 0, closed 1).
 func TestDeliveryCheckCatchUpReadsAGapWhoseRunWasProvedSinceItsLastRead(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -971,7 +939,7 @@ func requireCatchUpLine(t *testing.T, records *logtest.Recorder, what string, wa
 
 // TestDeliveryCheckCatchUpLogsTheGitHubRequestsItSpent: a pass reads one gap whose attempt's jobs
 // GitHub lists on two pages, with the installation token already minted. Its GitHub requests are
-// the catch-up's listing page, one run read and two jobs pages, beside the poll's own listing. The
+// the catch-up's listing page, one run read and two jobs pages, and the pass makes no other. The
 // pass's one `dispatch delivery: check catch-up` line counts the 4 requests the pass's budget let
 // through (requests), says the budget did not end the pass (capped false), and counts the request's
 // gaps by outcome: gaps 1, open 0, closed 1, unavailable 0.
@@ -1001,8 +969,7 @@ func TestDeliveryCheckCatchUpLogsTheGitHubRequestsItSpent(t *testing.T) {
 		rig.listing(checksStart.Add(-70*time.Minute), requested),
 		rig.runRead(running),
 		rig.attemptJobs(running, 1),
-		rig.attemptJobs(running, 1),
-		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+		rig.attemptJobs(running, 1))
 	if stored, _ := readStoredRun(t, rig.ctx, rig.pool, rig.settings.DeployRepo, running); stored.proof == nil || *stored.proof != 1 || len(stored.jobs) != 2 {
 		t.Fatalf("run %d holds jobs %+v with the final proof of attempt %s, want both jobs with attempt 1's proof", running, stored.jobs, describeCount(stored.proof))
 	}
@@ -1018,8 +985,8 @@ func TestDeliveryCheckCatchUpLogsTheGitHubRequestsItSpent(t *testing.T) {
 // attempt's jobs, and its job rows still match that proof. The poll's own rule
 // (ListRunIDsSkippingJobs) reads nothing more of such a run, so the drain cannot have dropped
 // anything the poll would have stored of it, and it is no gap: after an operator's request the pass
-// makes only the catch-up's one listing and the poll's, reads no run and no jobs, and the request
-// ends with gaps 0 and open 0.
+// makes only the catch-up's one listing, reads no run and no jobs, and the request ends with gaps 0
+// and open 0.
 // TestDeliveryCheckCatchUpReadsAgainARunWhoseStoredJobsNoLongerMatchTheirProof is its control.
 func TestDeliveryCheckCatchUpReadsNoRunThePollWouldSkip(t *testing.T) {
 	t.Parallel()
@@ -1033,8 +1000,7 @@ func TestDeliveryCheckCatchUpReadsNoRunThePollWouldSkip(t *testing.T) {
 	rig.request(requested)
 
 	requireAsked(t, "the pass after the request", rig.pass(checksStart),
-		rig.listing(checksStart.Add(-70*time.Minute), requested),
-		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+		rig.listing(checksStart.Add(-70*time.Minute), requested))
 	rig.requireCompleted(polled, 1, done)
 	rig.requireEnumerated("after the request's pass", requested, checksStart, 0, 0)
 }
@@ -1052,8 +1018,7 @@ func TestDeliveryCheckCatchUpReadsNoRunThePollWouldSkip(t *testing.T) {
 // the budget refuses the read of the 51st, which keeps its try too (requests 100, capped true, open
 // 7). The pass after it reads the 5 gaps no pass has tried, then the gap the first pass tried, then
 // the one the second tried, each with its run and its jobs (requests 14, capped false), and leaves
-// open 0 and closed 101. The catch-up step runs alone: the old poll, later in a pass, lists the same
-// runs.
+// open 0 and closed 101.
 func TestDeliveryCheckCatchUpSendsAtMostOneHundredRequestsAPass(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1128,8 +1093,7 @@ func TestDeliveryCheckCatchUpSendsAtMostOneHundredRequestsAPass(t *testing.T) {
 // page of the 40 runs after them, where the budget ends it. The third pass lists only those 40 runs,
 // in 4 pages, and records the enumeration with gaps 1,510. With the rest of its 100 requests it
 // reads the 48 lowest gaps, each by its id and its attempt's numbered jobs, and leaves open 1,462.
-// Each pass's check catch-up line counts its 100 requests and says the budget ended it. The catch-up
-// step runs alone: the old poll, later in a pass, lists the same runs.
+// Each pass's check catch-up line counts its 100 requests and says the budget ended it.
 func TestDeliveryCheckCatchUpResumesItsListingAfterTheWindowsItListedInFull(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1198,8 +1162,7 @@ func TestDeliveryCheckCatchUpResumesItsListingAfterTheWindowsItListedInFull(t *t
 // budget refuses the 70th, which keeps that pass's try. The pass after it reads first the 19 gaps only
 // the first pass tried, then the 81 lowest of those the second pass tried. So a pass reads first the
 // open gaps no pass has tried, then the others by the pass that last tried them, oldest first, and by
-// run within a pass, and a read the budget refused counts as a try. The catch-up step runs alone: the
-// old poll, later in a pass, lists the same runs.
+// run within a pass, and a read the budget refused counts as a try.
 func TestDeliveryCheckCatchUpReadsTheLeastRecentlyTriedGapsFirst(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1226,19 +1189,20 @@ func TestDeliveryCheckCatchUpReadsTheLeastRecentlyTriedGapsFirst(t *testing.T) {
 	rig.requireRunning(first, 1)
 }
 
-// TestDeliveryCheckCatchUpReadsAnAttemptLaterThanItsUnfetchableJobsMark: the poll stored three
-// PR-checks runs of its window completed, each while GitHub answered its jobs listing with 404, so it
-// marked the jobs of each unfetchable: runs A and B at attempt 1, run C at attempt 2. Attempt 2 of A
-// and C completes, and every envelope of those attempts reached an old listener pod. The poll's next
-// pass lists A and C at attempt 2. It reads nothing of C, whose mark is of the attempt listed. A's
-// mark is of attempt 1, so the poll stores A as attempt 2 completed and reads attempt 2's jobs, which
-// GitHub answers with 500: A keeps attempt 1's mark and no jobs, and the poll records no progress.
-// B's attempt 2 completes after that pass. After an operator's request the catch-up's one listing
-// names all three at attempt 2. A mark set at attempt 1 hides no later attempt: A is a gap at its
-// stored attempt 2, read once and with attempt 2's numbered jobs, and B is a gap the listing names at
-// attempt 2, read by its id and stored with attempt 2's numbered jobs; both end proved at attempt
-// 2. C's mark was set at the attempt GitHub lists, so C is no gap: the pass reads nothing of it, and
-// it keeps the mark and no jobs. The request ends with gaps 2 and open 0.
+// TestDeliveryCheckCatchUpReadsAnAttemptLaterThanItsUnfetchableJobsMark: the poll (the previous
+// build's five-minute listing) stored three PR-checks runs of its window completed, each while
+// GitHub answered its jobs listing with 404, so it marked the jobs of each unfetchable: runs A and B
+// at attempt 1, run C at attempt 2. Attempt 2 of A and C completes, and every envelope of those
+// attempts reached an old listener pod. The poll's next pass lists A and C at attempt 2. It reads
+// nothing of C, whose mark is of the attempt listed. A's mark is of attempt 1, so the poll stores A
+// as attempt 2 completed and reads attempt 2's jobs, which GitHub answers with 500: A keeps attempt
+// 1's mark and no jobs. B's attempt 2 completes after that pass. After an operator's request the
+// catch-up's one listing names all three at attempt 2. A mark set at attempt 1 hides no later
+// attempt: A is a gap at its stored attempt 2, read once and with attempt 2's numbered jobs, and B is
+// a gap the listing names at attempt 2, read by its id and stored with attempt 2's numbered jobs;
+// both end proved at attempt 2. C's mark was set at the attempt GitHub lists, so C is no gap: the
+// pass reads nothing of it, and it keeps the mark and no jobs. The request ends with gaps 2 and open
+// 0, and the pass makes no other GitHub request.
 func TestDeliveryCheckCatchUpReadsAnAttemptLaterThanItsUnfetchableJobsMark(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1256,11 +1220,21 @@ func TestDeliveryCheckCatchUpReadsAnAttemptLaterThanItsUnfetchableJobsMark(t *te
 	rig.putChecksRun(c, 2, created, secondStart, &secondDone)
 	rig.github.answerJobsWith(a, "2", http.StatusInternalServerError)
 
-	since := checksStart.Add(-70 * time.Minute)
-	requireAsked(t, "the poll's pass before the request", rig.pass(checksStart), rig.listing(since, checksStart), rig.attemptJobs(a, 2))
+	polled := []FetchedRun{fetchedOf(t, rig.github.answerOf(a)), fetchedOf(t, rig.github.answerOf(c))}
+	skip, err := ListRunIDsSkippingJobs(rig.ctx, rig.pool, repo, polled)
+	if err != nil {
+		t.Fatalf("the previous build's poll's skip set for runs %d and %d: %v", a, c, err)
+	}
+	if err := rig.previousBuildPoll(polled[0], skip); err == nil {
+		t.Fatalf("the previous build's poll stored run %d attempt 2 with no error while GitHub answers attempt 2's jobs listing with 500, want that read's error", a)
+	}
+	if err := rig.previousBuildPoll(polled[1], skip); err != nil {
+		t.Fatalf("store run %d attempt 2 as the previous build's poll does: %v", c, err)
+	}
+	requireAsked(t, "the previous build's poll of A and C at attempt 2", rig.github.take(), rig.attemptJobs(a, 2))
 	if stored, _ := readStoredRun(t, rig.ctx, rig.pool, repo, a); stored.run.RunAttempt == nil || *stored.run.RunAttempt != 2 ||
 		stored.run.CompletedAt == nil || !stored.run.CompletedAt.Equal(secondDone) {
-		t.Fatalf("after the poll's pass run %d is stored as attempt %s completed %s, want attempt 2 completed at %s",
+		t.Fatalf("after the previous build's poll run %d is stored as attempt %s completed %s, want attempt 2 completed at %s",
 			a, describeCount(stored.run.RunAttempt), describeMoment(stored.run.CompletedAt), describeMoment(&secondDone))
 	}
 	rig.requireJobsUnfetchable(a)
@@ -1271,25 +1245,25 @@ func TestDeliveryCheckCatchUpReadsAnAttemptLaterThanItsUnfetchableJobsMark(t *te
 	requested, at := checksStart.Add(4*time.Minute), checksStart.Add(5*time.Minute)
 	rig.request(requested)
 	requireAsked(t, "the pass after the request", rig.pass(at),
-		rig.listing(since, requested),
+		rig.listing(checksStart.Add(-70*time.Minute), requested),
 		rig.runRead(a), rig.attemptJobs(a, 2),
-		rig.runRead(b), rig.attemptJobs(b, 2),
-		rig.listing(since, at))
+		rig.runRead(b), rig.attemptJobs(b, 2))
 	rig.requireCompleted(a, 2, secondDone)
 	rig.requireCompleted(b, 2, laterDone)
 	rig.requireJobsUnfetchable(c)
 	rig.requireEnumerated("after the request's pass", requested, at, 2, 0)
 }
 
-// TestDeliveryCheckCatchUpReadsAnAttemptStoredWhileThePollReadAnEarlierAttemptsJobs: the poll lists
-// a PR-checks run at attempt 1, completed, and stores it. While its read of attempt 1's numbered jobs
-// waits on GitHub, another pass stores the rerun's attempt 2 in progress from GitHub's listing, and
-// GitHub then answers the poll's jobs read with 404. That failure was attempt 1's: it sets no jobs
-// mark on the row, which holds attempt 2 now, and hides no attempt 2 from the catch-up. Attempt 2
-// then completes, and every envelope of its completion reached an old listener pod. After an
-// operator's request the catch-up's listing names the run at attempt 2, and the run is a gap: the
-// pass reads the run once and attempt 2's numbered jobs, stores both with the proof, and the request
-// ends with gaps 1 and open 0. The poll's own listing then reads nothing more of the run.
+// TestDeliveryCheckCatchUpReadsAnAttemptStoredWhileThePollReadAnEarlierAttemptsJobs: the poll (the
+// previous build's five-minute listing) lists a PR-checks run at attempt 1, completed, and stores
+// it. While its read of attempt 1's numbered jobs waits on GitHub, another pass of that poll stores
+// the rerun's attempt 2 in progress from GitHub's listing, and GitHub then answers the first pass's
+// jobs read with 404. That failure was attempt 1's: it sets no jobs mark on the row, which holds
+// attempt 2 now, and hides no attempt 2 from the catch-up. Attempt 2 then completes, and every
+// envelope of its completion reached an old listener pod. After an operator's request the
+// catch-up's listing names the run at attempt 2, and the run is a gap: the pass reads the run once
+// and attempt 2's numbered jobs, stores both with the proof, and the request ends with gaps 1 and
+// open 0. The pass makes no other GitHub request.
 func TestDeliveryCheckCatchUpReadsAnAttemptStoredWhileThePollReadAnEarlierAttemptsJobs(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1298,16 +1272,18 @@ func TestDeliveryCheckCatchUpReadsAnAttemptStoredWhileThePollReadAnEarlierAttemp
 	secondStart, secondDone := checksStart.Add(-2*time.Minute), checksStart.Add(2*time.Minute)
 	rig.putChecksRun(rerun, 1, created, created, &firstDone)
 	secondRunning, secondJobs := checksRunAnswer(rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath, rerun, 2, created, secondStart, nil)
-	listedRunning := StoredRun(rig.settings.DeployRepo, DeliveryRunKindPRChecks, fetchedOf(t, secondRunning))
+	listedRunning := fetchedOf(t, secondRunning)
 	rig.github.answerJobsWith(rerun, "1", http.StatusNotFound)
 	rig.github.onJobsRead(rerun, func() {
 		rig.github.put(rerun, secondRunning, secondJobs)
-		if _, err := storeRunNotOlder(rig.ctx, rig.pool, listedRunning); err != nil {
-			t.Errorf("store attempt 2 from GitHub's listing while the poll reads attempt 1's jobs: %v", err)
+		if err := rig.previousBuildPoll(listedRunning, nil); err != nil {
+			t.Errorf("store attempt 2 from GitHub's listing as another pass of the previous build's poll does while the first reads attempt 1's jobs: %v", err)
 		}
 	})
-	requireAsked(t, "the poll's pass whose jobs read of attempt 1 GitHub answers with 404", rig.pass(checksStart),
-		rig.listing(checksStart.Add(-70*time.Minute), checksStart), rig.attemptJobs(rerun, 1))
+	if err := rig.previousBuildPoll(fetchedOf(t, rig.github.answerOf(rerun)), nil); err != nil {
+		t.Fatalf("store run %d attempt 1 completed as the previous build's poll does while GitHub answers its jobs read with 404: %v", rerun, err)
+	}
+	requireAsked(t, "the previous build's poll whose jobs read of attempt 1 GitHub answers with 404", rig.github.take(), rig.attemptJobs(rerun, 1))
 	rig.requireRunning(rerun, 2)
 	if rig.jobsMarkedUnfetchable(rerun) {
 		t.Fatalf("run %d holds a jobs unfetchable marker after GitHub answered the jobs read of attempt 1 with 404, want none: the row holds attempt 2", rerun)
@@ -1318,9 +1294,8 @@ func TestDeliveryCheckCatchUpReadsAnAttemptStoredWhileThePollReadAnEarlierAttemp
 	requested, at := checksStart.Add(4*time.Minute), checksStart.Add(5*time.Minute)
 	rig.request(requested)
 	requireAsked(t, "the pass after the request", rig.pass(at),
-		rig.listing(checksStart.Add(-time.Hour), requested),
-		rig.runRead(rerun), rig.attemptJobs(rerun, 2),
-		rig.listing(checksStart.Add(-time.Hour), at))
+		rig.listing(checksStart.Add(-70*time.Minute), requested),
+		rig.runRead(rerun), rig.attemptJobs(rerun, 2))
 	rig.requireCompleted(rerun, 2, secondDone)
 	rig.requireEnumerated("after the request's pass", requested, at, 1, 0)
 }
@@ -1331,8 +1306,7 @@ func TestDeliveryCheckCatchUpReadsAnAttemptStoredWhileThePollReadAnEarlierAttemp
 // workflow, and requests a catch-up. The request is B's: its pass lists B's runs once and selects no
 // stored run of A, so it reads nothing of that run and ends with gaps 0 and open 0. The run then
 // completes, and the intake stores its completion as a deploy run. The next pass makes no catch-up
-// request, and the row stays the deploy run the intake stored. The catch-up step runs alone: the old
-// poll, later in a pass, lists B's runs.
+// request, and the row stays the deploy run the intake stored.
 func TestDeliveryCheckCatchUpReadsNoStoredRunOfTheWorkflowTheSettingsMadeTheDeployWorkflow(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1378,8 +1352,7 @@ func TestDeliveryCheckCatchUpReadsNoStoredRunOfTheWorkflowTheSettingsMadeTheDepl
 // its final jobs proof: its row was stored as a deploy run of A, and A is the PR-checks workflow now.
 // The next pass reads X, and GitHub answers 404: nothing repaired X, so its gap ends unavailable with
 // reason run_not_found, and the request ends with gaps 2, open 0, closed 1 and unavailable 1, while
-// X's row stays the deploy run the intake stored, with no jobs mark. The catch-up step runs alone:
-// the old poll, later in a pass, lists A.
+// X's row stays the deploy run the intake stored, with no jobs mark.
 func TestDeliveryCheckCatchUpProvesAndSettlesDeployRowsOfTheWorkflowNowNamedForPRChecks(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1433,8 +1406,7 @@ func TestDeliveryCheckCatchUpProvesAndSettlesDeployRowsOfTheWorkflowNowNamedForP
 // attempt 2 reached an old listener pod. The pass lists A once, reads each run by its id and attempt
 // 2's jobs of each by number. X's row is a PR-checks run now, keeps its newer completion and its
 // conclusion, and holds attempt 2's final jobs proof. Y's row held the older attempt 1, so attempt 2
-// is stored over it, a PR-checks run with its final jobs proof. Both gaps close: gaps 2, open 0. The
-// catch-up step runs alone: the old poll, later in a pass, lists A.
+// is stored over it, a PR-checks run with its final jobs proof. Both gaps close: gaps 2, open 0.
 func TestDeliveryCheckCatchUpClassifiesADeployRowOfThePRChecksPathBeforeItsProof(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1499,11 +1471,12 @@ func TestDeliveryCheckCatchUpClassifiesADeployRowOfThePRChecksPathBeforeItsProof
 // settings named workflow A the deploy workflow, the intake stored a push run of A on main from its
 // completed envelope, as a deploy run, with the final jobs proof of its attempt's whole listing. An
 // operator saves settings that name A the PR-checks workflow, with the same production jobs, and
-// requests a catch-up. The five-minute listing's own rule would skip the run's jobs, as the proof
+// requests a catch-up. The skip rule of the previous build's five-minute listing
+// (ListRunIDsSkippingJobs), which the history import keeps, would skip the run's jobs, as the proof
 // still holds, and the stored-run scan does not select a deploy row; the row is no completed
 // PR-checks run, so the run is a gap all the same. The pass lists A once, reads the run by its id
 // and attempt 1's jobs by number, stores the row as a PR-checks run with the proof, and the request
-// ends with gaps 1 and open 0. The catch-up step runs alone: the old poll, later in a pass, lists A.
+// ends with gaps 1 and open 0.
 func TestDeliveryCheckCatchUpClassifiesAProvedDeployRunOfTheWorkflowNowNamedForPRChecks(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1534,12 +1507,16 @@ func TestDeliveryCheckCatchUpClassifiesAProvedDeployRunOfTheWorkflowNowNamedForP
 // TestDeliveryCheckCatchUpCompletesAProvedRunTheReleaseBeforeSetBackToRunning: the five-minute
 // listing of the release before stored a PR-checks run of the poll's window completed, with no
 // workflow path, and proved its jobs from the latest attempt's listing. A stale snapshot of the
-// same attempt, still running, then reached the release before, whose run write has no guard: the
-// row is running again, and keeps the proof and no path. GitHub lists the run completed. The
-// five-minute listing's own rule would skip its jobs, as the proof still holds, and the stored-run
-// scan does not select a row with no path; the row is no completed PR-checks run, so the run is a
-// gap all the same. The pass lists the window once, reads the run by its id and attempt 1's jobs by
-// number, stores the completion with the proof, and the request ends with gaps 1 and open 0.
+// same attempt, still running, then reaches the release before, whose run write has no guard:
+// delivery_runs_keep_newer_check_run skips that write, as it would clear the stored attempt's
+// completion (rule 2), and the row stays completed. Before this release's migration added that
+// trigger, the same write set the row running again, with the proof and no path, and the migration
+// leaves such a row as it is: the test writes it so with the trigger disabled. GitHub lists the run
+// completed. The skip rule of the previous build's five-minute listing (ListRunIDsSkippingJobs)
+// would skip its jobs, as the proof still holds, and the stored-run scan does not select a row with
+// no path; the row is no completed PR-checks run, so the run is a gap all the same. The pass lists
+// the window once, reads the run by its id and attempt 1's jobs by number, stores the completion
+// with the proof, and the request ends with gaps 1 and open 0.
 // TestDeliveryCheckCatchUpReadsNothingOfACompletedRunTheReleaseBeforeProved is its control.
 func TestDeliveryCheckCatchUpCompletesAProvedRunTheReleaseBeforeSetBackToRunning(t *testing.T) {
 	t.Parallel()
@@ -1553,11 +1530,22 @@ func TestDeliveryCheckCatchUpCompletesAProvedRunTheReleaseBeforeSetBackToRunning
 		t.Fatalf("store run %d completed as the five-minute listing of the release before does: %v", reverted, err)
 	}
 	running, _ := checksRunAnswer(repo, path, reverted, 1, created, created.Add(time.Minute), nil)
-	if err := before.upsertRun(rig.ctx, StoredRun(repo, DeliveryRunKindPRChecks, fetchedOf(t, running))); err != nil {
+	stale := StoredRun(repo, DeliveryRunKindPRChecks, fetchedOf(t, running))
+	if err := before.upsertRun(rig.ctx, stale); err != nil {
 		t.Fatalf("store a stale running snapshot of attempt 1 of run %d as the release before does: %v", reverted, err)
 	}
-	rig.requireReleaseBeforeRow(reverted, false, "after the stale running snapshot")
-	rig.requirePollSkips(reverted, "after the stale running snapshot")
+	rig.requireReleaseBeforeRow(reverted, true, "after the stale running snapshot, which delivery_runs_keep_newer_check_run skips (rule 2)")
+	if _, err := rig.pool.Exec(rig.ctx, `alter table delivery_runs disable trigger delivery_runs_keep_newer_check_run`); err != nil {
+		t.Fatalf("take delivery_runs_keep_newer_check_run off delivery_runs, as before this release's migration: %v", err)
+	}
+	if err := before.upsertRun(rig.ctx, stale); err != nil {
+		t.Fatalf("store the stale running snapshot of attempt 1 of run %d as the release before did before this release's migration: %v", reverted, err)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `alter table delivery_runs enable trigger delivery_runs_keep_newer_check_run`); err != nil {
+		t.Fatalf("put delivery_runs_keep_newer_check_run back on delivery_runs: %v", err)
+	}
+	rig.requireReleaseBeforeRow(reverted, false, "after the stale running snapshot written before this release's migration")
+	rig.requirePollSkips(reverted, "after the stale running snapshot written before this release's migration")
 	requested := checksStart.Add(-time.Minute)
 	rig.request(requested)
 
@@ -1599,9 +1587,7 @@ func TestDeliveryCheckCatchUpReadsNothingOfACompletedRunTheReleaseBeforeProved(t
 // workflow, and the intake then stores the run, completed, as a deploy run. The catch-up writes
 // nothing of the settings it started under: the row stays the deploy run, with no PR-checks run
 // write and no jobs, and the request stays as enumerated (gaps 1, open 1). The pass after the save
-// makes no catch-up request: one workflow is both settings now. The step runs alone, as in the
-// tests above: the old poll later in the same pass still lists under the settings the pass read
-// at its start, as it does on main, and part 2 of the cut deletes it.
+// makes no GitHub request: one workflow is both settings now.
 func TestDeliveryCheckCatchUpWritesNothingOfSettingsSavedWhileItReads(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1641,8 +1627,7 @@ func TestDeliveryCheckCatchUpWritesNothingOfSettingsSavedWhileItReads(t *testing
 // attempt 1 of a run in the poll's window completed as a success, with no final jobs proof yet.
 // GitHub answers the catch-up's read of it with a delayed snapshot of the same attempt, completed
 // earlier as a failure. The catch-up does not write that snapshot over the stored completion:
-// completed_at and the conclusion stay the stored ones. The catch-up step runs alone: the old poll,
-// later in a pass, lists the same run.
+// completed_at and the conclusion stay the stored ones.
 func TestDeliveryCheckCatchUpKeepsANewerCompletionOfTheSameAttemptOverADelayedRead(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1688,8 +1673,7 @@ func TestDeliveryCheckCatchUpStillRepairsTheJobsOfARunWhoseStoredCompletionIsCur
 	requireAsked(t, "the pass after the request", rig.pass(checksStart),
 		rig.listing(checksStart.Add(-70*time.Minute), requested),
 		rig.runRead(current),
-		rig.attemptJobs(current, 1),
-		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+		rig.attemptJobs(current, 1))
 	rig.requireCompleted(current, 1, done)
 	rig.requireEnumerated("after the request's pass", requested, checksStart, 1, 0)
 }
@@ -2168,7 +2152,7 @@ func TestDeliveryCheckCatchUpKeepsOpenAGapWhoseStaleReadFailsUnderALaterStoredAt
 	t.Parallel()
 	rig := newChecksRig(t)
 	const rerun = 50441
-	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	repo := rig.settings.DeployRepo
 	created, firstDone := checksStart.Add(-30*time.Minute), checksStart.Add(-20*time.Minute)
 	rig.putChecksRun(rerun, 1, created, created.Add(time.Minute), nil)
 	rig.storeAsThePoll(rerun)
@@ -2182,10 +2166,9 @@ func TestDeliveryCheckCatchUpKeepsOpenAGapWhoseStaleReadFailsUnderALaterStoredAt
 	requireAsked(t, "the request's pass", rig.catchUp(checksStart),
 		rig.listing(checksStart.Add(-70*time.Minute), requested), rig.runRead(rerun), rig.attemptJobs(rerun, 1))
 	secondStart := checksStart.Add(time.Minute)
-	running, _ := checksRunAnswer(repo, path, rerun, 2, created, secondStart, nil)
-	if _, err := storeRunNotOlder(rig.ctx, rig.pool, StoredRun(repo, DeliveryRunKindPRChecks, fetchedOf(t, running))); err != nil {
-		t.Fatalf("store attempt 2 of run %d in progress as the intake does: %v", rerun, err)
-	}
+	rig.putChecksRun(rerun, 2, created, secondStart, nil)
+	requireAsked(t, "the intake's handling of attempt 2's in_progress envelope", rig.relayEnvelope(rerun, 2, "in_progress"))
+	rig.putChecksRun(rerun, 1, created, created.Add(time.Minute), &firstDone)
 	rig.requireRunning(rerun, 2)
 	at := checksStart
 	for try := 2; try <= 6; try++ {

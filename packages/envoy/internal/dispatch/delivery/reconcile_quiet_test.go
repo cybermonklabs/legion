@@ -38,9 +38,7 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	finished := time.Now().UTC()
-	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
-		t.Fatalf("finish the checks backfill: %v", err)
-	}
+	finishCheckHistory(t, ctx, pool, settings.DeployRepo)
 	merged := finished.Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	for number := 1; number <= prs; number++ {
 		pr := changeTestPR(number, merged.Add(time.Duration(number)*time.Minute), "feat: settled")

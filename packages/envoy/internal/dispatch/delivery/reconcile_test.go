@@ -148,14 +148,18 @@ func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *te
 	}
 }
 
+// A history import window whose run's jobs read fails stores the run, stays due for the next pass,
+// and leaves the pass a success with no last_error: an import failure stays out of the delivery
+// health.
 // If this test fails because it is brittle, delete it.
-func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) {
+func TestAHistoryImportRunFailureKeepsItsWindowDue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	before, err := GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatalf("GetSettings before reconcile: %v", err)
+	start := time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `update delivery_check_history set starts_at = $2, through = $2, ends_at = $3 where repo = $1 and automatic`,
+		"acme/widgets", start, start.Add(time.Hour)); err != nil {
+		t.Fatalf("queue the history window: %v", err)
 	}
 
 	fake := newFakeGitHub(t)
@@ -197,14 +201,12 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 	if err != nil {
 		t.Fatalf("GetSettings after reconcile: %v", err)
 	}
-	if after.LastError == nil {
-		t.Fatal("settings.LastError is nil, want the jobs-listing failure recorded by name")
+	if after.LastError != nil || after.LastReconcileAt == nil {
+		t.Fatalf("settings last_error %v, last_reconcile_at %v; want a successful pass with the import failure out of the health state", after.LastError, after.LastReconcileAt)
 	}
-	if !strings.Contains(*after.LastError, "900") {
-		t.Errorf("settings.LastError = %q, want it to name run 900", *after.LastError)
-	}
-	if !reflect.DeepEqual(after.LastReconcileAt, before.LastReconcileAt) {
-		t.Fatalf("settings.LastReconcileAt changed from %v to %v on a pass with a real per-run failure", before.LastReconcileAt, after.LastReconcileAt)
+	var through time.Time
+	if err := pool.QueryRow(ctx, `select through from delivery_check_history where repo = 'acme/widgets'`).Scan(&through); err != nil || !through.Equal(start) {
+		t.Fatalf("the window is through %v (%v); want it still due from %v", through, err, start)
 	}
 }
 
@@ -344,8 +346,12 @@ func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConc
 	}
 }
 
+// A history import window stops at the first rate limit among its runs' jobs reads: the run before
+// it has its jobs read, the rate-limited run once, and the run after it not at all, and the window's
+// error keeps the typed rate limit. Recorded by Reconcile.fail, as a pass records its failed steps,
+// the error stays within maxLastErrorLength.
 // If this test fails because it is brittle, delete it.
-func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T) {
+func TestTheHistoryImportStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	configured := seedDeliverySettings(t, ctx, pool)
@@ -405,10 +411,11 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 	client := fake.newTestClient()
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
-	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	err := reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", configured, until)
+	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	err := reconcile.backfillCheckWindow(ctx, "acme", "widgets", configured.DeployRepo, configured.PRChecksWorkflowPath,
+		configured.Production(), since, since.Add(24*time.Hour))
 	if err == nil {
-		t.Fatal("reconcileChecksWorkflow: err = nil, want the second run's rate limit to fail the pass")
+		t.Fatal("backfillCheckWindow: err = nil, want the second run's rate limit to fail the window")
 	}
 	var limited *githubapp.RateLimitError
 	if !errors.As(err, &limited) {
@@ -806,6 +813,10 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	}
 }
 
+// A leased reconcile pass records one attempt at reading GitHub: failed, with the cause it gave up
+// on, where a read of a step failed, and succeeded where each read was answered in the end. The rows
+// of the PR-checks workflow listing first queue a due range of that workflow's history: a pass that
+// no catch-up request asks to list the workflow lists it only in the history import.
 // If this test fails because it is brittle, delete it.
 func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 	t.Parallel()
@@ -844,11 +855,12 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		},
 		causeHas: []string{"lacks Pull requests: read", "acme/widgets"},
 	}, {
-		name: "a PR-checks workflow path GitHub answers 404 for",
-		arrange: func(*testing.T, context.Context, *store.Pool, *fakeGitHub) map[string]http.HandlerFunc {
+		name: "a PR-checks workflow path GitHub answers 404 for in the history import",
+		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
+			queueHistoryBeforeTheLeasedPass(t, ctx, pool)
 			return map[string]http.HandlerFunc{prChecksRunsRoute: answer(http.StatusNotFound, "Not Found")}
 		},
-		causeHas: []string{"reconcile PR-checks workflow runs", "status 404"},
+		causeHas: []string{"import PR-checks history", "status 404"},
 	}, {
 		name: "a partial pull request GitHub answers 403 with no limit",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -939,15 +951,17 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		},
 		causeHas: []string{"read attribution inputs of acme/widgets PR #10", "422"},
 	}, {
-		name: "a page GitHub answers 502 on every try",
-		arrange: func(*testing.T, context.Context, *store.Pool, *fakeGitHub) map[string]http.HandlerFunc {
+		name: "a history import page GitHub answers 502 on every try",
+		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
+			queueHistoryBeforeTheLeasedPass(t, ctx, pool)
 			return map[string]http.HandlerFunc{prChecksRunsRoute: answer(http.StatusBadGateway, "Server Error")}
 		},
 		causeStarts: "GET ",
 		causeHas:    []string{"pr-checks.yml", "status 502"},
 	}, {
-		name: "a page GitHub answers 502 once and then reads",
-		arrange: func(t *testing.T, _ context.Context, _ *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
+		name: "a history import page GitHub answers 502 once and then reads",
+		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
+			queueHistoryBeforeTheLeasedPass(t, ctx, pool)
 			var listings atomic.Int32
 			return map[string]http.HandlerFunc{
 				prChecksRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
@@ -963,6 +977,10 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		after: func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			if settings, err := GetSettings(ctx, pool); err != nil || settings.LastError != nil || settings.LastReconcileAt == nil {
 				t.Fatalf("the settings after the pass = %+v, %v; want a successful pass: each page was read on its second try", settings, err)
+			}
+			var through, end time.Time
+			if err := pool.QueryRow(ctx, `select through, ends_at from delivery_check_history where repo = 'acme/widgets'`).Scan(&through, &end); err != nil || !through.Equal(end) {
+				t.Fatalf("the queued history is through %v of %v (%v); want it imported", through, end, err)
 			}
 		},
 	}, {
@@ -1031,6 +1049,15 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+func queueHistoryBeforeTheLeasedPass(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	start := time.Date(2024, 1, 31, 0, 0, 0, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `update delivery_check_history set starts_at = $2, through = $2, ends_at = $3 where repo = $1 and automatic`,
+		"acme/widgets", start, start.Add(time.Hour)); err != nil {
+		t.Fatalf("queue history before the pass: %v", err)
 	}
 }
 

@@ -88,8 +88,8 @@ func newAttemptGitHub(t *testing.T, attempt int, kind DeliveryRunKind) *attemptG
 			mustEncode(t, w, completedRun())
 		}
 	} else {
-		handlers[prChecksRunsRoute] = func(w http.ResponseWriter, _ *http.Request) {
-			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{completedRun()}})
+		handlers[prChecksRunsRoute] = func(w http.ResponseWriter, r *http.Request) {
+			runsPage(t, w, r, []map[string]any{completedRun()})
 		}
 	}
 	answerGitHub(t, fake.fakeGitHub, handlers)
@@ -99,6 +99,17 @@ func newAttemptGitHub(t *testing.T, attempt int, kind DeliveryRunKind) *attemptG
 func (f *attemptGitHub) pass(ctx context.Context, pool *store.Pool) int32 {
 	before := f.jobReads.Load()
 	NewReconcile(pool, f.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	return f.jobReads.Load() - before
+}
+
+func (f *attemptGitHub) backfill(t *testing.T, ctx context.Context, pool *store.Pool, settings DeliverySettings) int32 {
+	t.Helper()
+	before := f.jobReads.Load()
+	reconcile := NewReconcile(pool, f.newTestClient(), events.NewBroker(), NewAttributor())
+	since := attemptStart(1)
+	if err := reconcile.backfillCheckWindow(ctx, "acme", "widgets", settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production(), since, since.Add(time.Hour)); err != nil {
+		t.Fatalf("backfill the run's creation window: %v", err)
+	}
 	return f.jobReads.Load() - before
 }
 
@@ -159,10 +170,14 @@ func storedJobsAttempt(t *testing.T, ctx context.Context, pool *store.Pool) int 
 	return -1
 }
 
+// A re-run of a run whose attempt 1 a complete listing proved is read again once attempt 2 ends: the
+// stored row holds attempt 2 running, which undoes attempt 1's proof, and the import of the run's
+// creation window, which lists attempt 2 completed, reads attempt 2's jobs once and stores them with
+// attempt 2's proof.
 func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
@@ -177,7 +192,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, nil, "after the re-run started attempt 2")
 
 	fake := newAttemptGitHub(t, 2, DeliveryRunKindPRChecks)
-	if reads := fake.pass(ctx, pool); reads != 1 {
+	if reads := fake.backfill(t, ctx, pool, settings); reads != 1 {
 		t.Fatalf("the pass after the re-run read the run's jobs %d times; want 1", reads)
 	}
 	if got := storedJobsAttempt(t, ctx, pool); got != 2 {
@@ -282,10 +297,14 @@ func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *stor
 	}
 }
 
+// Jobs a writer of an older release stores over a complete listing of the stored attempt are read
+// again, though the proof of that attempt stays: the import of the run's creation window lists the
+// attempt completed, finds the stored jobs no longer match the proof's digest, and reads and stores
+// the attempt's jobs once.
 func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	if err := UpsertRun(ctx, pool, attemptRun(2, true)); err != nil {
 		t.Fatalf("store attempt 2: %v", err)
 	}
@@ -301,7 +320,7 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, new(2), "after the older release's write")
 
 	fake := newAttemptGitHub(t, 2, DeliveryRunKindPRChecks)
-	if reads := fake.pass(ctx, pool); reads != 1 {
+	if reads := fake.backfill(t, ctx, pool, settings); reads != 1 {
 		t.Fatalf("the pass read the run's jobs %d times; want 1, attempt 2's from GitHub", reads)
 	}
 	if got := storedJobsAttempt(t, ctx, pool); got != 2 {

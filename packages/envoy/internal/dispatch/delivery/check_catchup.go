@@ -34,10 +34,11 @@ import (
 // more of it.
 //
 // The reconcile passes enumerate the newest request of the deploy repository, where the PR-checks
-// workflow is not the deploy workflow, over the five-minute listing's window: from the start
-// runsStepSince gives that listing when the first pass reads the request (its recorded progress
-// under the active settings' scope, else the legacy progress, less reconcileOverlap, at most
-// BackfillWindow back), which that pass records as listing_since, to the request. The listing
+// workflow is not the deploy workflow, over the window the five-minute listing of the releases
+// before covered: from the start runsStepSince gives from that listing's recorded progress when
+// the first pass reads the request (its progress under the active settings' scope, else the legacy
+// progress, less reconcileOverlap, at most BackfillWindow back; this release no longer advances
+// either), which that pass records as listing_since, to the request. The listing
 // halves that window until each window holds at most 500 runs or lasts under two seconds. Each
 // window must hold exactly the runs GitHub counts, each once, with one count on every page, so a
 // page that comes short fails it. After each window listed so, the pass records the window's runs
@@ -71,8 +72,9 @@ import (
 // The transaction decides the row's classification and its facts apart. It first classifies a row
 // stored as a deploy run of the PR-checks path as a PR-checks run, changing its kind alone (and
 // recording GitHub's path where the row names none). It then writes the run's facts only where
-// Dispatch holds no later attempt and no later completion of the same attempt, and the jobs, also
-// where Dispatch already holds that attempt completed. A gap closes only on that write, in that
+// they are newer than the stored row by checkRunNewer's order, so a later attempt or a later
+// completion of the same attempt is kept, and the jobs, also where Dispatch already holds that
+// attempt completed. A gap closes only on that write, in that
 // transaction: where the row is then a PR-checks run of the attempt read, with a completion, and
 // holds the final jobs proof the write of the numbered listing took, or where GitHub's run read
 // says the attempt completed and its numbered listing proves an empty attempt: one page that lists
@@ -107,16 +109,18 @@ import (
 // open gap (its found_at), 0 with none, and while that age passes a day logs `dispatch delivery:
 // check catch-up: open gap older than 24h` at ERROR.
 //
-// Which write wins each fact the catch-up writes, beside the intake and the five-minute listing of
-// this release and the writes of the release before (UpsertRun and UpsertRunJobs state theirs):
+// Which write wins each fact the catch-up writes, beside the intake and the history import of this
+// release and the writes of the releases before (UpsertRun and UpsertRunJobs state theirs):
 //
 //   - kind, and workflow_path where the row names none: set to pr_checks only on a row stored as a
 //     deploy run that GitHub's read places under the request's PR-checks path, under the row's lock
 //     and the settings fence. Both releases decide kind from the saved settings, which name that
 //     path for PR checks and not for deploys while the request is in scope, so neither writes
 //     deploy over it.
-//   - The attempt snapshot: written through runNotOlder, as the five-minute listing writes it, so
-//     no write of the catch-up lowers the row.
+//   - The attempt snapshot: written with GitHub's status and updated_at through checkRunNewer, as
+//     the intake and the history import write a PR-checks run, so no write of the catch-up lowers
+//     the row, and the trigger delivery_runs_keep_newer_check_run never takes it for a write without
+//     that order.
 //   - Job rows and the final jobs proof: written as UpsertRunJobs writes a numbered listing, under
 //     the row's lock, and only where the row is then a pr_checks row of the attempt read, completed.
 //   - delivery_check_catchups and delivery_check_catchup_gaps: the catch-up alone writes them, each
@@ -186,7 +190,7 @@ func (request *DeliveryCheckCatchup) finished() bool {
 // past it, which ends the pass's reads (capped). So the worst pass sends exactly this many. A pass
 // runs once a ReconcileInterval and a restart runs one at once, so an hour sends at most 1,200
 // requests, or 1,300 with a restart's extra pass, about a quarter of the 5,000 an hour that GitHub
-// gives an App installation at the least; the five-minute listing, the intakes and the pass's other
+// gives an App installation at the least; the history import, the intakes and the pass's other
 // steps spend from the same installation budget. A listing window of at most 500 runs takes at most
 // 50 pages, and the halvings that reach it from a window of BackfillWindow at most 21 first pages
 // more, so a pass that lists, with a cold token and no retry or redirect, records at least one
@@ -831,7 +835,7 @@ func (r *Reconcile) readCheckGap(ctx context.Context, owner, repo string, settin
 		if err := classifyCheckRun(ctx, tx, repoFull, gap.runID, run.Path); err != nil {
 			return err
 		}
-		stored, err := storeRunNotOlder(ctx, tx, StoredRun(repoFull, DeliveryRunKindPRChecks, run))
+		stored, err := storeCheckRun(ctx, tx, StoredRun(repoFull, DeliveryRunKindPRChecks, run), run.Status, run.UpdatedAt)
 		if err != nil || !stored.jobsDue {
 			return err
 		}

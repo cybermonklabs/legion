@@ -1161,12 +1161,18 @@ func owedCount(t *testing.T, ctx context.Context, pool *store.Pool) int {
 }
 
 // A PR-checks workflow setting stored as the file name of the deploy workflow names the deploy
-// workflow, whose runs come from webhooks: neither the checks reconcile nor its backfill lists them.
+// workflow, whose runs come from webhooks: the history import lists none of them, though a due range
+// of that workflow path's history is queued, so nothing but the import's same-workflow check keeps
+// it from listing.
 func TestAPRChecksSettingThatNamesTheDeployWorkflowListsNoRuns(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	settings.PRChecksWorkflowPath = "deploy.yml"
+	if _, err := pool.Exec(ctx, `update delivery_check_history set workflow_path = $2, ends_at = least(ends_at, now()) where repo = $1 and automatic`,
+		settings.DeployRepo, settings.PRChecksWorkflowPath); err != nil {
+		t.Fatalf("queue the range under %q: %v", settings.PRChecksWorkflowPath, err)
+	}
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
 	var listings atomic.Int32
@@ -1177,12 +1183,11 @@ func TestAPRChecksSettingThatNamesTheDeployWorkflowListsNoRuns(t *testing.T) {
 		fake.mux.ServeHTTP(w, r)
 	}})
 	r := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
-	if err := r.reconcileChecksWorkflow(ctx, "acme", "widgets", settings, time.Now()); err != nil {
+	if err := r.backfillChecksRuns(ctx, "acme", "widgets", settings, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	r.backfillChecksRuns(ctx, "acme", "widgets", settings, time.Now())
 	if got := listings.Load(); got != 0 {
-		t.Errorf("the checks reconcile and backfill sent %d workflow listings for %q, the deploy workflow %q by its file name; want none", got, settings.PRChecksWorkflowPath, settings.DeployWorkflowPath)
+		t.Errorf("the history import sent %d workflow listings for %q, the deploy workflow %q by its file name; want none", got, settings.PRChecksWorkflowPath, settings.DeployWorkflowPath)
 	}
 }
 
