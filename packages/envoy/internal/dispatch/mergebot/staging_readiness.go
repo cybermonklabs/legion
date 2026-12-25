@@ -86,6 +86,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves("issue facts unreadable")
+		case awaitsMergeabilityRead(r):
+			wait = true
 		case !r.Ready:
 			leaves(readinessFact(r))
 		}
@@ -94,6 +96,10 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		return nil, false, false, false
 	}
 	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
+}
+
+func awaitsMergeabilityRead(r Readiness) bool {
+	return r.Reason == LeftOutFactNotRead && (r.Fact == mergewindow.UnreadMergeability || r.Fact == mergewindow.UnreadState)
 }
 
 func readinessFact(r Readiness) string {
