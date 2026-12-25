@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -2681,6 +2682,51 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 					t.Fatalf("the repeat answered %+v, want alice's definition %+v", got, lost)
 				}
 				counted("the repeat of the Define whose answer was lost", 2)
+
+				row, found := servedRouteOf(rig.served, http.MethodPost, path)
+				if !found || row.Replay == nil {
+					t.Fatal("the Define route has no recovery replay")
+				}
+				request := jsonRequest(t, http.MethodPost, path, map[string]any{"ask_id": askID, "words": []string{"store"}}, nil)
+				failed := &keyedAnswer{w: httptest.NewRecorder(), request: request}
+				form := apirefusal.V1
+				if row.Version == apiV2 {
+					form = apirefusal.V2Problem
+				}
+				apirefusal.Write(failed, request, form, apicode.InternalError, "internal server error")
+				rig.served.settleRequestKey(ctx, request,
+					requestKeyClaim{login: "alice", key: "define-lost", attempt: 1}, failed, true, true)
+				held, found, err := rig.served.readHeldRequestKey(ctx, "alice", "define-lost")
+				if err != nil || !found || held.status == nil || *held.status != http.StatusInternalServerError ||
+					(row.Version == apiV2) != (held.problem != nil) || !held.ownRefusal {
+					t.Fatalf("the committed Define's settled failure: %+v, found=%t, err=%v", held, found, err)
+				}
+				recovered := send("define-lost")
+				if recovered.Code != http.StatusCreated || !replayed(recovered) ||
+					!reflect.DeepEqual(decodeBody[definitionRead](t, recovered), lost) {
+					t.Fatalf("the committed Define's settled 500 replaced its recovery: %d %s, want the same definition at 201",
+						recovered.Code, recovered.Body.String())
+				}
+				counted("the repeat after a lost commit acknowledgement", 2)
+
+				if row.Version == apiV2 {
+					if _, err := rig.database.Pool.Exec(ctx, `
+						update request_keys set status = null, headers = null, response = null
+						where login = 'alice' and idempotency_key = 'define-lost'`); err != nil {
+						t.Fatal(err)
+					}
+					marked := &keyedAnswer{w: httptest.NewRecorder(), request: request}
+					apirefusal.WriteAt(marked, request, form, apicode.AnswerNotKept, http.StatusCreated, "the original answer is not kept")
+					rig.served.settleRequestKey(ctx, request,
+						requestKeyClaim{login: "alice", key: "define-lost", attempt: 1}, marked, true, false)
+					refused := send("define-lost")
+					if refused.Code != http.StatusCreated || !replayed(refused) ||
+						!bytes.Equal(refused.Body.Bytes(), marked.body.Bytes()) ||
+						refused.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+						t.Fatalf("the marked 201 refusal was recovered as a definition: %d %s", refused.Code, refused.Body.String())
+					}
+					counted("the repeat of a marked 201 refusal", 2)
+				}
 			})
 		}
 	}

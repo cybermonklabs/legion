@@ -58,7 +58,7 @@ The three share one module, which pins their dependency versions, and one image;
   The keyed API layer adapts storage and content headers; the shared refusal writer owns problem decomposition and reconstruction.
   Private reconstruction metadata holds only non-sensitive facts, separate from own-message provenance, and reaches neither response headers nor successor links.
   This build projects visibility and refreshes recipients before reconstructing the problem, without rewriting its own messages as upstream text.
-  With visibility and recipients unchanged, it preserves the first problem's exact response bytes and form.
+  When the route replays its stored answer with visibility and recipients unchanged, it preserves the first problem's exact response bytes and form.
   A previous reader serves its own legacy form; a login and key never freeze authorization.
   The original live bytes still determine the answer-size limit and whether the answer is kept.
 

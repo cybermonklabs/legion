@@ -17,10 +17,12 @@ body: |-
   previous-reader-projectable stored `code`, `error` and extension members. It describes the
   matching stored content headers, non-sensitive private reconstruction metadata, and visibility
   projection and recipient refresh before this build restores the problem. The same login and key
-  do not preserve earlier access. Current-reader replay retains the exact problem when visibility
-  and recipients are unchanged; the previous reader keeps its own legacy form. Private markers
+  do not preserve earlier access. When the route replays its stored answer with visibility and
+  recipients unchanged, current-reader replay retains the exact problem; the previous reader keeps
+  its own legacy form. Private markers
   reach neither response headers nor successor links. The live answer-size and answer-not-kept
   rules, `/api/v1` and intentionally legacy or raw replay behavior remain unchanged.
+  The reference retains the request-matching inputs and earlier-build upstream-text rewrite rule.
 time: 2026-12-24T17:15:00Z
 custom:
     Issue: INFRA-7350

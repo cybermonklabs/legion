@@ -21,14 +21,17 @@ body: |-
   Non-sensitive reconstruction facts stay in private metadata, separate from own-message
   provenance, and reach neither response headers nor successor links. This build projects
   visibility and refreshes recipients before reconstructing the problem, without rewriting its
-  own messages as upstream text. With visibility and recipients unchanged, replay keeps the first
-  problem's exact body bytes, status, title, content type and rich members. Existing full-problem
+  own messages as upstream text. When the route replays its stored answer with visibility and
+  recipients unchanged, replay keeps the first problem's exact body bytes, status, title, content
+  type and rich members. Existing full-problem
   rows remain readable; malformed marked representations are errors rather than partial replays.
   The previous reader serves its own legacy form with its existing projection and no new duplicate
   `detail` copy. This does not repair that build's existing outage-409 or PATCH-413 projection gaps.
   The same login and key do not freeze authorization. `/api/v1` and intentionally legacy or raw
   replay bodies keep their applicable behavior. The live answer-size limit and answer-not-kept
   decisions are unchanged, and no separate rollout, migration or fleet gate is required.
+  A stored non-2xx problem does not override a committed operation's recovery point; Define still
+  recovers its committed definition after a lost answer instead of repeating a settled failure.
 
   The new package `github.com/sjawhar/envoy/dispatchwire` exports `Problem` and `QueryKeyUnknown`
   for a Go client.

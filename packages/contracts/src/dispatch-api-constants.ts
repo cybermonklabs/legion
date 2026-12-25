@@ -482,8 +482,11 @@ export const REFERENCE_TARGETS_MAX = 256;
  * The previous reader safely discards it; neither it nor its markers reach headers or successor links.
  * This build projects visibility and refreshes recipients before reconstructing the problem through
  * the shared refusal writer, without treating its own messages as earlier-build upstream text.
- * With visibility and recipients unchanged, it retains the first problem's exact body bytes,
- * status, title, `Content-Type` and rich members. A malformed marked representation is an error,
+ * For earlier rows without own-message provenance, replay replaces recognized upstream error text
+ * under the fixed-message or broker-replay rule.
+ * Recognized messages that Dispatch itself wrote retain their words.
+ * When the route replays its stored answer with visibility and recipients unchanged, it retains
+ * the first problem's exact body bytes, status, title, `Content-Type` and rich members. A malformed marked representation is an error,
  * not a partial replay. This build also reads existing full-problem rows and converts valid earlier
  * pre-problem refusals on problem routes. A previous reader serves its own legacy form, retaining
  * visible conflict details, status and code without rerunning the write or gaining RFC 9457 support.

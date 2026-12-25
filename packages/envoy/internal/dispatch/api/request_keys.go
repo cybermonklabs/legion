@@ -711,7 +711,7 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 		return keyExpired
 	case held.digest != digest:
 		return keyReused
-	case held.problem != nil && held.status != nil:
+	case held.problem != nil && held.status != nil && *held.status >= 200 && *held.status <= 299:
 		return keyAnswered
 	case route.resumes:
 		return held.resumedState()

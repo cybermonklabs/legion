@@ -573,7 +573,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Non-sensitive reconstruction facts stay in private metadata the previous reader safely discards, separate from own-message provenance.
   That metadata contains no error text, issue keys or body fragments and reaches neither response headers nor successor links.
   This build projects visibility and refreshes recipients before reconstructing the problem through the shared refusal writer, without treating its own messages as upstream text.
-  With visibility and recipients unchanged, it replays the first problem's exact body bytes, status, title, content type and rich members.
+  When the route replays its stored answer with visibility and recipients unchanged, it replays the first problem's exact body bytes, status, title, content type and rich members.
   Existing full-problem rows remain readable, and a malformed marked representation is an error rather than a partial response.
   The previous build replays the same key in its own legacy form using its existing projection, preserving visible conflict details, status and code without a new duplicate `detail` field.
   The same login and key do not preserve access that has been revoked or cannot be verified.
