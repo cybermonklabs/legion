@@ -193,6 +193,58 @@ function parseRow(line: string): JsonObject | undefined {
   return undefined
 }
 
+export async function latestClaudeResponseId(
+  configDir: string,
+  sessionId: string,
+): Promise<string | undefined> {
+  const path = await findClaudeTranscript(configDir, sessionId)
+  if (path === undefined) return undefined
+  const file = await open(path, READ_FLAGS)
+  const responseAt = (bytes: Buffer): string | undefined => {
+    const row = parseRow(bytes.toString("utf8"))
+    if (
+      row?.["type"] !== "assistant" ||
+      row["isSidechain"] === true ||
+      row["agentId"] !== undefined
+    ) {
+      return undefined
+    }
+    const uuid = row["uuid"]
+    return typeof uuid === "string" && uuid !== "" && claudeResponseRow(row) !== undefined
+      ? uuid
+      : undefined
+  }
+  try {
+    const info = await file.stat()
+    if (!info.isFile()) return undefined
+    let lineEnd = info.size
+    for (let end = info.size; end > 0; ) {
+      const start = Math.max(0, end - 256 * 1024)
+      const chunk = await bytesAt(file, { start, bytes: end - start })
+      for (
+        let newline = chunk.lastIndexOf(10);
+        newline >= 0;
+        newline = newline === 0 ? -1 : chunk.lastIndexOf(10, newline - 1)
+      ) {
+        const lineStart = start + newline + 1
+        if (lineStart < lineEnd) {
+          const line =
+            lineEnd <= end
+              ? chunk.subarray(newline + 1, lineEnd - start)
+              : await bytesAt(file, { start: lineStart, bytes: lineEnd - lineStart })
+          const id = responseAt(line)
+          if (id !== undefined) return id
+        }
+        lineEnd = lineStart - 1
+      }
+      end = start
+    }
+    return lineEnd === 0 ? undefined : responseAt(await bytesAt(file, { start: 0, bytes: lineEnd }))
+  } finally {
+    await file.close()
+  }
+}
+
 class TranscriptChanged extends Error {
   constructor(message = "the transcript changed during indexing") {
     super(message)

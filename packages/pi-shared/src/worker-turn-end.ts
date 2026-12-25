@@ -72,6 +72,7 @@ function workerTurnPrompt(work: string, lastText: string): string {
 
 export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
   const mayLogUnread = createFailureLogGate(Date.now);
+  const settledResponses = new Set<string>();
   let state: WorkerTurnEndState | undefined;
 
   const currentWork = (claim: ClaimCapability): WorkerTurnEndState =>
@@ -93,6 +94,7 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
       lastText: string,
       options: {
         readonly current: () => boolean;
+        readonly responseId: string | undefined;
         readonly signal?: AbortSignal;
         readonly completing?: boolean;
       }
@@ -100,6 +102,11 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
       if (claim.role === "architect") return undefined;
       await deps.waitNews.flush();
       if (!options.current()) return undefined;
+      const response =
+        options.completing === false || options.responseId === undefined
+          ? undefined
+          : JSON.stringify([claim.sessionID, options.responseId]);
+      if (response !== undefined && settledResponses.has(response)) return undefined;
       const readWait = deps.waitNews.readWait();
       const checkedWork = state;
       let answer: LegionOwed;
@@ -119,13 +126,17 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
         return undefined;
       }
       if (!options.current() || state !== checkedWork) return undefined;
+      if (response !== undefined) {
+        if (settledResponses.has(response)) return undefined;
+        settledResponses.add(response);
+      }
       const waiting = readWait(answer.wait?.id);
       const { progress, ...identity } = currentWork(claim);
       if (!answer.owes || waiting) {
         if (progress !== undefined) state = identity;
         return undefined;
       }
-      if (options.completing === false) return undefined;
+      if (response === undefined) return undefined;
       if (progress === undefined) {
         state = { ...identity, progress: { stage: "prompted", notice: undefined } };
         return workerTurnPrompt(answer.work, lastText);

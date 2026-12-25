@@ -467,7 +467,6 @@
 ["TestAPersonsReviewOfTheSpecAnswersAQuestionWait"]	300
 ["TestAPhaseChangeIsOneJournalLine"]	300
 ["TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict"]	300
-["TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames"]	300
 ["TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithAPodEnd"]	300
 ["TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithNoPodEnd"]	300
 ["TestAPhaseWorkersWorkerDiedNamesWhatEndedIt"]	300
@@ -779,7 +778,6 @@
 ["TestAStaleCountRecoversAfterItsCountTransactionRollsBack"]	300
 ["TestAStaleLateCountIsDroppedWithALine"]	300
 ["TestAStaleNextChangeHoldsNoClose"]	300
-["TestAStandingRunWaitSkipsOnlyTheIdleReminderHold"]	300
 ["TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce"]	300
 ["TestAStartIsOneRowThatCarriesItsTask"]	300
 ["TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount"]	300
@@ -1181,7 +1179,6 @@
 ["TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge"]	300
 ["TestGitHubsAnswerFillsTheBaseTheMergedRowLacks"]	300
 ["TestHashGateFollowsDispatchApprovalVerdict"]	300
-["TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder"]	300
 ["TestIgnoredCompletionsAreRefused"]	300
 ["TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder"]	300
 ["TestInTheReviewersFirstRoundOnlyItsOwnClaimDecides"]	300
@@ -1435,8 +1432,6 @@
 ["TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses"]	300
 ["TestTheHookPromptNamesTheTask"]	300
 ["TestTheIdlePassKeepsAVerifyingPodAndRespectsFencesAfterClose"]	300
-["TestTheIdleReleaseReadsEachTasksStepsAgent"]	300
-["TestTheIdleReleaseTakesNoClaimOfARunningStep"]	300
 ["TestTheIdleRuleNamesTheOneConditionThatHeldEachPod"]	300
 ["TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords"]	300
 ["TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch"]	300

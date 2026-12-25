@@ -173,6 +173,7 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
+  let lastResponseId: string | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
@@ -481,6 +482,7 @@ function createLink(): SessionLink {
           idle: writer.idle() && composer === undefined,
           unread: writer.unread(),
           ...(turnId === undefined ? {} : { turnId }),
+          ...(lastResponseId === undefined ? {} : { lastResponseId }),
         }
       }
       case "session.withdraw":
@@ -610,6 +612,7 @@ function createLink(): SessionLink {
       }
       if (id !== currentSessionId) {
         currentSessionId = id
+        lastResponseId = undefined
         send({ kind: "session-id", sessionId: id })
         return
       }
@@ -670,6 +673,13 @@ function createLink(): SessionLink {
     readonly origin: ModAppendOrigin
     readonly message: ModAppendMessage
   }): void => {
+    if (
+      arrived.door === "response" &&
+      arrived.message.type === "assistant" &&
+      arrived.message.isMeta !== true
+    ) {
+      lastResponseId = arrived.uuid
+    }
     const armed = composer
     const recovery = armed?.recovery
     const [block] = arrived.message.content
@@ -776,7 +786,7 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
 
 const appended: SessionAppendHook = async (_, e, next) => {
   if (!ofSubagent(e) && isWatchedDoor(e.door)) {
-    if (e.door === "prompt" && e.origin.kind === "composer") {
+    if (e.door === "response" || (e.door === "prompt" && e.origin.kind === "composer")) {
       const stored = await next(e)
       if (stored.deny === undefined) {
         link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })

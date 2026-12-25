@@ -5,9 +5,6 @@ import {
   LegionAgentActionResponse,
   LegionChildRequest,
   LegionClaimRequest,
-  type LegionClaimTask,
-  LegionClaimTaskRequest,
-  LegionClaimTaskResponse,
   LegionCompactResponse,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
@@ -104,7 +101,6 @@ export interface ExitInput {
 export type ActivityInput = z.input<typeof LegionActivityRequest>;
 
 export type OwedInput = z.input<typeof LegionOwedRequest>;
-export type TaskInput = z.input<typeof LegionClaimTaskRequest>;
 export type WaitNewsInput = z.input<typeof LegionWaitNewsRequest>;
 
 export interface StateReader {
@@ -154,10 +150,6 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
-  readonly task: (
-    input: TaskInput,
-    options?: { readonly signal?: AbortSignal }
-  ) => Promise<LegionClaimTask>;
   readonly releaseRecords: (
     input: z.input<typeof LegionReleaseRecordsRequest>
   ) => Promise<z.output<typeof LegionReleaseRecordsResponse>>;
@@ -783,14 +775,6 @@ export function createLegionDaemonClient(
     },
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
-    task: async (input, options) =>
-      post(
-        "/legion/v1/claims/task",
-        LegionClaimTaskRequest,
-        LegionClaimTaskResponse,
-        input,
-        options?.signal
-      ),
     declareWait: (input) =>
       post("/legion/v1/claims/wait", LegionWaitRequest, LegionWaitResponse, input),
     waitNews: (input, options) =>

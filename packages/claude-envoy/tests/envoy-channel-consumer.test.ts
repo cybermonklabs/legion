@@ -120,7 +120,7 @@ function listener(answer: (input: SubscribeInput) => SubscribeResult) {
   return { client, registrations }
 }
 
-test("a task-shaped role message does not reserve the task, and a card after recovery is settled unshown", async () => {
+test("a task-shaped role message does not reserve the task before its first delivery", async () => {
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
@@ -134,19 +134,15 @@ test("a task-shaped role message does not reserve the task, and a card after rec
     }),
   )
   try {
-    const deliveryId = "delivery-recovered"
+    const deliveryId = "delivery-after-role-card"
     expect(await relayTaskCard(nats, 1, "ordinary", deliveryId, "agent")).toBe("done")
     expect(notifier.notifications.map((written) => written.eventId)).toEqual(["ordinary"])
 
-    const visibleId = "delivery-visible"
-    expect(await relayTaskCard(nats, 2, "visible-task", visibleId, "legion-task")).toBe("done")
+    expect(await relayTaskCard(nats, 2, "visible-task", deliveryId, "legion-task")).toBe("done")
     expect(notifier.notifications.map((written) => written.eventId)).toEqual([
       "ordinary",
       "visible-task",
     ])
-    expect(takeTaskInput(SESSION, visibleId, "recovery")).toBeUndefined()
-    expect(takeTaskInput(SESSION, deliveryId, "recovery")).toMatchObject({ first: true })
-
     expect(await relayTaskCard(nats, 3, "late-task", deliveryId, "legion-task")).toBe("done")
     expect(nats.repliesOn("_INBOX.late-task")).toEqual(["received", "done"])
     expect(deliveryWrites).toEqual([undefined, undefined])
@@ -164,7 +160,7 @@ test("a task-shaped role message does not reserve the task, and a card after rec
   }
 })
 
-test("an Envoy task card blocks recovery and allows a resend linked to the accepted event", async () => {
+test("an accepted Envoy task allows only a resend linked to its previous card", async () => {
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
@@ -180,7 +176,6 @@ test("an Envoy task card blocks recovery and allows a resend linked to the accep
     const firstEvent = "first-task"
     expect(await relayTaskCard(nats, 1, firstEvent, deliveryId, "legion-task")).toBe("done")
     expect(notifier.notifications.map((written) => written.eventId)).toEqual([firstEvent])
-    expect(takeTaskInput(SESSION, deliveryId, "recovery")).toBeUndefined()
 
     expect(await relayTaskCard(nats, 2, "duplicate-task", deliveryId, "legion-task")).toBe("done")
     const unlinkedEvent = "unlinked-task"
@@ -473,7 +468,7 @@ async function heldInbox() {
   }
 }
 
-test("a Claude inbox refusal releases a task for recovery but a lost reply does not", async () => {
+test("a Claude inbox refusal releases the reservation but a lost reply does not", async () => {
   const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
@@ -490,10 +485,12 @@ test("a Claude inbox refusal releases a task for recovery but a lost reply does 
     const refused = relayTaskCard(nats, 1, "refused-task", refusedId, "legion-task")
     await waitFor(async () => inbox.lines.length === 1, "the first task written to the inbox")
     expect(inbox.lines[0]?.id).toBe("refused-task")
-    expect(takeTaskInput(SESSION, refusedId, "recovery")).toBeUndefined()
+    expect(takeTaskInput(SESSION, refusedId, { event_id: "other-copy" })).toBeUndefined()
     inbox.lines[0]?.answer(false)
     expect(await refused).toBe("nak")
-    expect(takeTaskInput(SESSION, refusedId, "recovery")).toMatchObject({ first: true })
+    expect(takeTaskInput(SESSION, refusedId, { event_id: "retry-copy" })).toMatchObject({
+      first: true,
+    })
 
     const lostId = "delivery-inbox-reply-lost"
     const lost = relayTaskCard(nats, 2, "lost-inbox-reply", lostId, "legion-task")
@@ -501,7 +498,7 @@ test("a Claude inbox refusal releases a task for recovery but a lost reply does 
     expect(inbox.lines[1]?.id).toBe("lost-inbox-reply")
     inbox.lines[1]?.disconnect()
     expect(await lost).toBe("nak")
-    expect(takeTaskInput(SESSION, lostId, "recovery")).toBeUndefined()
+    expect(takeTaskInput(SESSION, lostId, { event_id: "other-copy" })).toBeUndefined()
   } finally {
     inbox.close()
     await session.shutdown()

@@ -339,9 +339,6 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 		if serves := c.ServingGeneration == wakeIssueGeneration; serves != want {
 			t.Errorf("the claim %s serves run %d, want the issue's run %t", c.Token, c.ServingGeneration, want)
 		}
-		if holds := idlePhaseOpen(view, IdleOpenSteps(view), c); holds != want {
-			t.Errorf("the claim %s holds the pod on its phase reminder %t, want %t", c.Token, holds, want)
-		}
 	}
 	if read != 2 {
 		t.Fatalf("the idle view holds %d of the two claims of the reviewer's role: %+v", read, view.Claims)

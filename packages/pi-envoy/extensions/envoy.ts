@@ -2844,9 +2844,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           const destination = cardSession();
           const task =
-            taskID === undefined
-              ? undefined
-              : takeTaskInput(destination, taskID, "envoy", envelope);
+            taskID === undefined ? undefined : takeTaskInput(destination, taskID, envelope);
           if (taskID !== undefined && task === undefined) {
             await taken();
             return;

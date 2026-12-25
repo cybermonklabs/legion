@@ -104,6 +104,7 @@ import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
+import { assistantResponseID } from "../src/turn-end";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
   branchHoldsWorkspaceRecreatedNotice,
@@ -337,6 +338,7 @@ export default function legionExtension(pi: PiApi): void {
     if (claim === undefined) return undefined;
     return workerTurnEnd.settle(claim, assistantText(reply), {
       current,
+      responseId: assistantResponseID(reply),
       ...(signal === undefined ? {} : { signal }),
       completing:
         reply !== undefined &&

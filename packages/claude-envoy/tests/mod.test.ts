@@ -879,7 +879,19 @@ test("a pointer prompt the engine holds past the row window still has its row st
 }, 20_000)
 
 test("session.state answers the interactive flag, current main-loop turn and unreleased row ids", async () => {
-  const { server } = started()
+  const { server, engine, appended } = started()
+  const reply = async (uuid: string, agentId?: string) =>
+    await appended(
+      engine,
+      {
+        door: "response",
+        origin: { kind: "model" },
+        message: { type: "assistant", content: [{ type: "text", text: "Same words." }] },
+        uuid,
+        ...(agentId === undefined ? {} : { agentId }),
+      },
+      async (row) => ({ message: row.message, uuid: row.uuid }),
+    )
   expect(await server.request("session.state", undefined)).toEqual({
     interactive: true,
     idle: true,
@@ -896,6 +908,18 @@ test("session.state answers the interactive flag, current main-loop turn and unr
     expect((await server.request("session.state", undefined)).unread).toEqual([MESSAGE])
     await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
     expect((await server.request("session.state", undefined)).unread).toEqual([])
+    await reply("main-response-one")
+    expect(await server.request("session.state", undefined)).toMatchObject({
+      lastResponseId: "main-response-one",
+    })
+    await reply("background-response", "subagent")
+    expect(await server.request("session.state", undefined)).toMatchObject({
+      lastResponseId: "main-response-one",
+    })
+    await reply("main-response-two")
+    expect(await server.request("session.state", undefined)).toMatchObject({
+      lastResponseId: "main-response-two",
+    })
   })
 })
 

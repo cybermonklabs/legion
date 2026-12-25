@@ -2350,12 +2350,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
                 },
         });
       };
+      const replyFor = (turn: number) => ({
+        role: "assistant",
+        content: [{ type: "text", text: `Work log ${turn}.` }],
+        stopReason: "stop",
+        responseId: `reply-${turn}`,
+      });
       const stop = async (turn: number) => {
-        const reply = {
-          role: "assistant",
-          content: [{ type: "text", text: `Work log ${turn}.` }],
-          stopReason: "stop",
-        };
+        const reply = replyFor(turn);
         const answer = (await emit("session_stop", {
           messages: [reply],
           turn_id: turn,
@@ -2402,6 +2404,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         emit,
         start,
         stop,
+        replyFor,
         declareWait,
         noticeRequests,
         queuedPrompts,
@@ -2418,6 +2421,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             role: "assistant",
             content: [{ type: "text", text: "I pushed the branch." }],
             stopReason: "stop",
+            timestamp: 1,
           },
         ],
       };
@@ -2452,6 +2456,34 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(worker.queuedPrompts()).toEqual([]);
       expect(worker.noticeRequests()).toEqual([expect.objectContaining({ topic: destination })]);
     });
+
+    test.each(["session_stop", "agent_end"] as const)(
+      "a replay through %s cannot count the same response twice",
+      async (replayed) => {
+        const worker = await workerTurnEnd();
+        await worker.start();
+        const first = await worker.stop(1);
+        expect(first).toMatchObject({ continue: true });
+        await worker.emit("before_provider_request", { payload: {} });
+        const reply = worker.replyFor(1);
+        if (replayed === "session_stop") {
+          expect(
+            await worker.emit("session_stop", {
+              messages: [reply],
+              last_assistant_message: reply,
+              signal: new AbortController().signal,
+            })
+          ).toBeUndefined();
+        } else {
+          await worker.emit("agent_end", { messages: [reply] });
+        }
+        expect(worker.queuedPrompts()).toEqual([]);
+        expect(worker.noticeRequests()).toEqual([]);
+        await worker.start(first?.additionalContext);
+        expect(await worker.stop(2)).toBeUndefined();
+        expect(worker.noticeRequests()).toEqual([expect.objectContaining({ topic: destination })]);
+      }
+    );
 
     test.each([
       ["different task", "task", undefined],
@@ -2634,6 +2666,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
               role: "assistant",
               content: [{ type: "text", text: `Finished turn ${seq}` }],
               stopReason: "stop",
+              responseId: `card-reply-${seq}`,
             };
             const answer = (await emit("session_stop", {
               messages: [reply],
@@ -2755,10 +2788,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: "envoy:\n  notice: CI finished",
       },
     };
+    let replySequence = 0;
     const saying = (text: string) => ({
       role: "assistant",
       content: [{ type: "text", text }],
       stopReason: "stop",
+      responseId: `reply-${++replySequence}`,
     });
     const settlingOn = (text: string, signal = new AbortController().signal) => ({
       messages: [],

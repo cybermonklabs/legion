@@ -165,6 +165,7 @@ import {
   createClaudeStop,
   type StopQueueMark,
 } from "./claude-stop"
+import { latestClaudeResponseId } from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -976,9 +977,7 @@ export function createChannelDelivery(input: {
                 const envelope = shown.envelope
                 const taskID = envelope === undefined ? undefined : taskCardDeliveryID(envelope)
                 const task =
-                  taskID === undefined
-                    ? undefined
-                    : takeTaskInput(recipient, taskID, "envoy", envelope)
+                  taskID === undefined ? undefined : takeTaskInput(recipient, taskID, envelope)
                 if (taskID !== undefined && task === undefined) return "passed over" as const
                 const card = notification(shown, shown.content)
                 let offered = false
@@ -2670,6 +2669,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
           sessionStateDirectory,
+          readResponseId: async () => {
+            if (claude.connected()) {
+              const { lastResponseId } = await claude.stopState()
+              if (lastResponseId !== undefined) return lastResponseId
+            }
+            return latestClaudeResponseId(pane.configDir, claudeRuntimeId)
+          },
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),

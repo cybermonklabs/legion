@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import { takeTaskInput } from "@legion/pi-shared/task-input";
 import { until } from "@legion/test-fixtures/wait";
-import { bootConsumer, SESSION } from "../test/consumer-delivery-session";
+import { bootConsumer } from "../test/consumer-delivery-session";
 import { rowProbe, useExtensionHarness } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 
@@ -54,32 +53,24 @@ test(
     );
     await done(session, ordinary);
     expect(session.cards("ordinary-role-card")).toHaveLength(1);
-    const release = takeTaskInput(SESSION, deliveryID, "recovery");
-    expect(release).toMatchObject({ first: true });
-    release?.release();
-
     const task = session.relay(2, taskFrame("first-task-card", deliveryID));
     await done(session, task);
     expect(session.cards("first-task-card").map((card) => card.options)).toEqual([
       { deliverAs: "aside", triggerTurn: true },
     ]);
-    expect(takeTaskInput(SESSION, deliveryID, "recovery")).toBeUndefined();
   })
 );
 
 test(
-  "a genuine task card that arrives after recovery settles without reaching the host",
+  "an unlinked copy of an accepted task settles without reaching the host again",
   inRow(async () => {
     const session = await bootConsumer("task-input-late");
-    const control = session.relay(1, taskFrame("visible-task-card", "task-input-visible-delivery"));
+    const deliveryID = "task-input-late-delivery";
+    const control = session.relay(1, taskFrame("visible-task-card", deliveryID));
     await done(session, control);
     expect(session.cards("visible-task-card").map((card) => card.options)).toEqual([
       { deliverAs: "aside", triggerTurn: true },
     ]);
-
-    const deliveryID = "task-input-late-delivery";
-    expect(takeTaskInput(SESSION, deliveryID, "recovery")).toMatchObject({ first: true });
-
     const late = session.relay(2, taskFrame("late-task-card", deliveryID));
     await done(session, late);
     expect(session.replies(late)).toEqual(["received", "done"]);
@@ -88,23 +79,17 @@ test(
 );
 
 test(
-  "a synchronous host refusal lets recovery take the same task",
+  "a synchronous host refusal allows the same task to reach the host later",
   inRow(async () => {
     const deliveryID = "task-input-refused-delivery";
-    let refusedWhileReserved = false;
     const session = await bootConsumer("task-input-refused", {
-      refuseCard: (message) => {
-        if (message.details?.event_id !== "refused-task-card") return false;
-        const recovery = takeTaskInput(SESSION, deliveryID, "recovery");
-        refusedWhileReserved = recovery === undefined;
-        recovery?.release();
-        return true;
-      },
+      refuseCard: (message) => message.details?.event_id === "refused-task-card",
     });
     const refused = session.relay(1, taskFrame("refused-task-card", deliveryID));
     expect(await terminalReply(session, refused)).toBe("nak");
-    expect(refusedWhileReserved).toBe(true);
-    expect(takeTaskInput(SESSION, deliveryID, "recovery")).toMatchObject({ first: true });
+    const retry = session.relay(2, taskFrame("retry-task-card", deliveryID));
+    await done(session, retry);
+    expect(session.cards("retry-task-card")).toHaveLength(1);
   })
 );
 

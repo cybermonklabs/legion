@@ -47,12 +47,11 @@ export function daemonCardKey(envelope: {
     : undefined;
 }
 
-type Route = "envoy" | "recovery";
 type TaskCopy = {
   readonly event_id?: string | undefined;
   readonly dedupe_key?: string | undefined;
 };
-type Reservation = { readonly route: Route; readonly eventID: string | undefined };
+type Reservation = { readonly eventID: string | undefined };
 const gateKey = Symbol.for("legion.pi-shared.task-input");
 const slots = globalThis as typeof globalThis & {
   [key: symbol]: Map<string, Map<string, Reservation>> | undefined;
@@ -68,8 +67,7 @@ export interface TaskReservation {
 export function takeTaskInput(
   session: string,
   id: string,
-  route: Route,
-  copy?: TaskCopy
+  copy: TaskCopy | undefined
 ): TaskReservation | undefined {
   let deliveries = sessions.get(session);
   if (deliveries === undefined) {
@@ -79,14 +77,12 @@ export function takeTaskInput(
   const previous = deliveries.get(id);
   if (previous !== undefined) {
     const retry =
-      route === "envoy" &&
-      previous.route === "envoy" &&
       previous.eventID !== undefined &&
       copy?.event_id !== undefined &&
       legionTaskKey(copy.dedupe_key) === `${id}.${previous.eventID}`;
     if (!retry) return undefined;
   }
-  const reservation: Reservation = { route, eventID: copy?.event_id };
+  const reservation: Reservation = { eventID: copy?.event_id };
   const held = deliveries;
   held.set(id, reservation);
   return {

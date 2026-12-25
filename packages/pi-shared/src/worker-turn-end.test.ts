@@ -36,6 +36,7 @@ const owed: LegionOwed = {
 
 function worker(publish: EnvoyPublish = async () => ({})) {
   let answer = owed;
+  let response = 0;
   const notices: PublishInput[] = [];
   const log = { debug: () => {}, warn: () => {} };
   const turnEnd = createWorkerTurnEnd({
@@ -59,9 +60,19 @@ function worker(publish: EnvoyPublish = async () => ({})) {
     answer: (next: LegionOwed) => {
       answer = next;
     },
-    ends: (text = "Still working.") => turnEnd.settle(claim, text, { current: () => true }),
+    ends: (text = "Still working.", responseId = `response-${++response}`) =>
+      turnEnd.settle(claim, text, { current: () => true, responseId }),
   };
 }
+
+test("replaying a completed response neither prompts again nor notifies the architect early", async () => {
+  const session = worker();
+  expect(await session.ends("Still working.", "first")).toEqual(expect.stringMatching(/\S/));
+  expect(await session.ends("Still working.", "first")).toBeUndefined();
+  expect(session.notices).toEqual([]);
+  expect(await session.ends("Still working.", "second")).toBeUndefined();
+  expect(session.notices).toHaveLength(1);
+});
 
 test("a replacement task with the same description starts a fresh turn-end sequence", async () => {
   const session = worker();

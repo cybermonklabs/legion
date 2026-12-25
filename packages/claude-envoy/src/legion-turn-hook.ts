@@ -91,6 +91,7 @@ export interface PhaseHookDeps {
   readonly claim: () => ClaimCapability | undefined
   readonly booted: Promise<void>
   readonly sessionStateDirectory: () => string
+  readonly readResponseId: () => Promise<string | undefined>
   readonly readOwed: ReadOwed
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
@@ -476,9 +477,19 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             backgroundWork,
             unreported: unreported.map((task) => task.id),
           })
+          const completing = !updateAnswered && !backgroundWork
+          const responseId = completing
+            ? await deps.readResponseId().catch((error: unknown) => {
+                deps.log.warn("legion: could not identify the completed Claude Code response", {
+                  error: messageFor(error),
+                })
+                return undefined
+              })
+            : undefined
           const prompt = await workerTurnEnd.settle(claim, event.lastAssistantMessage ?? "", {
             current: () => !closed,
-            completing: !updateAnswered && !backgroundWork,
+            responseId,
+            completing,
           })
           await sendActivity(claim, backgroundWork, reportActivityWithin)
           return prompt === undefined ? {} : { decision: "block", reason: prompt }

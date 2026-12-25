@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
@@ -46,6 +46,7 @@ interface LegionPane {
   readonly inboxLines: readonly { id: string; content: string }[]
   readonly notices: readonly unknown[]
   readonly stderr: () => string
+  readonly transcript: string
 }
 
 async function withLegionPane(
@@ -290,7 +291,15 @@ async function withLegionPane(
     expect(advertised.length).toBeGreaterThan(0)
     for (const modes of advertised) expect(modes).toEqual(["aside", "steer"])
 
-    await run({ client, broker, daemonCalls, inboxLines, notices, stderr: () => stderr })
+    await run({
+      client,
+      broker,
+      daemonCalls,
+      inboxLines,
+      notices,
+      stderr: () => stderr,
+      transcript,
+    })
   } finally {
     await client.close().catch(() => undefined)
     inbox.close()
@@ -345,6 +354,18 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
 })
 
 describe("a Legion worker's turn end", () => {
+  async function reply(transcript: string, id: string, text: string, sidechain = false) {
+    await appendFile(
+      transcript,
+      `${JSON.stringify({
+        type: "assistant",
+        isSidechain: sidechain,
+        uuid: id,
+        message: { id, role: "assistant", content: [{ type: "text", text }] },
+      })}\n`,
+    )
+  }
+
   async function call(client: Client, name: string, args: Record<string, unknown>) {
     const answer = await client.callTool({ name, arguments: args }, undefined, {
       timeout: untilTheGuard(),
@@ -358,16 +379,18 @@ describe("a Legion worker's turn end", () => {
   }
 
   test("continues immediately once, then addresses the issue architect at the next stop", async () => {
-    await withLegionPane(async ({ client, daemonCalls, inboxLines, notices }) => {
+    await withLegionPane(async ({ client, daemonCalls, inboxLines, notices, transcript }) => {
       await call(client, "legion_phase_hook", {
         event: "UserPromptSubmit",
         prompt: "Implement LEGION-208.",
       })
-      const first = await call(client, "legion_phase_hook", {
+      await reply(transcript, "msg_first", "I pushed the branch.")
+      const firstStop = {
         event: "Stop",
         lastAssistantMessage: "I pushed the branch.",
         stopHookActive: "false",
-      })
+      }
+      const first = await call(client, "legion_phase_hook", firstStop)
       expect(first).toMatchObject({ decision: "block", reason: expect.stringMatching(/\S/) })
       expect(daemonCalls).toContainEqual({
         path: "/legion/v1/claims/owed",
@@ -379,7 +402,11 @@ describe("a Legion worker's turn end", () => {
       })
       expect(notices).toEqual([])
       expect(inboxLines).toEqual([])
+      await reply(transcript, "msg_sidechain", "An unrelated background response.", true)
+      expect(await call(client, "legion_phase_hook", { ...firstStop })).toEqual({})
+      expect(notices).toEqual([])
 
+      await reply(transcript, "msg_second", `I still owe the report.${" ".repeat(300_000)}`)
       expect(
         await call(client, "legion_phase_hook", {
           event: "Stop",
@@ -400,7 +427,7 @@ describe("a Legion worker's turn end", () => {
 
   for (const state of ["reported", "waiting"] as const) {
     test(`a worker whose current work is ${state} ends without a prompt or notice`, async () => {
-      await withLegionPane(async ({ client, inboxLines, notices }) => {
+      await withLegionPane(async ({ client, inboxLines, notices, transcript }) => {
         await call(client, "legion_phase_hook", {
           event: "UserPromptSubmit",
           prompt: "Implement LEGION-208.",
@@ -414,6 +441,7 @@ describe("a Legion worker's turn end", () => {
           expect(result).toMatchObject({ wait: { id: "wait-for-ci" } })
         }
 
+        await reply(transcript, `msg_${state}`, "I pushed the branch.")
         expect(
           await call(client, "legion_phase_hook", {
             event: "Stop",

@@ -367,6 +367,7 @@ export type ComposerRecovery =
 export interface ModSessionState {
   readonly interactive: boolean
   readonly turnId?: string
+  readonly lastResponseId?: string
   readonly idle: boolean
   readonly unread: readonly string[]
 }

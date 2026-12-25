@@ -177,9 +177,9 @@ The daemon is one pipeline, and each stage has one home:
   The card names the delivery ID. An explicit resend can use a new key without changing that ID.
   The daemon confirms a card when the session takes its recorded event ID. The task settles when that turn ends, or stays owed on a provider refusal.
   When Envoy definitively refuses a publication, the daemon keeps the pending task and can resend it when it next observes the worker process alive.
-  The task API (`POST /legion/v1/claims/task`) also supports clients that recover a refused task.
   A lost publish reply leaves the publication's outcome unknown.
-  Each receiving host prevents the other path from starting another turn for a task it has accepted. A recovery answer holds the Envoy send until the host confirms it or reports that it did not reach the agent.
+  Each host deduplicates accepted cards by delivery ID and accepts an explicit resend linked to the previous card.
+  The task API (`POST /legion/v1/claims/task`) remains available for older clients.
   The daemon sends no task because a worker is silent.
 - The task floor is the `envoy-task-delivery` daemon API contract. The daemon accepts registration below the floor, but does not give that session a task.
   At boot the daemon gives an idle older plugin's claim its owed task and moves the claim onto a compatible plugin when its relaunch can install one.

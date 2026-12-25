@@ -129,17 +129,11 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			},
 		},
 		{
-			name: "its session's phase reminder is due later than now, so its own process starts that turn",
+			name: "a legacy phase reminder due later than now explains nothing so the worker is still silent",
 			change: func(s *silentRun) {
 				s.run.Claim.ActivityAt = silentNow.Add(-5 * time.Second)
+				s.run.Claim.ActivityBackground = false
 				s.run.Claim.ActivityNextReminderAt = silentNow.Add(time.Minute)
-			},
-		},
-		{
-			name: "its phase reminder came due and nothing happened, which is the timer this rule backs up",
-			change: func(s *silentRun) {
-				s.run.Claim.ActivityAt = silentNow.Add(-5 * time.Second)
-				s.run.Claim.ActivityNextReminderAt = silentNow.Add(-time.Minute)
 			},
 			want: true,
 		},

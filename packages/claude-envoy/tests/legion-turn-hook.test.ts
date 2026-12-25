@@ -83,6 +83,7 @@ async function harness(
     readonly unlistedTaskSafetyBoundMs?: number
     readonly now?: () => number
     readonly claimAfterBoot?: boolean
+    readonly readResponseId?: () => Promise<string | undefined>
   } = {},
 ): Promise<Harness> {
   const directory = await directories()
@@ -137,11 +138,13 @@ async function harness(
   const reports: ActivityInput[] = []
   const booted = Promise.withResolvers<void>()
   let claimed = options.claimAfterBoot !== true
+  let responses = 0
   const endpoint = createPhaseHookEndpoint({
     stateFile: file,
     claim: () => (claimed ? options.claim : undefined),
     booted: booted.promise,
     sessionStateDirectory: () => stateDirectory,
+    readResponseId: options.readResponseId ?? (async () => `reply-${++responses}`),
     readOwed: (question, signal) => tracked(() => daemon.owed(question, { signal })),
     reportNews: (input, signal) => tracked(() => daemon.waitNews(input, { signal })),
     reportActivity: (input, signal) =>
@@ -272,6 +275,28 @@ test("a turn settling while the daemon says the claim owes work is blocked once 
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still idle." })).toEqual(
       {},
     )
+    expect(published).toHaveLength(1)
+  } finally {
+    await close()
+  }
+})
+
+test("replaying a native Stop for the same response does not notify the architect early", async () => {
+  let responseId = "msg_first"
+  const { endpoint, published, close } = await harness({
+    claim: implementer,
+    readResponseId: async () => responseId,
+  })
+  const first = {
+    event: "Stop",
+    lastAssistantMessage: "Still working.",
+  }
+  try {
+    expect(await endpoint.handle(first)).toEqual(continuation)
+    expect(await endpoint.handle({ ...first })).toEqual({})
+    expect(published).toEqual([])
+    responseId = "msg_second"
+    expect(await endpoint.handle({ ...first })).toEqual({})
     expect(published).toHaveLength(1)
   } finally {
     await close()
