@@ -61,11 +61,11 @@ func deepWorkerSystemLine(t *testing.T, root string) string {
 		t.Fatalf("%s has no frontmatter", file)
 	}
 	for _, line := range strings.Split(body, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
 			return line
 		}
 	}
-	t.Fatalf("%s has no body below its frontmatter", file)
+	t.Fatalf("%s has no body line other than headings below its frontmatter", file)
 	return ""
 }
 
@@ -293,7 +293,7 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	from := r.daemon.count()
 	sent := time.Now()
 	r.deliver(pane.token, task)
-	arrived := late.await(r, "the late turn's model request", busyRecallHold+2*time.Minute)
+	arrived := late.await(&r.liveAgentProof, "the late turn's model request", busyRecallHold+2*time.Minute)
 	view := r.awaitListedConfirmed(pane.token, marker)
 	r.note("the task went at +0s; its turn's model request came at +%s, and while it was held `legion claims list --json` read the task %s",
 		arrived.Sub(sent).Round(100*time.Millisecond), describePending(view.Pending, marker))
@@ -320,7 +320,7 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	turns := pane.stand.promptsCarrying(marker)
 	r.note("the agent answered %d sends of the task busy; %d turns carried the task, at %v; the late turn ended at +%s",
 		len(busy), len(turns), requestTimes(turns, sent), turnEnd.at.Sub(sent).Round(100*time.Millisecond))
-	if stale := r.logsFrom(from, staleResult(pane.token)); len(stale) > 0 {
+	if stale := r.daemon.matchingFrom(from, staleResult(pane.token)); len(stale) > 0 {
 		r.fails("stale-result", "the daemon dropped %d prompt results of %s at the fence, results of deliveries it no longer held, the first at +%s: %v",
 			len(stale), pane.token, stale[0].at.Sub(sent).Round(100*time.Millisecond), recordAttrs(stale))
 	}
@@ -358,7 +358,7 @@ func (r *busyRelaunchLive) busyOwnTurn() {
 	r.awaitQuiet(pane.token, 2*time.Minute)
 	r.note("the task that starts `sleep %d` as an async bash job was answered and retired at +%s",
 		busyOwnJobSeconds, time.Since(started).Round(100*time.Millisecond))
-	arrived := own.await(r, "the turn the job's result starts", time.Duration(busyOwnJobSeconds)*time.Second+time.Minute)
+	arrived := own.await(&r.liveAgentProof, "the turn the job's result starts", time.Duration(busyOwnJobSeconds)*time.Second+time.Minute)
 	r.note("the job's result started a turn of Oh My Pi's own at +%s, held at its model request",
 		arrived.Sub(started).Round(100*time.Millisecond))
 
@@ -399,7 +399,7 @@ func (r *busyRelaunchLive) newerTask() {
 	late := pane.stand.hold(promptCarrying(marker))
 	sent := time.Now()
 	r.deliver(pane.token, "Say the word "+marker+" and nothing else.")
-	arrived := late.await(r, "the late turn's model request", busyRecallHold+2*time.Minute)
+	arrived := late.await(&r.liveAgentProof, "the late turn's model request", busyRecallHold+2*time.Minute)
 	out, err := r.legionClaimsTry("deliver", "--claim", string(pane.token), "--task", "Say the word "+newer+" and nothing else.")
 	r.note("the late turn's model request came at +%s; `legion claims deliver` of a newer task while it was held answered %v:\n%s",
 		arrived.Sub(sent).Round(100*time.Millisecond), err, indentOutput(out))
@@ -499,7 +499,7 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	held := "HELD-TASK-" + suffix
 	turn := pane.stand.hold(promptCarrying(held))
 	r.deliver(pane.token, "Wait for the scratch check, then say the word "+held+".")
-	turn.await(r, "the architect's turn of the task it holds", time.Minute)
+	turn.await(&r.liveAgentProof, "the architect's turn of the task it holds", time.Minute)
 	r.awaitReported(pane.token, "subagent")
 	told = len(r.architectNotices(pane.issue, "catch-up"))
 	killed, ready = r.killAndRelaunch(pane)
@@ -522,7 +522,7 @@ func (r *busyRelaunchLive) relaunchTask() {
 	pane.stand.callTool(promptCarrying(marker), "bash", map[string]any{"command": "sleep 600", "async": true})
 	turn := pane.stand.hold(turnContinuing(marker))
 	r.deliver(pane.token, "Run the long check in the background, then report on it. "+marker)
-	turn.await(r, "the task's turn after its job was backgrounded", 2*time.Minute)
+	turn.await(&r.liveAgentProof, "the task's turn after its job was backgrounded", 2*time.Minute)
 	r.awaitReported(pane.token, "async-job")
 	killed, ready := r.killAndRelaunch(pane)
 	ended := r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
@@ -544,15 +544,6 @@ func (r *busyRelaunchLive) pane(issue string) *busyPane {
 	}
 	r.t.Fatalf("this proof drives no pane for %s", issue)
 	return nil
-}
-
-func (r *busyRelaunchLive) deliver(token claim.Token, task string) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: task}, true)
-	if status != http.StatusOK {
-		r.t.Fatalf("deliver %q to %s = %d %s, want 200", task, token, status, body)
-	}
 }
 
 func (r *busyRelaunchLive) awaitQuiet(token claim.Token, within time.Duration) {
@@ -591,7 +582,7 @@ func (r *busyRelaunchLive) startsASubagent(pane *busyPane, marker string) {
 	pane.stand.callTool(promptCarrying(marker), "task", subagentCall(marker))
 	subagent := pane.stand.hold(func(seen seenRequest) bool { return seen.subagent })
 	r.deliver(pane.token, "Start a subagent for the scratch check. "+marker)
-	subagent.await(r, "the subagent's own model request", 2*time.Minute)
+	subagent.await(&r.liveAgentProof, "the subagent's own model request", 2*time.Minute)
 	r.awaitQuiet(pane.token, 2*time.Minute)
 	r.awaitReported(pane.token, "subagent")
 	r.note("%s's turn started a task subagent and ended; the claim holds no task, and the subagent's own model request is held",
@@ -714,21 +705,9 @@ func (r *busyRelaunchLive) awaitListedConfirmed(token claim.Token, marker string
 	}
 }
 
-func (r *busyRelaunchLive) logsFrom(from int, want func(loggedRecord) bool) []loggedRecord {
-	r.daemon.mu.Lock()
-	defer r.daemon.mu.Unlock()
-	var matched []loggedRecord
-	for _, kept := range r.daemon.records[from:] {
-		if want(kept) {
-			matched = append(matched, kept)
-		}
-	}
-	return matched
-}
-
 func (r *busyRelaunchLive) busyDeliveries(token claim.Token, from int) []string {
 	var deliveries []string
-	for _, busy := range r.logsFrom(from, busyRefusal(token)) {
+	for _, busy := range r.daemon.matchingFrom(from, busyRefusal(token)) {
 		if id := fmt.Sprint(busy.Attrs["delivery"]); !slices.Contains(deliveries, id) {
 			deliveries = append(deliveries, id)
 		}
@@ -1058,7 +1037,7 @@ func (h *heldRequest) take(asked context.Context, stopped <-chan struct{}) bool 
 	}
 }
 
-func (h *heldRequest) await(r *busyRelaunchLive, what string, within time.Duration) time.Time {
+func (h *heldRequest) await(r *liveAgentProof, what string, within time.Duration) time.Time {
 	r.t.Helper()
 	select {
 	case <-h.arrived:

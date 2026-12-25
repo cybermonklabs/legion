@@ -59,7 +59,7 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	assertNoFirstMessageClaim(t, r, tester)
 	r.boot()
 	ownerCall.awaitReached(t, 3*time.Minute)
-	owner, found := r.heldClaim(implementer)
+	owner, found := r.d.heldClaim(implementer)
 	if !found || owner.Session == "" {
 		t.Fatal("the implementer has no session")
 	}
@@ -68,7 +68,7 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	}
 	firstMessageAwaitInput(t, r, tester, message)
 	testerCall.awaitReached(t, 3*time.Minute)
-	future, found := r.heldClaim(tester)
+	future, found := r.d.heldClaim(tester)
 	if !found || future.Session == "" {
 		t.Fatal("the tester has no session")
 	}

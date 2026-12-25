@@ -30,10 +30,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	shared := func(t *testing.T, lookup func(context.Context, string) (string, string, error)) *supervisor {
 		t.Helper()
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-		if _, err := sup.deps.Store.(*outboxClaimStore).HoldSessions(context.Background(), "legion",
-			mustClaimToken(t, "LEGION-943", claim.RoleImplementer), supervise.RecordedHolds(taken, "")); err != nil {
-			t.Fatalf("hold %s for the claim that recorded it first: %v", taken, err)
-		}
+		takeSessions(t, sup, taken)
 		sup.deps.RoleHolder = lookup
 		return sup
 	}

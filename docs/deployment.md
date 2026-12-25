@@ -1875,6 +1875,44 @@ A name in no row of this table is the pane's as the daemon holds it.
   be lost. The old session's transcript stays in the session store. A session that never finished
   a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its
   waits, and one Error line says so and names, as `oldSession`, the session a fresh one replaced.
+- **A pane on an older plugin contract is relaunched onto the current one.** A pane whose plugin
+  registered a daemon API contract other than the daemon's own, as every running pane has once the
+  daemon moves to a release with a new contract, is relaunched onto the host's `pi-legion`, or a
+  Claude Code pane onto what `LEGION_CLAUDE_PLUGIN_DIR` holds
+  (`docs/kubernetes/contract-discipline.md`). The controller's pane is relaunched at once,
+  mid-turn, and a background job the controller runs ends with it. A worker's pane is
+  relaunched only once no turn runs and the last
+  activity report its plugin sent since its last turn began names no background work running (an
+  async job, a subagent, a Claude Code background task). A worker's pane out of a turn that waits
+  for such a report logs `supervise: the process speaks another plugin contract; its relaunch waits
+  for the work its process reported`, with `hold=` naming why, once for each change of hold or
+  generation, and its plugin's ready and activity reports are served meanwhile. Its next task is
+  held with it, since a stale claim is handed no task, and a hold for running work
+  (`hold=background`) has no bound while that work runs. Past `worker_background_hours` (four hours
+  by default), a hold of any `hold=` is told once for each launch to the architect that owns the
+  issue, in a `refresh-held` notice that names the task that waits and the acts that end the hold,
+  and the hold goes on.
+  Where that architect cannot take the notice, the daemon writes it on the issue as a Dispatch
+  message and the alert route gets one `refresh-held-alert`, with the operator's commands that end
+  the hold.
+  The project's controller gets no copy.
+  A daemon without the workflow writes each telling once in its log
+  ([Troubleshooting](site/src/content/docs/legion/troubleshooting.md#a-tree-does-not-move-after-a-restart)).
+  The relaunch follows within a minute, plus the pacing's wait, after a report that names no work
+  running. A pane that has sent no report (`hold=unreported`), such as a Claude Code pane that has
+  run no turn, waits until it reports.
+  A named claim, such as `implementer-2`, whose process runs a plugin from before the plugins
+  reported under their own registered claim, stays `unreported` while that process runs: its
+  plugin sends each report under its role's claim token, which the daemon refuses at
+  authentication (`api: refused a session activity report`). Its relaunch waits for the remedy
+  below, and its telling past `worker_background_hours` names a refusal of each report as one
+  possible cause.
+  Every launch onto the current plugin reports under its own claim.
+  Where a `background` or an `unreported` wait does not end, such as for a forgotten dev server or
+  a hung subagent, suspend the claim and resume it (`legion claims suspend`, then `legion claims
+  resume`), which stops whatever it still runs, the job included, and relaunches it on the current
+  plugin. A job that a turn starts after the turn's last report of no running work, and that no
+  report names before the turn ends, is not waited for.
 
 ### What the tmux server's own environment holds
 

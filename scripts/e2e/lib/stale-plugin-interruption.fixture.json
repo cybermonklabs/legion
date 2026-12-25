@@ -1,0 +1,11 @@
+{
+  "check": "race-child-alive",
+  "child": "R",
+  "pid": 4211,
+  "startTicks": 924000,
+  "fromGeneration": 7,
+  "toGeneration": 8,
+  "observedAt": "2026-12-10T12:00:00Z",
+  "childEnded": true,
+  "markerAbsent": true
+}

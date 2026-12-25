@@ -290,6 +290,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, refreshWaveStale+1, refreshWaveRoots,
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
 	rounded := stale[refreshWaveRounded-1]
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale[refreshWaveTurns:]...)
 
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -340,6 +341,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		if turnsEnded == 0 && rounds > 0 {
 			full := awaitFullGate(t, d)
 			waiting = settledRefreshes(t, d, "the gate the turns end against")
+			reportsActivity(t, cfg, 1, settledAt(time.Now()), stale[:refreshWaveTurns]...)
 			for _, turn := range turns {
 				turn.endTurn()
 			}
@@ -541,6 +543,7 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale...)
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, paceStale+1, paceRoots,
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
 	clock, logged := newWaveClock(), &syncBuffer{}

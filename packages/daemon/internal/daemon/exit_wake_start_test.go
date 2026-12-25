@@ -41,10 +41,7 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			r.member(reconcileRoot, "", phase.Implementing)
 			token := r.holder(reconcileRoot, claim.RoleArchitect, tc.state, tc.source, 0)
 			machine := r.machine(reconcileRoot, claim.RoleArchitect, tc.state, tc.source, 0)
-			start := record.SuperviseRequest{
-				Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
-				Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true,
-			}
+			start := exitWakeStart(reconcileRoot, claim.RoleArchitect, token)
 			if tc.phaseTask {
 				start = record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, Task: "review the issue"}
 			}
@@ -71,5 +68,12 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 					"want no resume, no start and no task", tc.state, tc.source, len(resumes), held.State, held.LastStartRow, held.Pending)
 			}
 		})
+	}
+}
+
+func exitWakeStart(tree string, role claim.Role, token claim.Token) record.SuperviseRequest {
+	return record.SuperviseRequest{
+		Op: "start", Tree: tree, Role: role, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
+		Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true,
 	}
 }

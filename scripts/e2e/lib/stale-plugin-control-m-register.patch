@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 51408e9..9e7d254 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -556,9 +556,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
+ 		return nil
+ 	}
+ 	if reregistration {
+-		if m.holdsReplacement(ctx, "registration") {
+-			return nil
+-		}
++		// Control arm m-register: no replacement hold is read here.
+ 		m.reregistering = true
+ 		defer func() { m.reregistering = false }()
+ 	}

@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 4191e6f417..1d6ebd48be 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -109,12 +109,8 @@ func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
+ }
+ 
+ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
+-	if m.claim.PluginContract == m.deps.PluginContract || m.claim.State == StateWorking {
+-		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
+-			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+-		return true
+-	}
+-	return m.holdsReplacement(ctx, "wake")
++	// Control arm m-final: nothing overturns the replacement at the wake's turn.
++	return false
+ }
+ 
+ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration bool) error {
