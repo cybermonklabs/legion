@@ -33,30 +33,44 @@ type BatchOutcome struct {
 	Err    error // nil exactly when the commit's count covers every item
 }
 
-// BatchSends is one fast batch's answers, as PublishBatchAsync gives them.
+// BatchSends is one fast batch's answers, as PublishBatchAsync gives them. An item's answer is nil
+// once the bus read the stream's acknowledgement covering it; past what was covered, it is the
+// batch's stop, given once the batch has ended; and it is ErrWindowStopped where the window
+// stopped first (Sender.Stop).
 type BatchSends struct {
 	Answers []<-chan error      // one per item, given once
 	Outcome <-chan BatchOutcome // the whole batch, once, for counting
 }
 
-func batchAnswering(n int) (BatchSends, func(BatchOutcome)) {
-	answers := make([]chan error, n)
+type fastPublisher interface {
+	AddMsg(msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error)
+	CommitMsg(ctx context.Context, msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error)
+	Close(ctx context.Context) (*jetstreamext.BatchAck, error)
+	IsClosed() bool
+}
+
+func newOrbitFastPublisher(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+	return jetstreamext.NewFastPublisher(js, opts...)
+}
+
+func (w *window) batchAnswers(n int) (BatchSends, []*answerSlot, func(BatchOutcome)) {
+	answers := make([]*answerSlot, n)
 	sends := BatchSends{Answers: make([]<-chan error, n)}
 	for i := range answers {
-		answers[i] = make(chan error, 1)
-		sends.Answers[i] = answers[i]
+		answers[i] = w.answers.slot()
+		sends.Answers[i] = answers[i].answer
 	}
 	outcome := make(chan BatchOutcome, 1)
 	sends.Outcome = outcome
-	return sends, func(answered BatchOutcome) {
+	return sends, answers, func(answered BatchOutcome) {
 		for i, answer := range answers {
 			switch {
 			case i < answered.Stored:
-				answer <- nil
+				answer.give(nil)
 			case answered.Err != nil:
-				answer <- answered.Err
+				answer.give(answered.Err)
 			default:
-				answer <- ErrBatchStopped
+				answer.give(ErrBatchStopped)
 			}
 		}
 		outcome <- answered
@@ -109,8 +123,8 @@ func (w *window) checkSend(msg *nats.Msg) error {
 	return payloadTooLarge(int64(MessageBytes(msg)), w.payloadLimit())
 }
 
-func batchMessage(item BatchItem, subjectLimit int) (*nats.Msg, error) {
-	if err := checkSubject(item.Item.Topic, subjectLimit); err != nil {
+func batchMessage(item BatchItem) (*nats.Msg, error) {
+	if err := checkSubject(item.Item.Topic, maxSubjectBytes); err != nil {
 		return nil, err
 	}
 	if !StreamCaptures(item.Item.Topic) {
@@ -127,24 +141,47 @@ func batchMessage(item BatchItem, subjectLimit int) (*nats.Msg, error) {
 	return &nats.Msg{Subject: item.Item.Topic, Data: body, Header: windowHeader(id)}, nil
 }
 
+func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
+	if err := c.lineFits(msg, asyncReply); err != nil {
+		return err
+	}
+	if err := payloadTooLarge(int64(MessageBytes(msg)), limit); err != nil {
+		return err
+	}
+	if c.lineFits(msg, batchReply) != nil {
+		return fmt.Errorf("%w: a subject of %d bytes", ErrBatchSubjectTooLong, len(msg.Subject))
+	}
+	return nil
+}
+
 // BatchRefusals pins the window to its connection first, so the max payload it reads is that of the
-// connection the window's sends go out on, and answers, for each item, the refusal a window send of
-// it would meet there before anything is sent (its subject, the topic the stream captures, its size
-// with its headers under its own MsgID), or nil. A deadline passed, or a pin that fails, is answered
-// once as the window's refusal, with no refusal of any item. It sends nothing.
+// connection the window's sends go out on. Its second result is the window's refusal, answered
+// once with no refusal of any item: a deadline passed, a pin that fails, the window's stop
+// (ErrWindowStopped) or its fence (ErrReplyPathShut). While the window is open, it answers for each
+// item the refusal a window send of it would meet there before anything is sent (its subject, the
+// topic the stream captures, its protocol line with a send's reply, its size with its headers under
+// its own MsgID); else ErrBatchSubjectTooLong where a batch message's longer reply would take its
+// protocol line past the server's limit, which is no refusal of the item but of its place in a
+// batch: it goes alone; else nil. It sends nothing.
 func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
+	if w.answers.isStopped() {
+		return nil, ErrWindowStopped
+	}
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
 		return nil, err
 	}
+	if err := w.closed(); err != nil {
+		return nil, err
+	}
 	refusals := make([]error, len(items))
-	limit, subjectLimit := w.payloadLimit(), w.client.sendSubjectCap()
+	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := batchMessage(item, subjectLimit)
+		msg, err := batchMessage(item)
 		if err == nil {
-			err = payloadTooLarge(int64(MessageBytes(msg)), limit)
+			err = w.client.batchRefusal(msg, limit)
 		}
 		refusals[i] = err
 	}
@@ -152,20 +189,21 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 }
 
 // PublishBatchAsync sends items in their order as one JetStream fast batch on a goroutine of its
-// own, and answers its outcome once on Outcome. Each item's answer on Answers comes from that
-// outcome, before it: nil below its Stored, and its Err, or ErrBatchStopped where Err is nil, for
-// the rest. ctx's end stops the batch: nothing is handed off after it, and the commit's wait ends.
-// A batch message carries a longer reply than a send, so a subject a send takes can leave it no
-// room within the server's control line: such a batch stops with nothing sent (*BatchStopError),
-// though BatchRefusals finds no refusal in it. A batch asked of a stopped window answers
-// ErrWindowStopped as the call returns, with nothing sent.
+// own. Each item answers nil on Answers as the batch reads the stream's acknowledgement covering
+// it, a flow-control answer's or the commit's, or the close's of a batch that stopped. An item past
+// what was covered answers the batch's Err, or ErrBatchStopped where Err is nil, once the batch has
+// ended, its close included; the outcome comes once, after every item's answer. ctx's end, or the
+// window's stop, stops the batch: nothing is handed off after it, and the commit's wait ends. A
+// batch whose item BatchRefusals refuses, ErrBatchSubjectTooLong included, stops with nothing sent
+// (*BatchStopError). A batch asked of a stopped window answers ErrWindowStopped as the call
+// returns, with nothing sent.
 func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
-	sends, give := batchAnswering(len(items))
+	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {
 		give(BatchOutcome{Err: err})
 		return sends
 	}
-	if w.stopped.Load() {
+	if w.answers.isStopped() {
 		return refuse(ErrWindowStopped)
 	}
 	if err := w.expired(); err != nil {
@@ -176,11 +214,10 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 	}
 	messages := make([]*nats.Msg, len(items))
 	limit := w.payloadLimit()
-	subjectLimit := w.client.batchSubjectCap()
 	for i, item := range items {
-		msg, err := batchMessage(item, subjectLimit)
+		msg, err := batchMessage(item)
 		if err == nil {
-			err = payloadTooLarge(int64(MessageBytes(msg)), limit)
+			err = w.client.batchRefusal(msg, limit)
 		}
 		if err != nil {
 			return refuse(&BatchStopError{Cause: err})
@@ -197,13 +234,26 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 			}
 		}
 	}
-	go func() { give(w.publishBatch(ctx, messages)) }()
+	batchCtx, end, started := w.answers.batch(ctx)
+	if !started {
+		return refuse(ErrWindowStopped)
+	}
+	go func() {
+		defer end()
+		give(w.publishBatch(batchCtx, messages, answers))
+	}()
 	return sends
 }
 
-func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (outcome BatchOutcome) {
+func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answers []*answerSlot) (outcome BatchOutcome) {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
+	covered := 0
+	cover := func() {
+		for ; covered < min(outcome.Stored, len(answers)); covered++ {
+			answers[covered].give(nil)
+		}
+	}
 	life := w.lifeEnded()
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
@@ -259,7 +309,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 	}
 	var reportedMu sync.Mutex
 	var reported error
-	publisher, err := jetstreamext.NewFastPublisher(js,
+	publisher, err := w.newFastPublisher(js,
 		jetstreamext.FastPublishFlowControl{AckTimeout: wait + time.Second, MaxOutstandingAcks: uint16(len(messages))},
 		jetstreamext.WithFastPublisherErrorHandler(func(err error) {
 			reportedMu.Lock()
@@ -276,12 +326,13 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 		if outcome.Err == nil || outcome.Sent == 0 || publisher.IsClosed() {
 			return
 		}
-		if w.current() {
+		if w.current() && !w.answers.isStopped() {
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), wait)
 			ack, _ := publisher.Close(closeCtx)
 			closeCancel()
 			if ack != nil {
 				outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
+				cover()
 			}
 			if publisher.IsClosed() {
 				return
@@ -294,9 +345,11 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 			outcome.Err = err
 			return outcome
 		}
-		if i == 0 && w.shut() {
-			outcome.Err = ErrReplyPathShut
-			return outcome
+		if i == 0 {
+			if err := w.closed(); err != nil {
+				outcome.Err = err
+				return outcome
+			}
 		}
 		if publisher.IsClosed() {
 			err = jetstreamext.ErrBatchClosed
@@ -309,6 +362,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 			ack, err = publisher.AddMsg(msg)
 			if ack != nil {
 				outcome.Stored = max(outcome.Stored, int(ack.AckSequence))
+				cover()
 				if i == 0 {
 					w.client.observeAcknowledgedSend(time.Since(began))
 				}
@@ -320,6 +374,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 			commitCancel()
 			if ack != nil {
 				outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
+				cover()
 				w.client.observeAcknowledgedSend(time.Since(began))
 				if ack.BatchSize != uint64(len(messages)) {
 					err = fmt.Errorf("commit covered %d of %d messages", ack.BatchSize, len(messages))
@@ -370,7 +425,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 	return outcome
 }
 
-func (w *window) closeOnNextLife(publisher jetstreamext.FastPublisher, wait time.Duration) {
+func (w *window) closeOnNextLife(publisher fastPublisher, wait time.Duration) {
 	for {
 		_ = waitWhileConnecting(context.Background(), w.conn)
 		if w.conn.IsClosed() {
