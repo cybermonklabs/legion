@@ -1,9 +1,12 @@
 package store
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const reviewHeadsSHA256Version = 20261224171038
@@ -28,7 +31,11 @@ func TestAReviewAssignmentAndASubmittedReviewTakeASHA256Head(t *testing.T) {
 	}
 }
 
-func TestTheReviewHeadWayBackKeepsEverySubmittedReviewOfEitherWidth(t *testing.T) {
+// The rollback past 20261224171038 leaves every review row of either width, both widened checks
+// and the version row as they stand: the migration carries no way back, so a composed rollback
+// leaves the schema of the release before plus this widening, which that release writes and reads
+// under (TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes).
+func TestTheReviewHeadMigrationCarriesNoWayBackAndARollbackKeepsEveryReviewOfEitherWidth(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	sha1, sha256 := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
@@ -51,34 +58,19 @@ func TestTheReviewHeadWayBackKeepsEverySubmittedReviewOfEitherWidth(t *testing.T
 	if got := rowsAsText(t, store, reviews); !slices.Equal(got, want) {
 		t.Fatalf("control: the seeded reviews = %q, want %q", got, want)
 	}
-	wayBack := wayBackOf(t, reviewHeadsSHA256Version, "the release that takes a SHA-256 review head")
-	conn := openWayBackConn(t, store)
-	for run := 1; run <= 2; run++ {
-		if _, err := conn.run(t, wayBack, ""); err != nil {
-			t.Fatalf("run %d of the way back: %v", run, err)
-		}
+	if block, err := migrations.WayBack(reviewHeadsSHA256Version); !errors.Is(err, migrations.ErrNoWayBack) {
+		t.Fatalf("the way back of %d = %q, %v; want none: the migration carries no way back", reviewHeadsSHA256Version, block, err)
 	}
-	if got := timesRecorded(t, store, reviewHeadsSHA256Version); got != 0 {
-		t.Fatalf("after the way back %d is recorded %d times, want 0", reviewHeadsSHA256Version, got)
+	runTheWaysBack(t, openWayBackConn(t, store), reviewHeadsSHA256Version-1, 0, "LEGION")
+	if got := timesRecorded(t, store, reviewHeadsSHA256Version); got != 1 {
+		t.Fatalf("after the rollback %d is recorded %d times, want 1: a migration with no way back stays recorded", reviewHeadsSHA256Version, got)
 	}
-	kept := []string{
-		"assignment LEGION-208 " + sha1,
-		"submission LEGION-208 " + sha1 + " 101", "submission LEGION-209 " + sha256 + " 102",
-	}
-	if got := rowsAsText(t, store, reviews); !slices.Equal(got, kept) {
-		t.Fatalf("the reviews after the way back = %q, want %q: every submission of either width kept with its GitHub review id, "+
-			"and the 64-digit assignment the release before cannot launch gone", got, kept)
+	if got := rowsAsText(t, store, reviews); !slices.Equal(got, want) {
+		t.Fatalf("the reviews after the rollback = %q, want %q: every assignment and submission of either width kept, each submission with its GitHub review id", got, want)
 	}
 	for _, table := range []string{"review_assignments", "submitted_reviews"} {
 		if check := headCheck(t, store, table); !strings.Contains(check, "{40}") || !strings.Contains(check, "{64}") {
-			t.Errorf("%s_head_check after the way back = %s, want the widened check the release before writes under", table, check)
+			t.Errorf("%s_head_check after the rollback = %s, want the widened check the release before writes under", table, check)
 		}
-	}
-	applyVersion(t, store, reviewHeadsSHA256Version)
-	if got := timesRecorded(t, store, reviewHeadsSHA256Version); got != 1 {
-		t.Fatalf("after the roll forward %d is recorded %d times, want 1", reviewHeadsSHA256Version, got)
-	}
-	if got := rowsAsText(t, store, reviews); !slices.Equal(got, kept) {
-		t.Fatalf("the reviews after the roll forward = %q, want %q", got, kept)
 	}
 }
