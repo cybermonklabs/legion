@@ -609,10 +609,10 @@ A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` a
 
 ```yaml
 connectionBudget:
-  maxConnections: 860
+  maxConnections: 880
   otherDatabases: 165
   roles:
-    server: 680 # 5 × dispatchConnectionsPerPod
+    server: 690 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
