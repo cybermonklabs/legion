@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
-	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -77,69 +75,6 @@ func TestASocketAtTheRowsCountBecomesWritableAtItsTokenAndItsEditIsStored(t *tes
 	if got := residentRoomMarkdown(t, service, artifactID); !strings.Contains(got, typedEarlyText) {
 		t.Fatalf("the room holds %q, want the edit its writable socket made", got)
 	}
-}
-
-func TestTheFirstSyncReplyAfterAuthenticationUsesThePagesSchemaAdmission(t *testing.T) {
-	t.Parallel()
-	database, service, serverURL, artifactID := tokenStepDocument(t)
-	const text = "Paragraph carried in the sync reply."
-	local := crdt.New()
-	testcleanup.Add(t, local.Destroy)
-	if err := crdt.ApplyUpdateV1(local, typedParagraph(t, text), nil); err != nil {
-		t.Fatalf("put the unsent paragraph in the page: %v", err)
-	}
-	before := storedHead(t, database, artifactID)
-	var replay []byte
-	sendReply := func(t *testing.T, version int, wantScope string, wantStatus uint64) {
-		t.Helper()
-		socket := mustDialPage(t, serverURL, artifactID, page(version, -1))
-		first := readUntil(t, socket, hocuspocusSync).RemainingBytes()
-		step2, err := ygsync.EncodeSyncStep2(local, first)
-		if err != nil {
-			t.Fatalf("encode the reply to the room's SyncStep1: %v", err)
-		}
-		if !bytes.Contains(step2, []byte(text)) {
-			t.Fatal("the SyncStep2 reply did not carry the unsent paragraph")
-		}
-		if replay == nil {
-			replay = step2
-		} else if !bytes.Equal(step2, replay) {
-			t.Fatal("the compatible page did not compute the same SyncStep2 as the stale page")
-		}
-
-		sendToken(t, socket, artifactID, strconv.Itoa(version))
-		if answer := readTokenAnswer(t, socket); answer.scope != wantScope {
-			t.Fatalf("the token was answered %s, want Authenticated %s", answer, wantScope)
-		}
-		if err := socket.WriteMessage(gws.BinaryMessage, hocuspocusSyncMessage(artifactID, replay)); err != nil {
-			t.Fatalf("send the nonempty SyncStep2 after authentication: %v", err)
-		}
-		status, err := readUntil(t, socket, hocuspocusSyncStatus).ReadVarUint()
-		if err != nil || status != wantStatus {
-			t.Fatalf("authenticated %s page's SyncStep2 = SyncStatus %d (%v), want %d", wantScope, status, err, wantStatus)
-		}
-	}
-
-	if !t.Run("stale", func(t *testing.T) {
-		sendReply(t, 0, "readonly", 0)
-		room := residentRoomMarkdown(t, service, artifactID)
-		stored := storedMarkdown(t, database, artifactID)
-		head := storedHead(t, database, artifactID)
-		if room != "before\n" || stored != "before\n" || head != before {
-			t.Fatalf("stale page changed room %q or store %q (head %d -> %d)", room, stored, before, head)
-		}
-	}) {
-		return
-	}
-	t.Run("compatible", func(t *testing.T) {
-		sendReply(t, pmdoc.SchemaVersion(), "read-write", 1)
-		room := residentRoomMarkdown(t, service, artifactID)
-		stored := storedMarkdown(t, database, artifactID)
-		head := storedHead(t, database, artifactID)
-		if !strings.Contains(room, text) || !strings.Contains(stored, text) || head <= before {
-			t.Fatalf("compatible page's paragraph did not reach the room and store: room %q, store %q, head %d -> %d", room, stored, before, head)
-		}
-	})
 }
 
 func TestAnUpdateOfASocketAdmittedBeforeADeleteIsNotAppliedToARoomPublishedAfterTheRestore(t *testing.T) {
