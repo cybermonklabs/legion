@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -88,6 +91,41 @@ func (b *Buckets) timeouts() clock.Clock {
 		return clock.Real()
 	}
 	return b.clock
+}
+
+func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	kv, err := b.bucket(ctx, bus.RoleClaimBucket)
+	if err != nil {
+		return err
+	}
+	watcher, err := kv.WatchKeys(ctx, ">")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = watcher.Stop() }()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case entry, open := <-watcher.Updates():
+			if !open {
+				return nil
+			}
+			if entry == nil || entry.Operation() != jetstream.KeyValuePut {
+				continue
+			}
+			role := entry.Key()
+			project := contracts.RoleProject(role)
+			if project == contracts.NoProject || role != contracts.ControllerRoleToken(strings.ToLower(project)) {
+				continue
+			}
+			if claim, err := store.DecodeRoleClaim(entry.Value()); err == nil && claim.HolderSessionID != "" {
+				wake(project)
+			}
+		}
+	}
 }
 
 func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
