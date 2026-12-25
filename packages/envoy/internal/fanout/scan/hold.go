@@ -673,6 +673,21 @@ func (p *Partition) markValue(value *listenerwire.FanoutContextState, key protoc
 	value.HoldStreamID, value.HoldSeq, value.HoldAt = m.position.StreamID, &seq, m.at
 }
 
+func (p *Partition) lowestHeld(through uint64) (protocol.Position, bool) {
+	var low protocol.Position
+	found := false
+	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+		h := p.holds[sid]
+		if h.caughtUp && through >= h.joinedAt {
+			continue
+		}
+		if position, ok := h.position(); ok && (!found || position.Seq < low.Seq) {
+			low, found = position, true
+		}
+	}
+	return low, found
+}
+
 func (p *Partition) dropJoined(through uint64) {
 	for sid, h := range p.holds {
 		if h.caughtUp && through >= h.joinedAt {

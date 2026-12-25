@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -944,9 +945,15 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		return err
 	}
 	weighed := p.positions.Weighed()
+	held, holding := p.lowestHeld(through)
+	var heldSeq *uint64
+	if holding {
+		heldSeq = &held.Seq
+	}
 	if p.committed && through == p.accepted && len(changed) == 0 && weighed == p.weighed &&
 		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID &&
-		frontier.Equal(p.checkpoint.EndsFrontierAt) {
+		frontier.Equal(p.checkpoint.EndsFrontierAt) &&
+		held.StreamID == p.checkpoint.LowestHeldStreamID && reflect.DeepEqual(heldSeq, p.checkpoint.LowestHeldSeq) {
 		return nil
 	}
 	if mailboxes == "" {
@@ -975,6 +982,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	positions := p.positions.Position()
 	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
+	checkpoint.LowestHeldStreamID, checkpoint.LowestHeldSeq = held.StreamID, heldSeq
 	if err := p.commit(ctx, checkpoint, changed); err != nil {
 		return err
 	}

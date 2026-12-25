@@ -78,7 +78,6 @@ func TestTheEndsFrontierTakesTheLowestHeldSource(t *testing.T) {
 	})
 
 	t.Run("at a hold that begins later while fan-out runs", func(t *testing.T) {
-		t.Skip("waits on INFRA-8633's part (8): the owner's checkpoint commits writing lowest_held_stream_id and lowest_held_seq")
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_lowest_running", 0)
 		c := w.owned(t, sid, ctxN(1), 1)

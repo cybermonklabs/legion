@@ -2,7 +2,7 @@ Control mm-vlongstop-skip-held-later of marks-v-long-stop (10): at a hold that b
 owner's first commit, the owed time takes the first source above the committed checkpoint and
 passes over the lowest held source that checkpoint names.
 It must fail TestTheEndsFrontierTakesTheLowestHeldSource's row "at a hold that begins later while
-fan-out runs", which skips until INFRA-8633's part (8) writes the held pair in the owner's commits:
+fan-out runs":
   go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestTheEndsFrontierTakesTheLowestHeldSource$/^at_a_hold_that_begins_later' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
