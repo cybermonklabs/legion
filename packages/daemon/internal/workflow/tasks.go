@@ -12,14 +12,18 @@ import (
 )
 
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
-	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
-			return false
-		}
-	}
 	if stored.TaskAttestations {
 		_, ready := stored.JoinInputs(task.Task)
 		return ready
+	}
+	for _, need := range task.Needs {
+		row, ok := stored.TaskOf(need)
+		if !ok || row.State != record.TaskDone {
+			return false
+		}
+		if stored.RequiresMergedNeed(task.Task, need) && row.Place.Kind != record.PlaceMerge {
+			return false
+		}
 	}
 	return true
 }

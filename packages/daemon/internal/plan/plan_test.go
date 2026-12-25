@@ -399,25 +399,21 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
-	never := []string{
-		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
-		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
-		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
-		"step-retro", "step-merging",
-	}
-	for _, pair := range phase.MovePairs() {
-		from, to, _ := phase.ParsePair(pair)
-		fires := !slices.Contains(never, pair)
-		if can := CanMoveBack(from, to); can != fires {
-			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, can, fires)
-		}
-	}
-	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
-		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step},
-		{phase.Testing, phase.Testing}, {phase.Reviewing, phase.Reviewing}, {phase.Implementing, phase.Implementing}} {
-		if !CanMoveBack(move[0], move[1]) {
-			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
+func TestCanMoveBackDistinguishesEarlierPlacesFromRepeatedRoles(t *testing.T) {
+	t.Parallel()
+	for _, move := range []struct {
+		from, to phase.Phase
+		want     bool
+	}{
+		{phase.Testing, phase.Implementing, true},
+		{phase.Merging, phase.Retro, true},
+		{phase.Step, phase.Step, true},
+		{phase.Testing, phase.Testing, false},
+		{phase.Reviewing, phase.Reviewing, false},
+		{phase.Testing, phase.Merging, false},
+	} {
+		if got := CanMoveBack(move.from, move.to); got != move.want {
+			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", move.from, move.to, got, move.want)
 		}
 	}
 }

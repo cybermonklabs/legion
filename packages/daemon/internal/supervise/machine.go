@@ -495,7 +495,7 @@ type Deps struct {
 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
 	LookHolds               func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
 	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	RetroAfterCloseHolds    func(ctx context.Context, issue string, run RetroRun) (bool, error)
+	RetroAfterCloseHolds    func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)

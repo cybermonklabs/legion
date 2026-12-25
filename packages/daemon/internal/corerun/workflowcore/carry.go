@@ -76,6 +76,13 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.JudgeClose(ctx, tx, issue)
 	}},
+	workflow.EffectEnterVerifying: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.EnterMergedVerification(ctx, tx, issue, f.Step.Task)
+	}},
 	workflow.EffectAwaitChildren: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 		if err != nil {
@@ -365,13 +372,17 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 }
 
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
-	if !s.enters {
-		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
+	if s.on.line.planned && !s.enters {
+		return fmt.Errorf("take the merge of %s#%d for task %s of %s: no matching task move was saved",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
 	}
-	_, err := c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0,
-		time.Time{})
-	return err
+	if err := c.flow.TakeMerge(ctx, tx, issue, s.owe.Step.Task, s.owe.Merge.Repo, int(s.owe.Merge.Number), !s.owe.MergeEarly); err != nil {
+		return err
+	}
+	if s.owe.MergeEarly {
+		return queueReady(ctx, issue.Key, s.owe.Step.Task, claim.RoleMerger)
+	}
+	return nil
 }
 
 func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, begun record.WaitedStart) error {
@@ -977,7 +988,7 @@ func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	}
 	for _, task := range slices.Sorted(maps.Keys(q.moves)) {
 		move := q.moves[task]
-		if move.state == workflow.TaskVerifying {
+		if move.state == workflow.TaskDone || move.state == workflow.TaskVerifying {
 			continue
 		}
 		delete(q.moves, task)

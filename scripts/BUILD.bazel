@@ -387,6 +387,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_several_merges_judge",
+    size = "small",
+    srcs = ["e2e/several-merges-judge.test.ts"],
+    bun_args = ["scripts/e2e/several-merges-judge.test.ts"],
+    data = [
+        "e2e/daemon-writes.ts",
+        "e2e/several-merges-judge.ts",
+        "//scripts/e2e/lib:dispatch-time.ts",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
     srcs = ["semantic-line-breaks.guides.test.ts"],

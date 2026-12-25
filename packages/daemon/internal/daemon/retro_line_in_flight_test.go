@@ -299,15 +299,33 @@ func (r *retroLineRig) comesBack(issue *inFlightIssue, role claim.Role, launched
 
 func (r *retroLineRig) runWalked(issue string, generation uint64, besideMerge bool) error {
 	r.t.Helper()
-	var beside, opened bool
-	var endedBy string
-	if err := r.st.Pool().QueryRow(context.Background(), `select retro_beside_merge, opened_at is not null, ended_by from run_retros
-		where issue = $1 and generation = $2`, issue, int64(generation)).Scan(&beside, &opened, &endedBy); err != nil {
+	ctx := r.t.Context()
+	var beside, legacyOpened, taskOpened bool
+	var legacyEndedBy string
+	if err := r.st.Pool().QueryRow(ctx, `select r.retro_beside_merge, r.opened_at is not null, r.ended_by,
+		exists (select 1 from task_retros t where t.issue = r.issue and t.generation = r.generation)
+		from run_retros r where r.issue = $1 and r.generation = $2`, issue, int64(generation)).
+		Scan(&beside, &legacyOpened, &legacyEndedBy, &taskOpened); err != nil {
 		return fmt.Errorf("read the record of run %d of %s: %w", generation, issue, err)
 	}
-	if beside != besideMerge || opened != besideMerge || besideMerge && endedBy != string(record.RetroEndReport) {
-		return fmt.Errorf("the record of run %d of %s says retro_beside_merge %t, a retro of no phase opened %t and ended by %q; want %t, %t and, opened, ended by its report",
-			generation, issue, beside, opened, endedBy, besideMerge, besideMerge)
+	if beside != besideMerge || legacyOpened || legacyEndedBy != "" || taskOpened != besideMerge {
+		return fmt.Errorf("run %d of %s: retro_beside_merge %t, issue-level retro opened %t and ended by %q, task retro exists %t; want %t, false, empty, %t",
+			generation, issue, beside, legacyOpened, legacyEndedBy, taskOpened, besideMerge, besideMerge)
+	}
+	if !besideMerge {
+		return nil
+	}
+	var openedAt time.Time
+	var endedAt *time.Time
+	var outcome, endedBy string
+	if err := r.st.Pool().QueryRow(ctx, `select opened_at, ended_at, outcome, ended_by from task_retros
+		where issue = $1 and generation = $2 and task = 'default'`, issue, int64(generation)).
+		Scan(&openedAt, &endedAt, &outcome, &endedBy); err != nil {
+		return fmt.Errorf("read the default task's retro of %s run %d: %w", issue, generation, err)
+	}
+	if openedAt.IsZero() || endedAt == nil || outcome != string(record.RetroOutcomePassed) || endedBy != string(record.RetroEndReport) {
+		return fmt.Errorf("default task's retro of %s run %d: opened %v ended %v outcome %q ended by %q; want ended passed by its report",
+			issue, generation, openedAt, endedAt, outcome, endedBy)
 	}
 	return nil
 }

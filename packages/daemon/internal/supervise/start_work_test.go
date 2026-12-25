@@ -239,7 +239,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 				}
 				deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) { return tc.fenceHolds, nil }
 				deps.RetroWakeHolds = func(context.Context, string) (bool, error) { return tc.fenceHolds, nil }
-				deps.RetroAfterCloseHolds = func(context.Context, string, RetroRun) (bool, error) { return tc.fenceHolds, nil }
+				deps.RetroAfterCloseHolds = func(context.Context, Claim, Delivery) (bool, error) { return tc.fenceHolds, nil }
 			})
 			other := h.machineFor(wakeClaim(secondToken, StateQueued))
 			h.mustPostTo(other, RequestSpawn{Claim: secondToken})

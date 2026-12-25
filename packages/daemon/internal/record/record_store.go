@@ -142,6 +142,8 @@ type Store interface {
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	MergeRunPullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
+	MergeRunPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 
 	TaskPullRequestRowsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
@@ -165,6 +167,7 @@ type Store interface {
 	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
 
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	CompletePullRequestMerge(ctx context.Context, tx pgx.Tx, issue string, generation uint64, merge Merge) error
 
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
@@ -211,9 +214,16 @@ type Store interface {
 		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
 	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
-	DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 
 	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
+	OpenTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, tree string, startedAt, openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+	EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
+	DropTaskRetroQueued(ctx context.Context, tx pgx.Tx, key TaskRetroKey) error
+	RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error)
+	RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error)
+	RetrosOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunRetro, error)
+	OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
+
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 
@@ -303,6 +313,7 @@ type Store interface {
 	FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
 
 	CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
+	CompleteMergeSnapshotFromGitHub(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
 
 	MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (MergeHistoryRow, error)
 
@@ -645,6 +656,7 @@ type Store interface {
 	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
 
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
+	PullRequestBranchReadPending(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 
 	OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error)
 

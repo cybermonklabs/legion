@@ -62,9 +62,7 @@ const recordForm = "is not of the form [a-z][a-z0-9-]* with at most 32 character
 type cause int
 
 const (
-	manySinks cause = iota
-	manyMerges
-	taskOwner
+	taskOwner cause = iota
 	taskPartOf
 	taskIssue
 	acceptanceNoKey
@@ -99,8 +97,6 @@ const (
 )
 
 var causeWords = [causes]string{
-	manySinks:              "plans of more than one task that no task needs",
-	manyMerges:             "plans in which more than one task merges",
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
 	taskIssue:              "tasks that bind another issue's workflow",
@@ -675,20 +671,10 @@ func Supported(p Plan, d Deployment) []Refusal {
 
 func supported(p Plan, d Deployment, recorded bool) []Refusal {
 	var found reasons
-	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
-		found.yet(manySinks, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
-		})
-	}
-	merging := Merging(p.Tasks)
-	if len(merging) > 1 {
-		found.yet(manyMerges, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
-		})
-	}
 	roles := RolesOf(p, d)
+	merges := merging(p.Tasks, roles)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, len(merging) == 1 && merging[0] == task.ID, recorded, &found)
+		taskReasons(task, roles, slices.Contains(merges, task.ID), recorded, &found)
 	}
 	return found.refusals()
 }

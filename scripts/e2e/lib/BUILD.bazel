@@ -31,6 +31,19 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_single_node_dispatch_github",
+    size = "small",
+    srcs = ["single-node-dispatch-github.test.ts"],
+    bun_args = ["scripts/e2e/lib/single-node-dispatch-github.test.ts"],
+    data = [
+        "single-node-dispatch-github.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_session_model_proxy",
     size = "small",
     srcs = ["session-model-proxy.test.ts"],
@@ -288,6 +301,11 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],
+)
+
+exports_files(
+    ["dispatch-time.ts"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 all_files()

@@ -1570,6 +1570,7 @@ type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
+	Task       string
 	PlanRating *record.PlanRating
 }
 
@@ -1578,6 +1579,7 @@ func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 type RetroBoundEnded struct {
 	Issue      string
 	Generation uint64
+	Task       string
 }
 
 func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
@@ -1648,20 +1650,6 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
-}
-
-func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
-	named := "task " + needers[0]
-	if len(needers) > 1 {
-		named = "tasks " + strings.Join(needers, ", ")
-	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it.", task, named)}
-}
-
-func MergeMovedToPassedTask(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
-		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
 }
 
 func TaskWorkRemoved(task string, work []string) plan.Refusal {

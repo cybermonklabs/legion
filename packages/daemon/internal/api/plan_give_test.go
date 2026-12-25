@@ -568,6 +568,8 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 			w := newPlanWorld(t, true)
 			w.taken(t, w.root, 1, "the first plan")
 			ctx := context.Background()
+			retroKey := record.TaskRetroKey{Issue: key, Generation: 1, Task: "a"}
+			var retroAgent claim.Token
 			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				records := record.NewStore()
 				issue, err := records.Issue(ctx, tx, key)
@@ -582,6 +584,7 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 			}
 			if tc.hasRetro {
 				worker := newLiveClaimIn(t, w.h, tree, key, claim.RoleImplementer)
+				retroAgent = worker.token
 				at := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 				if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 					records := record.NewStore()
@@ -601,6 +604,13 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 						record.RunStart{Claim: worker.token, StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
 							return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(worker.token), Generation: ref.Generation(), StartedAt: &at}
 						}})
+					if err != nil {
+						return err
+					}
+					retro, err := records.RetroOfTask(ctx, tx, retroKey)
+					if err == nil && (retro == nil || !retro.Open() || retro.Key() != retroKey || retro.Agent != retroAgent) {
+						t.Fatalf("the child's retro before moving its merge = %+v, want the open retro of %+v for %s", retro, retroKey, retroAgent)
+					}
 					return err
 				}); err != nil {
 					t.Fatalf("open the closed child's retro: %v", err)
@@ -638,25 +648,21 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 				t.Fatalf("queued stops = %d, want 0", stops)
 			}
 			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				retro, err := record.NewStore().RunRetro(ctx, tx, key, 1)
+				records := record.NewStore()
+				if !tc.hasRetro {
+					retro, err := records.RunRetro(ctx, tx, key, 1)
+					if err == nil && retro != nil && retro.EndedBy != "" {
+						t.Fatalf("no retro was open, but a retro end was written: ended by %s", retro.EndedBy)
+					}
+					return err
+				}
+				retro, err := records.RetroOfTask(ctx, tx, retroKey)
 				if err != nil {
 					return err
 				}
-				if tc.hasRetro {
-					if retro == nil {
-						t.Fatal("the retro row is missing")
-					} else {
-						if retro.Open() {
-							t.Fatal("the retro is still open, want ended")
-						}
-						if retro.EndedBy != record.RetroEndMergeMoved {
-							t.Fatalf("the retro ended by %s, want merge_moved", retro.EndedBy)
-						}
-					}
-				} else {
-					if retro != nil && retro.EndedBy != "" {
-						t.Fatalf("no retro was open, but a retro end was written: ended by %s", retro.EndedBy)
-					}
+				if retro == nil || retro.Key() != retroKey || retro.Agent != retroAgent ||
+					retro.EndedAt == nil || retro.Outcome != record.RetroOutcomeStopped || retro.EndedBy != record.RetroEndMergeMoved {
+					t.Fatalf("the child's retro after moving its merge = %+v, want the retro of %+v for %s stopped by the merge move", retro, retroKey, retroAgent)
 				}
 				return nil
 			}); err != nil {

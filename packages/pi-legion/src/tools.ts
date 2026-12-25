@@ -841,7 +841,7 @@ export function createLegionTool(deps: {
         "An earlier version that reads the block only reads a stored one. " +
         "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
         "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
-        "The task that merges and any task that joins several inputs include the built-in `implementer`. " +
+        "Each task that merges separately and each task that joins several inputs includes the built-in `implementer`. " +
         "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
         "A non-merging task with one input may omit the implementer if its steps need no pull request. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
@@ -851,21 +851,22 @@ export function createLegionTool(deps: {
         "takes a numbered name such as implementer-2. A step keeps its stored name when its agent belongs to that step's role, " +
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
-        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps. Its implementer merges the needed revisions. That pass is not an attestation permitting merge. Independent tasks " +
-        "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
-        "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
-        "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
+        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task waits for a needed task's " +
+        "separate merge, unless its own step attests that input before the merge. Its implementer joins any needed work that does not merge separately. " +
+        "Passing an input's own steps is not an attestation permitting merge. Independent tasks can run together and merge as each finishes. " +
+        'Set `merges="true"` for a separate merge and `merges="false"` to opt out. Without that choice, a top-level task with work to merge ' +
+        "merges separately if no other task needs it. Each task that merges has its own retro. " +
+        "A task with no explicit steps runs the project's default steps. Give the plan before the issue's work starts: a root's before its design " +
+        "gate opens, a child's before release_children releases it. A later version can change a running task's text or whether it merges separately " +
+        "without restarting its current step. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a task with " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, removal of a task with " +
         "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
         "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
-        "and a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "and a change to a running task beyond its text or merge choice, or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +

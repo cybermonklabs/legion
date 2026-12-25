@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -746,4 +747,54 @@ func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now 
 		return store.IdleReleaseMark{}, err
 	}
 	return store.IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: rows.rows}, nil
+}
+
+func (r *outbox) replacePodForCheck(ctx context.Context, row record.OutboxRow, issue record.Issue, check *record.ProductionCheck, slot claim.Agent, pod string) (bool, error) {
+	if check == nil || pod == "" || slot == "" || slot != check.FreshWorkerSlot() || r.trees == nil {
+		return false, nil
+	}
+	rt := r.supervisor.deps.Runtime
+	if _, ok := rt.(runtime.IssueReleaser); !ok {
+		return false, nil
+	}
+	roles, ok := rt.(runtime.IssuePodRoles)
+	if !ok {
+		return false, nil
+	}
+	missing := func() bool {
+		current, lack := roles.PodLacks(issue.Key, slot, claim.Role(slot))
+		return current == pod && lack.Any() && livePod(rt, issue.Key) == pod
+	}
+	if !missing() || row.AwaitsPodSince == nil {
+		return true, nil
+	}
+	now := r.now().UTC()
+	err := store.TransactScoped(ctx, r.trees.Pool(), "mark the pod replacement for a production check", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if !missing() {
+			return nil
+		}
+		look := supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}
+		holds, err := r.readReleaseCheckLook(ctx, tx, issue.Key, check.Role, look, check.CurrentLookID())
+		if err != nil || !holds {
+			return err
+		}
+		_, err = r.trees.ReleaseIdleIssueTx(ctx, tx, r.project, issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+			view.PodUID = pod
+			if !view.Found || view.Releasing || view.Paused || view.PauseHeld ||
+				view.Tree != issue.Tree || view.Generation != issue.Generation ||
+				view.Declined.HoldsUnpushedWork(view) || view.Declined.Stands(view, now) ||
+				slices.ContainsFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Live() || c.HasProcess || c.SuspensionHolds() }) {
+				return store.IdleReleaseMark{}, nil
+			}
+			mark, err := unownedReleaseRows(view, workflow.IdleDecision{Read: true}, now)
+			mark.CheckStartRow = row.ID
+			return mark, err
+		})
+		return err
+	})
+	return true, err
+}
+
+func (r *outbox) readReleaseCheckLook(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
+	return record.ReadLookHolds(ctx, r.records, tx, issue, role, look, lookID)
 }

@@ -521,6 +521,47 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 	}
 }
 
+func TestIssueBlockerEvidenceKeepsTheRecordedMergeTasks(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	const project = "PULL"
+	createReferenceAPIProject(t, handler, project)
+	for _, tc := range []struct {
+		name string
+		want []any
+	}{
+		{"omitted", nil},
+		{"producer", []any{"build"}},
+		{"empty", []any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := createOutcomeIssue(t, handler, project, "Blocker with merge tasks "+tc.name)
+			body := map[string]any{
+				"actor": daemonSessionOf(project), "generation": 1, "source": "owner", "artifact_id": uuid.NewString(), "version": 1,
+				"tasks": []map[string]any{
+					{"id": "build", "steps": []string{"implementer"}, "needs": []string{}},
+					{"id": "check", "steps": []string{"tester", "reviewer"}, "needs": []string{"build"}},
+				},
+			}
+			if tc.want != nil {
+				body["merging_tasks"] = tc.want
+			}
+			putPlanRecordOK(t, handler, key, uuid.NewString(), body)
+			plans, ok := readBlockerEvidence(t, handler, key)["plans"].([]any)
+			if !ok || len(plans) != 1 {
+				t.Fatalf("blocker plans = %v, want the recorded plan", plans)
+			}
+			evidencePlan, ok := plans[0].(map[string]any)
+			if !ok {
+				t.Fatalf("blocker plan = %v, want a plan object", plans[0])
+			}
+			if got, present := evidencePlan["merging_tasks"]; present != (tc.want != nil) || present && !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("blocker plan merge tasks = %v, present %t, want %v, present %t", got, present, tc.want, tc.want != nil)
+			}
+		})
+	}
+}
+
 func TestIssueBlockerEvidenceReadsObservedGenerationBeforeItsFirstStep(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

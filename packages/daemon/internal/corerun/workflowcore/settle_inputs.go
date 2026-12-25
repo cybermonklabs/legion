@@ -17,11 +17,11 @@ import (
 
 type openRunReads struct {
 	lines  map[uint64][]line
-	retros map[uint64]bool
+	retros map[record.TaskRetroKey]bool
 }
 
 func newOpenRunReads() openRunReads {
-	return openRunReads{lines: map[uint64][]line{}, retros: map[uint64]bool{}}
+	return openRunReads{lines: map[uint64][]line{}, retros: map[record.TaskRetroKey]bool{}}
 }
 
 func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.OpenRun, error) {
@@ -59,14 +59,15 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 		read.Place = l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
 	}
 	if run.Ref.Kind() == record.PlaceRetro {
-		open, ok := reads.retros[generation]
+		key := record.TaskRetroKey{Issue: issue.Key, Generation: generation, Task: run.Ref.Task().String()}
+		open, ok := reads.retros[key]
 		if !ok {
-			retro, err := c.store.RunRetro(ctx, tx, issue.Key, generation)
+			retro, err := c.store.RetroOfTask(ctx, tx, key)
 			if err != nil {
 				return workflow.OpenRun{}, err
 			}
 			open = retro != nil && retro.Open()
-			reads.retros[generation] = open
+			reads.retros[key] = open
 		}
 		read.RetroOpen = open
 	}

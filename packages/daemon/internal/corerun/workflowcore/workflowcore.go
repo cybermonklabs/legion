@@ -29,13 +29,14 @@ type Engine interface {
 		fresh bool) (bool, error)
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+	TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task, repo string, number int, final bool) error
+	EnterMergedVerification(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
 	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error

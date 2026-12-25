@@ -125,7 +125,14 @@ func (e *Engine) CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 	if err != nil || len(holds) > 0 {
 		return len(holds) > 0, err
 	}
-	return e.awaitsBoot(ctx, tx)
+	return e.closeReadPending(ctx, tx, issue)
+}
+
+func (e *Engine) closeReadPending(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if waits, err := e.awaitsBoot(ctx, tx); err != nil || waits {
+		return waits, err
+	}
+	return e.store.PullRequestBranchReadPending(ctx, tx, issue.Key, issue.Generation)
 }
 
 func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

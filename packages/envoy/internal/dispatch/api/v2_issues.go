@@ -46,7 +46,8 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
 	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
-	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
+	"plan holds that fills missing attesters, block identities or merging tasks sets version and tasks. A write " +
+	"that records merging tasks, or clears them when replacing a plan, also sets merging_tasks. A write that sets no " +
 	"field, or one sent again, appends none. The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
@@ -1306,6 +1307,9 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 		for index, task := range stored.Tasks {
 			held.Tasks[index] = planTaskInput(task)
 		}
+	}
+	if sent.MergingTasks != nil {
+		held.MergingTasks = stored.MergingTasks
 	}
 	return held
 }

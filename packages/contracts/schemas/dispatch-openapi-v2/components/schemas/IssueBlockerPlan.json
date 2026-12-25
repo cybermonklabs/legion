@@ -9,6 +9,12 @@
       "format": "date-time",
       "type": "string"
     },
+    "merging_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "tasks": {
       "items": {
         "$ref": "#/components/schemas/IssueBlockerTask"

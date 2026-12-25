@@ -179,8 +179,9 @@ func refusalUnless(err error, refusal *intake.Refusal) *intake.Refusal {
 }
 
 type writtenVersion struct {
-	stopped []string
-	started bool
+	stopped    []string
+	started    bool
+	reselected string
 }
 
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
@@ -206,10 +207,10 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	if given.recorded && given.stored != nil {
-		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
-			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
-				return writtenVersion{}, err
-			}
+		var err error
+		written.reselected, err = e.adjustChangedMerges(ctx, tx, *given.issue, given.stored, fact.Plan, given.taskDiff, steps)
+		if err != nil {
+			return writtenVersion{}, err
 		}
 	}
 	if len(removed) > 0 {
@@ -228,6 +229,82 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
+func (e *Engine) adjustChangedMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, before *record.StoredPlan, next plan.Plan, diff plan.TaskChanges, steps []record.PlanStep) (string, error) {
+	merging := next.Merging()
+	var reselected string
+	for _, task := range before.Tasks {
+		if diff.Removes(task.Task) || diff.Replaces(task.Task) || task.State == record.TaskLeft {
+			continue
+		}
+		was, will := before.TaskMerges(task.Task), slices.Contains(merging, task.Task)
+		switch {
+		case !was && will:
+			if task.State != record.TaskPassed {
+				held := before.Steps[task.Task]
+				if task.State != record.TaskDone || !before.Implements(task.Task) || task.Place.Kind != record.PlaceStep ||
+					task.Place.Position != len(held) || !keepsCompletedSteps(task.Task, held, steps) {
+					continue
+				}
+				pr, err := e.store.PullRequestRowOfTask(ctx, tx, task.ID)
+				if err != nil {
+					return "", err
+				}
+				if pr == nil || pr.State != record.PullRequestOpen {
+					continue
+				}
+				reselected = task.Task
+			}
+			if err := e.store.MoveTask(ctx, tx, task.ID, task.Place, record.TaskRunning); err != nil {
+				return "", err
+			}
+			now := e.now()
+			if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task.Task, record.StepWaitAttestation, &now); err != nil {
+				return "", err
+			}
+		case was && !will:
+			if err := e.endRetroBesideMerge(ctx, tx, issue, task.Task, record.RetroEndMergeMoved); err != nil {
+				return "", err
+			}
+			if task.State == record.TaskDone || task.State == record.TaskStopped || task.Place.Kind != record.PlaceMerge && task.Place.Kind != record.PlaceRetro {
+				continue
+			}
+			if err := e.nameEnd(ctx, issue, standing{place: task.Place.StepPlace(task.Task)}, stepStopped); err != nil {
+				return "", err
+			}
+			state := record.TaskDone
+			if before.TaskAttestations && slices.ContainsFunc(next.Tasks, func(other plan.Task) bool {
+				return slices.Contains(other.Needs, task.Task)
+			}) {
+				state = record.TaskPassed
+			}
+			last := record.TaskPlace{Kind: record.PlaceStep, Position: len(before.Steps[task.Task])}
+			if err := e.store.MoveTask(ctx, tx, task.ID, last, state); err != nil {
+				return "", err
+			}
+		}
+	}
+	return reselected, nil
+}
+
+func keepsCompletedSteps(task string, held, next []record.PlanStep) bool {
+	i := 0
+	for _, step := range next {
+		if step.Task != task {
+			continue
+		}
+		if i == len(held) {
+			return false
+		}
+		was := held[i]
+		if step.Position != was.Position || step.Role != was.Role || step.Type != was.Type ||
+			step.AgentKey != was.AgentKey || step.Together != was.Together {
+			return false
+		}
+		i++
+	}
+	return i == len(held)
+}
+
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	ended := stopsEnded(fact, given, written)
@@ -239,6 +316,16 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		var err error
 		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
+		}
+		if written.reselected != "" {
+			s, ok := scopeOn(issue, stored, written.reselected)
+			if !ok {
+				return fmt.Errorf("the new plan of %s omits its reselected task %s", issue.Key, written.reselected)
+			}
+			if issue, err = e.putScope(ctx, tx, &s); err != nil {
+				return err
+			}
+			stored = s.plan
 		}
 		if recordsSteps(issue) {
 			if err := e.writePlanOn(ctx, tx, issue, stored); err != nil {
@@ -350,7 +437,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			}
 		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges, DoesNotMerge: task.DoesNotMerge,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

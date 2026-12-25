@@ -1596,7 +1596,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			if status, body := r.completionRoute()(machine, retroReport()); status != http.StatusOK {
 				t.Fatalf("the retro's report = %d %s, want 200", status, body)
 			}
-			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
+			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run, Task: "default",
 				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
 			if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)

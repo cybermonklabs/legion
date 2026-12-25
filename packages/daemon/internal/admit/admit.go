@@ -1331,17 +1331,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
-	if orphan {
-		left, err := a.store.Plan(ctx, tx, stored.Key, oldGeneration)
-		if err != nil {
-			return fmt.Errorf("read the plan of re-admitted orphan %s: %w", stored.Key, err)
-		}
-		if !record.CanCarryPlan(left, true) {
-			orphan = false
-			a.logOnCommit(ctx, "admission: a re-admitted orphan's run walks a plan of which no one task takes its merge, so it is re-admitted without its run",
-				"issue", stored.Key, "generation", oldGeneration, "version", left.Version.Version)
-		}
-	}
 	oldBinding := stored.LiveSlotBinding()
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
@@ -3093,7 +3082,6 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 	return reached, nil
 }
 
-// Reissuing owed work does not reset the tree's quiet time.
 func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {

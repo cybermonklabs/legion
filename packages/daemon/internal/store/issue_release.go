@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -93,6 +94,7 @@ type releaseMark struct {
 	id                             int64
 	first, boundary, last, started int64
 	wake                           int64
+	checkStart                     int64
 	turn                           *time.Time
 	suspended                      []ReleasedClaim
 	kind                           string
@@ -114,10 +116,10 @@ func readReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string, row 
 		array(select coalesce(c.role, '') from unnest(m.suspended) with ordinality t(token, n)
 			left join claims c on c.token = t.token order by t.n),
 		m.kind, m.committed, m.turn_start, m.teardown, m.marked_at,
-		coalesce((select p.id from pod_releases p where p.issue_release_id = m.id), 0)
+		coalesce((select p.id from pod_releases p where p.issue_release_id = m.id), 0), coalesce(m.check_start_row, 0)
 		from issue_releases m where m.project = $1 and m.issue = $2`, project, issue).Scan(&mark.id, &mark.first,
 		&mark.boundary, &mark.last, &mark.started, &mark.wake, &tokens, &roles, &mark.kind, &mark.committed,
-		&mark.turn, &mark.teardown, &mark.markedAt, &mark.released)
+		&mark.turn, &mark.teardown, &mark.markedAt, &mark.released, &mark.checkStart)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseMark{}, false, nil
 	}
@@ -146,6 +148,46 @@ func (m releaseMark) suspendedTokens() []string {
 }
 
 func (m releaseMark) suspendsNoRole() bool { return m.kind == releaseKindUnowned }
+
+type ReleaseCheckLook func(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
+
+func (s *Store) ReadReleaseCheckLookWith(read ReleaseCheckLook) {
+	s.releaseCheckLook.Store(&read)
+}
+
+func checkStartNeedsRelease(ctx context.Context, tx pgx.Tx, project, issue string, start int64, read *ReleaseCheckLook) (bool, error) {
+	if read == nil || *read == nil {
+		return false, nil
+	}
+	var role, lookID string
+	var look supervise.CheckLook
+	err := tx.QueryRow(ctx, `select c.role, c.looks, c.opened_at, c.look_id
+		from outbox o
+		join issues i on i.key = o.issue
+		join production_checks c on c.issue = i.key and c.generation = i.generation and c.tree = i.tree
+		where o.id = $3 and i.key = $2 and lower(i.project) = $1 and `+pods.StartWaitsForPodSQL("o")+`
+		and o.payload->>'tree' = i.tree and (o.payload->>'generation')::bigint = i.generation
+		and c.opened_at = (o.payload->>'checkOpenedAt')::timestamptz and c.looks = (o.payload->>'checkLook')::integer
+		and c.role = o.payload->>'role' and c.look_id = o.payload->>'lookId'
+		and c.look_id_opened_at = c.opened_at and c.look_id_look = c.looks
+		and c.task <> '' and c.merge_sha <> '' and c.opened_generation <> 0 and c.closed_at is null and c.look_open
+		and not exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null)
+		and not exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null)
+		and not exists (select 1 from claims where project = $1 and issue = $2
+			and (`+claimMayRun+` or (state = 'suspended' and suspended_by in ('operator', 'controller'))))`,
+		project, issue, start).Scan(&role, &look.Look, &look.OpenedAt, &lookID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the production check that needs the pod of %s replaced: %w", issue, err)
+	}
+	holds, err := (*read)(ctx, tx, issue, claim.Role(role), look, lookID)
+	if err != nil {
+		return false, fmt.Errorf("read whether the production check still needs the pod of %s replaced: %w", issue, err)
+	}
+	return holds, nil
+}
 
 func releaseOvertaken(ctx context.Context, tx pgx.Tx, project, issue string, mark releaseMark) (bool, error) {
 	var overtaken bool
@@ -246,6 +288,16 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 			decision.Act, decision.Cause = ReleaseCancel, ReleaseCausePaused
 			return nil
 		}
+		if mark.checkStart != 0 {
+			stands, err := checkStartNeedsRelease(ctx, tx, project, issue, mark.checkStart, s.releaseCheckLook.Load())
+			if err != nil {
+				return err
+			}
+			if !stands {
+				decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
+				return nil
+			}
+		}
 		overtaken, err := releaseOvertaken(ctx, tx, project, issue, mark)
 		if err != nil {
 			return err
@@ -341,14 +393,21 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		if err != nil {
 			return err
 		}
-		if phase.Phase(issuePhase) == phase.Verifying {
+		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration {
 			return nil
 		}
-		live := pods.InWorkflowNotLingering(
+		if mark.checkStart != 0 {
+			stands, err := checkStartNeedsRelease(ctx, tx, project, release.Issue, mark.checkStart, s.releaseCheckLook.Load())
+			if err != nil {
+				return err
+			}
+			if !stands {
+				return nil
+			}
+		} else if phase.Phase(issuePhase) == phase.Verifying || !pods.InWorkflowNotLingering(
 			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds, CheckOpen: checkOpen},
 			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
-			outOfWorkflow)
-		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration || !live {
+			outOfWorkflow) {
 			return nil
 		}
 		overtaken, err := releaseOvertaken(ctx, tx, project, release.Issue, mark)

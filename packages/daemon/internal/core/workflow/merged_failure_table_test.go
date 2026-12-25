@@ -149,6 +149,18 @@ func TestMergedFailureTable(t *testing.T) {
 	}
 }
 
+func TestAMergeAfterAFailedAttestationDoesNotWaitForItsOwnDependent(t *testing.T) {
+	t.Parallel()
+	s := onMainFact(mfHeld(false, true), true, "a")
+	s.Tasks[1].Needs = []string{"t"}
+	got, effects := Step(s, NewSettle(300))
+	if task := taskIn(t, got, "t"); task.At != 2 || task.Wait != "" || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectOweTask && e.Owe.Task == "t" && e.Owe.Role == Merger
+	}) {
+		t.Fatalf("t did not start its merge while u waits for t: %+v, effects %v", task, effectKindsOf(effects))
+	}
+}
+
 func TestReloadedMergedFailureDoesNotRejoinItsAttester(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

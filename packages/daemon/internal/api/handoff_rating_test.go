@@ -339,6 +339,9 @@ func TestARetroReportWithNoRatingIsTaken(t *testing.T) {
 
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "the retro of the run", Commit: headSHA}))
 			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run}
+			if tc.stands == phase.Merging {
+				want.Task = "a"
+			}
 			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v, with no rating", got, want)
 			}

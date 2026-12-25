@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -98,6 +100,131 @@ func TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester(t *testing.
 		t.Fatalf("the check names the task %q, want a, the task that merges", check.Task)
 	}
 	lookStartsOn(t, rig, waitRoot, tester2)
+}
+
+func TestTwoTaskMergesWithoutTestersStartOnDistinctClaims(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRigOn(t, attestationPool(t), claim.RoleTester)
+	root := stepRootIssue(t, rig.pool, waitRoot, phase.Merging, waitGeneration)
+	place := record.TaskPlace{Kind: record.PlaceMerge}
+	merges := []record.Merge{
+		{Repo: waitRepo, Number: waitRootNumber, Base: "main", Head: headOne, SHA: waitRootMerge, MergedAt: waitMergedAt},
+		{Repo: waitRepo, Number: waitChildNumber, Base: "main", Head: headTwo, SHA: waitLaterMerge, MergedAt: waitMergedAt.Add(time.Second)},
+	}
+	taskIDs := []string{"left", "right"}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		givenAt := waitMergedAt.Add(-time.Hour)
+		version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1, ArtifactID: "separate-deliveries",
+			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: givenAt}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, task := range taskIDs {
+			tasks = append(tasks, record.PlanTask{Issue: root.Key, Generation: root.Generation, PlanVersion: 1, Task: task,
+				BlockText: "Deliver " + task + ".", Merges: true, State: record.TaskRunning, Place: place})
+			steps = append(steps,
+				record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: task, Position: 1,
+					Role: "implementer", Agent: claim.Agent("implementer-" + task), Type: plan.TypeImplementation},
+				record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: task, Position: 2,
+					Role: "reviewer", Agent: claim.Agent("reviewer-" + task), Type: plan.TypeReview})
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.PutPlanRoles(ctx, tx, root.Key, root.Generation, 1, planRolesOf(root.Key, root.Generation, 1, steps, nil)); err != nil {
+			return err
+		}
+		for i, merge := range merges {
+			if err := records.SetPassedHead(ctx, tx, root.Key, root.Generation, taskIDs[i], merge.Head); err != nil {
+				return err
+			}
+		}
+		return records.MarkRunStarted(ctx, tx, root.Key, root.Generation, root.Tree, givenAt, true)
+	})
+	walksTodaysLine(t, rig.pool, root.Key, root.Generation)
+	standAsRows(t, rig.pool, root.Key)
+
+	branches := []string{claim.IssueBranch(root.Key), claim.TaskBranchOfGive(root.Key, taskIDs[1], 1)}
+	for i, merge := range merges {
+		task := taskIDs[i]
+		seedTaskBranch(t, rig.pool, root.Key, task, branches[i])
+		seedPR(t, rig.pool, record.PullRequest{Issue: root.Key, Task: task, Generation: int64(root.Generation), Repo: merge.Repo,
+			Number: merge.Number, Branch: branches[i], Base: merge.Base, HeadSHA: merge.Head, State: record.PullRequestOpen, Failing: []string{}})
+		merger := agentClaim(t, root.Key, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber+i))
+		seedPhase(t, rig.pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: merger, StepTask: task, HandoffCommit: merge.Head})
+		seedRunAt(t, rig.pool, root.Key, root.Generation, place.StepPlace(task), merger,
+			record.RunEntry{Entry: 1, Task: "Merge " + task + "."}, waitMergedAt.Add(-time.Minute), true)
+	}
+	for i, merge := range merges {
+		mustSpend(t, taskIDs[i]+"'s pull request merge", rig.fact(intake.PullRequestMerged{
+			Repo: merge.Repo, Number: merge.Number, HeadSHA: merge.Head, MergeSHA: merge.SHA, Base: merge.Base, MergedAt: merge.MergedAt,
+		}))
+	}
+	rig.read(root.Key, answerOf(root.Key, nil, noResult("c-after", waitLaterMerge)))
+
+	checks := checkOfEachMerge(t, rig.pool, root.Key, "both task deliveries and the Verification read", merges...)
+	looks := rig.lookStarts(root.Key)
+	if len(looks) != len(checks) {
+		t.Fatalf("queued %d production look starts, want one for each of the %d merged tasks", len(looks), len(checks))
+	}
+	var workers [2]claim.Token
+	for i, check := range checks {
+		if check.Task != taskIDs[i] || check.Generation != root.Generation || !check.Open() || !check.LookOpen || check.Looks != 1 {
+			t.Fatalf("the production check of %s = %+v, want its first look open in generation %d", taskIDs[i], check, root.Generation)
+		}
+		at := slices.IndexFunc(looks, func(start record.SuperviseRequest) bool {
+			return start.CheckOpenedAt.Equal(check.OpenedAt) && start.CheckLook == check.Looks && start.Role == claim.RoleTester
+		})
+		if at < 0 {
+			t.Fatalf("no tester start for the production check of task %s at merge %s", check.Task, check.MergeSHA)
+		}
+		workers[i] = startClaim(t, root.Key, looks[at])
+	}
+	if workers[0] == workers[1] {
+		t.Fatalf("production checks of %s (%s) and %s (%s) both target tester claim %s, want distinct claims",
+			checks[0].Task, checks[0].MergeSHA, checks[1].Task, checks[1].MergeSHA, workers[0])
+	}
+
+	first, second := checks[0], checks[1]
+	failure := failedClaim(root.Key, claim.RoleTester)
+	failure.OpenedAt = first.OpenedAt
+	failure.Claim = workers[1]
+	mustSpend(t, "the other tester's failure naming the first check", rig.fact(failure))
+	if got := readNamedCheck(t, rig, first); !got.LookOpen || got.FailedLooks != 0 {
+		t.Fatalf("the other tester's failure changed the first check to %+v", got)
+	}
+	failure.Claim = workers[0]
+	mustSpend(t, "the first check's tester fails", rig.fact(failure))
+	retry := readNamedCheck(t, rig, first)
+	if retry.LookOpen || retry.FailedLooks != 1 || retry.WakeAt == nil {
+		t.Fatalf("the first check after its own tester failed = %+v, want one failed look with a retry", retry)
+	}
+	rig.now = *retry.WakeAt
+	mustSpend(t, "the first check's retry", rig.fact(intake.CheckWakeDue{Issue: root.Key, OpenedAt: first.OpenedAt, Look: 1, WakeAt: *retry.WakeAt}))
+	retry = readNamedCheck(t, rig, first)
+	looks = rig.lookStarts(root.Key)
+	start := looks[len(looks)-1]
+	if !retry.LookOpen || retry.Looks != 2 || !start.CheckOpenedAt.Equal(first.OpenedAt) || start.CheckLook != 2 ||
+		startClaim(t, root.Key, start) != workers[0] {
+		t.Fatalf("the first check's retry = %+v with start %+v, want look 2 on the same tester claim", retry, start)
+	}
+
+	mark := lastOutboxID(t, rig.pool)
+	mustSpend(t, "the first check passes", rig.fact(intake.CheckReport{
+		Issue: root.Key, OpenedAt: first.OpenedAt, Look: retry.Looks, Claim: workers[0], Verdict: "pass",
+	}))
+	var stopped []claim.Token
+	for _, op := range supervisesSince(t, rig.pool, root.Key, mark) {
+		if op.Op == "issue_close" && op.Role == claim.RoleTester {
+			stopped = append(stopped, startClaim(t, root.Key, op))
+		}
+	}
+	if len(stopped) != 1 || stopped[0] != workers[0] {
+		t.Fatalf("the first check's pass closes tester claims %v, want only %s", stopped, workers[0])
+	}
+	if got := readNamedCheck(t, rig, second); !got.Open() || !got.LookOpen || got.Looks != 1 || got.FailedLooks != 0 {
+		t.Fatalf("the first check's failure, retry and pass left the other check %+v, want its original open look", got)
+	}
 }
 
 func TestOnlyTheFailureOfTheClaimTheLooksRunOnEndsALook(t *testing.T) {

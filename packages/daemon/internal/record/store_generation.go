@@ -272,14 +272,30 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 	}
 	kept := keptPulls{repos: []string{}, numbers: []int64{}}
 	for _, issue := range issues {
-		if issue.Key == tree || !StandsIn(issue, phase.Merging) {
+		if issue.Key == tree {
 			continue
 		}
-		pr, err := s.MergeRunPullRequestRow(ctx, tx, issue.Key)
+		plan, err := s.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
-			return keptPulls{}, fmt.Errorf("read the own pull request of %s, which stands at its merge: %w", issue.Key, err)
+			return keptPulls{}, err
 		}
-		if pr != nil && pr.State != PullRequestOpen {
+		if plan == nil && !StandsIn(issue, phase.Merging) {
+			continue
+		}
+		merges, err := s.MergeRunPullRequestRows(ctx, tx, issue.Key)
+		if err != nil {
+			return keptPulls{}, fmt.Errorf("read the merge pull requests of %s: %w", issue.Key, err)
+		}
+		for _, pr := range merges {
+			if pr.State == PullRequestOpen {
+				continue
+			}
+			if plan != nil {
+				task, found := plan.TaskOf(pr.Task)
+				if !found || task.Place.Kind != PlaceMerge || !task.State.RunningOrHeld() {
+					continue
+				}
+			}
 			kept.repos = append(kept.repos, strings.ToLower(pr.Repo))
 			kept.numbers = append(kept.numbers, int64(pr.Number))
 		}
@@ -288,7 +304,7 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 }
 
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
-	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
+	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, head_confirmed, merge_sha, base, repo, merged_at, head_updated_at,
 		merged_as_own, `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
 		(select i.repo from issues i where i.key = pull_requests.issue),
@@ -306,7 +322,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 			current  int64
 		)
 		pr := &row.pr
-		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
+		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.HeadConfirmed, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
 			&pr.HeadUpdatedAt, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
 			&row.issueDefaultBranch); err != nil {
 			rows.Close()
@@ -332,7 +348,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 	for _, issueRows := range merged {
 		kept, found, err := s.clearedMerge(ctx, tx, issueRows)
 		if err == nil && found {
-			_, err = s.putMergeSnapshot(ctx, tx, kept.pr.Issue, kept.merge(), MergeMadeAt(&kept.pr))
+			_, err = s.putMergeSnapshot(ctx, tx, kept.pr.Issue, kept.pr.MergeSnapshot(), MergeMadeAt(&kept.pr))
 		}
 		if err != nil {
 			return fmt.Errorf("%s: keep the merge of the pull request to delete: %w", describe, err)
@@ -358,11 +374,6 @@ type clearedRow struct {
 	generation                                     uint64
 }
 
-func (row clearedRow) merge() Merge {
-	return Merge{Number: row.pr.Number, Head: row.pr.HeadSHA, SHA: row.pr.MergeSHA, Base: row.pr.Base, Repo: row.pr.Repo,
-		MergedAt: row.pr.MergedAt}
-}
-
 func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRow) (clearedRow, bool, error) {
 	issue := Issue{Key: rows[0].pr.Issue, Repo: rows[0].issueRepo, GitHubRepo: rows[0].issueGitHubRepo, DefaultBranch: rows[0].issueDefaultBranch}
 	plan, err := s.Plan(ctx, tx, issue.Key, rows[0].generation)
@@ -372,11 +383,7 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 	if plan == nil && len(rows) == 1 {
 		return rows[0], true, nil
 	}
-	var merging string
-	var merges bool
-	if plan != nil {
-		merging, merges = plan.MergingTask()
-	}
+	merging := plan.MergingTasks()
 	taskOf := func(row clearedRow) (string, bool) {
 		if plan == nil {
 			return "", false
@@ -388,10 +395,14 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 			return plan.HoldsBranch(issue, row.pr.Repo, row.pr.Branch)
 		}
 		task, held := taskOf(row)
-		return held && merges && task == merging
+		return held && slices.Contains(merging, task)
 	}
-	var recorded *PullRequest
-	if plan == nil || merges {
+	var recorded map[string]PullRequest
+	owners := merging
+	if plan == nil {
+		owners = []string{""}
+	}
+	if len(owners) != 0 {
 		byIssue, err := issueRows(ctx, tx, []string{issue.Key}, fmt.Sprintf("read the pull requests of %s to find its own", issue.Key), "clearedMerge")
 		if err != nil {
 			return clearedRow{}, false, err
@@ -400,13 +411,19 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 		for at := range every {
 			every[at].classify(issue, plan)
 		}
-		if at := ownPullRequest(every, merging); at >= 0 && every[at].MergedAsOwn {
-			recorded = &every[at].PullRequest
+		for _, task := range owners {
+			if at := ownPullRequest(every, task); at >= 0 && every[at].MergedAsOwn {
+				if recorded == nil {
+					recorded = make(map[string]PullRequest, len(owners))
+				}
+				recorded[task] = every[at].PullRequest
+			}
 		}
 	}
 	own := func(row clearedRow) bool {
-		if recorded != nil {
-			return row.pr.Number == recorded.Number && strings.EqualFold(row.pr.Repo, recorded.Repo)
+		task, _ := taskOf(row)
+		if pr, found := recorded[task]; found {
+			return row.pr.Number == pr.Number && strings.EqualFold(row.pr.Repo, pr.Repo)
 		}
 		return onMergingBranch(row)
 	}

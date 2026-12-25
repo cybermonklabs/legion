@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -700,6 +702,116 @@ func TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying(t *testing.T) {
 	if got := rig.rows(waitRoot, "close_read"); got != 1 {
 		t.Fatalf("close_read rows after the boot = %d, want one", got)
 	}
+}
+
+func TestTheFirstBootFindsDeliveredTasksInARetainedWorkPhase(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRigOn(t, attestationPool(t), "")
+	const follow = "follow"
+	mergePlace, followPlace := record.TaskPlace{Kind: record.PlaceMerge}, stepPlace(1)
+	first := record.Merge{Repo: waitRepo, Number: waitRootNumber, Head: headOne, SHA: waitRootMerge, Base: "main", MergedAt: waitMergedAt}
+	last := record.Merge{Repo: waitRepo, Number: waitChildNumber, Head: headTwo, SHA: waitLaterMerge, Base: "main", MergedAt: waitMergedAt.Add(time.Second)}
+	// The preceding daemon finished the last task while a close hold still kept the issue at its work phase.
+	root := record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Testing, Generation: waitGeneration, Status: "testing", DispatchStatus: "testing", Rank: "U",
+		LastDispatchSeq: 1}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: phase.Testing}); err != nil {
+			return err
+		}
+		_, err := records.PutMergeSnapshot(ctx, tx, waitRoot, last)
+		return err
+	})
+	seedTreeLifecycle(t, rig.pool, waitRoot)
+	tasks := []record.PlanTask{
+		{Issue: waitRoot, Generation: waitGeneration, PlanVersion: 1, Task: "left", BlockText: "Deliver left.",
+			Merges: true, State: record.TaskDone, Place: mergePlace},
+		{Issue: waitRoot, Generation: waitGeneration, PlanVersion: 1, Task: "right", BlockText: "Deliver right.",
+			Merges: true, State: record.TaskDone, Place: mergePlace},
+		{Issue: waitRoot, Generation: waitGeneration, PlanVersion: 1, Task: follow, BlockText: "Read the delivered change.",
+			DoesNotMerge: true, Needs: []string{"left"}, State: record.TaskDone, Place: followPlace},
+	}
+	steps := []record.PlanStep{
+		{Issue: waitRoot, Generation: waitGeneration, Task: "left", Position: 1, Role: "implementer", Agent: "implementer", Type: plan.TypeImplementation},
+		{Issue: waitRoot, Generation: waitGeneration, Task: "right", Position: 1, Role: "implementer", Agent: "implementer-2", Type: plan.TypeImplementation},
+		{Issue: waitRoot, Generation: waitGeneration, Task: follow, Position: 1, Role: "tester", Agent: "tester", Type: plan.TypeTesting},
+	}
+	merger := wakeTokenOf(t, waitRoot, claim.RoleMerger)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		version := record.PlanVersion{Issue: waitRoot, Generation: waitGeneration, Version: 1, ArtifactID: "retained-work",
+			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, waitRoot, claim.RoleArchitect)), GivenAt: waitMergedAt.Add(-time.Hour)}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.PutPlanRoles(ctx, tx, waitRoot, waitGeneration, 1, planRolesOf(waitRoot, waitGeneration, 1, steps, nil)); err != nil {
+			return err
+		}
+		if err := record.MarkMergerCompletion(ctx, records, tx, waitRoot, merger, first.Head, waitGeneration, 1); err != nil {
+			return err
+		}
+		if err := record.MarkMergerCompletion(ctx, records, tx, waitRoot, merger, last.Head, waitGeneration, 2); err != nil {
+			return err
+		}
+		return records.MarkRunStarted(ctx, tx, waitRoot, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
+	})
+	branches := []string{claim.IssueBranch(waitRoot), claim.TaskBranchOfGive(waitRoot, "right", 1)}
+	for i, merge := range []record.Merge{first, last} {
+		task := tasks[i].Task
+		seedTaskBranch(t, rig.pool, waitRoot, task, branches[i])
+		seedPR(t, rig.pool, record.PullRequest{Issue: waitRoot, Task: task, Generation: waitGeneration, Repo: merge.Repo, Number: merge.Number,
+			Branch: branches[i], Base: merge.Base, HeadSHA: merge.Head, State: record.PullRequestMerged, MergeSHA: merge.SHA,
+			MergedAt: merge.MergedAt, MergedAsOwn: true, Failing: []string{}})
+		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, StepTask: task, Role: claim.RoleMerger, Claim: merger,
+			HandoffCommit: merge.Head, CompletedAt: merge.MergedAt.Add(time.Second)})
+		seedRunAt(t, rig.pool, waitRoot, waitGeneration, mergePlace.StepPlace(task), merger,
+			record.RunEntry{Entry: int64(i + 1), Task: "Merge " + task + "."}, merge.MergedAt.Add(-time.Second), false)
+	}
+	tester := wakeTokenOf(t, waitRoot, claim.RoleTester)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, StepTask: follow, StepPlace: 1, Role: claim.RoleTester, Claim: tester,
+		HandoffCommit: first.SHA, Verdict: "pass", CompletedAt: last.MergedAt.Add(2 * time.Second)})
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, followPlace.StepPlace(follow), tester,
+		record.RunEntry{Entry: 1, Task: "Read the delivered change."}, first.MergedAt.Add(time.Second), false)
+	rig.stands(waitRoot, phase.Testing, "testing")
+	if got := rig.issue(waitRoot).Merge; got.Number != last.Number || got.SHA != last.SHA {
+		t.Fatalf("fixture: merge snapshot before boot = %+v, want #%d at %s", got, last.Number, last.SHA)
+	}
+	if got := rig.rows(waitRoot, string(record.OutboxKindCloseRead)); got != 0 {
+		t.Fatalf("fixture: close reads before boot = %d, want none", got)
+	}
+
+	const bootID = "boot:LEGION:1"
+	rig.engine.AwaitBoot("daemon", bootID)
+	// The live boot sends no link facts when its link read has no new answer for the issue.
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "daemon", bootID,
+		intake.DaemonBooted{Boot: 1}, rig.engine, admissionStub{})
+	if err != nil {
+		t.Fatalf("apply %s: %v", bootID, err)
+	}
+	mustTake(t, "the boot", result)
+	if !processedEvent(t, rig.pool, bootID) {
+		t.Fatalf("the accepted boot has no receipt under %s", bootID)
+	}
+	closedDone(t, rig.pool, waitRoot, "boot with both deliveries and the last worker already done")
+	if wait := rig.stored(waitRoot); wait.Entered.IsZero() || wait.EnteredGeneration != waitGeneration {
+		t.Fatalf("boot kept verification entry %+v, want this generation's entry", wait)
+	}
+	rows := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseRead))
+	if len(rows) != 1 {
+		t.Fatalf("boot queued %d close reads, want one", len(rows))
+	}
+	payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: rows[0].id, Kind: record.OutboxKindCloseRead, Issue: waitRoot, Payload: rows[0].payload})
+	if err != nil {
+		t.Fatalf("decode the close read queued by boot: %v", err)
+	}
+	if read := payload.(record.CloseRead); read.Generation != waitGeneration {
+		t.Fatalf("boot queued close read of generation %d, want %d", read.Generation, waitGeneration)
+	}
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", first.SHA)))
+	holdsItsWait(t, rig, waitRoot)
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", last.SHA)))
+	closedOnChecks(t, rig, waitRoot)
 }
 
 func TestNoRoleStatementClosesTheIssue(t *testing.T) {

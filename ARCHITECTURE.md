@@ -1,6 +1,6 @@
 # Legion architecture
 
-Legion runs coding agents on issues tracked in Dispatch and brings each one back as a pull request.
+Legion runs coding agents on issues tracked in Dispatch and delivers the tasks' changes in one or more pull requests.
 This file holds what the code cannot show for the repository as a whole: the design principles, the parts and why the work is split between them, what crosses between them, and how they are built and run.
 Each package under `packages/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
 `AGENTS.md` says how to work in the code, and `README.md` describes each part for the people who use it.

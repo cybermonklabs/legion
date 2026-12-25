@@ -1,35 +1,30 @@
 package plan
 
-import (
-	"reflect"
-	"testing"
-)
+import "testing"
 
-func TestAPlanWithSeveralMergesIsRefusedUntilTheLift(t *testing.T) {
+func TestAPlanTakesIndependentMergesAndADependentTask(t *testing.T) {
 	t.Parallel()
-	a, b, bNeedsA := taskNeeding("a"), taskNeeding("b"), taskNeeding("b", "a")
-	aMerges, aMergesFalse := taskNeeding("a"), taskNeeding("a")
-	aMerges.Attributes["merges"] = "true"
-	aMergesFalse.Attributes["merges"] = "false"
+	first := taskNeeding("first")
+	first.Attributes["merges"] = "true"
+	second := taskNeeding("second")
+	follow := taskNeeding("follow", "first")
+	follow.Attributes["merges"] = "false"
+	p := planOf(t, 1, first, second, follow)
+	if got := Supported(p, Deployment{Roles: BuiltinRoles()}); len(got) != 0 {
+		t.Fatalf("valid independent merges were refused: %v", got)
+	}
+}
 
-	twoSinks := Refusal{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet}
-	twoMerges := Refusal{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet}
-	for _, tc := range []struct {
-		name   string
-		blocks []Block
-		want   []Refusal
-	}{
-		{"one task without merges", []Block{a}, nil},
-		{`one task with merges="true"`, []Block{aMerges}, nil},
-		{`one task with merges="false"`, []Block{aMergesFalse}, nil},
-		{"a needed task merges explicitly", []Block{aMerges, bNeedsA}, []Refusal{twoMerges}},
-		{"two tasks that no task needs", []Block{a, b}, []Refusal{twoSinks, twoMerges}},
-		{"only the task with no needer merges", []Block{a, bNeedsA}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := Supported(planOf(t, 1, tc.blocks...), Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Supported =\n%+v\nwant\n%+v", got, tc.want)
-			}
-		})
+func TestAnExplicitNonMergingTaskDoesNotGetADefaultMerge(t *testing.T) {
+	t.Parallel()
+	first := taskNeeding("first")
+	first.Attributes["merges"] = "true"
+	second := taskNeeding("second")
+	follow := taskNeeding("follow", "first")
+	follow.Attributes["merges"] = "false"
+	p := planOf(t, 1, first, second, follow)
+	got := Merging(p.Tasks)
+	if len(got) != 2 || got[0] != "first" || got[1] != "second" {
+		t.Fatalf("the plan's separate merges = %v; want first and second", got)
 	}
 }

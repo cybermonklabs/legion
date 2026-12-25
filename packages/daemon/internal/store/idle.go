@@ -38,7 +38,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
-var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
+var retroHoldsPod = builtSQL(`(exists (select 1 from retro_lifecycles rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
@@ -77,6 +77,7 @@ type IdleReleaseMark struct {
 	Role           claim.Role
 	SuspendsNoRole bool
 	Close          bool
+	CheckStartRow  int64
 	Rows           []IdleReleaseRow
 }
 
@@ -140,7 +141,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
 			and `+unownedClaims+`
 			union
-			select i.key from run_retros rr
+			select i.key from retro_lifecycles rr
 			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
 			join issues root on root.key = i.tree
 			where rr.opened_at is not null and i.project = $1
@@ -229,7 +230,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	var wrote bool
 	if err := TransactScoped(ctx, s.pool, "release an idle pod", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
+		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide, s.releaseCheckLook.Load()); err != nil || !wrote || marked == nil {
 			return err
 		}
 		return marked(ctx)
@@ -253,14 +254,14 @@ func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issu
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
-	marked, err := releaseIdleIssueTx(ctx, tx, project, issue, s.idleRecordsOf(), decide)
+	marked, err := releaseIdleIssueTx(ctx, tx, project, issue, s.idleRecordsOf(), decide, s.releaseCheckLook.Load())
 	if err != nil {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
 	}
 	return marked, nil
 }
 
-func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, decide IdleReleaseDecide) (bool, error) {
+func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, decide IdleReleaseDecide, readCheckLook *ReleaseCheckLook) (bool, error) {
 	if err := treelock.Ensure(ctx, tx); err != nil {
 		return false, err
 	}
@@ -278,6 +279,15 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 	writes, err := idleMarkWrites(issue, view, mark)
 	if err != nil || !writes {
 		return false, err
+	}
+	if mark.CheckStartRow != 0 {
+		if !mark.SuspendsNoRole || mark.Close {
+			return false, fmt.Errorf("the production check's release of %s must suspend no role", issue)
+		}
+		stands, err := checkStartNeedsRelease(ctx, tx, project, issue, mark.CheckStartRow, readCheckLook)
+		if err != nil || !stands {
+			return false, err
+		}
 	}
 	if mark.Close {
 		for _, row := range mark.Rows {
@@ -322,10 +332,10 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 		kind, role = releaseKindUnowned, ""
 	}
 	if _, err := tx.Exec(ctx, `insert into issue_releases
-			(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, marked_at, turn_start, teardown)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, $12)`,
+			(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, marked_at, turn_start, teardown, check_start_row)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, $12, nullif($13::bigint, 0))`,
 		project, issue, int64(mark.Generation), first, boundary, last, started, wake, role, kind, turned,
-		string(TeardownNotReached)); err != nil {
+		string(TeardownNotReached), mark.CheckStartRow); err != nil {
 		return false, fmt.Errorf("mark the release of %s: %w", issue, err)
 	}
 	if !mark.SuspendsNoRole {

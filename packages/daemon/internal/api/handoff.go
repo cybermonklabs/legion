@@ -942,8 +942,12 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 			"%s carries a report, and a retro ends with no handoff: its report rates the plan; send it again without report, and nothing was recorded", what))
 		return
 	}
-	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
-		Claim: grant.Claim, Generation: run, PlanRating: rating})
+	event := fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run)
+	if retro.Task != "" && !retro.Legacy {
+		event += ":" + retro.Task
+	}
+	result, err := s.apply(r.Context(), "api", event, intake.RetroReport{Issue: grant.Issue,
+		Claim: grant.Claim, Generation: run, Task: retro.Task, PlanRating: rating})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply a retro report", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
@@ -963,16 +967,20 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 
 func (s *server) logRetroNotOpen(r *http.Request, grant credential.Grant, retro *record.RunRetro, run uint64) {
 	var endedBy record.RetroEndCause
+	task, readErr := "", ""
 	if retro != nil && retro.Generation == run {
 		endedBy = retro.EndedBy
+		task = retro.Task
 	}
-	task, err := store.ReadOnly(r.Context(), s.pool, "read the task of the retro of "+grant.Issue,
-		func(ctx context.Context, tx pgx.Tx) (string, error) {
-			return record.RetroTaskOf(ctx, tx, grant.Issue, run)
-		})
-	readErr := ""
-	if err != nil {
-		readErr = err.Error()
+	if task == "" {
+		legacyTask, err := store.ReadOnly(r.Context(), s.pool, "read the task of the retro of "+grant.Issue,
+			func(ctx context.Context, tx pgx.Tx) (string, error) {
+				return record.RetroTaskOf(ctx, tx, grant.Issue, run)
+			})
+		task = legacyTask
+		if err != nil {
+			readErr = err.Error()
+		}
 	}
 	s.log.Info("api: a report of a retro that is not open is refused", "issue", grant.Issue, "task", task, "run", run,
 		"ended_by", endedBy, "claim", grant.Claim, "code", "RETRO_NOT_OPEN", "task_read_error", readErr)

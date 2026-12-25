@@ -4175,15 +4175,17 @@ type PlanAttester struct {
 // (PUT /api/v1/issues/{key}/plans/{id}, and PUT /api/v2/issues/{key}/plans/{id}): its run
 // (Generation), its source, the owner's document and the version of it the plan was read from
 // (both null for the source default, the default steps of an issue whose owner gave none, or
-// whose experiment's group takes none from its owner), and its tasks.
+// whose experiment's group takes none from its owner), its tasks, and the task IDs Legion
+// resolved as merging, omitted when Legion did not report them.
 type PlanRecord struct {
-	ID         string     `json:"id"`
-	Issue      string     `json:"issue"`
-	Generation int64      `json:"generation"`
-	Source     string     `json:"source" enum:"default,owner"`
-	ArtifactID *string    `json:"artifact_id"`
-	Version    *int       `json:"version"`
-	Tasks      []PlanTask `json:"tasks"`
+	ID           string     `json:"id"`
+	Issue        string     `json:"issue"`
+	Generation   int64      `json:"generation"`
+	Source       string     `json:"source" enum:"default,owner"`
+	ArtifactID   *string    `json:"artifact_id"`
+	Version      *int       `json:"version"`
+	Tasks        []PlanTask `json:"tasks"`
+	MergingTasks *[]string  `json:"merging_tasks,omitempty" nullable:"false"`
 }
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It

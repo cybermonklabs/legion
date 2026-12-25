@@ -979,7 +979,7 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 	if m.deps.RetroAfterCloseHolds == nil {
 		return true, nil
 	}
-	holds, err := m.deps.RetroAfterCloseHolds(ctx, m.claim.Issue, d.RetroRun)
+	holds, err := m.deps.RetroAfterCloseHolds(ctx, m.claim, d)
 	if err != nil {
 		return false, fmt.Errorf("read whether the retro of no phase of run %d of %s is open: %w", d.RetroRun, m.claim.Token, err)
 	}

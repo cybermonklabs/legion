@@ -84,6 +84,7 @@ func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *test
 	s.exec(`insert into phases (issue, role, claim, handoff_commit, verdict, pass, entry, step_task, step_place)
 		values ('LEGION-208', 'implementer', '', '', '', 1, 3, 't', 0)`)
 	s.row("LEGION-208", "retro", 0, "open")
+	s.exec(taskRetrosWayBack(t))
 
 	stepRecords := wayBackOf(t, migrations.StepRecordsRollForward, stepRecordsRelease)
 	_, err := s.store.Pool().Exec(t.Context(), stepRecords)

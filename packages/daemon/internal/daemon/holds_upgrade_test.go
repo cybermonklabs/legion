@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -160,32 +159,33 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	now := time.Now().UTC()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "default-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
+	branch := claim.IssueBranch(key)
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1,
-		BlockText: work, State: record.TaskWaiting}}
+		BlockText: work, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}, Branch: branch}}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "planner", Type: "planning"},
 		{Issue: key, Generation: generation, Task: task, Position: place, Role: string(role), Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: 3, Role: "tester", Type: "testing"},
 	}
+	visits := []legacyStepRun{
+		{Step: steps[0], Claim: mustClaimToken(t, key, claim.RolePlanner), Starts: 1, StartedAt: now.Add(-5 * time.Minute), Mark: record.RunEnded},
+		{Step: steps[1], Claim: token, Starts: 1, StartedAt: now.Add(-4 * time.Minute), Mark: record.RunEnded},
+		{Step: steps[1], Claim: token, Starts: 2, Entry: record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Planning},
+			StartedAt: now, Mark: record.RunOpen},
+	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: task,
+		for _, visit := range visits {
+			if err := putLegacyStepRun(ctx, tx, version, branch, visit); err != nil {
+				return err
+			}
+		}
+		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: task,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}, phase.Implementing); err != nil {
-			return err
-		}
-		runs, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			return err
-		}
-		at := slices.IndexFunc(runs, func(run record.Run) bool { return run.Role == role && run.Ref.Generation() == generation })
-		if at < 0 {
-			return errors.New("the seed has no open implementing run")
-		}
-		if _, err := restartRun(ctx, tx, records, runs[at], token,
-			record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Planning}, now); err != nil {
+			Status: "in_progress", HandedOver: true}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
@@ -204,10 +204,11 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 			return err
 		}
 		if completed {
-			_, err = tx.Exec(ctx, `update phases set completed_at=$5 where (issue, role, step_task, step_place)=($1, $2, $3, $4)`,
+			_, err := tx.Exec(ctx, `update phases set completed_at=$5 where (issue, role, step_task, step_place)=($1, $2, $3, $4)`,
 				key, string(role), task, place, now.Add(-time.Hour))
+			return err
 		}
-		return err
+		return nil
 	}); err != nil {
 		t.Fatalf("load the predecessor's held implementing step: %v", err)
 	}
@@ -326,18 +327,21 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool, records := st.Pool(), record.NewStore()
+	implementer := mustClaimToken(t, key, claim.RoleImplementer)
 	tester := mustClaimToken(t, key, claim.RoleTester)
 	now := time.Now().UTC()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "two-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
 	bPlace, bState := record.TaskPlace{}, record.TaskWaiting
+	aBranch, bBranch := claim.IssueBranch(key), ""
 	if bAtStep {
 		bPlace, bState = record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning
+		aBranch, bBranch = claim.TaskBranch(key, "a"), claim.IssueBranch(key)
 	}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
-		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: work, State: bState, Place: bPlace},
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Branch: aBranch},
+		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: work, State: bState, Place: bPlace, Branch: bBranch},
 		{Issue: key, Generation: generation, Task: "c", PlanVersion: 1, BlockText: "Merge tasks a and b.", Needs: []string{"a", "b"},
 			State: record.TaskWaiting},
 	}
@@ -348,41 +352,37 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 		{Issue: key, Generation: generation, Task: "c", Position: 1, Role: "implementer", Type: "implementation"},
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
+		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}, phase.Implementing); err != nil {
+			Status: "in_progress", HandedOver: true}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
 			return err
 		}
-		entries := map[string]record.RunEntry{"b": {Entry: entry, Task: work, Given: work, From: phase.Implementing}}
-		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps, entries, map[string]claim.Token{"b": tester}); err != nil {
+		if err := putLegacyStepRun(ctx, tx, version, aBranch, legacyStepRun{
+			Step: steps[0], Claim: implementer, Starts: 1, StartedAt: now, Mark: record.RunEnded,
+		}); err != nil {
 			return err
 		}
-		runs, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			return err
-		}
-		for _, run := range runs {
-			if run.Ref.Task().String() == "a" {
-				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-					return err
-				}
+		if bAtStep {
+			if err := putLegacyStepRun(ctx, tx, version, bBranch, legacyStepRun{
+				Step: steps[2], Claim: tester, Starts: 1, StartedAt: now, Mark: record.RunOpen,
+				Entry: record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Implementing},
+			}); err != nil {
+				return err
 			}
 		}
-		a, err := recordtest.TaskOf(ctx, tx, records, key, generation, "a")
-		if err != nil {
-			return err
-		}
-		if err := records.StopTask(ctx, tx, a, "the owner stopped task a"); err != nil {
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='stopped', stopped_reason='the owner stopped task a'
+			where issue=$1 and generation=$2 and task='a'`, key, generation); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
 			where issue=$1 and generation=$2 and task='b'`, key, generation); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update issues set phase='held', held_from=$2, hold_reason=nullif($3,'')
+		_, err := tx.Exec(ctx, `update issues set phase='held', held_from=$2, hold_reason=nullif($3,'')
 			where key=$1 and generation=$4`, key, string(heldFrom), reason, generation)
 		return err
 	}); err != nil {
@@ -482,22 +482,16 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 		heldFrom = nil
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
+		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}, phase.Admitted); err != nil {
+			Status: "in_progress", HandedOver: true, OwnState: record.IssueAdmitted}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
 			return err
 		}
-		a, err := recordtest.TaskOf(ctx, tx, records, key, generation, "a")
-		if err != nil {
-			return err
-		}
-		if err := records.StopTask(ctx, tx, a, "the owner stopped task a"); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update plan_tasks set hold_origin_unknown=$3
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='stopped', stopped_reason='the owner stopped task a', hold_origin_unknown=$3
 			where issue=$1 and generation=$2 and task='a'`, key, generation, originUnknown); err != nil {
 			return err
 		}
@@ -505,7 +499,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 			where issue=$1 and generation=$2 and task='b'`, key, generation); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update issues set phase='held', held_from=$2, hold_reason=null where key=$1 and generation=$3`,
+		_, err := tx.Exec(ctx, `update issues set phase='held', held_from=$2, hold_reason=null where key=$1 and generation=$3`,
 			key, heldFrom, generation)
 		return err
 	}); err != nil {
@@ -623,29 +617,20 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Make the change.",
-		State: record.TaskWaiting}}
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}, Branch: claim.IssueBranch(key)}}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: 2, Role: "tester", Type: "testing"},
 	}
 	status := workflow.PhaseStatus(at)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "one task",
+		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "one task",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {
-			return err
-		}
-		id, err := recordtest.TaskOf(ctx, tx, records, key, generation, task)
-		if err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: place}, record.TaskRunning); err != nil {
-			return err
-		}
-		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
@@ -656,7 +641,7 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 			key, string(at), generation); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,now() - interval '1 hour')`, key)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,now() - interval '1 hour')`, key)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's step held before any entry: %v", err)
@@ -730,22 +715,28 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	token := mustClaimToken(t, key, role)
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	branch := claim.IssueBranch(key)
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Make the change.",
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}}
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}, Branch: branch}}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: place, Role: string(role), Type: "testing"},
 	}
 	status := workflow.PhaseStatus(phase.Testing)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held agent wait",
+		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held agent wait",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {
+			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
 			return err
 		}
-		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps,
-			map[string]record.RunEntry{task: {Entry: 1, Task: work, Given: work, From: phase.Implementing}},
-			map[string]claim.Token{task: token}); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := putLegacyStepRun(ctx, tx, version, branch, legacyStepRun{
+			Step: steps[1], Claim: token, Starts: 1, StartedAt: time.Now().UTC(), Mark: record.RunOpen,
+			Entry: record.RunEntry{Entry: 1, Task: work, Given: work, From: phase.Implementing},
+		}); err != nil {
 			return err
 		}
 		runs, err := records.OpenRuns(ctx, tx, []string{key})

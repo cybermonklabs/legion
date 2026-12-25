@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -81,6 +82,57 @@ func newRetroAfterCloseClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	run := seedRetroAfterClose(t, h, "LEGION-208", implementer.token, 0)
 	implementer.worksRetro(t, run)
 	return implementer, run
+}
+
+func seedRetroStepRun(t *testing.T, h *harness, worker liveClaim, generation uint64, task string, ended bool) record.StepRef {
+	t.Helper()
+	var ref record.StepRef
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, worker.issue, generation, task),
+			record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{Claim: worker.token, StartedAt: retroStepStartedAt,
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(worker.issue, generation, ref.Place(), ref.Starts()),
+						Task: task, Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(worker.token),
+						Generation: generation, StartedAt: &retroStepStartedAt}
+				}})
+		if err != nil {
+			return err
+		}
+		ref = run.Ref
+		if ended {
+			_, _, err = records.EndRun(ctx, tx, ref, "")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("record the retro step of task %s on %s run %d: %v", task, worker.issue, generation, err)
+	}
+	return ref
+}
+
+func assertRatedRetroStep(t *testing.T, h *harness, worker liveClaim, ref record.StepRef) {
+	t.Helper()
+	wantID := workflow.StepID(worker.issue, ref.Generation(), ref.Place(), ref.Starts())
+	wantRating := record.PlanRating{Rating: retroRating, Reason: retroReason}
+	var count int
+	for _, payload := range stepRecordPayloads(t, h, worker.issue) {
+		var row record.StepRecord
+		if err := json.Unmarshal([]byte(payload), &row); err != nil {
+			t.Fatalf("read the step record of %s: %v", worker.issue, err)
+		}
+		if row.PlanRating == nil {
+			continue
+		}
+		count++
+		if row.ID != wantID || row.Task != ref.Task().String() || row.Kind != record.PlaceRetro ||
+			row.Generation != ref.Generation() || row.Agent != string(worker.token) || *row.PlanRating != wantRating {
+			t.Errorf("rated step record = %s, want step %s of task %s on run %d, agent %s, rating %+v",
+				payload, wantID, ref.Task(), ref.Generation(), worker.token, wantRating)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("rated step records = %d, want one for %s", count, wantID)
+	}
 }
 
 func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveClaim, uint64) {
@@ -291,6 +343,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 		rated.Commit = headSHA
 		completion(t, h.complete(rated))
 		want := ratedReport(key, implementer.token, run)
+		want.Task = "a"
 		if got := facts.recorded(); !oneRetroReport(got, want) {
 			t.Fatalf("step 4: facts = %#v, want the one report %#v and no phase completion", got, want)
 		}
@@ -315,6 +368,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 		t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended by its report", key, run, retro)
 	}
 	wantReport := ratedReport(key, implementer.token, run)
+	wantReport.Task = "a"
 	if got := facts.recorded(); !oneRetroReport(got, wantReport) {
 		t.Fatalf("facts after the rated report = %#v, want the one report %#v", got, wantReport)
 	}

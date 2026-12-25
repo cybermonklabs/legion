@@ -152,14 +152,14 @@ const (
 	AttributePullRequest  = "pull_request"
 )
 
-// The attributes of a plan beside its issue, its project and its generation: its source, the
-// owner's document and version it was read from (both empty for the source default, whose version
-// 0 an owner's later version replaces), and its tasks, whose value tuple holds them as JSON text.
+// The attributes of a plan beside its issue, its project and its generation. The default plan
+// has no document and counts as version 0. Task and merge-task value tuples hold JSON text.
 const (
-	AttributeSource     = "source"
-	AttributeArtifactID = "artifact_id"
-	AttributeVersion    = "version"
-	AttributeTasks      = "tasks"
+	AttributeSource       = "source"
+	AttributeArtifactID   = "artifact_id"
+	AttributeVersion      = "version"
+	AttributeTasks        = "tasks"
+	AttributeMergingTasks = "merging_tasks"
 )
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
@@ -322,12 +322,13 @@ type PlanTask struct {
 type PlanAttester = model.PlanAttester
 
 // Plan is the plan one run of an issue ran from, as its node holds it: its source, the owner's
-// document (nil for the source default) and its tasks.
+// document (nil for the source default), its tasks and any resolved merging task IDs.
 type Plan struct {
 	ID, Issue, Project, Source string
 	Generation                 int64
 	Document                   *PlanDocument
 	Tasks                      []PlanTask
+	MergingTasks               *[]string
 }
 
 // PlanDocument is the document an owner gave as an issue's plan: its artifact id and the version
@@ -341,14 +342,16 @@ type PlanDocument struct {
 
 // PlanWrite is one write of a plan: the id and the issue it writes, and each field it states. A
 // plan write names its generation, its source and its tasks, and an owner's plan its document; a
-// Document left zero states none, as a default plan's does. The project is set once, never
-// required.
+// Document left zero states none, as a default plan's does. Nil MergingTasks means the daemon
+// did not report which tasks merge, and a pointer to an empty slice means none merge. The
+// project is set once and is optional.
 type PlanWrite struct {
 	ID, Issue       string
 	Project, Source *string
 	Generation      *int64
 	Document        PlanDocument
 	Tasks           []PlanTask
+	MergingTasks    *[]string
 }
 
 // IssuePlan is one finished issue of a project as the read of the project answers it: its plan

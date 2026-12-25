@@ -29,6 +29,13 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 		version := walks[0].Version
 		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
 	}
+	if stored != nil {
+		mergingTasks := stored.MergingTasks()
+		if mergingTasks == nil {
+			mergingTasks = []string{}
+		}
+		node.MergingTasks = &mergingTasks
+	}
 	var attestersByTask map[string][]record.PlanAttester
 	var attesterLists [][]record.PlanAttester
 	if stored != nil && stored.TaskAttestations {
@@ -87,11 +94,6 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err := e.passOverPlans(ctx, tx, issue.Key, choice.passed); err != nil {
 		return err
 	}
-	for _, version := range choice.refused {
-		e.logOnCommit(ctx, "workflow: the first step copies no plan of an earlier generation of which no one task takes the issue's merge",
-			"issue", issue.Key, "generation", version.Generation, "version", version.Version)
-	}
-	told := append(slices.Clip(choice.passed), choice.refused...)
 	if len(choice.kept) != 0 {
 		if choice.current != nil && choice.current.Version.Generation != choice.plan.Version.Generation &&
 			!slices.ContainsFunc(choice.passed, func(version record.PlanVersion) bool { return version.Generation == issue.Generation }) {
@@ -99,7 +101,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 				return err
 			}
 		}
-		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.refused); err != nil {
+		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}
 		reasons := make([]string, 0, len(choice.kept))
@@ -123,9 +125,9 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}
-		return e.tellNotTaken(ctx, tx, issue, choice.group, told)
+		return e.tellNotTaken(ctx, tx, issue, choice.group, choice.passed)
 	}
-	return e.takeFirstPlan(ctx, tx, issue, choice.plan, told)
+	return e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.passed)
 }
 
 func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
@@ -168,9 +170,8 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 func (e *Engine) stopFreshUnpreparedReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, earlier *record.StoredPlan) error {
 	var copied *record.StoredPlan
-	merging, _ := earlier.MergingTask()
 	for _, task := range earlier.Tasks {
-		refusal := plan.MissingPreparation(task.Task, earlier.Steps[task.Task], task.Task == merging, len(task.Needs), func(s record.PlanStep) plan.Step {
+		refusal := plan.MissingPreparation(task.Task, earlier.Steps[task.Task], earlier.TaskMerges(task.Task), len(task.Needs), func(s record.PlanStep) plan.Step {
 			return plan.Step{Role: s.Role, Key: s.AgentKey, Together: s.Together}
 		})
 		if refusal.Reason == "" {

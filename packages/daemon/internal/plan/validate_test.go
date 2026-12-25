@@ -176,10 +176,7 @@ func TestAPlanOfSeveralTasksIsTaken(t *testing.T) {
 	}{
 		{name: "two tasks, b needing a", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b", needWord("a")))},
 		{name: "the plan of tasks a to e", plan: planOfTasksAToE(t)},
-		{name: "two tasks that no task needs", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b")), want: []Refusal{
-			{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
-			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-		}},
+		{name: "two tasks that no task needs", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("b"))},
 		{name: "a cycle", plan: planOf(t, 1, taskNeeding("a", needWord("b")), taskNeeding("b", needWord("a")), taskNeeding("c", needWord("b"))),
 			want: []Refusal{{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}}},
 		{name: "a task that needs itself", plan: planOf(t, 1, taskNeeding("a", needWord("a")), taskNeeding("b", needWord("a"))),
@@ -218,13 +215,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		plan Plan
 		want []Refusal
 	}{
-		{name: "more than one task that no task needs", plan: Plan{Tasks: []Task{
-			{ID: "a", Steps: implementer}, {ID: "b", Steps: implementer}, {ID: "c"},
-		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 3 tasks that no task needs (a, b, c), and this release allows only one such task." + yet},
-			{Task: "", Reason: "the plan has 3 tasks that merge (a, b, c), and this release merges one task of an issue." + yet},
-		}},
-		{name: "needs that lead to one task", plan: planOf(t, 1, taskNeeding("a", "b", "dispatch://ACME-1/artifact/plan-md#b-c"), taskNeeding("b"), taskNeeding("c"))},
 		{name: "a step that reads a pull request before the implementer", plan: oneTask("a", "reviewer implementer"),
 			want: []Refusal{{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of the issue's plan that reports pass or fail needs none." + yet}}},
 		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer"), want: []Refusal{
@@ -238,19 +228,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			want: []Refusal{{Task: "a", Reason: "step 1 of task a names the key owner." + yet}}},
 		{name: "a key on acceptance but owner", plan: oneTask("a", "implementer acceptance:r"),
 			want: []Refusal{{Task: "a", Reason: "step 2 of task a names the key r." + yet}}},
-		{name: "one task merges explicitly and one has no needer", plan: Plan{Tasks: []Task{
-			{ID: "a", Merges: true, Steps: implementer},
-			{ID: "b", Needs: []string{"a"}, Steps: implementer},
-		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-		}},
-		{name: "two tasks need the same merging task", plan: Plan{Tasks: []Task{
-			{ID: "a", Merges: true, Steps: implementer},
-			{ID: "c", Needs: []string{"a"}, Steps: implementer},
-			{ID: "b", Needs: []string{"a", "c"}, Steps: implementer},
-		}}, want: []Refusal{
-			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-		}},
 		{name: "owner", plan: withTask(Task{ID: "f", Owner: "architect"}),
 			want: []Refusal{{Task: "f", Reason: "task f names owner." + yet}}},
 		{name: "a part of a task", plan: withTask(Task{ID: "f1", PartOf: "f", Steps: implementer}),
@@ -277,8 +254,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	twoTasks.Tasks = append(twoTasks.Tasks, Task{ID: "b", Steps: implementer})
 	got := append(Supported(twoTasks, builtin), Validate(twoTasks, builtin)...)
 	want := []Refusal{
-		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
-		{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
 		{Task: "a", Reason: "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -700,15 +675,33 @@ func TestAPullRequestReaderNeedsAnImplementerInItsDependentTask(t *testing.T) {
 	}
 }
 
+func TestRegistrationAcceptsAnUnmarkedCustomCheckOfOneProducer(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []Type{TypeTesting, TypeReview} {
+		t.Run(string(typ), func(t *testing.T) {
+			p := planOf(t, 1, stepsNeeding("delivery", "implementer"), stepsNeeding("inspect", "checker", "delivery"),
+				Block{ID: "checker", Type: RoleBlockType, Attributes: map[string]string{"type": string(typ)}, Text: "Check the input."})
+			if refused := Refusals(p, builtin); len(refused) != 0 {
+				t.Errorf("validation refused the unmarked check: %v", refused)
+			}
+			if refused := PreparationRefusals(p, nil, nil); len(refused) != 0 {
+				t.Errorf("first-plan comparison refused the unmarked check: %v", refused)
+			}
+		})
+	}
+}
+
 func TestACustomCheckNeedsPreparationWhenItMergesOrAttestsSeveralInputs(t *testing.T) {
 	t.Parallel()
 	inputA := stepsNeeding("a", "implementer reviewer")
 	inputB := stepsNeeding("b", "implementer reviewer")
+	marked := stepsNeeding("check", "checker", "a")
+	marked.Attributes["merges"] = "true"
 	for _, tc := range []struct {
 		name  string
 		tasks []Block
 	}{
-		{"merges one input", []Block{inputA, stepsNeeding("check", "checker", "a")}},
+		{"explicitly merges one input", []Block{inputA, marked}},
 		{"attests two inputs without merging", []Block{inputA, inputB, stepsNeeding("check", "checker", "a", "b"),
 			stepsNeeding("merge", "implementer reviewer", "check")}},
 	} {
@@ -899,7 +892,7 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		{name: "21 sets of tasks that need each other: 20 named, 1 counted", plan: planOf(t, 1, selves...),
 			want: slices.Concat(selfSets, counting(1))},
 		{name: "the reasons named keep the checks' order, the dropped ones left out", plan: mixed,
-			want: slices.Concat(naming("", "(a, b)", "tasks that merge (a, b)"), naming("a", numbered("x", MostReasons)...),
+			want: slices.Concat(naming("a", numbered("x", MostReasons)...),
 				counting(8), naming("a", "r00001", "r00002"), naming("b", "r00003"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

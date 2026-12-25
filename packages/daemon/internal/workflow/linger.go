@@ -116,7 +116,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.newestMergeOfRun(ctx, tx, issue, nil)
 	if err != nil {
 		return err
 	}
@@ -129,59 +129,51 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	podFree := len(retro) == 0
-	var checking claim.Token
-	if len(merges) > 0 && e.checkRole() != "" {
+	var checking []claim.Token
+	if e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		task, err := e.mergingTask(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
-		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
-			return err
-		}
-		if checking != "" {
-			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
-			for _, pr := range merges {
-				merge := e.mergeOf(issue, *pr)
-				podFree = podFree && slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
-					return e.checkStands(issue, check, merge)
-				})
+		for _, check := range checks {
+			if !check.Open() || !check.CanRunIn(issue) {
+				continue
 			}
-		}
-	}
-	if status != "done" && e.checkRole() != "" {
-		merged := pr != nil && pr.State == record.PullRequestMerged
-		if !merged {
-			set, err := e.pullRequestSet(ctx, tx, issue.Key)
+			worker, err := checkWorker(ctx, e.store, tx, issue, check)
 			if err != nil {
 				return err
 			}
-			merged = slices.ContainsFunc(set, func(row record.PullRequest) bool { return row.State == record.PullRequestMerged })
+			checking = spareClaim(checking, worker)
 		}
-		if merged {
-			open, err := e.store.NewestOpenProductionCheck(ctx, tx, issue.Key)
-			if err != nil {
-				return err
+		podFree = podFree && len(checking) == 0
+		for _, pr := range merges {
+			merge := e.mergeOf(issue, *pr)
+			if slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, merge) }) {
+				continue
 			}
-			if open != nil {
-				if checking, err = checkWorker(ctx, e.store, tx, issue, *open); err != nil {
+			podFree = false
+			task := pr.Task
+			if task == "" {
+				if task, err = e.mergingTask(ctx, tx, issue); err != nil {
 					return err
 				}
-				if checking != "" {
-					podFree = false
-				}
 			}
+			next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
+			worker, err := checkWorker(ctx, e.store, tx, issue, next)
+			if err != nil {
+				return err
+			}
+			checking = spareClaim(checking, worker)
 		}
 	}
-	spared := spareClaim(slices.Clone(retro), checking)
+	spared := slices.Clone(retro)
+	for _, worker := range checking {
+		spared = spareClaim(spared, worker)
+	}
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking...); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -403,14 +395,22 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 }
 
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
-	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	selected, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
 	}
-	return e.mergesOfRunWithOwn(ctx, tx, issue, own, reader)
+	return e.mergesOfRunWithSelected(ctx, tx, issue, selected, reader)
 }
 
 func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
+	var selected []record.PullRequest
+	if own != nil {
+		selected = []record.PullRequest{*own}
+	}
+	return e.mergesOfRunWithSelected(ctx, tx, issue, selected, reader)
+}
+
+func (e *Engine) mergesOfRunWithSelected(ctx context.Context, tx pgx.Tx, issue record.Issue, selected []record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
@@ -419,16 +419,21 @@ func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return nil, nil, err
 	}
-	snapshot := e.snapshotRow(issue, own, set)
+	snapshot := e.snapshotRow(issue, nil, set)
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
-		merges = append(merges, own)
+	for i := range selected {
+		pr := &selected[i]
+		if snapshot == nil {
+			snapshot = e.snapshotRow(issue, pr, nil)
+		}
+		if record.IssueMerged(pr) && ownMergeOfRun(pr, issue, run) {
+			merges = append(merges, pr)
+		}
 	}
 	for at := range set {
 		pr := &set[at]
-		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task)
-		if pr.State != record.PullRequestMerged || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
-			!madeInRun(pr, false, issue, run) {
+		if !record.IssueMerged(pr) || pr.Task != "" || !madeInRun(pr, false, issue, run) ||
+			slices.ContainsFunc(selected, func(own record.PullRequest) bool { return e.samePullRequest(own, *pr) }) {
 			continue
 		}
 		merges = append(merges, pr)
@@ -611,7 +616,7 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	if issue.Phase == phase.Verifying {
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
 	}
-	if !awaitsMerge(*issue) {
+	if !InWorkflow(*issue) {
 		return judgedMerge{}, nil
 	}
 	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
@@ -699,34 +704,75 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
+	if !awaitsMerge(merged) {
+		if !merged.Merge.Merged() {
+			return judgedMerge{}, nil
+		}
+		stored, err := e.store.Plan(ctx, tx, merged.Key, merged.Generation)
+		if err != nil {
+			return judgedMerge{}, err
+		}
+		if stored == nil || !slices.ContainsFunc(stored.Tasks, stored.TaskDelivered) {
+			return judgedMerge{}, nil
+		}
+	}
+	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, merged.Key)
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	var s TaskScope
-	switch {
-	case pr == nil:
-		s, pr, err = e.linkedMergeWithoutOwn(ctx, tx, merged, applied)
-	case record.IssueMerged(pr):
-		s, err = pullRequestScope(ctx, e.store, tx, merged, *pr)
-	default:
-		return judgedMerge{}, nil
-	}
-	if err != nil || pr == nil {
-		return judgedMerge{}, err
-	}
-	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
-	if err != nil || len(holds) > 0 {
-		return judgedMerge{holds: holds}, err
+	if len(rows) == 0 {
+		s, pr, err := e.linkedMergeWithoutOwn(ctx, tx, merged, applied)
+		if err != nil || pr == nil {
+			return judgedMerge{}, err
+		}
+		holds, err := e.closeMerged(ctx, tx, s, pr, applied)
+		if err != nil || len(holds) > 0 {
+			return judgedMerge{holds: holds}, err
+		}
+	} else {
+		held, err := e.CloseHeld(ctx, tx, merged)
+		if err != nil {
+			return judgedMerge{}, err
+		}
+		if !held {
+			newest, err := e.newestMergeOfRun(ctx, tx, merged, applied)
+			if err != nil {
+				return judgedMerge{}, err
+			}
+			if newest != nil {
+				if _, err := e.keepMergeOfRun(ctx, tx, &merged, *newest, newest.Linked && newest.Task == ""); err != nil {
+					return judgedMerge{}, err
+				}
+			}
+			for i := range rows {
+				pr := &rows[i]
+				if !record.IssueMerged(pr) {
+					continue
+				}
+				s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
+				if err != nil {
+					return judgedMerge{}, err
+				}
+				if task, _ := s.plan.TaskOf(s.Task()); !s.awaitsMerge() && !s.plan.TaskDelivered(task) {
+					continue
+				}
+				if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, false, e.now()); err != nil {
+					return judgedMerge{}, err
+				}
+			}
+		}
 	}
 	now, err := e.store.Issue(ctx, tx, merged.Key)
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	if now == nil || !awaitsMerge(*now) {
-		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
-			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
+	if now == nil || now.Phase == phase.Verifying || !InWorkflow(*now) {
+		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again", "issue", merged.Key, "why", why)
 		return judgedMerge{moved: true}, nil
+	}
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, merged.Key)
+	if err != nil || len(holds) > 0 {
+		return judgedMerge{holds: holds}, err
 	}
 	waits, err := e.awaitsBoot(ctx, tx)
 	return judgedMerge{waits: waits}, err
@@ -742,7 +788,7 @@ func (e *Engine) linkedMergeWithoutOwn(ctx context.Context, tx pgx.Tx, issue rec
 		return TaskScope{}, nil, nil
 	}
 	row, _ := stored.TaskOf(task)
-	s := scopeOfTask(issue, stored, row, task)
+	s := scopeOfTask(issue, stored, row)
 	pr, err := e.linkedMergeOfTask(ctx, tx, s, applied, false)
 	if err != nil || pr == nil {
 		return TaskScope{}, nil, err
@@ -811,21 +857,19 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	for _, member := range members {
-		if !record.RunsAgain(member) {
-			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+		checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+		if err != nil {
+			return err
+		}
+		for _, check := range checks {
+			if !check.CanRunIn(member) {
+				continue
+			}
+			worker, err := checkWorker(ctx, e.store, tx, member, check)
 			if err != nil {
 				return err
 			}
-			for _, check := range checks {
-				if ranAgain(member, check) {
-					continue
-				}
-				worker, err := checkWorker(ctx, e.store, tx, member, check)
-				if err != nil {
-					return err
-				}
-				spared[member.Key] = spareClaim(spared[member.Key], worker)
-			}
+			spared[member.Key] = spareClaim(spared[member.Key], worker)
 		}
 		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
@@ -865,7 +909,7 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 			continue
 		}
 		if !done {
-			if member.Phase != phase.Merging {
+			if member.Phase == phase.Held {
 				continue
 			}
 			toLand, err := e.mergeToLand(ctx, tx, member)
@@ -882,14 +926,35 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 }
 
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, member.Key)
-	if err != nil || pr == nil {
+	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, member.Key)
+	if err != nil || len(rows) == 0 {
 		return false, err
 	}
-	switch pr.State {
-	case record.PullRequestOpen:
-		return true, nil
-	case record.PullRequestMerged:
+	stored, err := e.store.Plan(ctx, tx, member.Key, member.Generation)
+	if err != nil || stored == nil && !awaitsMerge(member) {
+		return false, err
+	}
+	merged := false
+	for i := range rows {
+		pr := &rows[i]
+		if e.LeftBehind(&member, pr) || e.followedMerge(member, pr) {
+			continue
+		}
+		if stored != nil {
+			if owner, owned := stored.TaskOfBranch(member, pr.Repo, pr.Branch); owned && owner != pr.Task {
+				continue
+			}
+			s, ok := scopeOn(member, stored, pr.Task)
+			if !ok || s.at() != phase.Merging && (member.Phase != phase.Held || !s.awaitsMerge()) {
+				continue
+			}
+		}
+		if pr.State == record.PullRequestOpen {
+			return true, nil
+		}
+		merged = merged || record.IssueMerged(pr)
+	}
+	if merged {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)
 		return len(holds) > 0, err
 	}
@@ -982,7 +1047,7 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 		if err != nil {
 			return nil, err
 		}
-		if issue != nil && ranAgain(*issue, check) {
+		if issue != nil && !check.CanRunIn(*issue) {
 			continue
 		}
 		waits = append(waits, check)

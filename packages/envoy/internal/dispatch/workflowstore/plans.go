@@ -38,8 +38,8 @@ func JoinedSteps(word string) []string {
 var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
 // planFact is the one fact of a plan that a later version replaces whole: its source, its
-// document, its version and its tasks.
-var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}
+// document, its version, its tasks and its merging task IDs.
+var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks, AttributeMergingTasks}
 
 // PlansChannel is the Postgres notification channel a write of a plan signals its issue on, with
 // the issue's key as its payload. A plan is an input of the issue's stored Legion facts, since the
@@ -58,15 +58,13 @@ const PlansChannel = "dispatch_workflow_plans"
 // The issue, project and generation are set by the first write that names them. An ID already
 // tied to another issue is refused ErrPlanOtherIssue.
 //
-// A higher document version replaces the source, document, version and tasks together (planFact).
-// A default plan has no document and counts as version zero, so an owner's plan replaces it
-// and a default plan cannot replace an owner's plan. A lower version leaves the fact intact.
-// A write of the same version, source and document can fill a recorded task's missing block ID
-// or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
-// record missing metadata without taking a new plan version.
+// A higher document version replaces the plan fact whole. A default plan has no document and
+// counts as version zero, so an owner's plan replaces it and a default plan cannot replace an
+// owner's plan. A lower version leaves the fact intact. A write of the same version, source and
+// document can fill missing block IDs, attesters or merging task IDs without changing held values.
 //
 // Every write names the generation, source and tasks, and an owner's plan also names its
-// document and version. A task's needs and its attesters each name tasks of the plan, and an
+// document and version. Needs, attesters and merging task IDs name tasks of the plan, and an
 // attester's place counts from 1. Invalid input is refused ErrPlanInput before writing.
 //
 // Only a write that appends a tuple signals PlansChannel. It sends the signal in the caller's
@@ -80,6 +78,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
+	recordMergingTasks := false
 	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
@@ -89,11 +88,27 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 					return nil, fmt.Errorf("decode the version of plan %s: %w", id, err)
 				}
 			}
+			if version < heldVersion {
+				return nil, nil
+			}
+			var storedMergingTasks *planMergingTasks
+			if raw, holds := held[AttributeMergingTasks]; holds {
+				if err := json.Unmarshal(raw, &storedMergingTasks); err != nil {
+					return nil, fmt.Errorf("decode the merging tasks of plan %s: %w", id, err)
+				}
+			}
+			hasMergingTasks := storedMergingTasks.forVersion(heldVersion) != nil
 			if version > heldVersion {
+				recordMergingTasks = write.MergingTasks != nil || hasMergingTasks
 				return planFact, nil
 			}
 			raw, holdsTasks := held[AttributeTasks]
-			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
+			if !holdsTasks {
+				recordMergingTasks = len(held) == 0 && write.MergingTasks != nil
+				return nil, nil
+			}
+			fillMergingTasks := write.MergingTasks != nil && !hasMergingTasks
+			if !fillMergingTasks && !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
 				return task.BlockID != "" || task.Attesters != nil
 			}) {
 				return nil, nil
@@ -105,7 +120,14 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if err := json.Unmarshal(raw, &heldTasks); err != nil {
 				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
 			}
-			if !fillPlanTaskMetadata(heldTasks, write.Tasks) {
+			byID := make(map[string]*PlanTask, len(heldTasks))
+			for i := range heldTasks {
+				byID[heldTasks[i].ID] = &heldTasks[i]
+			}
+			recordMergingTasks = fillMergingTasks && !slices.ContainsFunc(*write.MergingTasks, func(task string) bool {
+				return byID[task] == nil
+			})
+			if !fillPlanTaskMetadata(byID, write.Tasks) && !recordMergingTasks {
 				return nil, nil
 			}
 			tasks, err := planTasksAttribute(id, heldTasks)
@@ -114,7 +136,10 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			}
 			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
 			// IssuesPlans pairs the tasks and version tuples from the same write.
-			return []string{AttributeVersion, AttributeTasks}, nil
+			return []string{AttributeVersion, AttributeTasks, AttributeMergingTasks}, nil
+		},
+		sets: func(_ map[string]json.RawMessage, name string) bool {
+			return name != AttributeMergingTasks || recordMergingTasks
 		},
 	})
 	var other *nodeOfAnotherIssue
@@ -259,8 +284,21 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	stated = append(stated, tasks)
-	return id, stated, nil
+	merging := attribute{AttributeMergingTasks, nil, "null"}
+	if write.MergingTasks != nil {
+		for _, id := range *write.MergingTasks {
+			if !named[id] {
+				return "", nil, refusal(ErrPlanInput, "merging_tasks holds %q, which names no task of this plan", id)
+			}
+		}
+		resolved := planMergingTasks{Version: document.Version, IDs: append([]string{}, (*write.MergingTasks)...)}
+		text, err := json.Marshal(resolved)
+		if err != nil {
+			return "", nil, fmt.Errorf("encode the merging tasks of plan %s: %w", id, err)
+		}
+		merging = attribute{AttributeMergingTasks, json.RawMessage(text), string(text)}
+	}
+	return id, append(stated, tasks, merging), nil
 }
 
 func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
@@ -288,11 +326,7 @@ func sameDocument(id string, held map[string]json.RawMessage, stated []attribute
 // fillPlanTaskMetadata fills only missing metadata of tasks already held, matched by slug.
 // An empty attester list records that none are required, unlike a nil list. An incoming
 // list can fill a nil list only if every attester task is already in the stored plan.
-func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
-	byID := make(map[string]*PlanTask, len(held))
-	for i := range held {
-		byID[held[i].ID] = &held[i]
-	}
+func fillPlanTaskMetadata(byID map[string]*PlanTask, incoming []PlanTask) bool {
 	changed := false
 	for i := range incoming {
 		incomingTask := &incoming[i]
@@ -315,13 +349,26 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 
 // planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
-	Issue      string     `json:"issue"`
-	Project    string     `json:"project"`
-	Generation int64      `json:"generation"`
-	Source     string     `json:"source"`
-	ArtifactID string     `json:"artifact_id"`
-	Version    int        `json:"version"`
-	Tasks      []PlanTask `json:"tasks"`
+	Issue        string            `json:"issue"`
+	Project      string            `json:"project"`
+	Generation   int64             `json:"generation"`
+	Source       string            `json:"source"`
+	ArtifactID   string            `json:"artifact_id"`
+	Version      int               `json:"version"`
+	Tasks        []PlanTask        `json:"tasks"`
+	MergingTasks *planMergingTasks `json:"merging_tasks"`
+}
+
+type planMergingTasks struct {
+	Version int      `json:"version"`
+	IDs     []string `json:"ids"`
+}
+
+func (tasks *planMergingTasks) forVersion(version int) *[]string {
+	if tasks == nil || tasks.Version != version {
+		return nil
+	}
+	return &tasks.IDs
 }
 
 // planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
@@ -334,7 +381,7 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 	}
 	plan := Plan{
 		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source,
-		Generation: held.Generation, Tasks: held.Tasks,
+		Generation: held.Generation, Tasks: held.Tasks, MergingTasks: held.MergingTasks.forVersion(held.Version),
 	}
 	if held.ArtifactID != "" {
 		plan.Document = &PlanDocument{ArtifactID: held.ArtifactID, Version: held.Version}

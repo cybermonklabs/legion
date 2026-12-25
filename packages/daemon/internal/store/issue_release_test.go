@@ -63,6 +63,32 @@ func markReleaseOf(t *testing.T, store *Store, issue string, first, boundary, la
 	}
 }
 
+func TestProductionCheckPodReleaseWayBackWaitsForPendingReplacement(t *testing.T) {
+	t.Parallel()
+	const version = 20261225062309
+	st := emptyStore(t)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st, `insert into issue_releases
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, check_start_row)
+		values ('legion', 'LEGION-9', 1, 3, 4, 4, 0, '', 'unowned', 2)`)
+	back := wayBackOf(t, version, "the release that binds a pod replacement to its production check")
+	conn := openWayBackConn(t, st)
+	if _, err := conn.run(t, back, ""); err == nil || !strings.Contains(err.Error(), "finish pending production-check pod replacements") {
+		t.Fatalf("the way back with a pending replacement returned %v, want the pending replacement refusal", err)
+	}
+	execAll(t, st, `delete from issue_releases where issue = 'LEGION-9'`)
+	for range 2 {
+		if _, err := conn.run(t, back, ""); err != nil {
+			t.Fatalf("the way back after the replacement finished: %v", err)
+		}
+	}
+	if n, err := st.Migrate(t.Context()); err != nil || n != 1 {
+		t.Fatalf("migrate after the way back = %d, %v, want just the pod replacement migration", n, err)
+	}
+}
+
 func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

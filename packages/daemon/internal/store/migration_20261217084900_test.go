@@ -83,6 +83,7 @@ func TestTheSignOffMomentWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.
 		t.Fatalf("the release before's sign-off after the roll forward reads %q, want it with a moment", got)
 	}
 
+	execAll(t, store, taskRetrosWayBack(t))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 		wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease),
 		wayBackOf(t, signOffTimeVersion, signOffTimeRelease))

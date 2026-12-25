@@ -141,10 +141,10 @@ const SCOPED_BODY = [
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
-    fields: exclusions([
-      "tasks.[].attesters.[].task",
-      "the id of a plan task that attests another, a task identifier",
-    ]),
+    fields: exclusions(
+      ["tasks.[].attesters.[].task", "the id of a plan task that attests another, a task identifier"],
+      ["merging_tasks.[]", "the id of a plan task that merges, a task identifier"]
+    ),
   },
   {
     match: routes([

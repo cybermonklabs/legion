@@ -380,6 +380,40 @@ func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	}
 }
 
+func TestJoinAndCompletionSeparateDeliveryFromPassedRevisions(t *testing.T) {
+	t.Parallel()
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", Merges: true, State: TaskRunning, Place: TaskPlace{Kind: PlaceMerge},
+			PassedHead: "a-pass", JoinedHead: "a-work"},
+		{Task: "b", DoesNotMerge: true, State: TaskPassed, PassedHead: "b-pass", JoinedHead: "b-work"},
+		{Task: "consumer", DoesNotMerge: true, Needs: []string{"a", "b"}},
+		{Task: "tester", DoesNotMerge: true, Needs: []string{"a", "b"}},
+	}, Steps: map[string][]PlanStep{
+		"a":        {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"b":        {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"consumer": {{Position: 1, Role: "designer", Type: "design"}},
+		"tester":   {{Position: 1, Role: "tester", Type: "testing"}},
+	}}
+	check := func(task string, want map[string]string, wantReady bool) {
+		t.Helper()
+		if got, ready := p.JoinInputs(task); ready != wantReady || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s join inputs = %v, %t; want %v, %t", task, got, ready, want, wantReady)
+		}
+		if got, ready := p.CompletionInputs(task, 1); ready != wantReady || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s completion inputs = %v, %t; want %v, %t", task, got, ready, want, wantReady)
+		}
+	}
+	attested := map[string]string{"a": "a-pass", "work:a": "a-work", "b": "b-pass", "work:b": "b-work"}
+	check("consumer", nil, false)
+	check("tester", attested, true)
+	p.Tasks[0].State = TaskDone
+	check("consumer", map[string]string{"b": "b-pass", "work:b": "b-work"}, true)
+	check("tester", attested, true)
+	p.Tasks[0].PassedHead = ""
+	check("consumer", map[string]string{"b": "b-pass", "work:b": "b-work"}, true)
+	check("tester", nil, false)
+}
+
 func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{

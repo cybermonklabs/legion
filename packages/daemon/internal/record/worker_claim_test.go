@@ -207,8 +207,9 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
 		t.Fatalf("FillIdleClaims: %v", err)
 	}
-	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {
-		t.Fatalf("the tester's claim reads entry %d, completed %t; want entry 3, not completed: its row now", got.RowEntry, got.RowCompleted)
+	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted || got.MergedInMerging {
+		t.Fatalf("the tester's claim reads entry %d, completed %t, merged %t; want the uncompleted testing row at entry 3, with no merge",
+			got.RowEntry, got.RowCompleted, got.MergedInMerging)
 	}
 }
 

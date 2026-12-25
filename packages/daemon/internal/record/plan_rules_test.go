@@ -3,12 +3,15 @@ package record_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
@@ -47,35 +50,91 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	}
 }
 
-func TestAPlanIsCarriedFromItsStartWithOneSinkAndWithItsRunWhereATaskTakesTheMerge(t *testing.T) {
+func TestStoredMergeDefaultsDistinguishChecksFromProducers(t *testing.T) {
 	t.Parallel()
-	task := func(id string, state TaskState, place TaskPlace, needs ...string) PlanTask {
-		return PlanTask{Task: id, State: state, Place: place, Needs: needs}
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	implementation := PlanStep{Role: planStepOne, Type: plan.TypeImplementation}
+	checks := []PlanStep{
+		{Role: "probe", Type: plan.TypeTesting},
+		{Role: "inspect", Type: plan.TypeReview},
 	}
-	merge, step := TaskPlace{Kind: PlaceMerge}, TaskPlace{Kind: PlaceStep, Position: 1}
-	for _, tc := range []struct {
-		name               string
-		plan               *StoredPlan
-		fromStart, withRun bool
+	producer := slices.Concat(checks, []PlanStep{implementation})
+	for i, tc := range []struct {
+		name            string
+		consumerSteps   []PlanStep
+		deliveryMerges  bool
+		deliveryOptsOut bool
+		want            []string
 	}{
-		{"no plan", nil, true, true},
-		{"a plan of one task", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, step)}}, true, true},
-		{"b needs a", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, step), task("b", TaskRunning, step, "a")}}, true, true},
-		{"two tasks no task needs, each waiting", &StoredPlan{Tasks: []PlanTask{task("a", TaskWaiting, TaskPlace{}), task("b", TaskWaiting, TaskPlace{})}}, false, false},
-		{"a running at its merge with b done", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskDone, step)}}, false, true},
-		{"a done at its merge with b left", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, merge), task("b", TaskLeft, step)}}, false, true},
-		{"a at its merge with b still at a step", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskRunning, step)}}, false, false},
-		{"a and b each at its merge", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskRunning, merge)}}, false, false},
+		{"check-only consumer", checks, false, false, []string{"delivery"}},
+		{"producing consumer", producer, false, false, []string{"consumer"}},
+		{"legacy consumer with no stored steps", nil, false, false, []string{"consumer"}},
+		{"explicit merge despite a producing consumer", producer, true, false, []string{"consumer", "delivery"}},
+		{"explicit opt-out despite a check-only consumer", checks, false, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := CanCarryPlan(tc.plan, false); got != tc.fromStart {
-				t.Errorf("CanCarryPlan from its start = %t, want %t", got, tc.fromStart)
+			generation := uint64(i + 1)
+			v := PlanVersion{Issue: planIssue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+				GivenBy: planOwner, GivenAt: planGivenAt}
+			tasks := []PlanTask{
+				{Issue: planIssue, Generation: generation, Task: "delivery", PlanVersion: 1, State: TaskWaiting,
+					Merges: tc.deliveryMerges, DoesNotMerge: tc.deliveryOptsOut},
+				{Issue: planIssue, Generation: generation, Task: "consumer", PlanVersion: 1, State: TaskWaiting,
+					Needs: []string{"delivery"}, StepsByDefault: len(tc.consumerSteps) == 0},
 			}
-			if got := CanCarryPlan(tc.plan, true); got != tc.withRun {
-				t.Errorf("CanCarryPlan with its run = %t, want %t", got, tc.withRun)
+			steps := []PlanStep{{Issue: planIssue, Generation: generation, Task: "delivery", Position: 1,
+				Role: implementation.Role, Type: implementation.Type}}
+			for i, step := range tc.consumerSteps {
+				step.Issue, step.Generation, step.Task, step.Position = planIssue, generation, "consumer", i+1
+				steps = append(steps, step)
 			}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutPlan(ctx, tx, v, tasks, steps))
+				must(t, records.PutPlanRoles(ctx, tx, planIssue, generation, v.Version, []PlanRole{
+					{Issue: planIssue, Generation: generation, PlanVersion: v.Version, Role: "probe", Type: plan.TypeTesting},
+					{Issue: planIssue, Generation: generation, PlanVersion: v.Version, Role: "inspect", Type: plan.TypeReview},
+				}))
+				stored := readPlan(t, tx, planIssue, generation)
+				if got := stored.MergingTasks(); !slices.Equal(got, tc.want) {
+					t.Errorf("stored merging tasks = %q, want %q", got, tc.want)
+				}
+				for _, id := range []string{"delivery", "consumer"} {
+					line := Line(stored.Steps[id], stored.TaskMerges(id))
+					if got, want := slices.Contains(line, phase.Merging), slices.Contains(tc.want, id); got != want {
+						t.Errorf("stored workflow for %s = %v, want merge present = %t", id, line, want)
+					}
+				}
+			})
 		})
 	}
+}
+
+func TestMergePullRequestReadUsesStoredStepTypes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	issue := issueFixture(planIssue)
+	v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+	tasks[0].Needs, tasks[0].Merges = nil, false
+	tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "check", PlanVersion: 1,
+		Needs: []string{"a"}, State: TaskWaiting})
+	steps = append(steps, PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "check", Position: 1,
+		Role: "probe", Type: plan.TypeTesting})
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		putPlan(t, tx, v, tasks, steps)
+		branch, err := records.AssignTaskBranch(ctx, tx, tasks[0].ID)
+		must(t, err)
+		pr := taskPullRequest(issue.Key, "a", branch, 41)
+		must(t, records.PutPullRequest(ctx, tx, pr))
+
+		got, err := records.MergeRunPullRequestRows(ctx, tx, issue.Key)
+		must(t, err)
+		if len(got) != 1 || got[0].Task != "a" || got[0].Number != pr.Number {
+			t.Fatalf("the merge pull requests = %+v, want task a's pull request #%d", got, pr.Number)
+		}
+	})
 }
 
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
@@ -227,6 +286,57 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		merges, err := records.PullRequestsOf(ctx, tx, []string{planIssue, noPlan.Key})
 		if err != nil || len(merges) != 1 || merges[noPlan.Key].Number != alone.Number {
 			t.Fatalf("the merge pull requests of %s and %s = %+v, %v, want #%d of %s alone", planIssue, noPlan.Key, merges, err, alone.Number, noPlan.Key)
+		}
+	})
+}
+
+func TestAnExplicitMergeOptOutSurvivesAnImageRollbackAndPlanCarry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const version = 20261224173145
+	inTx(t, st, func(tx pgx.Tx) {
+		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: 1, Task: "delivery", PlanVersion: 1, State: TaskWaiting},
+			{Issue: planIssue, Generation: 1, Task: "inspection", PlanVersion: 1, State: TaskWaiting, DoesNotMerge: true},
+		}, nil)
+	})
+	down, err := migrations.WayBack(version)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, down)
+	must(t, err)
+	_, err = st.Migrate(ctx)
+	must(t, err)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 3, false))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, generation := range []uint64{1, 2, 3} {
+			p := readPlan(t, tx, planIssue, generation)
+			if !p.TaskMerges("delivery") || p.TaskMerges("inspection") {
+				t.Fatalf("generation %d merges %v, want delivery without inspection", generation, p.MergingTasks())
+			}
+		}
+	})
+	_, err = st.Pool().Exec(ctx, down)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, `alter table plan_tasks drop column does_not_merge`)
+	must(t, err)
+	_, err = st.Migrate(ctx)
+	must(t, err)
+	inTx(t, st, func(tx pgx.Tx) {
+		v := PlanVersion{Issue: planIssue, Generation: 4, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: 4, Task: "delivery", PlanVersion: 1, State: TaskWaiting},
+			{Issue: planIssue, Generation: 4, Task: "inspection", PlanVersion: 1, State: TaskWaiting, DoesNotMerge: true},
+		}, nil)
+		p := readPlan(t, tx, planIssue, 4)
+		if !p.TaskMerges("delivery") || p.TaskMerges("inspection") {
+			t.Fatalf("plan after the table's merge option was recreated merges %v, want only delivery", p.MergingTasks())
 		}
 	})
 }

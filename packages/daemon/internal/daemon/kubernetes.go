@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/rest"
@@ -501,7 +502,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, sandboxAgentStore{st}, cached, renames
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps
 		opts.KeptPodStart = keptPodStart(st, opts.Project)
@@ -529,6 +530,37 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		listener.SetLauncherResolver(rt.LauncherResolver())
 		return rt, nil
 	}
+}
+
+type sandboxAgentStore struct{ *store.Store }
+
+func (s sandboxAgentStore) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
+	agents, err := s.Store.PlanAgents(ctx, project, issue)
+	if err != nil {
+		return nil, err
+	}
+	records := record.NewStore()
+	return store.ReadOnly(ctx, s.Pool(), "read active production-check agents of "+issue, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
+		checks, err := records.OpenProductionChecksOfIssue(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		for _, check := range checks {
+			slot := check.FreshWorkerSlot()
+			if slot == "" {
+				continue
+			}
+			worker, err := record.CheckWorker(ctx, records, tx, issue, check.Project, check)
+			if err != nil {
+				return nil, err
+			}
+			selected, _ := worker.Slot()
+			if of, ok := worker.Project(); ok && of == project && selected == slot {
+				agents[slot] = check.Role
+			}
+		}
+		return agents, nil
+	})
 }
 
 func keptPodStart(st *store.Store, project string) runtime.KeptPodStart {

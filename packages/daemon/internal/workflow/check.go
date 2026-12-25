@@ -72,6 +72,13 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 	}
 	task, err := e.mergingTask(ctx, tx, issue)
+	if err == nil && merge.Number > 0 {
+		if pr, readErr := e.pullRequest(ctx, tx, merge.Repo, merge.Number); readErr != nil {
+			return readErr
+		} else if pr != nil && pr.Task != "" {
+			task = pr.Task
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -537,8 +544,11 @@ func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) err
 
 func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, summary string) error {
 	issue, err := e.store.Issue(ctx, tx, check.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying || issue.Generation != check.Generation {
+	if err != nil || issue == nil || issue.Generation != check.Generation || !check.CanRunIn(*issue) {
 		return err
+	}
+	if issue.Phase != phase.Verifying && (!record.RunsAgain(*issue) || check.Reassesses(*issue)) {
+		return nil
 	}
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindProduction,
 		Text: summary, Role: check.Role, Head: check.MergeSHA, ReportedAt: e.now()})
@@ -720,19 +730,32 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	if err != nil {
 		return err
 	}
-	roleStillChecks := slices.ContainsFunc(openChecks, func(c record.ProductionCheck) bool { return c.Role == check.Role })
-	retro, err := e.retroHoldsCheck(ctx, tx, issue, *check)
+	named, err := e.checkWorkerNamed(ctx, tx, issue, *check)
 	if err != nil {
 		return err
 	}
-	if !retro && !roleStillChecks {
-		named, err := e.checkWorkerNamed(ctx, tx, issue, *check)
+	if slot := check.FreshWorkerSlot(); slot == "" || tokenAgent(named) != slot {
+		sharesWorker := false
+		for _, open := range openChecks {
+			if open.Role != check.Role {
+				continue
+			}
+			sharesWorker, err = e.checksOn(ctx, tx, issue, open, named)
+			if err != nil {
+				return err
+			}
+			if sharesWorker {
+				break
+			}
+		}
+		retro, err := e.retroHoldsCheck(ctx, tx, issue, *check)
 		if err != nil {
 			return err
 		}
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
-			Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
-			return err
+		if !retro && !sharesWorker {
+			if err := e.stopCheckWorker(ctx, tx, issue, *check, named); err != nil {
+				return err
+			}
 		}
 	}
 	if issue.Phase == phase.Verifying {
@@ -785,12 +808,35 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 	if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
 		return err
 	}
+	if slot := check.FreshWorkerSlot(); slot != "" {
+		issue, err := e.store.Issue(ctx, tx, check.Issue)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("production check of %s: its issue is not recorded", check.Issue)
+		}
+		named, err := e.checkWorkerNamed(ctx, tx, *issue, *check)
+		if err != nil {
+			return err
+		}
+		if tokenAgent(named) == slot {
+			if err := e.stopCheckWorker(ctx, tx, *issue, *check, named); err != nil {
+				return err
+			}
+		}
+	}
 	args := []any{"issue", check.Issue, "mergeCommit", check.MergeSHA, "outcome", outcome, "looks", check.Looks}
 	if replacedBy != "" {
 		args = append(args, "replacedBy", replacedBy)
 	}
 	e.logOnCommit(ctx, "workflow: production check closed", args...)
 	return nil
+}
+
+func (e *Engine) stopCheckWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, named claim.Token) error {
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: check.Tree, Role: check.Role, Claim: named,
+		Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, check.Outcome)})
 }
 
 func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool, token claim.Token) error {
@@ -904,7 +950,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.RunsAgain(issue) && !check.Reassesses(issue) {
+	if !check.CanRunIn(issue) {
 		e.logOnCommit(ctx, "workflow: production check wake deferred while its issue runs again", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "look", check.Looks, "phase", issue.Phase, "reason", fact.Reason)
 		if fact.RecheckHold {
@@ -937,7 +983,7 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.RunsAgain(issue) && !check.Reassesses(issue) {
+	if !check.CanRunIn(issue) {
 		e.logOnCommit(ctx, "workflow: production check bound came due while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return intake.Result{}, e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}

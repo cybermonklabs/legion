@@ -47,7 +47,8 @@ func owSeedWaiting(t *testing.T, pool *pgxpool.Pool) record.ChildrenWait {
 		steps := []record.PlanStep{
 			{Issue: spParent, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: spParent, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-			{Issue: spParent, Generation: 1, Task: "z", Position: 1, Role: "tester", Type: "testing"},
+			{Issue: spParent, Generation: 1, Task: "z", Position: 1, Role: "implementer", AgentKey: "z", Type: "implementation"},
+			{Issue: spParent, Generation: 1, Task: "z", Position: 2, Role: "tester", Type: "testing"},
 		}
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", spParent, err)
@@ -80,7 +81,8 @@ func owAddedTasks(t *testing.T) intake.PlanGiven {
 			{ID: "a", Text: "Do a.", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}},
 			{ID: "b", Text: "Do b.", Steps: []plan.Step{{Role: "implementer", Key: "b"}}},
 			{ID: "c", Text: "Do c.", Steps: []plan.Step{{Role: "implementer", Key: "c"}}},
-			{ID: "z", Text: "Do z.", Needs: []string{"a", "b", "c"}, Steps: []plan.Step{{Role: "tester"}}},
+			{ID: "z", Text: "Do z.", Needs: []string{"a", "b", "c"}, Merges: true,
+				Steps: []plan.Step{{Role: "implementer", Key: "z"}, {Role: "tester"}}},
 		}}}
 }
 
@@ -174,7 +176,8 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 							{ID: "b", Text: "Do b.", Steps: []plan.Step{{Role: "implementer", Key: "b"}}},
 							{ID: "c", Text: "Do c.", Steps: []plan.Step{{Role: "implementer", Key: "c"}}},
 							{ID: "d", Text: "Do d.", Steps: []plan.Step{{Role: "implementer", Key: "d"}}},
-							{ID: "z", Text: "Do z.", Needs: []string{"a", "b", "c", "d"}, Steps: []plan.Step{{Role: "tester"}}},
+							{ID: "z", Text: "Do z.", Needs: []string{"a", "b", "c", "d"}, Merges: true,
+								Steps: []plan.Step{{Role: "implementer", Key: "z"}, {Role: "tester"}}},
 						}}})
 
 				t.Run("running-place", func(t *testing.T) {
