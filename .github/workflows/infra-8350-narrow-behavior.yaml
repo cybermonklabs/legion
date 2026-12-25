@@ -1,0 +1,152 @@
+name: INFRA-8350 narrow source-bound behavior
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-narrow-behavior-*
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  narrow:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        filter: blob:none
+    - name: Verify workflow-only carrier and select exact source
+      shell: bash
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/narrow-behavior"
+        mkdir -p "$out"
+        source_sha=9aa625b6c96cfc5e0fd6d6d4f5a149c4c7f84fa1
+        carrier=$(git rev-parse HEAD)
+        [[ $(git rev-list --parents -n 1 "$carrier" | wc -w) == 2 ]]
+        [[ $(git rev-parse HEAD^) == "$source_sha" ]]
+        [[ $(git diff --name-status "$source_sha" "$carrier") == $'A\t.github/workflows/infra-8350-narrow-behavior.yaml' ]]
+        cp .github/workflows/infra-8350-narrow-behavior.yaml "$out/workflow.yaml"
+        printf 'carrier=%s\nsource=%s\nrun=%s\nattempt=%s\n' "$carrier" "$source_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/provenance.txt"
+        printf 'cpus=%s\n' "$(nproc)" > "$out/machine.txt"
+        free -m >> "$out/machine.txt"
+        git checkout --detach "$source_sha"
+        [[ -z $(git status --porcelain) ]]
+        printf 'TESTED_SHA=%s\n' "$source_sha" >> "$GITHUB_ENV"
+    - uses: ./.github/actions/setup-bazel
+      with:
+        host-go: 'true'
+        export-go-env: 'true'
+    - name: Run four narrow targets once with normal public wrappers
+      shell: bash
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/narrow-behavior"
+        mkdir -p "$out"
+        source_sha=9aa625b6c96cfc5e0fd6d6d4f5a149c4c7f84fa1
+        [[ $(git rev-parse HEAD) == "$source_sha" ]]
+        [[ -z $(git status --porcelain) ]]
+        startup=("--output_base=$RUNNER_TEMP/narrow-bazel-output")
+        flags=(--config=ci --flaky_test_attempts=1 --runs_per_test=1)
+        trap 'bazel "${startup[@]}" shutdown' EXIT
+        labels=(
+          //tools/moves/internal/sealedbazel:sealedbazel_test
+          //tools/moves/cmd/legion-carry:output_base_test
+          //tools/moves/cmd/legion-carry:legion-carry_test_shards_test
+          //bazel/go:go_name_lists_test
+        )
+        for label in "${labels[@]}"; do
+          name=${label##*:}
+          bazel "${startup[@]}" query --lockfile_mode=error --output=label "deps($label)" > "$out/$name.deps.txt" 2> "$out/$name.deps.err"
+        done
+        python3 -B - "$out" <<'PY_GATE'
+        from pathlib import Path
+        import json
+        import sys
+        out = Path(sys.argv[1])
+        records = {}
+        for path in sorted(out.glob('*.deps.txt')):
+            labels = path.read_text().splitlines()
+            forbidden = [label for label in labels if 'pulumi' in label.lower() or '/go/gcp/compute' in label
+                         or 'native_clock_carried' in label or 'native_clock_inputs' in label]
+            records[path.name] = {'labels': len(labels), 'forbidden': forbidden}
+            if not labels or forbidden:
+                raise SystemExit(f'Dependency gate refused {path}: {forbidden}')
+        (out / 'closure-gate.json').write_text(json.dumps(records, indent=2) + '\n')
+        PY_GATE
+        git status --porcelain > "$out/status-after-queries.txt"
+        if [[ -s "$out/status-after-queries.txt" ]]; then
+          echo "::error::The dependency queries changed the checkout; no test starts." >&2
+          cat "$out/status-after-queries.txt" >&2
+          exit 1
+        fi
+        status=0
+        for label in "${labels[@]}"; do
+          name=${label##*:}
+          rc=0
+          bazel "${startup[@]}" test "${flags[@]}" --nocache_test_results --test_output=all \
+            "--build_event_json_file=$out/$name.bep.json" "--profile=$out/$name.profile.json.gz" \
+            "$label" > "$out/$name.stdout" 2> "$out/$name.stderr" || rc=$?
+          printf '%s\n' "$rc" > "$out/$name.exit"
+          python3 -B - "$out" "$name" "$label" "$rc" <<'PY_RESULT' || status=1
+        from pathlib import Path
+        import json
+        import shutil
+        import sys
+        from urllib.parse import unquote, urlsplit
+        import xml.etree.ElementTree as ET
+        out, name, label, code = Path(sys.argv[1]), *sys.argv[2:]
+        rows = [json.loads(line) for line in (out / (name + '.bep.json')).read_text().splitlines()]
+        attempts = [row for row in rows if 'testResult' in row]
+        record = {'label': label, 'exit': int(code), 'attempts': attempts}
+        (out / (name + '.result.json')).write_text(json.dumps(record, indent=2) + '\n')
+        logs = out / (name + '.testlogs')
+        logs.mkdir()
+        for row in attempts:
+            for artifact in row['testResult'].get('testActionOutput', []):
+                uri = urlsplit(artifact.get('uri', ''))
+                if artifact.get('name') in ('test.log', 'test.xml') and uri.scheme == 'file' and not uri.netloc:
+                    shutil.copy2(Path(unquote(uri.path)), logs / artifact['name'])
+        assert int(code) == 0, record
+        assert len(attempts) == 1, record
+        row, = attempts
+        result = row['testResult']
+        assert row['id']['testResult']['label'].lstrip('@') == label, record
+        assert result['status'] == 'PASSED', record
+        assert not result.get('cachedLocally') and not result.get('cachedRemotely'), record
+        assert result.get('executionInfo', {}).get('strategy') == 'linux-sandbox', record
+        text = (logs / 'test.log').read_text(errors='replace')
+        if name == 'sealedbazel_test':
+            assert '--- PASS: TestPrepareCopiesDiskCacheAndLinksVendor' in text, text
+        elif name == 'output_base_test':
+            assert '--- PASS: TestApplyLeavesTheOutputBaseAnRcNames' in text, text
+        assert '--- FAIL:' not in text and '--- SKIP:' not in text, text
+        xml = ET.parse(logs / 'test.xml')
+        assert not xml.findall('.//failure') and not xml.findall('.//error') and not xml.findall('.//skipped')
+        print(json.dumps({'label': label, 'status': result['status'], 'strategy': result['executionInfo']['strategy'],
+                          'attempt_ms': result.get('testAttemptDurationMillis'), 'cached': False}))
+        PY_RESULT
+          git status --porcelain > "$out/$name.status-after.txt"
+          if [[ -s "$out/$name.status-after.txt" ]]; then
+            echo "::error::The checkout changed during $label; no later target starts." >&2
+            cat "$out/$name.status-after.txt" >&2
+            status=1
+          fi
+          if [[ $rc != 0 ]]; then status=1; fi
+          if [[ $status != 0 ]]; then break; fi
+        done
+        printf '%s\n' "$status" > "$out/overall.exit"
+        exit "$status"
+    - name: Retain complete narrow evidence
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: narrow-behavior-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/narrow-behavior
+        include-hidden-files: true
+        if-no-files-found: error
+        retention-days: 14
