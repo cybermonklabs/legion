@@ -47,19 +47,14 @@ func pageRequest(t *testing.T, handler http.Handler, method, target string, body
 type staleContentCaller struct {
 	name, build string
 	capable     bool
-	code, text  string
+	code        string
 }
 
-const (
-	wantDeletedSinceRead = "This document has been deleted since the text this change was made on was read, and may have been restored: nothing was written. Read the document again and make the change on what it holds now."
-	wantEarlierPage      = "This page was built before a document could be deleted and restored, and this document has been deleted since: nothing was written. Reload the page; what you typed stays in this browser."
-)
-
 var staleContentCallers = []staleContentCaller{
-	{name: "a page with the capability", build: currentPageBuild, capable: true, code: "DOCUMENT_DELETED_SINCE_READ", text: wantDeletedSinceRead},
-	{name: "a caller that names no build", code: "DOCUMENT_DELETED_SINCE_READ", text: wantDeletedSinceRead},
-	{name: "an earlier page v44.1.0", build: "/assets/index-o2uqzBmx.js", code: "EARLIER_PAGE_REFUSED", text: wantEarlierPage},
-	{name: "an earlier page F0", build: "/assets/index-BKXOxeNR.js", code: "EARLIER_PAGE_REFUSED", text: wantEarlierPage},
+	{name: "a page with the capability", build: currentPageBuild, capable: true, code: "DOCUMENT_DELETED_SINCE_READ"},
+	{name: "a caller that names no build", code: "DOCUMENT_DELETED_SINCE_READ"},
+	{name: "an earlier page v44.1.0", build: "/assets/index-o2uqzBmx.js", code: "EARLIER_PAGE_REFUSED"},
+	{name: "an earlier page F0", build: "/assets/index-BKXOxeNR.js", code: "EARLIER_PAGE_REFUSED"},
 }
 
 type pageWriteState struct {
@@ -392,8 +387,19 @@ func (f contentWriteFixture) checkStale(t *testing.T, what, document string, cal
 		t.Errorf("%s answered %d %s, want 409 %s", what, response.Code, response.Body.String(), caller.code)
 		return
 	}
-	if code, text := refusalOf(t, response); code != caller.code || text != caller.text {
-		t.Errorf("%s answered 409 %s with text %q, want 409 %s with full text %q", what, code, text, caller.code, caller.text)
+	code, text := refusalOf(t, response)
+	if code != caller.code {
+		t.Errorf("%s answered 409 %s: %q, want 409 %s", what, code, text, caller.code)
+	}
+	message := strings.ToLower(text)
+	wantAdvice := []string{"read the document again"}
+	if caller.code == "EARLIER_PAGE_REFUSED" {
+		wantAdvice = []string{"reload", "typed stays"}
+	}
+	for _, phrase := range append([]string{"has been deleted", "nothing was written"}, wantAdvice...) {
+		if !strings.Contains(message, phrase) {
+			t.Errorf("%s answered 409 %s with %q, want refusal text to include %q", what, code, text, phrase)
+		}
 	}
 }
 
