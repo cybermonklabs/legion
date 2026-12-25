@@ -111,18 +111,17 @@ tree_stop_left=()
 tree_stop_removed=(
   'column issues.parent' 'column issues.ancestry' 'column issues.handed_over' 'column issues.handed_over_from'
   'column issues.told_parent' 'column issues.tree' 'column issues.tree_generation' 'column issues.taken_back'
-  'column issues.linger_until' 'column issues.tree_stalled_told_at' 'column issues.children_wait_readmission'
-  'column issues.children_wait_owner' 'column issues.children_wait_pull_known' 'column issues.children_wait_pull_repo'
-  'column issues.children_wait_pull_number' 'column issues.awaiting_ask' 'column issues.awaiting_artifact'
-  'column issues.awaiting_answered_at' 'column issues.awaiting_answered_by' 'column issues.awaiting_answered_detail'
-  'column issues.awaiting_since' 'column issues.awaiting_since_seq' 'column issues.status'
+  'column issues.linger_until' 'column issues.tree_stalled_told_at' 'column issues.children_wait_*'
+  'column issues.children_waited_at' 'column issues.slot_binding_tree' 'column issues.awaiting_ask'
+  'column issues.awaiting_artifact' 'column issues.awaiting_answered_*' 'column issues.awaiting_since'
+  'column issues.awaiting_since_seq' 'column issues.status' 'column review_assignments.tree_generation'
   'column claims.tree' 'column claims.tree_epoch' 'column children_first_notices.tree'
   'column architect_stalled_notices.tree' 'column run_retros.tree' 'column step_starts_rollback.tree'
   'column production_checks.tree'
   'table dispatch_issues' 'table dispatch_issue_refills' 'table tree_lifecycles' 'table handovers'
   'table handed_over_roots' 'table child_release_retries' 'table root_asks'
   'function legion_tree_fence' 'function legion_fence_cascades' 'trigger *_tree_fence' 'trigger *_truncate_fence'
-  'outbox-kind reparent_seed' 'outbox-kind linger_close'
+  'outbox-kind linger_close'
 )
 
 begin() { check=$1; printf '== %s\n' "$check"; }
@@ -1292,7 +1291,7 @@ tree_stop_schema() {
   fi
   for entry in "${tree_stop_removed[@]}"; do
     while IFS= read -r line; do
-      # shellcheck disable=SC2053 # the entry is a glob pattern for the trigger names
+      # shellcheck disable=SC2053 # an entry may be a glob pattern, as for the trigger names
       if [[ $line == $entry ]]; then
         found+=("$line")
       fi
