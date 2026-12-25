@@ -1,32 +1,12 @@
 import argparse
-import hashlib
 import json
-import re
 from pathlib import Path
 
 
-MAX_NAME_LENGTH = 63
-KEYED_POD_HASH_LENGTH = 24
-NAME_HASH_LENGTH = 8
-
-
-def dns_name(value, limit):
-    slug = re.sub('-+', '-', re.sub('[^a-z0-9-]', '-', value.lower())).strip('-')
-    if len(slug) <= limit:
-        return slug
-    return slug[:limit - 1 - NAME_HASH_LENGTH] + '-' + hashlib.sha256(value.encode()).hexdigest()[:NAME_HASH_LENGTH]
-
-
-def keyed_pod_name(sandbox, issue, task):
-    prefix = dns_name(sandbox, MAX_NAME_LENGTH - len('-pod-') - KEYED_POD_HASH_LENGTH) + '-pod-'
-    return prefix + hashlib.sha256(f'{issue}\0{task}'.encode()).hexdigest()[:KEYED_POD_HASH_LENGTH]
-
-
 ISSUE_COPY = '/legion/workspaces/tmux/tmux/place-1'
-ISSUE_SANDBOX = 'legion-place-place-1'
-TASK_SANDBOX = keyed_pod_name(ISSUE_SANDBOX, 'PLACE-1', 'task-d')
 WORKTREE_COPY = ISSUE_COPY + '.b'
 POD_COPY = ISSUE_COPY + '.d'
+PARENTS = {'/legion/workspaces/tmux', '/legion/workspaces/tmux/tmux'}
 
 
 class Unknown(ValueError):
@@ -70,34 +50,35 @@ def workspace_failures(row, control=None):
         if proc['pod'] not in inventory:
             raise Unknown(f"no workspace listing for process pod {proc['pod']}")
 
-    def at(proc, sandbox, cwd):
-        return inventory[proc['pod']][0] == sandbox and proc['cwd'] == cwd
-
+    # The issue's agent names the issue pod. Every place is judged by pod and Sandbox owner against it:
+    # a Sandbox name computed here would be a copy of the runtime's naming, not an observation.
+    # A pod has one owner, so D under another owner is also in another pod.
+    issue_pod = issue['pod']
+    issue_owner = inventory[issue_pod][0]
     failures = set()
-    if not at(issue, ISSUE_SANDBOX, ISSUE_COPY):
+    if issue['cwd'] != ISSUE_COPY:
         failures.add('issue-placement')
-    if not at(b, ISSUE_SANDBOX, WORKTREE_COPY):
+    if b['pod'] != issue_pod or b['cwd'] != WORKTREE_COPY:
         failures.add('b-placement')
-    if not at(d, TASK_SANDBOX, POD_COPY):
+    if inventory[d['pod']][0] == issue_owner or d['cwd'] != POD_COPY:
         failures.add('d-placement')
     if not all(proc['alive'] for proc in (issue, b, d)):
         failures.add('agents-running')
     if not all(proc['workspace'] == ISSUE_COPY for proc in (issue, b, d)):
         failures.add('workspace-environment')
 
-    parents = {'/legion/workspaces/tmux', '/legion/workspaces/tmux/tmux'}
-    expected = {ISSUE_SANDBOX: parents | {ISSUE_COPY}}
+    expected = {issue_pod: PARENTS | {ISSUE_COPY}}
     if control != 'b-placement':
-        expected[ISSUE_SANDBOX].add(WORKTREE_COPY)
-    if control != 'd-placement':
-        expected[TASK_SANDBOX] = parents | {ISSUE_COPY, POD_COPY}
-    if (sorted(sandboxes) != sorted(expected) or
-            sorted(owner for owner, _ in inventory.values()) != sorted(expected) or
-            any(expected.get(owner) != dirs for owner, dirs in inventory.values())):
+        expected[issue_pod].add(WORKTREE_COPY)
+    if control != 'd-placement' and d['pod'] != issue_pod:
+        expected[d['pod']] = PARENTS | {ISSUE_COPY, POD_COPY}
+    if (inventory.keys() != expected.keys() or
+            any(inventory[uid][1] != dirs for uid, dirs in expected.items()) or
+            sorted(sandboxes) != sorted(owner for owner, _ in inventory.values())):
         failures.add('resources')
 
     dropped = {'b-placement': b, 'd-placement': d}.get(control)
-    if dropped is not None and not at(dropped, ISSUE_SANDBOX, ISSUE_COPY):
+    if dropped is not None and (dropped['pod'] != issue_pod or dropped['cwd'] != ISSUE_COPY):
         failures.add('control-fallback')
     return failures
 
