@@ -1051,7 +1051,9 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Error("the state served at the floor carries no `max_fix_attempts` stand-in")
 				}
 			case AnswerIssueRecord:
-				body, _ := shapeAnswer(AnswerIssueRecord, state.Issues[recordGoldenIssue], ServingFloor, ServingFloor)
+				recorded := state.Issues[recordGoldenIssue]
+				recorded.PullRequest = pullRequestFieldsState().Issues["LEGION-208"].PullRequest
+				body, _ := shapeAnswer(AnswerIssueRecord, recorded, ServingFloor, ServingFloor)
 				shaped, isIssue := body.(Issue)
 				if !isIssue {
 					t.Fatalf("the record answer was shaped to %T, want an Issue", body)

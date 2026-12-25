@@ -22,12 +22,11 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 	t.Parallel()
 	opened := fixedNow.Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
-		name       string
-		number     int
-		merged     bool
-		nextChange uint64
+		name   string
+		number int
+		merged bool
 	}{
-		{name: "merged", number: 42, merged: true, nextChange: 2},
+		{name: "merged", number: 42, merged: true},
 		{name: "never merged", number: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,8 +79,8 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			}, engine)
 
 			got := issue(t, pool, root.Key)
-			if got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != tc.nextChange {
-				t.Fatalf("root after its todo = gen %d phase %s change %d, want gen 2 at admitted with change %d", got.Generation, got.Phase, got.NextChange, tc.nextChange)
+			if got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != 0 {
+				t.Fatalf("root after its todo = gen %d phase %s change %d, want gen 2 at admitted with no change open", got.Generation, got.Phase, got.NextChange)
 			}
 			var check *record.ProductionCheck
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -90,8 +89,8 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 					t.Fatalf("read the check of %s: %v", root.Key, err)
 				}
 			})
-			if check == nil || check.Open() == tc.merged || (tc.merged && check.Outcome != record.CheckNotRun) {
-				t.Fatalf("the check of %s after its todo = %+v, want it closed not_run for the next change and open for the re-admission", root.Key, check)
+			if check == nil || !check.Open() {
+				t.Fatalf("the check of %s after its todo = %+v, want it open for the re-admission", root.Key, check)
 			}
 
 			var retires []record.SuperviseRequest

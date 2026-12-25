@@ -1450,7 +1450,8 @@
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
       }
     ],
-    "review_round_cap": 3
+    "review_round_cap": 3,
+    "blocker_merge_ends_wait": true
   },
   "consumers": [
     {
