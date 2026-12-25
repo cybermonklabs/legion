@@ -258,6 +258,175 @@ func TestANewIdentityTakesTheStreamReplacedPathBeforeAnySequenceIsUsed(t *testin
 	}
 }
 
+// replacedReport is the one stream_replaced report among effects of lane mailbox: a role mailbox's
+// subject, or "" for the context's own.
+func replacedReport(t *testing.T, effects []nativeclient.Effect, mailbox string) nativeclient.ReportGap {
+	t.Helper()
+	reports := slices.DeleteFunc(all[nativeclient.ReportGap](effects), func(g nativeclient.ReportGap) bool {
+		return g.Gap.Kind != native.GapKindStreamReplaced || g.Gap.MailboxSubject != mailbox
+	})
+	if len(reports) != 1 {
+		t.Fatalf("%d stream_replaced reports of mailbox %q, want one, among %s", len(reports), mailbox, show(effects))
+	}
+	return reports[0]
+}
+
+// The host's success for one identity's stream_replaced gap moves a lane to that identity alone.
+// The host holds the report of streamB, which the heartbeat's tail check named, when a later check
+// names streamC, after a reconnect or after a live frame of streamC. Its success for streamB then
+// moves no position and starts no read: the lane reports streamC first, and is bound to streamC
+// only once the host holds that report too.
+// Where the tail names streamB again before the host answers, that answer binds the lane to streamB
+// with no second report. Each run answers one lane, the context's own mailbox or a role mailbox.
+// Catches: a machine that takes the host's answer as the answer for whichever identity is owed by
+// then, so the position names a stream whose replacement the host never took and no report of it
+// goes out, and one that drops the answer for an identity that is owed again.
+func TestTheHostsAnswerForOneIdentityBindsNoLaneToALaterOne(t *testing.T) {
+	t.Parallel()
+	const streamC = "mbx-c"
+	reconnected := func(r *roleRig, stream string) {
+		r.t.Helper()
+		_, tail := r.reconnect()
+		none[nativeclient.ReportGap](r.t, r.tailOK(tail, stream, 1))
+	}
+	for _, tc := range []struct {
+		name  string
+		later func(r *roleRig)
+		owed  string
+	}{
+		{"a tail check after a reconnect names another", func(r *roleRig) { reconnected(r, streamC) }, streamC},
+		{"a tail check after a live frame names another", func(r *roleRig) {
+			tail := one[nativeclient.SendTail](r.t, r.live(r.liveCopyOf(streamC, 1, 0))).Request.RequestID
+			none[nativeclient.ReportGap](r.t, r.tailOK(tail, streamC, 1))
+		}, streamC},
+		{"a later tail check names the first again", func(r *roleRig) { reconnected(r, streamC); reconnected(r, streamB) }, streamB},
+	} {
+		for _, lane := range []string{"the context's own mailbox", "a role mailbox"} {
+			t.Run(tc.name+"/"+lane, func(t *testing.T) {
+				t.Parallel()
+				r := newRoleRig(t, 10)
+				r.connect()
+				mailbox, bound := "", func() string { return r.view().MailboxStreamID }
+				if lane == "a role mailbox" {
+					mailbox, bound = r.subject, func() string { return r.roleView().MailboxStreamID }
+				}
+				beat := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat))).Request.RequestID
+				report := replacedReport(t, r.tailOK(beat, streamB, 1), mailbox)
+				if report.Gap.MailboxStreamID != streamB {
+					t.Fatalf("precondition: report %+v, want streamB's", report.Gap)
+				}
+				tc.later(r)
+				effects := r.host(report.Ticket, nativeclient.HostApplied)
+				if tc.owed == streamC {
+					if got := bound(); got != streamA {
+						t.Fatalf("the host's answer for %s bound the lane to %q, want %s until the host holds the report of %s", streamB, got, streamA, streamC)
+					}
+					none[nativeclient.WritePosition](t, effects)
+					none[nativeclient.SendCatchup](t, effects)
+					none[nativeclient.SendRoleCatchup](t, effects)
+					if report = replacedReport(t, effects, mailbox); report.Gap.MailboxStreamID != streamC {
+						t.Fatalf("report %+v after the answer for %s, want the one of %s", report.Gap, streamB, streamC)
+					}
+					effects = r.host(report.Ticket, nativeclient.HostApplied)
+				}
+				none[nativeclient.ReportGap](t, effects)
+				if got := bound(); got != tc.owed {
+					t.Fatalf("the lane is bound to %q, want %s, whose report the host holds", got, tc.owed)
+				}
+				if mailbox != "" {
+					if read := one[nativeclient.SendRoleCatchup](t, effects); read.Request.Position != 10 {
+						t.Fatalf("role read %+v, want the mailbox from its committed position 10", read.Request)
+					}
+					return
+				}
+				w := one[nativeclient.WritePosition](t, effects)
+				if w.Position.MailboxStreamID != tc.owed || w.Position.MailboxSeq != 0 {
+					t.Fatalf("position %+v, want the view restarted at 0 under %s", w.Position, tc.owed)
+				}
+				one[nativeclient.SendCatchup](t, r.written(w.Write))
+			})
+		}
+	}
+}
+
+// A tail check that names streamB costs a lane bound to streamA no copy when a later one names
+// streamA again before the host has answered, with no reconnect: a live frame of streamB starts the
+// first check, and a role frame of streamA that its mailbox passed before starts the second. In the
+// first run streamB cuts the lane's read, drops the live copy that waits for it, and has its report
+// with the host, whose late answer then moves the lane nowhere and writes nothing; the lane reads
+// again from its position. In the second it drops the copy that waits behind the one with the host,
+// and the lane reads past that one once the host has answered it. In each run the host gets both
+// copies, once each and in stored order, with no later frame of them. Each run goes on the context's
+// own mailbox and on a role mailbox. Catches: a machine that ends a lane's read or drops its frames
+// for an identity that never takes effect and starts no read when the held identity is named again,
+// so a stored copy waits for a reconnect or a later frame; one that restores only a read it cut;
+// and one that takes the late answer as the lane's move to streamB.
+func TestAnIdentityThatDoesNotLastCostsNoLaneACopy(t *testing.T) {
+	t.Parallel()
+	// shortLived has the tail name streamB and then streamA, and returns what streamB called for.
+	shortLived := func(r *roleRig) []nativeclient.Effect {
+		r.t.Helper()
+		effects := r.tailOK(one[nativeclient.SendTail](r.t, r.live(r.liveCopyOf(streamB, 1, 0))).Request.RequestID, streamB, 1)
+		r.tailOK(one[nativeclient.SendTail](r.t, r.live(r.liveRole(roleCopy(10, 5)))).Request.RequestID, streamA, 16)
+		return effects
+	}
+	for _, role := range []bool{false, true} {
+		// start is a connected rig with the lane's two live copies, each stored after the last.
+		start := func(t *testing.T) (r *roleRig, first, second message, mailbox string) {
+			t.Helper()
+			r = newRoleRig(t, 10)
+			r.connect()
+			r.holdReads = true
+			if !role {
+				return r, r.liveCopy(4, 3), r.liveCopy(5, 4), ""
+			}
+			r.items = []stored{roleCopy(15, 10), roleCopy(16, 15)}
+			return r, r.liveRole(r.items[0]), r.liveRole(r.items[1]), r.subject
+		}
+		// wantBoth carries out effects, serves the read of the lane they send, and requires that the
+		// host was shown both copies.
+		wantBoth := func(r *roleRig, effects []nativeclient.Effect) {
+			r.t.Helper()
+			want := []string{"copy 15", "copy 16"}
+			r.holdReads = !role
+			effects = r.run(effects)
+			if !role {
+				want = []string{"session copy 4", "session copy 5"}
+				read := one[nativeclient.SendCatchup](r.t, effects).Request
+				for seq := cursorOf(read) + 1; seq <= 5; seq++ {
+					r.run(r.live(r.catchCopy(read.RequestID, r.mailbox, seq, seq-1)))
+				}
+				r.run(r.readDone(read.RequestID, 5, 5))
+			}
+			if !slices.Equal(r.rec.shown, want) {
+				r.t.Fatalf("the host was shown %q, want %q", r.rec.shown, want)
+			}
+		}
+		lane := map[bool]string{false: "the context's own mailbox", true: "a role mailbox"}[role]
+		t.Run("a copy that waits for a read/"+lane, func(t *testing.T) {
+			t.Parallel()
+			r, _, second, mailbox := start(t)
+			none[nativeclient.Deliver](t, r.live(second))
+			report := replacedReport(t, shortLived(r), mailbox)
+			late := r.host(report.Ticket, nativeclient.HostApplied)
+			none[nativeclient.WritePosition](t, late)
+			none[nativeclient.ReportGap](t, late)
+			if v, rv := r.view(), r.roleView(); v.MailboxStreamID != streamA || v.MailboxSeq != 3 || rv.MailboxStreamID != streamA || rv.Passed != 10 {
+				t.Fatalf("after the late answer for %s the view is %+v and the role view %+v, want both lanes under %s at 3 and 10", streamB, v, rv, streamA)
+			}
+			wantBoth(r, late)
+		})
+		t.Run("a copy behind the one with the host/"+lane, func(t *testing.T) {
+			t.Parallel()
+			r, first, second, _ := start(t)
+			d := one[nativeclient.Deliver](t, r.live(first))
+			none[nativeclient.Deliver](t, r.live(second))
+			shortLived(r)
+			wantBoth(r, r.host(d.Ticket, r.handle(d.Copy)))
+		})
+	}
+}
+
 // Rule 3, the live buffer: the buffer is bounded; the frame that would pass its bound discards
 // every buffered frame, each counted, and the context reads again from its durable position. The
 // bug it catches is a buffer with no bound, or one that drops the overflow in silence and never

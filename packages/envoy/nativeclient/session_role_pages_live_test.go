@@ -260,7 +260,7 @@ func TestGoVRolePagesCase1ABacklogOfThreePagesIsReadPageByPagePastEveryDiscarded
 // read's second request and 283 to 307 during its third, as the first run does. The library asks
 // from 10, 110 and 230, then from 300, its released head, whose page brings the 7 live frames the
 // reserve discarded; once the stored order is passed through them, it ends the read with no further
-// request, since no hold owes this read a page that brings no frame. The pages, the host's order
+// request, since the mailbox owes no read to its tail here. The pages, the host's order
 // and the discards are the first run's. Catches: a library that ends the read at the tail it
 // started from, or does not read on past a discarded live frame; either sends no fourth request.
 func TestGoVRolePagesCase1AReadALiveFrameStartsEndsOncePastEveryDiscardedLiveFrame(t *testing.T) {
@@ -432,6 +432,24 @@ func TestGoVRolePagesCase3TheRequestAfterAGapOnlyPageNamesItsLastSeq(t *testing.
 		t.Fatalf("the page after the gap-only page held %v, want copies 311 to 340", pages[2].seqs)
 	}
 	r.wantShown(slices.Concat(copyLines(11, 110), gaps, copyLines(311, 340))...)
+}
+
+// go-v-role-pages case 3 on real NATS, second run: the session's hold owes the read, no live frame
+// comes, and the role mailbox holds copies 11 to 110 at or below the project's expiry floor and 111
+// to 160 above it. The first page's answer names the 100 expired gaps, frames 0 and last_seq 110.
+// The library asks from 10, 110 and 160, and the host gets the 100 gaps, then the 50 copies.
+// Catches: a library that ends a hold's read at a page with no frame, whatever its last_seq, so the
+// 50 copies wait for a live frame.
+func TestGoVRolePagesCase3AHoldsReadGoesOnPastAPageOfGapsAlone(t *testing.T) {
+	t.Parallel()
+	held := liveHeldRole(1, 7, 10)
+	held.Claim.Projects[roleProject] = listenerwire.RoleClaimProject{HandledPosition: 10, ExpiryFloor: 110}
+	r := startRoleSession(t, held, nil, func(svc *roleService) { svc.items, svc.floor = copyChain(11, 160, 10), 110 })
+	var shown []string
+	for seq := uint64(11); seq <= 110; seq++ {
+		shown = append(shown, fmt.Sprintf("gap expired %d", seq))
+	}
+	r.wantOwedRead(1, append(shown, copyLines(111, 160)...), 10, 110, 160)
 }
 
 // startRefused starts a session of lr's context holding the role at position 10 with role buffer

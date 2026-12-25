@@ -111,7 +111,7 @@ func TestAReleasedRoleHandleReturningDuringTheEndLetsTheEndClose(t *testing.T) {
 	r.step(nativeclient.ChangeScope{Now: r.now, From: o, To: nativeclient.ContextConfig{ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic}}})
 	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: n})
 	reg := one[nativeclient.SendRegistration](t, effects)
-	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)}}})
+	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.tail(), TailAt: r.now, Registration: tailRegistration(streamA, r.now)}}})
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, RequestID: reg.Request.RequestID, Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg.Request, 8, 3, r.now), MailboxStreamID: streamA}})
 	retireO := one[nativeclient.SendRetirement](t, effects)
 	r.step(nativeclient.PositionWritten{Now: r.now, Context: n, Write: one[nativeclient.WritePosition](t, effects).Write})

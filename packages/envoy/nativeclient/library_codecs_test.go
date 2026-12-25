@@ -746,8 +746,9 @@ func TestTheLibraryCodecsOfTheRoleRequestsAndAnswers(t *testing.T) {
 		p := r.applied(read, subject, 1)
 		sameBody(t, "an ordered role read", p, nativeVector(t, "role-catchup", "requests", name, "encoded"))
 		for i, name := range []string{
-			"an answer naming its last frame's sequence, carrying an expired gap, a lost gap, a scalar retention gap, an expired gap at or below the requested position and the retention descriptor (10, 30]",
+			"an answer naming the end of the range its page read, carrying an expired gap, a lost gap, a scalar retention gap, an expired gap at or below the requested position and the retention descriptor (10, 30]",
 			"an answer of a read that sent no frame, naming the requested position, with no gap",
+			"an answer of a page of expired copies alone, which sent no frame and read past the requested position",
 		} {
 			if i > 0 {
 				p = r.applied(read, subject, i+1)

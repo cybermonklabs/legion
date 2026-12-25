@@ -121,15 +121,7 @@ func (r *roleRig) servePage(read nativeclient.SendRoleCatchup, live ...stored) (
 			gaps = append(gaps, g)
 		}
 	}
-	text, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.Request.Request, MailboxStreamID: r.stream, LastSeq: last, Gaps: gaps}, read.Request)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	answer, err := native.DecodeRoleCatchupAnswer(text, read.Request)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return r.run(append(out, r.step(nativeclient.RoleCatchupAnswer{Now: r.now, Context: r.ctx, Answer: answer})...)), seqs
+	return r.run(append(out, r.answerRead(read, len(seqs), last, gaps)...)), seqs
 }
 
 // go-v-role-pages case 1 at the machine: at position 10, below 250 stored copies with the retention
@@ -177,5 +169,75 @@ func TestARoleBacklogOfThreePagesIsReadPageByPagePastEveryDiscardedLiveFrame(t *
 	r.wantShown(slices.Concat(copyLines(11, 110), []string{"gap retention (110,130]"}, copyLines(131, 307))...)
 	if !slices.Equal(pages[3], seqRange(301, 307)) || len(pages[4]) != 0 {
 		t.Fatalf("the fourth page held %v and the fifth %v, want the discarded live frames 301 to 307, then no frame", pages[3], pages[4])
+	}
+}
+
+// A page of an ordered role read that lost a frame on its way gives the host nothing, no gap of its
+// answer either: the read asks again from the same position under another request id, after the
+// retry period, and that attempt's page brings every item once in stored order. Each lost frame is
+// the page's last, of a copy or of a stored gap marker, its only one, or one in its middle, where
+// the page's own chain breaks. Catches: a machine that takes a page at its answer, whatever number
+// of frames the answer names, which passes the lost item with no trace; one that counts the copies
+// alone, which never releases a page with a marker; and one that takes a frame out of its chain.
+func TestAPageOfARoleReadThatLostAFrameIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	marker := roleGap(14, 13, native.GapKindExpired, 9)
+	for _, tc := range []struct {
+		name   string
+		items  []stored
+		lost   uint64
+		counts []string
+		shown  []string
+	}{
+		{"the last copy", copyChain(11, 13, 10), 13, nil, copyLines(11, 13)},
+		{"the last gap frame", append(copyChain(11, 13, 10), marker), 14, nil, append(copyLines(11, 13), "gap expired 9")},
+		{"the only frame, of a gap", []stored{roleGap(14, 10, native.GapKindExpired, 9)}, 14, nil, []string{"gap expired 9"}},
+		{"a copy in the middle", copyChain(11, 13, 10), 12, []string{nativeclient.CountChainBreak, nativeclient.CountStaleAnswer}, copyLines(11, 13)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			r.items, r.readGaps, r.holdReads = tc.items, []native.FrameGap{scalarGap(native.GapKindExpired, 8)}, true
+			first := one[nativeclient.SendRoleCatchup](t, r.connect())
+			r.lost = tc.lost
+			effects := r.run(r.serve(first))
+			none[nativeclient.SendRoleCatchup](t, effects)
+			wantCounts(t, effects, tc.counts...)
+			r.wantShown()
+			at := r.armedAt(effects, nativeclient.TimerRoleRead)
+			if want := r.now.Add(nativeclient.DefaultRetry); !at.Equal(want) {
+				t.Fatalf("the read asks again at %s, want after the retry period, at %s", at, want)
+			}
+			again := one[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at))
+			if again.Request.Position != 10 || again.Request.Request == first.Request.Request {
+				t.Fatalf("role read %+v after %+v, want the mailbox from 10 again under another request id", again.Request, first.Request)
+			}
+			r.run(r.serve(again))
+			r.wantShown(append([]string{"gap expired 8"}, tc.shown...)...)
+		})
+	}
+}
+
+// A page that its host took whole passes the stored order to its answer's last_seq, the end of the
+// range it read, also where that is above its last frame or it has none: the next page asks from
+// there at once. Catches: a machine that asks from the last frame or gap it released, which reads
+// the same range again after each retry period.
+func TestAWholeRolePagePassesTheRangeItRead(t *testing.T) {
+	t.Parallel()
+	for name, items := range map[string][]stored{"no frame": nil, "frames below the end": copyChain(11, 13, 10)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			r.holdReads = true
+			read := one[nativeclient.SendRoleCatchup](t, r.connect())
+			last := uint64(10)
+			for _, item := range items {
+				r.live(r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: read.Request.Request, LastSequence: last}, item))
+				last = item.seq
+			}
+			if next := one[nativeclient.SendRoleCatchup](t, r.run(r.answerRead(read, len(items), 20, nil))); next.Request.Position != 20 {
+				t.Fatalf("role read %+v after a page that read to 20, want the mailbox from 20", next.Request)
+			}
+		})
 	}
 }

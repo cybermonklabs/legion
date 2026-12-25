@@ -380,6 +380,32 @@ func TestARoleReadGivesTheHostNoCopyBeforeItsAnswerPlacesTheGapBelowIt(t *testin
 	r.noRecordNames(effects, 20)
 }
 
+// The page of an ordered role read brings stored marker 25 for copy 20 as a frame, and its answer
+// names 20's gap too. Both reports go to the host under one digest, 20's under the mailbox's
+// identity, so its record shows the gap once and answers the later report already_applied, before
+// copy 30, whose predecessor is the marker. Catches: a machine that gives the two reports of one
+// lost message two identities, so the host shows the gap twice.
+func TestARoleGapThatAFrameAndTheAnswerNameIsShownOnce(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.items = []stored{roleGap(25, 10, native.GapKindExpired, 20), roleCopy(30, 25)}
+	r.readGaps = []native.FrameGap{scalarGap(native.GapKindExpired, 20)}
+	r.holdReads = true
+	effects := r.run(r.serve(one[nativeclient.SendRoleCatchup](t, r.connect())))
+	digest, err := native.GapDigest(r.subject, streamA, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := all[nativeclient.ReportGap](effects)
+	if len(reports) != 2 || reports[0].Gap.RoleGap.Digest != digest || reports[1].Gap.RoleGap.Digest != digest {
+		t.Fatalf("%d reports among %s, want the answer's and the marker's, each under digest %s", len(reports), show(effects), digest)
+	}
+	r.wantShown("gap expired 20", "copy 30")
+	if !slices.Equal(r.rec.repeats, []string{"gap expired 20"}) {
+		t.Fatalf("already applied %q, want the later report of 20", r.rec.repeats)
+	}
+}
+
 // libs-v-role-retention case 7: at position 20 the mailbox stores gap marker 25 for copy 20 and
 // copy 30 whose predecessor is 25. Once the host records the marker's gap, the marker counts as
 // passed and releases 30, with no handled record and no receipt naming 20 or 25. The bug it
@@ -665,7 +691,7 @@ func TestAScopeChangesNewContextWorksAHeldMailboxOnlyOnceTheOldOneHandsItOver(t 
 		reg := one[nativeclient.SendRegistration](t, effects)
 		r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
 			RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
-			Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
+			Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.tail(), TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
 		}})
 		effects = r.run(r.step(nativeclient.RoleHeld{Now: r.now, Context: n, Role: heldRole(1, 7, map[string]listenerwire.RoleClaimProject{
 			roleProject: {HandledPosition: 10, ExpiryFloor: 10},
@@ -727,7 +753,7 @@ func TestANewContextsHoldTakenAfterTheOldContextsRetirementWentReadsOnTheDrop(t 
 	reg := one[nativeclient.SendRegistration](t, effects)
 	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.tail(), TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
 	}})
 	retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, RequestID: reg.Request.RequestID,
 		Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg.Request, 8, 3, r.now), MailboxStreamID: streamA},

@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -116,9 +117,12 @@ func roleSubjectOf(t *testing.T, project string) string {
 	return subject
 }
 
-// triageClaim is the canonical claim answer of role triage held by the rig's session at (1, 7),
-// each project at its handled position and expiry floor.
-func triageClaim(positions map[string]uint64) []byte {
+// triageClaim is triageClaimAt at the rig's epoch 7.
+func triageClaim(positions map[string]uint64) []byte { return triageClaimAt(7, positions) }
+
+// triageClaimAt is the canonical claim answer of role triage held by the rig's session at (1,
+// epoch), each project at its handled position and expiry floor.
+func triageClaimAt(epoch uint64, positions map[string]uint64) []byte {
 	projects := ""
 	for _, project := range slices.Sorted(maps.Keys(positions)) {
 		if projects != "" {
@@ -126,7 +130,7 @@ func triageClaim(positions map[string]uint64) []byte {
 		}
 		projects += fmt.Sprintf(`%q:{"handled_position":%d,"expiry_floor":%d}`, project, positions[project], positions[project])
 	}
-	return []byte(fmt.Sprintf(`{"protocol":1,"holder":{"session":%q,"client_instance_id":"instance-1"},"holder_generation":1,"holder_epoch":7,"projects":{%s}}`, session, projects))
+	return []byte(fmt.Sprintf(`{"protocol":1,"holder":{"session":%q,"client_instance_id":"instance-1"},"holder_generation":1,"holder_epoch":%d,"projects":{%s}}`, session, epoch, projects))
 }
 
 // sessionLiveOf is the rig session's live subject of context cid.
@@ -247,7 +251,7 @@ func (r *reasonsRig) serve(read sessionRoleRead) {
 		last = c.seq
 		sent++
 	}
-	r.answerRoleRead(read.p, native.RoleCatchupAnswer{Request: read.req.Request, MailboxStreamID: streamA, LastSeq: last}, read.req)
+	r.answerRoleRead(read.p, native.RoleCatchupAnswer{Request: read.req.Request, MailboxStreamID: streamA, Frames: sent, LastSeq: last}, read.req)
 }
 
 // sentReceipt is a role receipt the session published, and its request as it decodes.
@@ -424,21 +428,35 @@ func (r *reasonsRig) claimFirst(seq uint64) sentReceipt {
 	return first
 }
 
-// changeScope moves the session to the context of scope-n, which holds role triage at (1, 7) with
-// mailbox A at 10 and mailbox B at 12, and answers its tail and its registration; it returns the
-// new context.
-func (r *reasonsRig) changeScope() string {
+// stopOld moves the session to the context of scope-n, which stops the rig's context, and returns
+// the new context, whose requests wait for their answers.
+func (r *reasonsRig) stopOld() string {
 	r.t.Helper()
 	n, err := r.s.ChangeScope(testwait.Context(r.t), native.TokenAnswer{Scope: "scope-n", Projects: []string{projectA, projectB}}, []string{originTopic})
 	if err != nil {
 		r.t.Fatalf("ChangeScope: %v", err)
 	}
-	if err := r.s.HoldRole(testwait.Context(r.t), n, reasonsRole, triageClaim(map[string]uint64{projectA: 10, projectB: 12})); err != nil {
+	return n
+}
+
+// startNew has new context n hold role triage as claim answer grant names it, and answers its tail
+// and its registration.
+func (r *reasonsRig) startNew(n string, grant []byte) {
+	r.t.Helper()
+	if err := r.s.HoldRole(testwait.Context(r.t), n, reasonsRole, grant); err != nil {
 		r.t.Fatalf("HoldRole in the new context: %v", err)
 	}
 	r.answerTail(r.publishedOn(verbSubject(r.t, listenerwire.CatchupVerbTail, n), 1), 2)
 	reg := r.publishedOn(verbSubject(r.t, listenerwire.CatchupVerbRegister, n), 1)
 	answerOn(r.sessionRig, reg, listenerwire.CatchupRegisterResult{Commit: commitOf(r.registerRequest(reg), registrationSeq, 3, t0), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
+}
+
+// changeScope moves the session to a new context that holds role triage at (1, 7) with mailbox A at
+// 10 and mailbox B at 12 (stopOld, startNew), and returns that context.
+func (r *reasonsRig) changeScope() string {
+	r.t.Helper()
+	n := r.stopOld()
+	r.startNew(n, triageClaim(map[string]uint64{projectA: 10, projectB: 12}))
 	return n
 }
 
@@ -755,6 +773,51 @@ func TestAHandledReceiptAnsweredInputClaimedHoldsOnlyItsMailboxsLaterReceipts(t 
 	if v := r.roleView(r.ctx, projectB); v.Ended || v.Committed != 12 || !slices.Equal(r.hostSeqs(projectB), []uint64{11, 12}) {
 		t.Fatalf("mailbox B's view %+v with host copies %v, want B's copies 11 and 12 handled and committed", v, r.hostSeqs(projectB))
 	}
+}
+
+// A grant of role triage at the newer pair (1, 8) comes for the old context while a scope change
+// runs, and that context still owes mailbox A's receipt 11 at (1, 7). HoldRole refuses it with
+// ErrContextLeaving, and the old context keeps its hold and that receipt. Copy 12, stored after the
+// change and pushed to the old context, reaches no host there. The same grant in the new context is
+// taken: once the role service refuses the older pair's receipt, that context reads mailbox A from
+// the handled position, the host gets copy 11 again and copy 12, the receipt of 11 goes at the
+// newer pair, and the old context retires. Catches: a HoldRole that returns nil for the old
+// context, so the host claims nothing in the new one, one that tells the refusal and takes the
+// hold, which drops the receipt the old context owes, and one that keeps the mailbox from the new
+// context.
+func TestAGrantRefusedInTheOldContextIsReadInTheNewOne(t *testing.T) {
+	t.Parallel()
+	r := startReasonsRig(t, roleCopyAt(t, 11))
+	r.drainB()
+	r.serve(r.roleReadFor(r.ctx, projectA, 2))
+	owed := r.receiptFor(r.ctx, projectA, 11, 1)
+	n := r.stopOld()
+	grant := triageClaimAt(8, map[string]uint64{projectA: 10, projectB: 12})
+	if err := r.s.HoldRole(testwait.Context(t), r.ctx, reasonsRole, grant); !errors.Is(err, nativeclient.ErrContextLeaving) {
+		t.Fatalf("HoldRole in the old context returned %v, want ErrContextLeaving", err)
+	}
+	if v := r.roleView(r.ctx, projectA); v.Ended || v.HolderEpoch != 7 || v.Pending != 11 {
+		t.Fatalf("the old context's role view %+v after the refused grant, want its hold at (1, 7) with receipt 11 pending", v)
+	}
+	r.push(r.ctx, projectA, roleCopyAt(t, 12))
+	r.startNew(n, grant)
+	r.answerText(owed, refused(11, native.ReceiptRefusalOtherPair))
+	read := r.roleReadFor(n, projectA, 1)
+	if read.req.Position != 10 {
+		t.Fatalf("the new context reads mailbox A from %d, want 10, the grant's handled position", read.req.Position)
+	}
+	if got := r.hostSeqs(projectA); !slices.Equal(got, []uint64{11}) {
+		t.Fatalf("the host was given mailbox A's copies %v before the new context's read, want copy 11 alone", got)
+	}
+	r.serve(read)
+	r.hostCopy(projectA, 12)
+	if got := r.hostSeqs(projectA); !slices.Equal(got, []uint64{11, 11, 12}) {
+		t.Fatalf("the host was given mailbox A's copies %v, want copy 11 again and copy 12 from the new context", got)
+	}
+	if s := r.receiptFor(n, projectA, 11, 1); s.req.HolderEpoch != 8 {
+		t.Fatalf("the new context's receipt %+v, want it at the grant's pair (1, 8)", s.req)
+	}
+	r.requestOf(listenerwire.CatchupVerbRetire, 1)
 }
 
 // A lost connection keeps a receipt's input_claimed answer and its retry deadline: the context reads

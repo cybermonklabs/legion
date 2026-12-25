@@ -813,6 +813,9 @@ func TestHoldRoleTakesOnlyTheCanonicalClaimOfThisHolder(t *testing.T) {
 			t.Errorf("HoldRole took %s", name)
 		}
 	}
+	if err := r.s.HoldRole(testwait.Context(t), r.ctx, "triage.a", claim(mine, infra)); err == nil {
+		t.Error("HoldRole took a role that is no subject token")
+	}
 	if v, held := view(); held {
 		t.Fatalf("after the refused claims the role's mailbox is held: %+v", v)
 	}
@@ -834,6 +837,102 @@ func TestHoldRoleTakesOnlyTheCanonicalClaimOfThisHolder(t *testing.T) {
 	}
 	if v, held := view(); held {
 		t.Fatalf("role view %+v after a claim that names no project, want the mailbox given up", v)
+	}
+}
+
+// HoldRole refuses a grant in a context that would never read under it, holds nothing and sends no
+// role read, and returns the error Follow returns there: ErrContextLeaving while a scope change
+// stops the context, here with its retirement in flight, an error naming the context once it has
+// retired and closed, the service's refusal once it refused the context's registration for good,
+// and ErrEnding once the session's end began. Catches: a HoldRole that returns nil for a hold the
+// machine takes and never reads, so the host believes that it holds a role whose stored copies
+// nobody brings.
+func TestHoldRoleRefusesAGrantItsContextWouldNeverRead(t *testing.T) {
+	t.Parallel()
+	settled := func(t *testing.T) *sessionRig {
+		t.Helper()
+		r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
+		r.connect(2)
+		r.readDone()
+		return r
+	}
+	// leaving is a rig whose context a scope change stops, and the retirement that context sent once
+	// the new context's registration was in force.
+	leaving := func(t *testing.T) (*sessionRig, published) {
+		t.Helper()
+		r := settled(t)
+		n, err := r.s.ChangeScope(testwait.Context(t), native.TokenAnswer{Scope: "scope-n", Projects: []string{"INFRA"}}, []string{originTopic})
+		if err != nil {
+			t.Fatalf("ChangeScope: %v", err)
+		}
+		r.answerTail(r.publishedOn(verbSubject(t, listenerwire.CatchupVerbTail, n), 1), 2)
+		reg := r.publishedOn(verbSubject(t, listenerwire.CatchupVerbRegister, n), 1)
+		answerOn(r, reg, listenerwire.CatchupRegisterResult{Commit: commitOf(r.registerRequest(reg), registrationSeq, 2, t0), MailboxStreamID: streamA, AccountedSeq: 2, AccountedAt: t0}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
+		return r, r.requestOf(listenerwire.CatchupVerbRetire, 1)
+	}
+	for _, tc := range []struct {
+		name  string
+		start func(t *testing.T) *sessionRig
+		want  func(cid string, err error) bool
+	}{{
+		name:  "a context a scope change stops",
+		start: func(t *testing.T) *sessionRig { r, _ := leaving(t); return r },
+		want:  func(_ string, err error) bool { return errors.Is(err, nativeclient.ErrContextLeaving) },
+	}, {
+		name: "a context that retired and closed",
+		start: func(t *testing.T) *sessionRig {
+			r, retire := leaving(t)
+			answerOn(r, retire, *retiredBy(r.retireRequest(retire)), native.EncodeContextCommitAnswer)
+			testwait.Until(t, "the old context's connection to close", func() (bool, bool) { return retire.link.isClosed(), retire.link.isClosed() })
+			return r
+		},
+		want: func(cid string, err error) bool {
+			return err != nil && strings.Contains(err.Error(), "holds no context "+cid)
+		},
+	}, {
+		name: "a context whose registration was refused for good",
+		start: func(t *testing.T) *sessionRig {
+			r := startSessionRig(t, nil, nil)
+			reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
+			reg.link.in <- &nats.Msg{Subject: reg.msg.Reply, Header: nats.Header{"Nats-Service-Error-Code": {"400"}, "Nats-Service-Error": {"bad_request"}}}
+			r.countOf(nativeclient.CountRefusal, 1)
+			return r
+		},
+		want: func(_ string, err error) bool {
+			var refused *nativeclient.ServiceRefused
+			return errors.As(err, &refused) && refused.Code == "bad_request"
+		},
+	}, {
+		name: "a session that is ending",
+		start: func(t *testing.T) *sessionRig {
+			r := settled(t)
+			endOf(t, r.s)
+			r.requestOf(listenerwire.CatchupVerbRetire, 1)
+			return r
+		},
+		want: func(_ string, err error) bool { return errors.Is(err, nativeclient.ErrEnding) },
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := tc.start(t)
+			err := r.s.HoldRole(testwait.Context(t), r.ctx, reasonsRole, triageClaim(map[string]uint64{projectA: 10}))
+			if !tc.want(r.ctx, err) {
+				t.Fatalf("HoldRole returned %v, want the refusal that names why the context takes no hold", err)
+			}
+			if follow := r.s.Follow(testwait.Context(t), r.ctx, []string{extraTopic}); follow == nil || follow.Error() != err.Error() {
+				t.Fatalf("Follow returned %v in the context whose hold was refused with %v, want one answer from both", follow, err)
+			}
+			if v, held, err := nativeclient.SessionRoleView(testwait.Context(t), r.s, r.ctx, projectA, reasonsRole); err != nil || held {
+				t.Fatalf("after the refused hold the role view is %+v (held %t, %v), want no hold", v, held, err)
+			}
+			reads, err := native.RoleCatchupSubject(session, r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(r.published.all(), func(p published) bool { return p.msg.Subject == reads }) {
+				t.Fatal("the refused hold sent a role read")
+			}
+		})
 	}
 }
 

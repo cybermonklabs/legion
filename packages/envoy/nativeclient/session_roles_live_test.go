@@ -3,6 +3,7 @@
 package nativeclient_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -64,6 +65,12 @@ type roleService struct {
 	// answers name, each at or below the answer's last_seq.
 	items []stored
 	gaps  []native.FrameGap
+	// floor is the project's expiry floor: a role read's answer names each copy at or below it as
+	// an expired gap, and no frame carries it.
+	floor uint64
+	// lose, when not nil, says that a message of the stand-in's nth role read (from 1) is lost on
+	// its way: the frame msg of the item at seq, or the read's answer for seq 0.
+	lose func(n int, seq uint64, msg *nats.Msg) bool
 	// holdReads leaves each role read to the test, which serves it with serve.
 	holdReads bool
 	// during, when not nil, runs as the stand-in serves its nth role read (from 1), after the
@@ -257,12 +264,14 @@ func serviceFrameBytes(msg *nats.Msg) (int, error) {
 
 // serve answers role read c as the role service does: the catch-up frame of each stored item above
 // its requested position, each chained to the one before, up to the first of the request's bounds
-// it reaches, then its answer with the stand-in's gaps at or below the page's last frame. It runs
-// on the subscription's goroutine unless reads are held.
+// it reaches, then its answer, which names the frames it sent, the end of the page's range and the
+// gaps at or below that end. A copy at or below the project's expiry floor counts toward the frame
+// bound and goes as a gap of the answer, with no frame. It runs on the subscription's goroutine
+// unless reads are held.
 func (svc *roleService) serve(c roleCall[native.RoleCatchupRequest]) {
 	svc.mu.Lock()
 	svc.served++
-	n, during := svc.served, svc.during
+	n, during, lose, floor := svc.served, svc.during, svc.lose, svc.floor
 	stream, items, gaps := svc.stream, slices.Clone(svc.items), slices.Clone(svc.gaps)
 	svc.mu.Unlock()
 	req := c.req
@@ -271,15 +280,21 @@ func (svc *roleService) serve(c roleCall[native.RoleCatchupRequest]) {
 		return
 	}
 	page := servedPage{req: req, lastSeq: req.Position}
+	head := req.Position
+	var named []native.FrameGap
 	var bytes int64
 	for _, item := range items {
 		if item.seq <= req.Position {
 			continue
 		}
-		if len(page.seqs) == req.MaxFrames {
+		if len(page.seqs)+len(named) == req.MaxFrames {
 			break
 		}
-		msg, err := svc.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: req.Request, LastSequence: page.lastSeq}, item, stream)
+		if item.gapKind == "" && item.seq <= floor {
+			named, page.lastSeq = append(named, scalarGap(native.GapKindExpired, item.seq)), item.seq
+			continue
+		}
+		msg, err := svc.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: req.Request, LastSequence: head}, item, stream)
 		var size int
 		if err == nil {
 			size, err = serviceFrameBytes(msg)
@@ -291,27 +306,31 @@ func (svc *roleService) serve(c roleCall[native.RoleCatchupRequest]) {
 		if bytes+int64(size) > req.MaxBytes {
 			break
 		}
-		if err := svc.conn.PublishMsg(msg); err != nil {
-			svc.t.Errorf("the role read's frame of %+v: %v", item, err)
-			return
+		if lose == nil || !lose(n, item.seq, msg) {
+			if err := svc.conn.PublishMsg(msg); err != nil {
+				svc.t.Errorf("the role read's frame of %+v: %v", item, err)
+				return
+			}
 		}
 		bytes += int64(size)
-		page.seqs, page.sizes, page.lastSeq = append(page.seqs, item.seq), append(page.sizes, size), item.seq
+		page.seqs, page.sizes, page.lastSeq, head = append(page.seqs, item.seq), append(page.sizes, size), item.seq, item.seq
 	}
 	if during != nil {
 		during(n, req)
 	}
-	var below []native.FrameGap
 	for _, g := range gaps {
 		highest := g.CoveredSeq
 		if g.Form == native.GapFormRange {
 			highest = g.Through
 		}
 		if *highest <= page.lastSeq {
-			below = append(below, g)
+			named = append(named, g)
 		}
 	}
-	data, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: req.Request, MailboxStreamID: stream, LastSeq: page.lastSeq, Gaps: below}, req)
+	if lose != nil && lose(n, 0, nil) {
+		return
+	}
+	data, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: req.Request, MailboxStreamID: stream, Frames: len(page.seqs), LastSeq: page.lastSeq, Gaps: named}, req)
 	if err == nil {
 		err = c.msg.Respond(data)
 	}
@@ -1194,6 +1213,314 @@ func TestLibsVRoleRetentionCase9AfterARestoreTheRoleMailboxTakesTheStreamReplace
 	}
 	r.svc.commit(r.wantReceipt(32, 1, 1, 7))
 	r.awaitRole("receipt 32 committed", func(v nativeclient.RoleView) bool { return v.Committed == 32 && v.Pending == 0 })
+}
+
+// startPaidHold starts a session that holds the role at 10 with a page's frame bound at 100, with
+// configure's changes, when it is not nil, to its config, and returns it once its hold's read is
+// paid, its context reads nothing and no answer is due.
+func startPaidHold(t *testing.T, configure func(*nativeclient.SessionConfig), prepare ...func(*roleService)) *roleLive {
+	t.Helper()
+	r := startRoleLiveWith(t, liveHeldRole(1, 7, 10), func(cfg *nativeclient.SessionConfig) {
+		cfg.RoleBuffer = nativeclient.RoleBuffer{PageFrames: 100}
+		if configure != nil {
+			configure(cfg)
+		}
+	}, prepare...)
+	r.idle("the start's read ended", r.svc.stream)
+	return r
+}
+
+// idle waits until the context holds identity stream with its own read ended and no answer due.
+func (r *roleLive) idle(what, stream string) {
+	r.t.Helper()
+	r.awaitView(r.s, what, func(v nativeclient.ContextView) bool { return v.Subscribed && v.Held == stream && !v.Reading })
+	r.settled()
+}
+
+// storedWhileDown stores items while the session's connection is down, and has the session dial
+// again.
+func (r *roleLive) storedWhileDown(items ...stored) {
+	r.t.Helper()
+	r.proxy.Cut()
+	r.view(r.s, "the lost connection", func(v nativeclient.ContextView) bool { return !v.Subscribed })
+	r.svc.set(func(svc *roleService) { svc.items = append(svc.items, items...) })
+	r.proxy.Restore()
+	r.clock.Advance(liveReconnect)
+}
+
+// refuse answers role read read unavailable, in the form of the session catch-up read's refusal:
+// the contracts hold no form in which the role service answers an ordered role read unavailable.
+func (svc *roleService) refuse(read roleCall[native.RoleCatchupRequest]) {
+	svc.t.Helper()
+	wait := uint64(1000)
+	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupCatchupAnswer{RequestID: read.req.Request,
+		Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait}})
+	if err != nil {
+		svc.t.Fatal(err)
+	}
+	if err := read.msg.Respond(data); err != nil {
+		svc.t.Fatalf("answer role read %+v unavailable: %v", read.req, err)
+	}
+}
+
+// wantReads waits until the role read whose first request is the first the stand-in took (from 1)
+// has ended, moving the session's clock to each retry it arms meanwhile, and requires its requests
+// to ask from want, none to follow them, and each request to name an id of its own.
+func (r *roleLive) wantReads(first int, want ...uint64) {
+	r.t.Helper()
+	r.until("the role read's end", func() bool {
+		took := len(r.svc.reads.all())
+		return took >= first && (took >= first+len(want) || !r.roleView().Reading)
+	})
+	r.flushed(r.s)
+	reqs := r.svc.requests()
+	if got := positionsOf(reqs[first-1:]); !slices.Equal(got, want) {
+		r.t.Fatalf("the role reads asked from %v, want %v", got, want)
+	}
+	ids := map[string]bool{}
+	for _, req := range reqs {
+		if ids[req.Request] {
+			r.t.Fatalf("two role reads name request %s, want an id of its own for each", req.Request)
+		}
+		ids[req.Request] = true
+	}
+}
+
+// wantOwedRead is wantReads for a read the mailbox owes: its last request is answered with no frame
+// and a last_seq at the position it names. It then requires the host to have been shown exactly
+// shown, once each, in order.
+func (r *roleLive) wantOwedRead(first int, shown []string, want ...uint64) {
+	r.t.Helper()
+	r.wantReads(first, want...)
+	reqs := r.svc.requests()
+	last := awaitRecorded(r.t, "the last role read's answer", r.svc.pages, func(all []servedPage) (servedPage, bool) {
+		i := slices.IndexFunc(all, func(p servedPage) bool { return p.req == reqs[len(reqs)-1] })
+		if i < 0 {
+			return servedPage{}, false
+		}
+		return all[i], true
+	})
+	if len(last.seqs) != 0 || last.lastSeq != last.req.Position {
+		r.t.Fatalf("the last role read, from %d, was answered with frames %v and last_seq %d, want no frame and last_seq %d", last.req.Position, last.seqs, last.lastSeq, last.req.Position)
+	}
+	r.wantShown(shown...)
+	r.wantRepeats()
+	if n := len(r.svc.reads.all()); n != len(reqs) {
+		r.t.Fatalf("the stand-in took %d role reads after the last answer, want none", n-len(reqs))
+	}
+}
+
+// libs-v-role-retention-go case 10 on real NATS: 250 copies, 11 to 260, are stored while the
+// connection is down, the session reconnects, no message comes after, and the reconnect's first
+// role read is answered unavailable. The library asks from 10 again once that answer's wait and the
+// retry period have passed, then from 110, 210 and 260, and the host gets every copy once in stored
+// order. Catches: a library that sends no role read after a reconnect, one that ends the read after
+// its first page, which shows 100 copies, and one that ends it at the unavailable answer.
+func TestLibsVRoleRetentionCase10AReconnectsReadGoesOnPastAnUnavailableAnswerToTheTail(t *testing.T) {
+	t.Parallel()
+	r := startPaidHold(t, nil)
+	r.svc.set(func(svc *roleService) { svc.holdReads = true })
+	r.storedWhileDown(copyChain(11, 260, 10)...)
+	r.idle("the reconnect's own read ended", r.svc.stream)
+	first := r.svc.read(2)
+	r.svc.set(func(svc *roleService) { svc.holdReads = false })
+	r.svc.refuse(first)
+	r.countOf(nativeclient.CountReplyRefused, 1)
+	r.clock.Advance(sessionPeriods.CatchupAnswer)
+	r.wantOwedRead(2, copyLines(11, 260), 10, 10, 110, 210, 260)
+}
+
+// libs-v-role-retention-go case 11 on real NATS: case 10's 250 copies are stored before the
+// heartbeat's tail check names a new mailbox identity, with no reconnect and no message after. The
+// library asks from 10, 110, 210 and 260 under the new identity, and the host gets every copy once
+// in stored order. Catches: a library that sends no role read for a new identity, and one that ends
+// the read after its first page, which shows 100 copies.
+func TestLibsVRoleRetentionCase11ANewIdentitysReadGoesOnToTheTail(t *testing.T) {
+	t.Parallel()
+	r := startPaidHold(t, nil)
+	identity := id.New()
+	r.writer.SetMailboxIdentity(identity)
+	r.svc.set(func(svc *roleService) { svc.stream, svc.items = identity, copyChain(11, 260, 10) })
+	r.clock.Advance(sessionPeriods.Heartbeat)
+	r.wantOwedRead(2, append([]string{"gap stream_replaced"}, copyLines(11, 260)...), 10, 110, 210, 260)
+}
+
+// heldReport is a host that holds back its answer for the stream_replaced gap of role mailbox
+// subject until release closes.
+type heldReport struct {
+	nativeclient.Host
+	subject string
+	once    sync.Once
+	held    chan struct{}
+	release chan struct{}
+}
+
+func (h *heldReport) ReportGap(ctx context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
+	if g.Kind == native.GapKindStreamReplaced && g.MailboxSubject == h.subject {
+		h.once.Do(func() { close(h.held) })
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+			return nativeclient.HostWait, ctx.Err()
+		}
+	}
+	return h.Host.ReportGap(ctx, g)
+}
+
+// libs-v-role-retention-go case 12 on real NATS: case 10's 250 copies and reconnect, and the
+// reconnect's second page, from 110, is pending when a heartbeat's tail check names another mailbox
+// identity, whose stream_replaced report the host holds. The next heartbeat's names the first
+// identity again, and the host then answers. The library asks from 110 again, then from 210 and
+// 260, with no reconnect, and the host gets every copy once in stored order. The heartbeats come
+// before the page's own deadline, which does not pass. Catches: a library that drops the owed read
+// when the identity changes, and one that drops the page in progress alone, which nothing then asks
+// for again.
+func TestLibsVRoleRetentionCase12AnOwedReadOutlivesAnIdentityThatDoesNotLast(t *testing.T) {
+	t.Parallel()
+	const heartbeat = 30 * time.Second
+	host := &heldReport{held: make(chan struct{}), release: make(chan struct{})}
+	r := startPaidHold(t, func(cfg *nativeclient.SessionConfig) {
+		host.Host = cfg.Host
+		cfg.Host = host
+		cfg.Periods.Heartbeat, cfg.Periods.RoleAnswer = heartbeat, time.Hour
+	}, func(svc *roleService) { host.subject = svc.subject })
+	r.svc.set(func(svc *roleService) {
+		svc.during = func(n int, _ native.RoleCatchupRequest) {
+			if n == 2 {
+				svc.set(func(svc *roleService) { svc.holdReads = true })
+			}
+		}
+	})
+	r.storedWhileDown(copyChain(11, 260, 10)...)
+	first := r.svc.stream
+	r.idle("the reconnect's own read ended", first)
+	if pending := r.svc.read(3); pending.req.Position != 110 {
+		t.Fatalf("the reconnect's second page asks from %d, want 110", pending.req.Position)
+	}
+
+	other := id.New()
+	r.writer.SetMailboxIdentity(other)
+	r.clock.Advance(heartbeat)
+	testwait.Receive(t, "the other identity's report with the host", host.held)
+	r.idle("the context's own read under the other identity ended", other)
+	r.writer.SetMailboxIdentity(first)
+	r.clock.Advance(heartbeat)
+	r.idle("the context's own read under the first identity ended", first)
+	r.svc.set(func(svc *roleService) { svc.holdReads = false })
+	close(host.release)
+	r.wantOwedRead(2, slices.Concat(copyLines(11, 110), []string{"gap stream_replaced"}, copyLines(111, 260)), 10, 110, 110, 210, 260)
+	if v := r.roleView(); v.MailboxStreamID != first {
+		t.Fatalf("role view %+v after the late answer, want the traversal under %s", v, first)
+	}
+}
+
+// libs-v-role-retention-go case 13 on real NATS: the mailbox holds copies 11 to 110 at or below
+// their project's expiry floor, expired marker 111 for copy 5, and copies 112 to 161 above the
+// floor. The stand-in answers the page from 10 with the 100 expired gaps, frames 0 and last_seq
+// 110, and the page from 110 with 51 frames, the marker's among them. The host gets the 100 gaps
+// and the marker's, and then the 50 copies. The read is the one a reconnect owes, which asks once
+// more, from 161, or the one live copy 161 starts, which ends once 161 is passed. Catches: a library
+// that ends an owed read at a page with no frame, whatever its last_seq, one that takes such a
+// page's frames for lost and asks from 10 for ever, and one that leaves the marker's frame out of
+// its count, which never releases the second page.
+func TestLibsVRoleRetentionCase13CopiesBehindAPageOfGapEvidenceAloneReachTheHost(t *testing.T) {
+	t.Parallel()
+	items := slices.Concat(copyChain(11, 110, 10), []stored{roleGap(111, 110, native.GapKindExpired, 5)}, copyChain(112, 161, 111))
+	var shown []string
+	for seq := uint64(11); seq <= 110; seq++ {
+		shown = append(shown, fmt.Sprintf("gap expired %d", seq))
+	}
+	shown = slices.Concat(shown, []string{"gap expired 5"}, copyLines(112, 161))
+	floor := func(svc *roleService) { svc.floor = 110 }
+	t.Run("a reconnect", func(t *testing.T) {
+		t.Parallel()
+		r := startPaidHold(t, nil, floor)
+		r.storedWhileDown(items...)
+		r.wantOwedRead(2, shown, 10, 110, 161)
+		if second := r.svc.servedPages(3)[2]; len(second.seqs) != 51 {
+			t.Fatalf("the page from 110 had %d frames, want the marker's and the 50 copies'", len(second.seqs))
+		}
+	})
+	t.Run("a live frame", func(t *testing.T) {
+		t.Parallel()
+		r := startPaidHold(t, nil, floor)
+		r.svc.set(func(svc *roleService) { svc.items = items })
+		r.svc.push(items[len(items)-1])
+		r.wantReads(2, 10, 110)
+		r.wantShown(shown...)
+		r.wantRepeats()
+	})
+}
+
+// nothingShown fails the test where the host was shown anything of the role mailbox by now. It can
+// run on a goroutine of the stand-in's.
+func (r *roleLive) nothingShown(when string) {
+	if lines := r.lines(false); len(lines) != 0 {
+		r.t.Errorf("%s the host had been shown %q, want nothing of a page before every frame of one attempt arrived", when, lines)
+	}
+}
+
+// libs-v-role-retention-go case 14 on real NATS: copy 11 is at its project's expiry floor, and
+// copies 12 to 51 are above it. The 40 frames of the reconnect's first page are lost on their way,
+// and its answer arrives, with the expired gap of 11, frames 40 and last_seq 51. The library asks
+// from 10 again after its retry period, and then from 51, and the host gets nothing before the
+// second attempt's page, then the gap of 11 and the 40 copies, once each. Catches: a library that
+// takes a page none of whose frames arrived as a page of gaps alone, which skips the 40 copies.
+func TestLibsVRoleRetentionCase14APageWhoseFramesWereAllLostIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	r := startPaidHold(t, nil, func(svc *roleService) { svc.floor = 11 })
+	r.svc.set(func(svc *roleService) {
+		svc.lose = func(n int, seq uint64, _ *nats.Msg) bool { return n == 2 && seq != 0 }
+		svc.during = func(n int, _ native.RoleCatchupRequest) {
+			if n == 3 {
+				r.nothingShown("before the second attempt's answer")
+			}
+		}
+	})
+	r.storedWhileDown(copyChain(11, 51, 10)...)
+	r.wantOwedRead(2, append([]string{"gap expired 11"}, copyLines(12, 51)...), 10, 10, 51)
+	if first := r.svc.servedPages(2)[1]; len(first.seqs) != 40 || first.lastSeq != 51 {
+		t.Fatalf("precondition: the first attempt's answer named %d frames and last_seq %d, want 40 and 51", len(first.seqs), first.lastSeq)
+	}
+}
+
+// libs-v-role-retention-go case 15 on real NATS: case 10's 250 copies and reconnect. Of the first
+// attempt at the page from 10, the answer and the hundredth frame, of copy 110, are lost, and the
+// ninety-ninth, of copy 109, arrives only while the second attempt is pending, whose own hundredth
+// frame is lost too; its answer names 100 frames, and 99 of its own arrived. The library asks from
+// 10 a third time, then from 110, 210 and 260, and the host gets nothing before the third attempt's
+// page, then every copy once in stored order. Catches: a library that counts a frame of an earlier
+// attempt, and one that asks again only where no frame of a page arrived, each of which skips copy
+// 110.
+func TestLibsVRoleRetentionCase15AnEarlierAttemptsFrameFillsNoPlaceOfALostOne(t *testing.T) {
+	t.Parallel()
+	r := startPaidHold(t, nil)
+	r.svc.set(func(svc *roleService) {
+		var late *nats.Msg
+		svc.lose = func(n int, seq uint64, msg *nats.Msg) bool {
+			if n == 2 && seq == 109 {
+				late = msg
+				return true
+			}
+			return seq == 110 && (n == 2 || n == 3) || seq == 0 && n == 2
+		}
+		svc.during = func(n int, _ native.RoleCatchupRequest) {
+			if n == 3 {
+				if err := svc.conn.PublishMsg(late); err != nil {
+					t.Errorf("send the first attempt's late frame: %v", err)
+				}
+			}
+			if n == 4 {
+				r.nothingShown("before the third attempt's answer")
+			}
+		}
+	})
+	r.storedWhileDown(copyChain(11, 260, 10)...)
+	r.idle("the reconnect's own read ended", r.svc.stream)
+	r.svc.read(2)
+	r.clock.Advance(sessionPeriods.CatchupAnswer)
+	r.wantOwedRead(2, copyLines(11, 260), 10, 10, 10, 110, 210, 260)
+	r.countOf(nativeclient.CountStaleFrame, 1)
 }
 
 // storeRoleAt stores item at its declared global sequence; padding belongs to another mailbox.

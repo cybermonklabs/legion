@@ -210,12 +210,16 @@ func TestTheFakeHostTakesNoReportUnderAChallengeTheMachineRefused(t *testing.T) 
 
 // The liveness rule finds each lane that cannot move: an item held with the host whose call never
 // went, an item the host answered wait for with no retry armed, a role read held for its retry with
-// no role read timer armed, a refused role copy whose refusal receipt is neither pending nor
-// queued, an end owing its Close with nothing outstanding, and a change the end left in progress;
-// each case holds no failure before the tampering that breaks it. Catches: a checker that asserts
-// no liveness, which let stalls past every rig case, and one that sees no role read hold or no
-// refused role copy, so a failed role read never asked again or a refused copy whose receipt was
-// never queued passes.
+// no role read timer armed, a role read that the mailbox owes or wants with no page in flight and
+// nothing that starts it, a reconnect's or a new identity's role read that ends at a full page,
+// whatever the machine then says it owes, a page in flight with no deadline, a refused role copy
+// whose refusal receipt is neither pending nor queued, an end owing its Close with nothing
+// outstanding, and a change the end left in progress; each case holds no failure before the
+// tampering that breaks it. Catches: a checker that asserts no liveness, which let stalls past
+// every rig case, and one that sees no role read hold, no owed role read, no page in flight or no
+// refused role copy, or that takes a role read's end from the machine, so a failed role read never
+// asked again, a first role read that never went, copies past a full page or a refused copy whose
+// receipt was never queued pass.
 func TestTheInvariantCheckerFindsALaneThatCannotMove(t *testing.T) {
 	t.Parallel()
 	t.Run("a held call that never went", func(t *testing.T) {
@@ -252,6 +256,67 @@ func TestTheInvariantCheckerFindsALaneThatCannotMove(t *testing.T) {
 		delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerRoleRead, Context: r.ctx, Mailbox: r.subject})
 		r.inv.live()
 		wantFailure(t, failures(), "holds its role read for its retry with no role read timer armed")
+	})
+	for _, tc := range []struct {
+		name         string
+		owed, wanted bool
+	}{
+		{name: "an owed role read that never goes", owed: true},
+		{name: "a wanted role read that never goes", wanted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			failures := recordFailures(r.rig)
+			r.connect()
+			r.inv.live()
+			wantNoFailure(t, failures())
+			nativeclient.StopRoleRead(r.m, r.ctx, tc.owed, tc.wanted)
+			r.inv.live()
+			wantFailure(t, failures(), "owes a role read that nothing starts")
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		owe  func(t *testing.T, r *roleRig) []nativeclient.Effect
+	}{
+		{"a reconnect's role read that ends at a full page", func(_ *testing.T, r *roleRig) []nativeclient.Effect {
+			_, tail := r.reconnect()
+			return r.tailed(tail, streamA)
+		}},
+		{"a new identity's role read that ends at a full page", func(t *testing.T, r *roleRig) []nativeclient.Effect {
+			r.stream = streamB
+			tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat))).Request.RequestID
+			report := replacedReport(t, r.tailOK(tail, streamB, 160), r.subject)
+			return r.host(report.Ticket, nativeclient.HostApplied)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			failures := recordFailures(r.rig)
+			r.connect()
+			r.items = copyChain(11, 160, 10)
+			r.holdReads = true
+			first := one[nativeclient.SendRoleCatchup](t, tc.owe(t, r))
+			one[nativeclient.SendRoleCatchup](t, r.run(r.serve(first)))
+			wantNoFailure(t, failures())
+			nativeclient.StopRoleRead(r.m, r.ctx, false, false)
+			delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerRoleRead, Context: r.ctx, Mailbox: r.subject})
+			r.inv.live()
+			wantFailure(t, failures(), "owes a role read that nothing starts")
+		})
+	}
+	t.Run("a role read's page with no deadline", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 10)
+		failures := recordFailures(r.rig)
+		r.holdReads = true
+		one[nativeclient.SendRoleCatchup](t, r.connect())
+		wantNoFailure(t, failures())
+		delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerRoleRead, Context: r.ctx, Mailbox: r.subject})
+		r.inv.live()
+		wantFailure(t, failures(), "has a page of its role read in flight with no role read timer armed")
 	})
 	t.Run("a refused role copy with no receipt", func(t *testing.T) {
 		t.Parallel()
@@ -292,6 +357,31 @@ func TestTheInvariantCheckerFindsALaneThatCannotMove(t *testing.T) {
 		r.inv.live()
 		wantFailure(t, failures(), "left changes")
 	})
+}
+
+// The role rig answers each tail check and each read of the context's own mailbox at the last
+// sequence the stream stores, role copies included: 15 for the stored copy the connection finds,
+// and 20 once a live role frame of copy 20 came before the reconnect. The watermark, which moves
+// once an hour, shows the tail the machine was answered. Catches: a rig that answers the context's
+// own position 3 while the stream stores role copies above it, an answer no server gives.
+func TestTheRoleRigAnswersATailAtItsLastStoredSequence(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.items = []stored{roleCopy(15, 10)}
+	accounted := func(want uint64) {
+		t.Helper()
+		if v := r.view(); v.AccountedSeq != want {
+			t.Fatalf("view %+v, want the watermark at the stream's last sequence %d", v, want)
+		}
+	}
+	r.now = r.now.Add(2 * time.Hour)
+	r.connect()
+	accounted(15)
+	r.run(r.live(r.liveRole(roleCopy(20, 15))))
+	r.now = r.now.Add(2 * time.Hour)
+	_, tail := r.reconnect()
+	r.tailed(tail, streamA)
+	accounted(20)
 }
 
 // The withheld rule compares a count the step ended with the WithheldCopies it emitted: a count of
