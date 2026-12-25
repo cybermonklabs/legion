@@ -421,7 +421,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return err
 		}
 		if recorded {
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
+			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessStagedMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
 			return err
 		}

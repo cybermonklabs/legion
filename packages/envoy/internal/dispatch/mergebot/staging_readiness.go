@@ -50,7 +50,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		return nil, false, false, false
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	wait := false
+	peerWait, ownWait := false, false
 	for _, member := range s.Members {
 		var pr mergewindow.PullRequest
 		leaves := func(fact string) {
@@ -80,12 +80,14 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, bases[pr.BaseRef])
 		switch {
 		case err == errPeerReadPending:
-			wait = true
+			peerWait = true
 		case err == errNoWindowAdmission:
 			leaves(err.Error())
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves("issue facts unreadable")
+		case awaitsMergeabilityRead(r):
+			ownWait = true
 		case !r.Ready:
 			leaves(readinessFact(r))
 		}
@@ -93,7 +95,12 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	if !b.readinessCurrent(s.Repo, &seen) {
 		return nil, false, false, false
 	}
-	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
+	waits := peerWait || ownWait
+	return notReady, !waits && len(notReady) == 0, !waits || len(notReady) > 0, peerWait && len(notReady) == 0
+}
+
+func awaitsMergeabilityRead(r Readiness) bool {
+	return r.Reason == LeftOutFactNotRead && (r.Fact == mergewindow.UnreadMergeability || r.Fact == mergewindow.UnreadState)
 }
 
 func readinessFact(r Readiness) string {
@@ -132,21 +139,43 @@ func (b *Bot) readStagedMember(ctx context.Context, repo string, seen *evaluated
 	if found && !peerPending {
 		gate = &admission
 	}
-	if r := readyBeforeIssue(pr, gate, seen.snapshot.DefaultBranch, base); !r.Ready {
-		return r, nil
+	r := readyBeforeIssue(pr, gate, seen.snapshot.DefaultBranch, base)
+	awaits := awaitsMergeabilityRead(r)
+	if awaits && r.Fact == mergewindow.UnreadMergeability {
+		if known := readyBeforeIssue(assumedMergeable(pr), gate, seen.snapshot.DefaultBranch, base); !known.Ready && known.Reason != LeftOutFactNotRead {
+			return known, nil
+		}
 	}
-	if !found && !peerPending {
+	switch {
+	case !r.Ready && !awaits:
+		return r, nil
+	case !awaits && !found && !peerPending:
 		return Readiness{}, errNoWindowAdmission
 	}
 	results, err := b.readIssue(ctx, repo, pr, member.Head, base)
+	if awaits {
+		if err == nil {
+			if issue := refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results)); !issue.Ready && issue.Reason != LeftOutFactNotRead {
+				return issue, nil
+			}
+		}
+		return r, nil
+	}
 	if err != nil {
 		return Readiness{}, err
 	}
-	r := refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results))
-	if r.Ready && peerPending {
+	issue := refusedOnMissingCIRecord(readyWithIssue(pr.Rank.HasIssue, results))
+	if issue.Ready && peerPending {
 		return Readiness{}, errPeerReadPending
 	}
-	return r, nil
+	return issue, nil
+}
+
+func assumedMergeable(pr mergewindow.PullRequest) mergewindow.PullRequest {
+	o := *pr.GitHubReadiness
+	o.Conflict = mergewindow.MergeableYes
+	pr.GitHubReadiness = &o
+	return pr
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {

@@ -305,3 +305,201 @@ func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
 		t.Fatalf("an unavailable boot judgement defeated the database stall bound: %+v", got)
 	}
 }
+
+func unjudge(r *stagingRig, number int, head string) mergewindow.Evaluation {
+	original := r.readiness.Evaluation
+	r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(original.Admissions), func(a mergewindow.Admission) bool { return a.Number == number })
+	r.readiness.Evaluation.Heads = append(slices.Clone(original.Heads), mergewindow.HeadVerdict{Head: head,
+		PullRequests: []mergewindow.PullRequestVerdict{{Number: number, Kind: mergewindow.NotJudged}}})
+	return original
+}
+
+// After main moves, GitHub recomputes each pull request's mergeability, and a read in that gap
+// answers UNKNOWN; a readiness read taken before the move is a read at an older main. Neither is
+// a fact against the member, so the conclusion waits on the completed run for the next read: a
+// MERGEABLE answer passes the same staging at the same run, and a CONFLICTING one ends it not
+// ready with the member leaving for not_mergeable.
+func TestStagingConclusionWaitsForAMembersMergeabilityToBeReadAgain(t *testing.T) {
+	t.Parallel()
+	unknown := func(o *mergewindow.GitHubReadiness) { o.Conflict = mergewindow.MergeableUnknown }
+	olderMain := func(o *mergewindow.GitHubReadiness) { o.Base = "base-before-main-moved" }
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		unread func(*mergewindow.GitHubReadiness)
+		next   string
+	}{
+		{"land/unknown/mergeable", mergebot.ModeLand, unknown, mergewindow.MergeableYes},
+		{"land/unknown/conflicting", mergebot.ModeLand, unknown, mergewindow.MergeableConflicting},
+		{"land/older_main/mergeable", mergebot.ModeLand, olderMain, mergewindow.MergeableYes},
+		{"land/older_main/conflicting", mergebot.ModeLand, olderMain, mergewindow.MergeableConflicting},
+		{"stage/unknown/mergeable", mergebot.ModeStage, unknown, mergewindow.MergeableYes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = tc.mode
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			started := r.first(t)
+			o := r.readiness.Snapshot.PullRequests[0].GitHubReadiness
+			tc.unread(o)
+			judged := unjudge(r, 1, "head-1")
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(departures(t, r, st.ID)) != 0 {
+				t.Fatalf("an unread mergeability ended the staging or dropped its member: %+v, departures %+v", st, departures(t, r, st.ID))
+			}
+			o.Base, o.Conflict = "base", tc.next
+			r.readiness.Evaluation = judged
+			r.step(t)
+			st := r.first(t)
+			if st.ID != started.ID || len(st.Pushes) != 1 || st.Pushes[0].Run != 100 {
+				t.Fatalf("the staging did not conclude on its completed run: %+v", st)
+			}
+			got := departures(t, r, st.ID)
+			if tc.next == mergewindow.MergeableYes {
+				if st.Verdict != mergebot.StagingPassed || len(got) != 0 {
+					t.Fatalf("a MERGEABLE read did not pass the waiting staging: %+v, departures %+v", st, got)
+				}
+				return
+			}
+			if one := got[1]; st.Verdict != mergebot.StagingNotReady || len(got) != 1 || one.reason != mergebot.LeftNotReady || one.test != string(mergebot.LeftOutNotMergeable) || one.run != 100 {
+				t.Fatalf("a CONFLICTING read did not end the staging with #1 leaving not_mergeable: %+v, departures %+v", st, got)
+			}
+		})
+	}
+}
+
+func TestStagingConclusionStallsAMemberWhoseMergeabilityStaysUnread(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	r.readiness.Snapshot.PullRequests[0].GitHubReadiness.Conflict = mergewindow.MergeableUnknown
+	unjudge(r, 1, "head-1")
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	st := r.first(t)
+	if st.Verdict != "" || !st.EndedAt.IsZero() {
+		t.Fatalf("an unread mergeability ended the staging before its stall bound: %+v", st)
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '31 minutes' where staging=$1`, st.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if got := r.first(t); got.Verdict != mergebot.StagingStalled || len(got.Pushes) != 1 || len(departures(t, r, got.ID)) != 0 {
+		t.Fatalf("a mergeability unread past the stall bound did not end the staging stalled: %+v, departures %+v", got, departures(t, r, got.ID))
+	}
+}
+
+// While the window waits for another pull request's facts (GitHubReadBound), it keeps the group and
+// its run, so that wait does not end the staging at the stall bound: a gap that starts 29 minutes
+// after the run completed and clears at minute 31 passes the same run.
+func TestStagingConclusionKeepsItsRunThroughAPeerReadPastTheStallBound(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	started := r.first(t)
+	completed := func(ago string) {
+		t.Helper()
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-$2::interval where staging=$1`, started.ID, ago); err != nil {
+			t.Fatal(err)
+		}
+	}
+	judged := r.readiness.Evaluation
+	r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(judged.Admissions), func(a mergewindow.Admission) bool { return a.Number == 1 })
+	r.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{
+		Number: 1, Kind: mergewindow.NotJudged, PeerReadUntil: time.Now().Add(mergewindow.GitHubReadBound),
+	}}}}
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	completed("29 minutes")
+	r.step(t)
+	completed("31 minutes")
+	r.step(t)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 {
+		t.Fatalf("a wait for another pull request's read ended the staging at the stall bound: %+v", st)
+	}
+	r.readiness.Evaluation = judged
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || st.ID != started.ID || len(st.Pushes) != 1 || st.Pushes[0].Run != 100 {
+		t.Fatalf("the staging did not pass on its run once the other read cleared: %+v", st)
+	}
+}
+
+// A failed requirement GitHub's mergeability does not decide still drops the member while that
+// mergeability is unread, so the staging does not wait on a member that cannot pass.
+func TestStagingConclusionDropsAMemberWithAnUnreadMergeabilityAndAFailedRequirement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ failed, want string }{
+		{"issue_results", string(mergebot.LeftOutIssueResultsNotPassed)},
+		{"required_check", string(mergebot.LeftOutCheckNotPassed) + ": pr-title"},
+	} {
+		t.Run(tc.failed, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+			publishOpenGate(t, r, "TEST-1")
+			failing := false
+			r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+				if failing {
+					return acceptedIssueResults("before_merge"), nil
+				}
+				return acceptedIssueResults(), nil
+			}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			pr.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
+			unjudge(r, 1, "head-1")
+			if tc.failed == "issue_results" {
+				failing = true
+			} else {
+				pr.GitHubReadiness.HeadChecks.Contexts[1].Conclusion = "FAILURE"
+			}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			if one := departures(t, r, st.ID)[1]; st.Verdict != mergebot.StagingNotReady || one.test != tc.want || one.run != 100 {
+				t.Fatalf("an unread mergeability kept a member whose %s failed: %+v, departures %+v", tc.failed, st, departures(t, r, st.ID))
+			}
+		})
+	}
+}
+
+func TestStagingConclusionKeepsWaitingThroughAFailedIssueRead(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	pr := &r.readiness.Snapshot.PullRequests[0]
+	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+	publishOpenGate(t, r, "TEST-1")
+	unavailable := false
+	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+		if unavailable {
+			return mergebot.IssueResults{}, errors.New("gate read unavailable")
+		}
+		return acceptedIssueResults(), nil
+	}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	pr.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
+	judged := unjudge(r, 1, "head-1")
+	unavailable = true
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(departures(t, r, st.ID)) != 0 {
+		t.Fatalf("a failed issue read dropped a member that waits for its mergeability: %+v, departures %+v", st, departures(t, r, st.ID))
+	}
+	pr.GitHubReadiness.Conflict, unavailable = mergewindow.MergeableYes, false
+	r.readiness.Evaluation = judged
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 || st.Pushes[0].Run != 100 {
+		t.Fatalf("the waiting staging did not pass on its run once both reads answered: %+v", st)
+	}
+}

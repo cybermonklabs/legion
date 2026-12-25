@@ -71,6 +71,10 @@ const (
 // UnreadReviewRules identifies a readiness answer without readable effective rules.
 const UnreadReviewRules = "review_rules"
 
+// UnreadMergeability identifies a readiness answer without GitHub's MERGEABLE or CONFLICTING
+// answer at the pull request's head and base.
+const UnreadMergeability = "mergeable"
+
 // DeliveryRank is a pull request's place in the delivery order: its issue's rank in the one order
 // across every project (Ranked, deliveryrank's), its own board place and the effective rank it
 // inherits from each unfinished issue that waits on it. Known is false while the issue or its rank

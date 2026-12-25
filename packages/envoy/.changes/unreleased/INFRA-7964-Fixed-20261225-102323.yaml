@@ -1,0 +1,5 @@
+kind: Fixed
+body: A staging whose CI run ends while GitHub is still computing a member's mergeability after main moved now waits for the next read instead of dropping that member and discarding the run. A CONFLICTING answer still ends the staging, and a read that never comes ends it stalled 30 minutes after the run completed. The merge window now reads a staged member's readiness again within seconds when main moves or GitHub answers UNKNOWN.
+time: 2026-12-25T10:23:23Z
+custom:
+    Issue: INFRA-7964

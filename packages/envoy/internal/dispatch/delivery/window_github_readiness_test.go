@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -846,6 +847,101 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessRereadsAStagedMembersUnknownMergeability rereads a member of a staging still
+// in CI whose read answered UNKNOWN, as GitHub answers while it recomputes mergeability after main
+// moves, so the staging's conclusion does not wait for the sweep. A fresh UNKNOWN read is not read
+// again at once, the repair asks to run again when that read is due, and a member of an ended
+// staging is left to the sweep.
+func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	primeReadiness(t, r)
+	reads := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.directReads
+	}
+	readAt := func(offset string) {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() + $1::interval))
+			where repo = 'acme/widgets' and number = 7`, offset); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(ctx, `update merge_window_mergeable_attempts set attempted_at = clock_timestamp() + $1::interval
+			where repo = 'acme/widgets' and number = 7`, offset); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh := func(step string, wantReads int, wantConflict string) time.Duration {
+		t.Helper()
+		before := reads()
+		next, err := r.refreshGitHubReadiness(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if got := readGitHubReadinessTest(t, r); reads()-before != wantReads || got["conflict"] != wantConflict || got["base"] != "base" {
+			t.Fatalf("%s: reads %d, readiness %v; want reads %d, conflict %s at base", step, reads()-before, got, wantReads, wantConflict)
+		}
+		return next
+	}
+	stage := func(ended bool) {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict, ended_at)
+			values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]',
+				case when $1 then 'not_ready' end, case when $1 then now() end)`, ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.direct[7] = readinessTestPull("UNKNOWN", "base")
+	readAt("-1 minute")
+	stage(true)
+	if next := refresh("member of an ended staging", 0, "UNKNOWN"); next != 0 {
+		t.Fatalf("a member of an ended staging asked for another pass in %v", next)
+	}
+	stage(false)
+	if next := refresh("member of a staging in CI", 1, "UNKNOWN"); next <= 0 || next > windowReadinessUnknownRetry {
+		t.Fatalf("an UNKNOWN answer asked for its next read in %v, want within %v", next, windowReadinessUnknownRetry)
+	}
+	readAt("1 minute")
+	if next := refresh("fresh UNKNOWN read", 0, "UNKNOWN"); next <= windowReadinessUnknownRetry {
+		t.Fatalf("a read not yet due asked for a pass in %v, want when it is due", next)
+	}
+	readAt("-1 minute")
+	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+	if next := refresh("UNKNOWN read past the retry bound", 1, "MERGEABLE"); next != 0 {
+		t.Fatalf("an answered member asked for another pass in %v", next)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness = jsonb_set(github_readiness, '{base}', '"base-before-main-moved"')
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	readAt("-1 minute")
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	before := reads()
+	if next, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || reads()-before != 1 || next <= 0 || next > windowReadinessUnknownRetry {
+		t.Fatalf("an unanswered read of a staged member at an older main: err %v, reads %d, next pass in %v; want it read and retried within %v",
+			err, reads()-before, next, windowReadinessUnknownRetry)
+	}
+	before = reads()
+	if next, err := r.refreshGitHubReadiness(ctx); err != nil || reads()-before != 0 || next <= 0 || next > windowReadinessUnknownRetry {
+		t.Fatalf("a wake right after an unanswered read: err %v, reads %d, next pass in %v; want no read and the next pass within %v",
+			err, reads()-before, next, windowReadinessUnknownRetry)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	before = reads()
+	if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || reads()-before != 1 {
+		t.Fatalf("a wake after main moved past the last attempt: err %v, reads %d; want the member read at once", err, reads()-before)
+	}
+}
+
 // TestGitHubReadinessDoesNotWriteAcrossASettlementChange keeps the earlier
 // observation when a check settlement changes before the write.
 func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
@@ -903,5 +999,34 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 	}
 	if got := windowFactsOf(t, r, 7).Facts.GitHubReadiness; got == nil || !got.ReadAt.Equal(first) {
 		t.Fatalf("the stale read replaced the previous observation: %+v", got)
+	}
+}
+
+// TestGitHubReadinessPushToMainWakesTheRepairForAStagingInCI wakes the readiness repair when main
+// moves while a staging is still in CI, so its members are read at the new main before the run ends.
+func TestGitHubReadinessPushToMainWakesTheRepairForAStagingInCI(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits)
+		values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]')`); err != nil {
+		t.Fatal(err)
+	}
+	wakes := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	push := windowBodyEnvelope(t, "staging-in-ci-base", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
+	if _, err := in.route(ctx, nil, push); err != nil {
+		t.Fatal(err)
+	}
+	woke := false
+	notified := notificationsBeforeMarker(t, ctx, r.pool, wakes, MergeWindowRefreshChannel)
+	for _, n := range notified {
+		woke = woke || n.Payload == "acme/widgets"
+	}
+	if !woke {
+		t.Fatalf("a push to main woke %d refreshes, none of acme/widgets, while a staging was in CI", len(notified))
 	}
 }
