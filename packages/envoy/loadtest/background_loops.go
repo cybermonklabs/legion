@@ -440,6 +440,9 @@ var backgroundOutLoops = []backgroundOut{
 	{"GitHub call receipts", "streams this process's GitHub call receipts (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
 	{"commit stamps", "carries each commit's stamp to this process's live deliveries, in memory (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
 	{"database time shares", "logs each caller's share of this process's database time once a minute has ended, from counters in memory (internal/dispatch/accesslog/shares.go's Shares.Run); per-process state, which no write owes work"},
+	{"embedding keep-warm", "sends one short query after this process's embedding host has been idle for its configured interval, which any call to that host restarts " +
+		"(internal/dispatch/embed/keepwarm.go's KeepWarm, cmd/dispatch/embedder.go's startKeepWarm); it owes no stored work and its calls do not grow with the data or load. " +
+		"The copy leaves its interval unset because stub-embed's answer times do not depend on host idle time"},
 	{"push sender", "runs wherever DISPATCH_PUSH_VAPID_KEY or its _FILE gives it a key (cmd/dispatch/startup_push.go's startPush, cmd/dispatch/settings_push.go's collectPushSettings), as production's settings and the copy's do, " +
 		"and owes a push only to a browser push_subscriptions holds (internal/dispatch/push/deliveries.go's Sender.reconcile); the copy omits push_subscriptions (copyRules) and the replay writes none (mixBodyGens), so the copy owes it no delivery"},
 	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/artifacts.go's server.storeArtifact), so the load owes it nothing; its owed rows are the files stored before its trigger, a backfill read from the file store, " +

@@ -15,22 +15,30 @@ import (
 )
 
 var copySettingExceptions = map[string]string{
-	"DISPATCH_IDENTITY":                     "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
-	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":     "production's stack sets no signInWorkspaceDomains, so production renders none",
-	"DISPATCH_IAP_AUDIENCE":                 "a stated difference: production's stack has no IAP door, so no request of its day carries an IAP assertion, and one Dispatch takes one identity mode, cookie in production and the copy; IAP's key set is at a fixed address no setting moves (oidc.IAPKeySetURL), and TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey shows the server's IAP check verifying a stand-in key's assertion",
-	"DISPATCH_SERVED_ORIGINS":               "the copy's callers reach it at its Service alone, from no browser origin",
-	"DISPATCH_FORMER_ORIGINS":               "the copy's callers reach it at its Service alone, from no browser origin",
-	"DISPATCH_TRUSTED_PROXY_RANGES":         "the copy's callers reach it at its Service alone, through no proxy",
-	"DISPATCH_CONVERSATION_FRAME_ORIGINS":   "the copy's callers reach it at its Service alone, framed by no page",
-	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":    "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	"DISPATCH_GITHUB_LINK_CALLBACK_URL":     "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	"DISPATCH_BROKER_URL":                   "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
-	"DISPATCH_BROKER_PROXY_URL":             "production's secrets broker, which no copy may reach",
-	"DISPATCH_BROKER_CA_FILE":               "production's secrets broker, which no copy may reach",
-	"DISPATCH_AZURE_TENANT_ID":              "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_CLIENT_ID":              "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":   "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_EMBED_DEPLOYMENT":       "the stub embedder serves one embeddings route, which a deployment name would only select",
+	"DISPATCH_IDENTITY":                   "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
+	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":   "production's stack sets no signInWorkspaceDomains, so production renders none",
+	"DISPATCH_IAP_AUDIENCE":               "a stated difference: production's stack has no IAP door, so no request of its day carries an IAP assertion, and one Dispatch takes one identity mode, cookie in production and the copy; IAP's key set is at a fixed address no setting moves (oidc.IAPKeySetURL), and TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey shows the server's IAP check verifying a stand-in key's assertion",
+	"DISPATCH_SERVED_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
+	"DISPATCH_FORMER_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
+	"DISPATCH_TRUSTED_PROXY_RANGES":       "the copy's callers reach it at its Service alone, through no proxy",
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS": "the copy's callers reach it at its Service alone, framed by no page",
+	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":  "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
+	"DISPATCH_GITHUB_LINK_CALLBACK_URL":   "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
+	"DISPATCH_BROKER_URL":                 "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
+	"DISPATCH_BROKER_PROXY_URL":           "production's secrets broker, which no copy may reach",
+	"DISPATCH_BROKER_CA_FILE":             "production's secrets broker, which no copy may reach",
+	"DISPATCH_AZURE_TENANT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_CLIENT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT":     "the stub embedder serves one embeddings route, which a deployment name would only select",
+	"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT": "a stated difference: the stub serves every deployment's model name through the same embeddings route and only logs the name " +
+		"(stubembed.go's stubEmbedder.answer and ServeHTTP). Unset, the server still sends both concurrent query calls to the primary and takes the first answer " +
+		"(internal/dispatch/api/search.go's queryEmbedders and embedQueryBounded); naming another deployment changes neither the stub's vectors nor its sampled or stated waits",
+	"DISPATCH_EMBED_KEEP_WARM_INTERVAL": "a stated difference: the stub has no cold deployment or host-idle penalty; each query waits its production timing draw or stated latency " +
+		"regardless of earlier calls (stubembed.go's stubEmbedder.answer and ServeHTTP). Leaving the interval unset keeps the loop off " +
+		"(cmd/dispatch/embedder.go's resolveEmbedder and newKeepWarmTarget) without shortening a replayed query's wait",
+	"DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT": "the copy leaves DISPATCH_EMBED_KEEP_WARM_INTERVAL unset because stub-embed has no idle warmth to maintain; " +
+		"the server checks but does not use a target deployment while the interval is off (cmd/dispatch/embedder.go's keepWarmDeployment and resolveEmbedder)",
 	"DISPATCH_AZURE_EMBED_KEY_FILE":         "the copy gives its stub embedder's throwaway key as DISPATCH_AZURE_EMBED_KEY from the run's Secret",
 	"NATS_SERVICE_TOKEN_FILE":               "the copy's NATS runs without auth",
 	"NATS_NKEY_SEED_FILE":                   "the copy's NATS runs without auth",
