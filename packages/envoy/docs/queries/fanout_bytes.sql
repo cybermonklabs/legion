@@ -7,9 +7,10 @@
 -- excluded: their number, data bytes, session recipients and bytes times session recipients.
 -- Receipts remain ordinary stored messages, including those with zero session recipients.
 --
--- The recipients are recipients.sql's, worked out by the same rules over the same inputs, so β_f
--- and κ_f read one day and one set of recipients. Only kind `session` counts: a role recipient
--- belongs to the role-copy count, not the session copies measured here.
+-- The recipients are recipients.sql's session recipients, worked out by its rules over the same
+-- inputs, so β_f and κ_f read one day and one set of them; a durable line makes only a durable
+-- recipient, which this file does not count. Only kind `session` counts: a role recipient belongs
+-- to the role-copy count, not the session copies measured here.
 -- A notice's delivery belongs to its own sequence, never the message that caused it.
 
 SET TimeZone = 'UTC';

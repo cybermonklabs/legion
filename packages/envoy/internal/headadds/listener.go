@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"os/exec"
@@ -33,7 +32,12 @@ const (
 	listenerToken      = "headadds-listener-token"
 )
 
-const listenerRunAtLeast = 40 * time.Second
+// listenerRunLength is the length of each listener run. The kept-lane sweep passes at a fixed phase
+// of the wall clock's five-minute interval (cmd/listener's roleWakeInterval), so one interval and a
+// margin hold a pass in every run however its start falls, and the three runs observe windows of one
+// length: a run that ended at its first pass could end early and miss a periodic request a longer
+// run sends.
+const listenerRunLength = 5*time.Minute + 20*time.Second
 
 const relayPaused = "session relay paused: the session answered no frame within the receipt wait"
 
@@ -109,12 +113,10 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 
 	listenerCall(t, url, http.MethodDelete, "/v1/sessions/"+listenerSession, nil, http.StatusOK)
 
-	p.holdUntil(t, started.Add(listenerRunAtLeast))
-	testwait.Until(t, "the listener's first kept-lane sweep pass", func() (string, bool) {
-		p.running(t)
-		names, _ := seriesNames(t, url+"/metrics")
-		return fmt.Sprint(names), slices.Contains(names, keptSweepPasses)
-	})
+	p.holdUntil(t, started.Add(listenerRunLength))
+	if names, _ := seriesNames(t, url+"/metrics"); !slices.Contains(names, keptSweepPasses) {
+		t.Fatalf("%s: the listener ran %s with no kept-lane sweep pass: %s", r.kind.label, listenerRunLength, names)
+	}
 	if strings.Contains(p.stderr.String()+p.stdout.String(), relayPaused) {
 		t.Fatalf("%s: a relay paused, so the run's requests hold its probe", r.kind.label)
 	}
