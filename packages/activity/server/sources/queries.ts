@@ -438,10 +438,11 @@ export const queries = {
     SELECT issueKey, id, argMax((ts, kind, label, href), (revisionAt, ts, kind, label, ifNull(href, ''))) AS row
     FROM markers GROUP BY issueKey, id
   ) ORDER BY at, issueKey, id`,
-  // Stage visits, read one project at a time. The view keeps its rows under FINAL in a table
-  // keyed by project, so a project predicate inside reaches that key; a read of the whole view
-  // passes the store's per-query memory limit when unmerged row versions pile up. The window
-  // filter stays outside.
+  // Stage visits, read one project at a time, in parts of the project's issue keys. The view
+  // keeps its rows under FINAL in a table keyed by project and issue, so both predicates inside
+  // reach that key; a read of a whole project passes the store's per-query memory limit, because
+  // the view builds every visit of the project with its checks before the window filter. The
+  // window filter stays outside. Without issue keys the read covers the whole project.
   stageMarkers: `SELECT issueKey, id, toUnixTimestamp64Milli(row.1) AS at, row.2 AS kind, row.3 AS label,
     row.4 AS href
   FROM (
@@ -449,8 +450,8 @@ export const queries = {
       argMax((assumeNotNull(started_at), concat('stage.', stage), coalesce(nullIf(result, ''), stage),
         CAST(NULL, 'Nullable(String)')), assumeNotNull(started_at)) AS row
     FROM (SELECT issue_key, vid, stage, started_at, result FROM events.stage_visits_public
-      WHERE project = {project:String})
-    WHERE started_at >= ${lower} AND started_at < ${upper} AND ${issueFilter}
+      WHERE project = {project:String} AND ${issueFilter})
+    WHERE started_at >= ${lower} AND started_at < ${upper}
     GROUP BY issueKey, id
   ) ORDER BY at, issueKey, id`,
 

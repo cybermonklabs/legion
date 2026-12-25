@@ -8,23 +8,42 @@ const cut = (n: number) => ({ from: 20 * n, to: 100 + 20 * n, observedAt: 200 + 
 const [c0, c1, c2, c3] = [cut(0), cut(1), cut(2), cut(3)];
 
 /**
- * A store with one issue member (`linked`) and two experiment members (`trial-a`, `trial-b`) on
- * one host. A session in `loading` is hidden from every read that needs its session row, as the
- * store hides a session whose newest batch is still loading; a session in `ended` is shown but no
- * member any more; a session in `changed` had an earlier batch loaded since the last cut.
+ * A store with one issue member (`linked`) and three experiment members (`trial-a`, `trial-b`,
+ * `early`) on one host. A session in `loading` is hidden from every read that needs its session
+ * row, as the store hides a session whose newest batch is still loading; a session in `ended` is
+ * shown but no member any more; a session in `changed` had an earlier batch loaded since the
+ * last cut. `early` has its only record before the second cut's window, so a refresh that moves
+ * the window has nothing of it to keep. With `recovery`, the store answers the two recovery
+ * reads of the production path, both with no row.
  */
 function store(state: {
   loading: Set<string>;
   ended: Set<string>;
   changed?: Set<string>;
+  recovery?: boolean;
+  /** Sessions the membership reads still return while the store shows no row for them. */
+  hidden?: Set<string>;
 }): Sources {
   const host = "trials";
   const member = (sessionId: string) =>
     !state.loading.has(sessionId) && !state.ended.has(sessionId);
+  const shown = (sessionId: string) =>
+    !state.loading.has(sessionId) && !state.hidden?.has(sessionId);
   const wanted = (cut: { sessions?: readonly SessionKey[] }, sessionId: string) =>
     !cut.sessions || cut.sessions.some((key) => key.sessionId === sessionId);
-  const all = ["linked", "trial-a", "trial-b"];
+  const all = ["linked", "trial-a", "trial-b", "early", "plain"];
+  // `early` has one record at 10; the others have records through the whole run. `early` and
+  // `plain` have no classified work, so nothing but the transcript read stages their span.
+  const records = (sessionId: string) => (sessionId === "early" ? [10] : [30, 60, 90, 110, 130]);
+  const span = (sessionId: string) =>
+    sessionId === "early" ? { from: 5, to: 15 } : { from: 10, to: 90 };
+  const classified = (sessionId: string) => sessionId !== "early" && sessionId !== "plain";
+  const recovery = {
+    async *recoverableWork() {},
+    async *recoverableWorkProofs() {},
+  } satisfies Pick<Sources, "recoverableWork" | "recoverableWorkProofs">;
   return {
+    ...(state.recovery ? recovery : {}),
     async *issues() {
       yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
     },
@@ -39,10 +58,11 @@ function store(state: {
           startedAt: 10,
           endedAt: 90,
           evidence: ["title"],
+          claimPeriods: [{ from: 10, to: 90 }],
         };
     },
     async *experiments() {
-      for (const sessionId of ["trial-a", "trial-b"])
+      for (const sessionId of ["trial-a", "trial-b", "early", "plain"])
         if (member(sessionId))
           yield {
             experimentId: "exp-1",
@@ -58,22 +78,22 @@ function store(state: {
     experimentHosts: { modern: host, legacy: null },
     async *visibleSessions(cut) {
       for (const key of cut.sessions ?? [])
-        if (!state.loading.has(key.sessionId)) yield { host: key.host, sessionId: key.sessionId };
+        if (shown(key.sessionId)) yield { host: key.host, sessionId: key.sessionId };
     },
     async *activity(cut) {
       for (const sessionId of all)
         if (wanted(cut, sessionId))
-          for (const at of [30, 60, 90, 110, 130])
+          for (const at of records(sessionId))
             if (at >= cut.from && at < cut.to) yield { host, sessionId, at, count: 1 };
     },
     async *transcriptSpans(cut) {
       for (const sessionId of all)
-        if (wanted(cut, sessionId) && !state.loading.has(sessionId))
-          yield { host, sessionId, from: 10, to: 90 };
+        if (wanted(cut, sessionId) && shown(sessionId))
+          yield { host, sessionId, ...span(sessionId) };
     },
     async *intervals(cut) {
       for (const sessionId of all)
-        if (wanted(cut, sessionId))
+        if (wanted(cut, sessionId) && classified(sessionId))
           yield {
             host,
             sessionId,
@@ -83,7 +103,8 @@ function store(state: {
     },
     async *intervalRevisions(cut) {
       for (const sessionId of all)
-        if (wanted(cut, sessionId)) yield { host, sessionId, revision: "1", certified: true };
+        if (wanted(cut, sessionId) && classified(sessionId))
+          yield { host, sessionId, revision: "1", certified: true };
     },
     async *changedSessions() {
       for (const sessionId of state.changed ?? []) yield { host, sessionId };
@@ -105,6 +126,7 @@ function rows(model: Model, session: string) {
     experiments: count("SELECT count(*) AS n FROM experiment_memberships WHERE session_id = ?"),
     activity: count("SELECT count(*) AS n FROM activity WHERE session_id = ?"),
     spans: count("SELECT count(*) AS n FROM session_spans WHERE session_id = ?"),
+    claims: count("SELECT count(*) AS n FROM membership_claims WHERE session_id = ?"),
     work: count("SELECT count(*) AS n FROM session_work_coverage WHERE session_id = ?"),
   };
 }
@@ -232,6 +254,109 @@ test("the check reads the store only for the members that a refresh's reads did 
     state.loading = new Set(["trial-a"]);
     await model.refresh(data, c2, signal());
     expect(asked).toEqual([["trial-a"]]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a full refresh reads a held session's data again, so the line names this cut", async () => {
+  const model = openModel(":memory:");
+  const state = { loading: new Set<string>(), ended: new Set<string>() };
+  const data = store(state);
+  // Without a read of what changed, the refresh reads every member again.
+  const { changedSessions: _whatChanged, ...full } = data;
+  try {
+    await model.refresh(data, c0, signal());
+    state.loading = new Set(["trial-a", "linked"]);
+    await model.refresh(full, c1, signal());
+    expect(rows(model, "trial-a")).toMatchObject({ experiments: 1 });
+    expect(notes(model)).toEqual([heldSessionsDetail("trials", 2, c1.observedAt)]);
+    // The sentence rounds to the minute, so the test reads the time it keeps.
+    expect(
+      model.db.query("SELECT DISTINCT data_at FROM held_sessions").all()
+    ).toEqual([{ data_at: c1.observedAt }]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a held session keeps the claim periods of the issue it claimed", async () => {
+  const model = openModel(":memory:");
+  const state = { loading: new Set<string>(), ended: new Set<string>() };
+  const data = store(state);
+  try {
+    await model.refresh(data, c0, signal());
+    expect(rows(model, "linked")).toMatchObject({ memberships: 1, claims: 1 });
+    state.loading = new Set(["linked"]);
+    await model.refresh(data, c1, signal());
+    expect(rows(model, "linked")).toMatchObject({ memberships: 1, claims: 1 });
+  } finally {
+    model.close();
+  }
+});
+
+test("a member whose records are all before the window is not read again and leaves", async () => {
+  const model = openModel(":memory:");
+  const state = { loading: new Set<string>(), ended: new Set<string>() };
+  const data = store(state);
+  const asked: string[][] = [];
+  const visible = data.visibleSessions;
+  data.visibleSessions = (cut, readSignal) => {
+    asked.push((cut.sessions ?? []).map(({ sessionId }) => sessionId));
+    return visible?.(cut, readSignal) ?? (async function* () {})();
+  };
+  try {
+    await model.refresh(data, c0, signal());
+    expect(rows(model, "early")).toMatchObject({ experiments: 1 });
+    // Its last record is at 10, before the second window, and the store shows no row for it.
+    state.loading = new Set(["early", "trial-a"]);
+    await model.refresh(data, c1, signal());
+    expect(asked).toEqual([["trial-a"]]);
+    expect(rows(model, "early")).toMatchObject({ experiments: 0 });
+  } finally {
+    model.close();
+  }
+});
+
+test("a held session keeps its work when the writer reads the recovery proofs", async () => {
+  const model = openModel(":memory:");
+  const state = { loading: new Set<string>(), ended: new Set<string>(), recovery: true };
+  const data = store(state);
+  try {
+    await model.refresh(data, c0, signal());
+    expect(rows(model, "trial-a")).toMatchObject({ experiments: 1, work: 1 });
+    state.loading = new Set(["trial-a"]);
+    await model.refresh(data, c1, signal());
+    expect(rows(model, "trial-a")).toMatchObject({ experiments: 1, spans: 1, work: 1 });
+    expect(notes(model)).toEqual([heldSessionsDetail("trials", 1, c0.observedAt)]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a member the store stops showing keeps its span, which its activity alone would narrow", async () => {
+  const model = openModel(":memory:");
+  const state = {
+    loading: new Set<string>(),
+    ended: new Set<string>(),
+    changed: new Set<string>(),
+    hidden: new Set<string>(),
+  };
+  const data = store(state);
+  const span = () =>
+    model.db.query("SELECT from_at, to_at FROM session_spans WHERE session_id = 'plain'").get();
+  try {
+    await model.refresh(data, c0, signal());
+    expect(span()).toEqual({ from_at: 10, to_at: 91 });
+    // The membership reads still return it, so the guard does not check it; the span read,
+    // which takes the rows the store shows at the cut, misses it.
+    state.hidden = new Set(["plain"]);
+    state.changed = new Set(["plain"]);
+    await model.refresh(data, c1, signal());
+    expect(rows(model, "plain")).toMatchObject({ experiments: 1 });
+    expect(notes(model)).toEqual([]);
+    // The kept span starts at the window; its activity alone would start it at 30.
+    expect(span()).toEqual({ from_at: 20, to_at: 111 });
   } finally {
     model.close();
   }

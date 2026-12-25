@@ -67,7 +67,11 @@ History reads in short statements against the committed cut.
 Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
-Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
+Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
+The store's view reaches its stored rows through the project and the issue, and it builds every visit of an issue with its checks before the window filter, so its memory grows with the issues in the part: one read of a project of 1,966 issues was refused at the store's 1.40 GiB limit, and so was a read of 64 of them.
+A part the store stops at its time or memory limit is halved, down to one issue, because each half is disjoint and a part yields nothing before it is whole.
+One issue the store still refuses for memory is too big for that limit, so the read leaves it unread and names it; one it stopped at its time limit is tried twice more.
+A read that names the issues it has no marks for publishes the marks of every other issue of the project, because those are whole; any other failure stops after an unknown part of the project, so none of its marks are published.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
 The note shows only in a selection that can hold that project's issues: that project, an issue scope with one of its issues, or all projects; the reader finds the note's project from `stage_marks_missing`, not from the sentence.
 The reader retries only an unavailable store, so a read the store refuses costs one try; after a read finds the store not answering (past those retries), the other projects are marked missing without a read, so an outage does not hold the writer for each project in turn.

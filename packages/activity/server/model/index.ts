@@ -3,6 +3,7 @@ import {
   isRecoveryReadFailure,
   recoveryFailureSummary,
   StoreUnavailableError,
+  UnreadIssuesError,
   UnreadSessionsError,
 } from "../sources/store";
 import type {
@@ -722,6 +723,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const memberIssueKeys = db.query<{ issue_key: string }, []>(
     "SELECT DISTINCT issue_key FROM stage_memberships"
   );
+  // A project's issues, which the stage visits read takes in parts. An issue known only
+  // through a membership has no row in `stage_issues` until this refresh's issue step ends.
+  const projectIssueKeys = db.query<{ issue_key: string }, [string]>(
+    `SELECT issue_key FROM stage_issues WHERE project = ?1
+    UNION
+    SELECT issue_key FROM stage_memberships WHERE substr(issue_key, 1, length(?1) + 1) = ?1 || '-'
+    ORDER BY issue_key`
+  );
   const missingStageMarks = db.query<{ project: string; since: number }, []>(
     "SELECT project, since FROM stage_marks_missing"
   );
@@ -948,10 +957,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             null
           );
         }
+        const delta =
+          previous &&
+          hasCertifiedGeneration() &&
+          sources.changedSessions &&
+          (!sources.experiments || experimentCoverage.get() !== null) &&
+          from >= previous.from &&
+          from <= previous.to &&
+          to >= previous.to
+            ? { ...cut, previousTo: previous.to }
+            : null;
         // The store keeps one row per session, so a session whose newest batch is still loading
         // has no visible row at the cut, and the membership reads miss it. Its absence is no end:
         // the session keeps its last data (memberships, claims, activity, markers, spans, work),
         // and the coverage says so. A session the store shows that is no member any more leaves.
+        // A full refresh reads every member again, held sessions with them, so their data is
+        // then of this cut and the coverage says that.
         if (previous && sources.visibleSessions) {
           const missing = missingMembers.all(from);
           if (missing.length > 0) {
@@ -979,7 +1000,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 sessionId,
                 firstHeldAt,
                 refreshes,
-                before?.dataAt ?? previous.observedAt
+                delta === null ? observedAt : (before?.dataAt ?? previous.observedAt)
               );
             }
             if (released.length > 0)
@@ -1035,16 +1056,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             );
           }
         }
-        const delta =
-          previous &&
-          hasCertifiedGeneration() &&
-          sources.changedSessions &&
-          (!sources.experiments || experimentCoverage.get() !== null) &&
-          from >= previous.from &&
-          from <= previous.to &&
-          to >= previous.to
-            ? { ...cut, previousTo: previous.to }
-            : null;
         if (delta && sources.changedSessions) {
           operation = stage("reading session changes");
           for await (const row of sources.changedSessions(delta, signal)) {
@@ -1342,7 +1353,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
             const rows: MarkerRecord[] = [];
             try {
-              for await (const row of sources.stageMarkers(sessionCut, project, signal)) {
+              // The project's issues, so the read takes them in parts. Without them it would
+              // read the whole project, which the store refuses past its memory limit.
+              const issueKeys = projectIssueKeys.all(project).map(({ issue_key }) => issue_key);
+              for await (const row of sources.stageMarkers(
+                { ...sessionCut, issueKeys },
+                project,
+                signal
+              )) {
                 signal.throwIfAborted();
                 rows.push(row);
               }
@@ -1352,7 +1370,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               stageGaps.set(project, { since, cause });
               if (error instanceof StoreUnavailableError) unavailable = cause;
               console.error(`Activity could not read the stage marks of ${project}.`, error);
-              continue;
+              // A read in parts names the issues it has no marks for, so what it did return is
+              // whole for every other issue: those marks are stored, and the note still says
+              // the project's stage marks are missing. Any other failure stops after an
+              // unknown part of the project, so none of its rows are stored.
+              if (!(error instanceof UnreadIssuesError)) continue;
             }
             for (const row of rows) {
               const key = `${row.issueKey}\u0000${row.id}`;
