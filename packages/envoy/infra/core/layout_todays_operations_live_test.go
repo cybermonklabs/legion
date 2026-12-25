@@ -237,7 +237,7 @@ type todayRig struct {
 	sides   map[string]*rigClient
 	streams map[string]jetstream.Stream
 	// filters are the filter subjects of the consumers a reviewed consumer create names one for,
-	// by <stream>.<consumer>; directGets are the subjects a reviewed direct get reads, by stream.
+	// by <stream>.<consumer>.
 	filters              map[string]string
 	directGets           map[string][]string
 	watcher              *rigClient
@@ -312,19 +312,28 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 		})
 		require.NoError(t, err, "the store side's create of %s", stream)
 		d.streams[stream] = s
-		storeOn(t, d.sides[stream].Conn, d.seed(t, stream), "seed")
 	}
 	for _, op := range crossings {
 		call := todayCallOf(t, op)
 		switch {
 		case call.api == "DIRECT.GET" && call.rest != "":
-			storeOn(t, d.sides[call.stream].Conn, call.rest, "seeded")
 			d.directGets[call.stream] = append(d.directGets[call.stream], call.rest)
 		case call.api == "CONSUMER.CREATE" && call.rest != "":
 			d.filters[call.stream+"."+call.consumer] = call.rest
 		}
 	}
+	for _, stream := range streams {
+		d.seedStream(t, stream)
+	}
 	return d
+}
+
+func (d *todayRig) seedStream(t *testing.T, stream string) {
+	t.Helper()
+	storeOn(t, d.sides[stream].Conn, d.seed(t, stream), "seed")
+	for _, subject := range d.directGets[stream] {
+		storeOn(t, d.sides[stream].Conn, subject, "seeded")
+	}
 }
 
 // todaySubjects are the subjects the test makes stream with: a bucket's keys, the role mailboxes'
@@ -893,17 +902,13 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		require.Empty(t, msg.Header.Get("Status"), "%s delivered no message: %v", subject, msg.Header)
 		require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+call.stream+"."+call.consumer+"."), "%s delivered %q, no message of its consumer", subject, msg.Reply)
 	case "STREAM.CREATE":
-		// The store side made the stream, so it deletes it, the client's create makes it again with
-		// the store side's configuration, and the store side stores the seed and the direct-get
-		// subjects the other operations read.
+		// The store side made the stream, so it deletes it, and the client's create makes it again
+		// with the store side's configuration.
 		require.NoError(t, rigJetStream(t, d.sides[call.stream].Conn).DeleteStream(rigContext(t), call.stream))
 		body, err := json.Marshal(jetstream.StreamConfig{Name: call.stream, Subjects: todaySubjects(t, call.stream), Storage: jetstream.MemoryStorage, AllowDirect: true})
 		require.NoError(t, err)
 		require.Equal(t, call.stream, streamInfoName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
-		storeOn(t, d.sides[call.stream].Conn, d.seed(t, call.stream), "seed")
-		for _, seeded := range d.directGets[call.stream] {
-			storeOn(t, d.sides[call.stream].Conn, seeded, "seeded")
-		}
+		d.seedStream(t, call.stream)
 	case "STREAM.UPDATE":
 		info, err := d.streams[call.stream].Info(rigContext(t))
 		require.NoError(t, err)

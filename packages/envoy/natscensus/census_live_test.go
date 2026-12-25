@@ -53,10 +53,12 @@ var names = []string{"n-1", "n-2", "n-10"}
 // destination names.
 const clusterName = "census"
 
-// The accounts a census cluster declares besides $SYS and $G.
+// The accounts of a census cluster besides $SYS and $G: alpha and beta, which every server runs,
+// and gamma, which a test adds to a server's configuration or to the declaration.
 const (
 	alpha = "ALPHA"
 	beta  = "BETA"
+	gamma = "GAMMA"
 )
 
 // wait is Options.Wait in every census here but TestTheCensusKeepsAConnectionStillAuthenticating's.
@@ -334,11 +336,28 @@ func cidOf(t *testing.T, nc *nats.Conn) uint64 {
 	return cid
 }
 
-// requirePartial requires err to be ErrPartial naming each of named, quoted as the census quotes a
-// server or an account.
+// requirePartial requires err to be ErrPartial and no silent server's refusal (ErrServerSilent),
+// naming each of named, quoted as the census quotes a server or an account.
 func requirePartial(t *testing.T, err error, named ...string) {
 	t.Helper()
 	require.ErrorIs(t, err, natscensus.ErrPartial)
+	require.NotErrorIs(t, err, natscensus.ErrServerSilent)
+	requireNamed(t, err, named...)
+}
+
+// requireSilent requires err to be a silent server's refusal, ErrServerSilent beside ErrPartial,
+// naming each of named.
+func requireSilent(t *testing.T, err error, named ...string) {
+	t.Helper()
+	require.ErrorIs(t, err, natscensus.ErrPartial)
+	require.ErrorIs(t, err, natscensus.ErrServerSilent)
+	requireNamed(t, err, named...)
+}
+
+// requireNamed requires err to name each of named, quoted as the census quotes a server or an
+// account.
+func requireNamed(t *testing.T, err error, named ...string) {
+	t.Helper()
 	for _, name := range named {
 		require.Contains(t, err.Error(), strconv.Quote(name))
 	}
@@ -671,23 +690,30 @@ func TestAServerThatRestartsBeforeItsAccountReadsStartsItsPassAgain(t *testing.T
 	require.Equal(t, c.own(t), census.Connections)
 }
 
-// n-2 restarts with an account the declaration does not name: the restarted pass asks n-2's
-// ACCOUNTZ again, and its new account refuses the census, named.
+// n-2 restarts with an account the declaration does not name before its first CONNZ page, and is
+// stopped before the first page of a pass that starts again: the restarted pass asks n-2's ACCOUNTZ
+// again, and its new account refuses the census, named, before that pass's first page, so n-2
+// cannot fall silent in it.
 func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
 	restarted := c.member("n-2")
-	acted := false
+	firstPages := 0
 	o := natscensus.WithSeam(c.options(), natscensus.Seam{BeforePage: func(server string, page int, _ []natscensus.Connection) {
-		if server != restarted.name || page != 0 || acted {
+		if server != restarted.name || page != 0 {
 			return
 		}
-		acted = true
-		c.restart(t, restarted, censusConfig("", "\n  GAMMA {}"))
+		firstPages++
+		switch firstPages {
+		case 1:
+			c.restart(t, restarted, censusConfig("", "\n  "+gamma+" {}"))
+		case 2:
+			c.stop(t, restarted)
+		}
 	}})
 	_, err := natscensus.Read(testwait.Context(t), c.census, o)
-	require.True(t, acted)
-	requirePartial(t, err, "n-2", "GAMMA")
+	require.Equal(t, 1, firstPages, "the passes of n-2 that reached a first page")
+	requirePartial(t, err, "n-2", gamma)
 }
 
 // n-2 reloads before its first CONNZ page with GAMMA, an account the census declares, and a client
@@ -696,7 +722,6 @@ func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 // n-2's account list, which names GAMMA, and the census holds the client and GAMMA's graph on n-2.
 func TestAConnectionInAnUnlistedAccountRestartsThePass(t *testing.T) {
 	t.Parallel()
-	const gamma = "GAMMA"
 	c := startCensusCluster(t, nil)
 	reloaded := c.member("n-2")
 	restarts := map[string]int{}
@@ -757,19 +782,77 @@ func TestAnUnlistedAccountThatStaysRefuses(t *testing.T) {
 		Restarted: func(server string) { restarts[server]++ },
 	})
 	_, err := natscensus.Read(testwait.Context(t), c.census, o)
-	require.ErrorIs(t, err, natscensus.ErrPartial)
+	requirePartial(t, err)
 	require.Equal(t, 3, added, "n-2's passes that met a new account")
 	require.Equal(t, map[string]int{reloaded.name: 3}, restarts)
 }
 
 // n-10 is stopped: the census of the three declared servers refuses, naming the servers that
-// answered its first ACCOUNTZ and the one that did not.
+// answered its first ACCOUNTZ and the one that did not, as a silent declared server.
 func TestAMissingDeclaredServerRefuses(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
 	c.stop(t, c.member("n-10"))
 	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
-	requirePartial(t, err, "n-1", "n-2", "n-10")
+	requireSilent(t, err, "n-1", "n-2", "n-10")
+}
+
+// n-10 is stopped once every server answered the account list, before its CONNZ is asked: the
+// census refuses as a silent declared server, naming n-10, after the stop, so from n-10's pass.
+func TestAServerStoppedDuringItsPassRefusesAsSilent(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, nil)
+	stopped := c.member("n-10")
+	reached := false
+	o := natscensus.WithSeam(c.options(), natscensus.Seam{
+		BeforePage: func(server string, page int, _ []natscensus.Connection) {
+			if server == stopped.name && page == 0 {
+				c.stop(t, stopped)
+				reached = true
+			}
+		},
+	})
+	_, err := natscensus.Read(testwait.Context(t), c.census, o)
+	require.True(t, reached, "the census refused before n-10's pass: %v", err)
+	requireSilent(t, err, stopped.name)
+}
+
+// A system-account client answers the census's account list with n-1's own beside n-1's: n-1
+// answers twice, which refuses the census, and no silent server's refusal.
+func TestADoubleAnswerRefusesAsNoSilentServer(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, nil)
+	doubled := c.member("n-1")
+	forge(t, c, natsgrant.HoldCensusAccountz, "", doubled, `{}`)
+	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
+	requirePartial(t, err, doubled.name)
+}
+
+// forge connects a client in the system account that subscribes to a census request subject, a
+// $SYS.REQ.SERVER.PING.<endpoint> subject, and answers each request there that names the server
+// asked (asked "" takes the account list, which names none), beside the servers' own answers. Its
+// answer is the one from gives when the client sends body to that endpoint of from alone.
+func forge(t *testing.T, c *censusCluster, subject, asked string, from *member, body string) {
+	t.Helper()
+	const serverRequests = "$SYS.REQ.SERVER."
+	ctx := testwait.Context(t)
+	endpoint, ok := strings.CutPrefix(subject, serverRequests+"PING.")
+	require.True(t, ok && endpoint != "" && !strings.Contains(endpoint, "."), "%s is no server PING subject", subject)
+	forger := connect(t, c.members[0], nats.UserInfo(observerUser, fixturePassword), nats.Name("forger"))
+	_, err := forger.Subscribe(subject, func(msg *nats.Msg) {
+		var request struct {
+			Name string `json:"server_name"`
+		}
+		if json.Unmarshal(msg.Data, &request) != nil || request.Name != asked {
+			return
+		}
+		answer, err := forger.RequestWithContext(ctx, serverRequests+from.srv.ID()+"."+endpoint, []byte(body))
+		if err == nil {
+			_ = msg.Respond(answer.Data)
+		}
+	})
+	require.NoError(t, err)
+	require.NoError(t, forger.Flush())
 }
 
 // A census that declares no server owes no answer, so one that heard none would read as complete:
@@ -830,24 +913,21 @@ func TestAnAnswerFromAnotherServerRefuses(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
 	asked, other := c.member("n-2"), c.member("n-10")
-	ctx := testwait.Context(t)
-	forger := connect(t, c.members[0], nats.UserInfo(observerUser, fixturePassword), nats.Name("forger"))
-	_, err := forger.Subscribe(natsgrant.HoldCensusConnz, func(msg *nats.Msg) {
-		var request struct {
-			Name string `json:"server_name"`
-		}
-		if json.Unmarshal(msg.Data, &request) != nil || request.Name != asked.name {
-			return
-		}
-		answer, err := forger.RequestWithContext(ctx, "$SYS.REQ.SERVER."+other.srv.ID()+".CONNZ", []byte(`{"auth":true}`))
-		if err == nil {
-			_ = msg.Respond(answer.Data)
-		}
-	})
-	require.NoError(t, err)
-	require.NoError(t, forger.Flush())
-	_, err = natscensus.Read(ctx, c.census, c.options())
+	forge(t, c, natsgrant.HoldCensusConnz, asked.name, other, `{"auth":true}`)
+	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
 	requirePartial(t, err, other.name)
+}
+
+// A system-account client answers n-2's CONNZ with n-2's own CONNZ answer beside n-2's: a server that
+// answers a request asked of it twice refuses the census, naming it, and no silent server's
+// refusal.
+func TestARepeatedAnswerToOneServersRequestRefusesAsNoSilentServer(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, nil)
+	asked := c.member("n-2")
+	forge(t, c, natsgrant.HoldCensusConnz, asked.name, asked, `{"auth":true}`)
+	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
+	requirePartial(t, err, asked.name)
 }
 
 // The census declares ALPHA alone, and every server lists BETA too: it refuses, naming BETA.
@@ -865,16 +945,8 @@ func TestAnUndeclaredAccountRefuses(t *testing.T) {
 // census completes and holds GAMMA's graph, with that import, on n-10 alone.
 func TestAnExtraAccountOnOneServerRefuses(t *testing.T) {
 	t.Parallel()
-	const live, gamma = "n-10", "GAMMA"
-	c := startCensusCluster(t, func(name string) string {
-		if name != live {
-			return censusConfig("", "")
-		}
-		return censusConfig("", fmt.Sprintf(`
-  %s {
-    imports = [ { stream: { account: %s, subject: "events.beta.>" } } ]
-  }`, gamma, beta))
-	})
+	const live = "n-10"
+	c := startCensusCluster(t, gammaOn(live))
 	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
 	requirePartial(t, err, live, gamma)
 
@@ -899,6 +971,48 @@ func TestAnExtraAccountOnOneServerRefuses(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"stream events.beta.>"}, fromBeta, "GAMMA's imports from BETA on %s", live)
+}
+
+// gammaOn is the configuration of a census cluster in which server alone runs GAMMA, an account the
+// census's options do not declare, importing BETA's stream.
+func gammaOn(server string) func(name string) string {
+	return func(name string) string {
+		if name != server {
+			return censusConfig("", "")
+		}
+		return censusConfig("", fmt.Sprintf(`
+  %s {
+    imports = [ { stream: { account: %s, subject: "events.beta.>" } } ]
+  }`, gamma, beta))
+	}
+}
+
+// n-1 runs GAMMA, which the census does not declare, and n-10 is stopped: the account list misses
+// n-10, and the census refuses n-1's undeclared account, which is no silent server's refusal.
+func TestAnUndeclaredAccountRefusesBesideASilentServer(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, gammaOn("n-1"))
+	c.stop(t, c.member("n-10"))
+	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
+	requirePartial(t, err, "n-1", gamma)
+}
+
+// n-10 runs GAMMA, and n-2 is stopped before its CONNZ is asked: the census refuses n-10's
+// undeclared account from the account lists it received, before n-2's pass could leave it a silent
+// server's refusal.
+func TestAnUndeclaredAccountRefusesBeforeAServerFallsSilentInItsPass(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, gammaOn("n-10"))
+	stopped := c.member("n-2")
+	o := natscensus.WithSeam(c.options(), natscensus.Seam{
+		BeforePage: func(server string, page int, _ []natscensus.Connection) {
+			if server == stopped.name && page == 0 {
+				c.stop(t, stopped)
+			}
+		},
+	})
+	_, err := natscensus.Read(testwait.Context(t), c.census, o)
+	requirePartial(t, err, "n-10", gamma)
 }
 
 // The census reads the graph of each declared account, and of $SYS and $G, on every server.

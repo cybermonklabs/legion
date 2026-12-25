@@ -9,6 +9,7 @@ go_test(
         "//:bazel_pins",  # keep
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
+    shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
@@ -46,7 +47,10 @@ _REPLAY = model_go_case_cap(
             "//tools/models/cmd/models",
         ] + ([
             ":deliverypromise_test_inner",
+            ":test_files",
+            "//:bazel_pins",
             "//bazel/go:test2json",
+            "//tests/models:delivery-promise/delivery_promise.qnt",
         ] + _REPLAY.data if model == "delivery-promise" else []),
         deadline = 300,
         env = {

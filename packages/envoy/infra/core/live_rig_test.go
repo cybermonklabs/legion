@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -43,7 +46,7 @@ import (
 
 // The live rig: a server in this process started from core's own render of a step (or of no
 // step), through the seam that skips the verifier, with Cipher's real decisions in front of it from
-// calloutd, which runs as a process so no package of this module imports a Cipher package.
+// calloutd, which runs as a process.
 
 // The static users the rig renders, each built by the hub's own builders (core.KindGrant): the
 // auth service's, a listener's own, a listener's host user, the webhook listener's host user,
@@ -244,6 +247,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
+	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
 	{natsgrant.KindDaemon, "daemon/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindMeasure, "measure/-/*", natscred.ServiceUser, natsgrant.MeasureInbox},
 	{natsgrant.KindJSRead, "jsread/-/*", natscred.ServiceUser, natsgrant.JSReadInbox},
@@ -258,6 +262,18 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+}
+
+// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
+func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
+	t.Parallel()
+	var missing []string
+	for _, kind := range config.NATSServiceKinds() {
+		if !slices.ContainsFunc(rigServices, func(s rigServiceEntry) bool { return s.kind == string(kind) }) {
+			missing = append(missing, string(kind))
+		}
+	}
+	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
 }
 
 // rigAccountOf is the platform account of kind's entry, and rigTokenOf its token.
@@ -411,8 +427,7 @@ func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.O
 
 // The broker's answer about a session's token and the proof a session's client signs, as their wire
 // spells them (oauthwire's Introspection, ExchangeClientID, ProjectScopePerson,
-// ConnectionProofMethod and ConnectionProofTarget): the rig speaks the wire rather than import a
-// Cipher package, which no package of this module imports.
+// ConnectionProofMethod and ConnectionProofTarget).
 const (
 	sessionClientID     = "dispatch-token-exchange"
 	sessionProjectScope = "person"
@@ -501,39 +516,23 @@ const noAnswer = 750 * time.Millisecond
 // caller needs an answer, so silence never reads as an empty list of answers.
 func answered(t *testing.T, conn *natsgo.Conn, subject string, body []byte) []*natsgo.Msg {
 	t.Helper()
-	inbox := conn.NewInbox() // not NewRespInbox, for jsExchange's reason
-	sub, err := conn.SubscribeSync(inbox)
-	require.NoError(t, err)
-	defer func() { _ = sub.Unsubscribe() }()
-	require.NoError(t, conn.PublishRequest(subject, inbox, body))
-	require.NoError(t, conn.Flush())
-	var got []*natsgo.Msg
-	end := time.Now().Add(noAnswer)
-	for {
-		msg, err := sub.NextMsg(time.Until(end))
-		switch {
-		case errors.Is(err, natsgo.ErrTimeout):
-			require.NotEmpty(t, got, "no answer to %s within %s", subject, noAnswer)
-			return got
-		case errors.Is(err, natsgo.ErrNoResponders):
-			continue
-		}
-		require.NoError(t, err)
-		got = append(got, msg)
-	}
+	return answeredEach(t, conn, body, subject)[subject]
 }
 
-// answeredEach is answered for each of subjects, sent together so the requests share one wait.
-func answeredEach(t *testing.T, conn *natsgo.Conn, subjects []string) map[string][]*natsgo.Msg {
+func answeredEach(t *testing.T, conn *natsgo.Conn, body []byte, subjects ...string) map[string][]*natsgo.Msg {
 	t.Helper()
 	subs := make(map[string]*natsgo.Subscription, len(subjects))
+	defer func() {
+		for _, sub := range subs {
+			_ = sub.Unsubscribe()
+		}
+	}()
 	for _, subject := range subjects {
-		inbox := conn.NewInbox()
+		inbox := conn.NewInbox() // not NewRespInbox, for jsExchange's reason
 		sub, err := conn.SubscribeSync(inbox)
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = sub.Unsubscribe() })
-		require.NoError(t, conn.PublishRequest(subject, inbox, nil))
 		subs[subject] = sub
+		require.NoError(t, conn.PublishRequest(subject, inbox, body))
 	}
 	require.NoError(t, conn.Flush())
 	end := time.Now().Add(noAnswer)

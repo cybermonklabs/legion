@@ -3,7 +3,7 @@
 # must fail: TestAMissingDeclaredServerRefuses
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -148,6 +148,9 @@
+@@ -165,6 +165,9 @@
  	}
  	var census Census
  	for _, server := range o.Servers {
@@ -13,12 +13,12 @@
  		connections, graphs, err := r.server(ctx, server, passes[server])
  		if err != nil {
  			return Census{}, err
-@@ -223,7 +226,7 @@
- 		passes[name] = pass{id: a.Server.ID, accounts: accounts}
- 	}
+@@ -249,7 +252,7 @@
  	for _, server := range r.o.Servers {
--		if _, ok := passes[server]; !ok {
-+		if _, ok := passes[server]; !ok && false {
+ 		p, ok := passes[server]
+ 		switch {
+-		case !ok:
++		case !ok && false:
  			problems = append(problems, strconv.Quote(server)+" did not answer")
- 		}
- 	}
+ 		case !loud:
+ 			if err := r.undeclared(server, p.accounts); err != nil {

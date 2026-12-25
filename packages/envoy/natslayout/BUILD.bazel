@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "natslayout_test",
+    size = "small",
     srcs = [
         "graph_digest_test.go",
         "layout_test.go",
