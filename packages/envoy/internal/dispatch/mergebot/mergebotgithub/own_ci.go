@@ -1,0 +1,469 @@
+package mergebotgithub
+
+import (
+	"archive/zip"
+	"bufio"
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+)
+
+const (
+	ownCIEvent          = "pull_request"
+	ownCITimeoutLevel   = "failure"
+	ownCITimeoutMessage = "The action '" + runner.BazelBuildStep + "' has timed out after 20 minutes."
+	ownCIEventFile      = "event.json"
+	ownCIBuildFile      = "build.json"
+	ownCIEventLimit     = 64 << 10
+	ownCIBaseKind       = "pull-request"
+	ownCIBaseKindOption = "--repo_env=LEGION_BASE_KIND="
+	ownCIBaseSHAOption  = "--repo_env=LEGION_BASE_SHA="
+	ownCIStreamLineMost = 64 << 20
+)
+
+type ownCIKept struct {
+	mu    sync.Mutex
+	facts map[ownCIKey]mergebot.OwnCI
+}
+
+type ownCIKey struct {
+	repo, head, baseRef string
+	number              int
+	run                 int64
+	attempt             int
+}
+
+func (k *ownCIKept) get(key ownCIKey) (mergebot.OwnCI, bool) {
+	if k == nil {
+		return mergebot.OwnCI{}, false
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	fact, ok := k.facts[key]
+	return fact, ok
+}
+
+func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
+	if k == nil {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.facts == nil {
+		k.facts = map[ownCIKey]mergebot.OwnCI{}
+	}
+	k.facts[key] = fact
+}
+
+// OwnCI reads the fact on pull request number's own ci at head (mergebot.OwnCIReader, INFRA-7964's
+// R16). The run is the newest run of ci.yaml that a pull_request event started at head, whatever
+// its head branch, and whichever pull request GitHub's pull_requests field names: GitHub keeps one
+// result of ci for a commit, so a pass counts whichever pull request's event started the run, and
+// an older run never counts in place of a newer one. Its newest attempt's job ci decides a pass.
+//
+// A failed job ci is a stop at the limit only where every fact holds, each read from that run's
+// own records:
+//
+//   - the jobs of the attempt (GET .../runs/<run>/attempts/<attempt>/jobs) hold one job ci of that
+//     attempt at head, which concluded failure, with Build and test as its only step whose
+//     conclusion is neither success nor skipped;
+//   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold GitHub's
+//     failure that Build and test timed out after 20 minutes, else the failure is another one;
+//   - the run has one attempt: a rerun's artifact cannot be tied to one attempt, so a timeout of a
+//     run with more than one attempt is unread;
+//   - one artifact bazel-bep, which GitHub's listing ties to that run at head and made after the
+//     attempt started, holds ownCIEventFile, which names this pull request and baseRef, and
+//     GitHub still answers the run's attempt 1 once the artifact is read;
+//   - its Bazel streams, read each to its last whole line: build.json where the test invocation
+//     started and bep.json for the last invocation (ci.yaml's Collect test reports renames
+//     build.json to bep.json where the test invocation never started). A test stream with no build
+//     stream before it is unread. A stream before the last ends with a finished event of success,
+//     the last has no finished event, and no stream shows a failed or aborted target or a failed
+//     test;
+//   - the first stream's optionsParsed holds the comparison kind pull-request and a base that is
+//     the merge base of head with the base commit the event's record names, the base at the
+//     event, not at the read.
+//
+// A read that fails, and a timeout these records do not tie to this pull request, is
+// mergebot.OwnCIUnread. Each read is the bot's call to GitHub (botRepo), and a complete read of a
+// finished run's attempt is kept (ownCIKept).
+func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef string) mergebot.OwnCI {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "repository"), err)
+	}
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, ownCIEvent, head)
+	if err != nil {
+		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
+	}
+	run, found := newestPullRequestRun(runs, head)
+	switch {
+	case !found:
+		return ownCIFact(mergebot.OwnCINotPassed, 0, "no_run")
+	case run.Status != "completed":
+		return ownCIFact(mergebot.OwnCINotPassed, run.RunID, "unfinished")
+	case run.RunAttempt == nil || *run.RunAttempt < 1:
+		return ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")
+	}
+	key := ownCIKey{repo: repo, head: head, baseRef: baseRef, number: number, run: run.RunID, attempt: *run.RunAttempt}
+	if fact, kept := r.ownCI.get(key); kept {
+		return fact
+	}
+	fact, err := r.readOwnCI(ctx, owner, name, run, number, head, baseRef)
+	if err != nil {
+		return r.ownCIReadFailed(ctx, repo, number, head, fact, err)
+	}
+	r.ownCI.keep(key, fact)
+	return fact
+}
+
+func ownCIFact(state mergebot.OwnCIState, run int64, why string) mergebot.OwnCI {
+	return mergebot.OwnCI{State: state, Run: run, Why: why}
+}
+
+func (r Reads) ownCIReadFailed(ctx context.Context, repo string, number int, head string, fact mergebot.OwnCI, err error) mergebot.OwnCI {
+	log := r.log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.WarnContext(ctx, "dispatch: merge bot: the read of the pull request's own ci is not complete",
+		"repo", repo, "number", number, "head", head, "run", fact.Run, "read", fact.Why, "error", err)
+	return fact
+}
+
+func newestPullRequestRun(runs []delivery.FetchedRun, head string) (delivery.FetchedRun, bool) {
+	var newest delivery.FetchedRun
+	found := false
+	for _, run := range runs {
+		if run.HeadSHA != head || run.Event == nil || *run.Event != ownCIEvent {
+			continue
+		}
+		if !found || cmp.Or(run.CreatedAt.Compare(newest.CreatedAt), cmp.Compare(run.RunID, newest.RunID)) > 0 {
+			newest, found = run, true
+		}
+	}
+	return newest, found
+}
+
+func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) (mergebot.OwnCI, error) {
+	attempt := *run.RunAttempt
+	fact := func(state mergebot.OwnCIState, why string) mergebot.OwnCI { return ownCIFact(state, run.RunID, why) }
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.RunID, attempt)
+	if err != nil {
+		return fact(mergebot.OwnCIUnread, "jobs"), err
+	}
+	var ci []delivery.FetchedJob
+	for _, job := range jobs {
+		if job.Name == mergebot.CICheck {
+			ci = append(ci, job)
+		}
+	}
+	switch {
+	case len(ci) == 0:
+		return fact(mergebot.OwnCINotPassed, "no_ci_job"), nil
+	case len(ci) > 1 || ci[0].RunAttempt != attempt || ci[0].HeadSHA != head:
+		return fact(mergebot.OwnCIUnread, "jobs_of_other_attempt"), errors.New("the attempt's jobs are not one job ci of that attempt at the head")
+	case ci[0].Conclusion == nil:
+		return fact(mergebot.OwnCINotPassed, "unfinished"), errors.New("the completed run's job ci has no conclusion")
+	}
+	job := ci[0]
+	switch cievidence.Conclusion(*job.Conclusion) {
+	case cievidence.ConclusionSuccess:
+		return fact(mergebot.OwnCIPassed, ""), nil
+	case cievidence.ConclusionFailure:
+	default:
+		return fact(mergebot.OwnCINotPassed, *job.Conclusion), nil
+	}
+	if !onlyBuildAndTestFailed(job) {
+		return fact(mergebot.OwnCINotPassed, "other_step"), nil
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return fact(mergebot.OwnCIUnread, "annotations"), err
+	}
+	annotations, err := r.client.CheckRunAnnotations(ctx, token, owner, name, job.CheckRunID)
+	if err != nil {
+		return fact(mergebot.OwnCIUnread, "annotations"), err
+	}
+	if !slices.ContainsFunc(annotations, func(a githubapp.CheckRunAnnotation) bool {
+		return a.Level == ownCITimeoutLevel && a.Message == ownCITimeoutMessage
+	}) {
+		return fact(mergebot.OwnCINotPassed, "no_timeout"), nil
+	}
+	if attempt != 1 {
+		return fact(mergebot.OwnCIUnread, "rerun"), nil
+	}
+	artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.RunID, runner.BazelBEPArtifact)
+	if err != nil {
+		return fact(mergebot.OwnCIUnread, "artifact"), err
+	}
+	var tied []delivery.FetchedArtifact
+	for _, a := range artifacts {
+		if a.Name == runner.BazelBEPArtifact && a.RunID == run.RunID && a.HeadSHA == head && !a.CreatedAt.IsZero() && !a.CreatedAt.Before(run.StartedAt) {
+			tied = append(tied, a)
+		}
+	}
+	if len(tied) != 1 {
+		return fact(mergebot.OwnCIUnread, "artifact"), errors.New("GitHub's listing ties no one bazel-bep artifact to the run at the head after the attempt started")
+	}
+	var records ownCIRecords
+	if err := delivery.VisitArtifactArchive(ctx, r.clock, r.client, owner, name, tied[0], bepZipLimit, records.read); err != nil {
+		return fact(mergebot.OwnCIUnread, "artifact"), err
+	}
+	latest, err := delivery.FetchWorkflowRun(ctx, r.clock, r.client, owner, name, run.RunID)
+	if err != nil {
+		return fact(mergebot.OwnCIUnread, "artifact"), err
+	}
+	if latest.RunID != run.RunID || latest.RunAttempt == nil || *latest.RunAttempt != attempt {
+		return fact(mergebot.OwnCIUnread, "rerun"), errors.New("the run has another attempt since the artifact was listed")
+	}
+	if why := records.unreadEvent(number, baseRef); why != "" {
+		return fact(mergebot.OwnCIUnread, why), nil
+	}
+	state, why := records.streams()
+	if state != mergebot.OwnCIStoppedAtLimit {
+		return fact(state, why), nil
+	}
+	base, err := r.client.MergeBase(ctx, token, owner, name, records.event.BaseSHA, head)
+	if err != nil {
+		return fact(mergebot.OwnCIUnread, "merge_base"), err
+	}
+	if records.base != base {
+		return fact(mergebot.OwnCIUnread, "base"), nil
+	}
+	return fact(mergebot.OwnCIStoppedAtLimit, ""), nil
+}
+
+func onlyBuildAndTestFailed(job delivery.FetchedJob) bool {
+	var failed []string
+	for _, step := range job.Steps {
+		if step.Conclusion == nil || *step.Conclusion != "success" && *step.Conclusion != "skipped" {
+			failed = append(failed, step.Name)
+		}
+	}
+	return slices.Equal(failed, []string{runner.BazelBuildStep})
+}
+
+type ownCIRecords struct {
+	event        ownCIEventRecord
+	hasEvent     bool
+	build, last  *ownCIStream
+	unreadStream bool
+	base         string
+}
+
+type ownCIEventRecord struct {
+	PullRequest int    `json:"pull_request"`
+	BaseRef     string `json:"base_ref"`
+	BaseSHA     string `json:"base_sha"`
+}
+
+func (o *ownCIRecords) read(archive *zip.Reader) error {
+	held := func(name string) bool {
+		return slices.ContainsFunc(archive.File, func(f *zip.File) bool { return f.Name == name })
+	}
+	if held(ownCIEventFile) {
+		if err := delivery.VisitArtifactEntry(archive, ownCIEventFile, ownCIEventLimit, func(input io.Reader) error {
+			data, err := io.ReadAll(input)
+			if err != nil {
+				return err
+			}
+			o.hasEvent = json.Unmarshal(data, &o.event) == nil
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	for _, file := range []struct {
+		name   string
+		stream **ownCIStream
+	}{{ownCIBuildFile, &o.build}, {runner.BazelBEPFile, &o.last}} {
+		if !held(file.name) {
+			continue
+		}
+		if err := delivery.VisitArtifactEntry(archive, file.name, runner.BazelBEPMaxBytes, func(input io.Reader) error {
+			stream, err := readOwnCIStream(input)
+			if err != nil {
+				o.unreadStream = true
+				_, err = io.Copy(io.Discard, input)
+				return err
+			}
+			*file.stream = &stream
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o *ownCIRecords) unreadEvent(number int, baseRef string) string {
+	switch {
+	case !o.hasEvent:
+		return "event_record"
+	case o.event.PullRequest != number || o.event.BaseRef != baseRef:
+		return "event_names_another"
+	case !commitid.Valid(o.event.BaseSHA):
+		return "event_record"
+	}
+	return ""
+}
+
+func (o *ownCIRecords) streams() (mergebot.OwnCIState, string) {
+	if o.unreadStream || o.last == nil {
+		return mergebot.OwnCIUnread, "streams"
+	}
+	streams := []*ownCIStream{o.last}
+	switch {
+	case o.build != nil && o.build.command == "build" && o.last.command == "test":
+		streams = []*ownCIStream{o.build, o.last}
+	case o.build == nil && o.last.command == "test":
+		return mergebot.OwnCIUnread, "test_stream_without_build_stream"
+	case o.build != nil || o.last.command != "build":
+		return mergebot.OwnCIUnread, "streams"
+	}
+	if slices.ContainsFunc(streams, func(s *ownCIStream) bool { return s.failure }) {
+		return mergebot.OwnCINotPassed, "bazel_failure"
+	}
+	for _, s := range streams[:len(streams)-1] {
+		switch {
+		case !s.finished:
+			return mergebot.OwnCIUnread, "streams"
+		case !s.success:
+			return mergebot.OwnCINotPassed, "bazel_failure"
+		}
+	}
+	if o.last.finished {
+		return mergebot.OwnCINotPassed, "bazel_finished"
+	}
+	first := streams[0]
+	switch {
+	case first.kind == "" || !commitid.Valid(first.base):
+		return mergebot.OwnCIUnread, "base_record"
+	case first.kind != ownCIBaseKind:
+		return mergebot.OwnCIUnread, "base_kind"
+	}
+	o.base = first.base
+	return mergebot.OwnCIStoppedAtLimit, ""
+}
+
+type ownCIStream struct {
+	command                    string
+	finished, success, failure bool
+	kind, base                 string
+}
+
+type ownCIBazelEvent struct {
+	ID struct {
+		TargetConfigured *struct{} `json:"targetConfigured"`
+		TargetCompleted  *struct {
+			Aspect string `json:"aspect"`
+		} `json:"targetCompleted"`
+	} `json:"id"`
+	Started *struct {
+		Command string `json:"command"`
+	} `json:"started"`
+	Finished *struct {
+		ExitCode *struct {
+			Code int    `json:"code"`
+			Name string `json:"name"`
+		} `json:"exitCode"`
+	} `json:"finished"`
+	OptionsParsed *struct {
+		CmdLine []string `json:"cmdLine"`
+	} `json:"optionsParsed"`
+	Completed *struct {
+		Success bool `json:"success"`
+	} `json:"completed"`
+	Aborted    *json.RawMessage `json:"aborted"`
+	TestResult *struct {
+		Status string `json:"status"`
+	} `json:"testResult"`
+	TestSummary *struct {
+		OverallStatus string `json:"overallStatus"`
+	} `json:"testSummary"`
+}
+
+var failedTestStatus = []string{"FAILED", "TIMEOUT", "REMOTE_FAILURE", "FAILED_TO_BUILD"}
+
+func readOwnCIStream(input io.Reader) (ownCIStream, error) {
+	var s ownCIStream
+	lines := bufio.NewReaderSize(input, 1<<20)
+	for {
+		line, err := readWholeLine(lines)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return ownCIStream{}, err
+		}
+		var event ownCIBazelEvent
+		if err := json.Unmarshal(line, &event); err != nil {
+			return ownCIStream{}, err
+		}
+		if event.Started != nil {
+			if s.command != "" || event.Started.Command == "" {
+				return ownCIStream{}, errors.New("the stream starts more than one invocation, or one with no command")
+			}
+			s.command = event.Started.Command
+		}
+		if f := event.Finished; f != nil {
+			s.finished = true
+			s.success = f.ExitCode != nil && f.ExitCode.Name == "SUCCESS" && f.ExitCode.Code == 0
+		}
+		if o := event.OptionsParsed; o != nil {
+			for _, option := range o.CmdLine {
+				if value, ok := strings.CutPrefix(option, ownCIBaseKindOption); ok {
+					s.kind = value
+				}
+				if value, ok := strings.CutPrefix(option, ownCIBaseSHAOption); ok {
+					s.base = value
+				}
+			}
+		}
+		target := event.ID.TargetConfigured != nil || event.ID.TargetCompleted != nil && event.ID.TargetCompleted.Aspect == ""
+		switch {
+		case target && event.Aborted != nil,
+			event.ID.TargetCompleted != nil && event.ID.TargetCompleted.Aspect == "" && event.Completed != nil && !event.Completed.Success,
+			event.TestResult != nil && slices.Contains(failedTestStatus, event.TestResult.Status),
+			event.TestSummary != nil && slices.Contains(failedTestStatus, event.TestSummary.OverallStatus):
+			s.failure = true
+		}
+	}
+	if s.command == "" {
+		return ownCIStream{}, errors.New("the stream starts no invocation")
+	}
+	return s, nil
+}
+
+func readWholeLine(lines *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := lines.ReadSlice('\n')
+		if len(line)+len(chunk) > ownCIStreamLineMost {
+			return nil, errors.New("a line of the stream passes its bound")
+		}
+		line = append(line, chunk...)
+		switch {
+		case err == nil:
+			return bytes.TrimSuffix(line, []byte("\n")), nil
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		}
+		return nil, err
+	}
+}
