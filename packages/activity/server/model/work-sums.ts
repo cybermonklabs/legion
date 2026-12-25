@@ -89,9 +89,13 @@ export function stageKeptWork(db: Database, from: number, to: number) {
     LEFT JOIN stage_interval_revisions observed USING (host, session_id)
     LEFT JOIN stage_session_work_coverage fresh USING (host, session_id)
     WHERE g.work_sums_generation_id = g.id AND g.session_spans_generation_id = g.id
-      AND (fresh.host IS NULL OR (h.host IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM stage_interval_sessions i WHERE (i.host, i.session_id) = (w.host, w.session_id)
-      )))
+      AND (fresh.host IS NULL OR (
+        (h.host IS NOT NULL OR EXISTS (
+          SELECT 1 FROM stage_retained_work kept WHERE (kept.host, kept.session_id) = (w.host, w.session_id)
+        )) AND NOT EXISTS (
+          SELECT 1 FROM stage_interval_sessions i WHERE (i.host, i.session_id) = (w.host, w.session_id)
+        )
+      ))
       AND (
         EXISTS (SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (w.host, w.session_id))
         OR EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE (e.host, e.session_id) = (w.host, w.session_id))
