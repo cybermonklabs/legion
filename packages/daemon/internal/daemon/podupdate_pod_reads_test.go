@@ -26,11 +26,19 @@ type perPodReadsRuntime struct {
 	cold   map[string]bool
 }
 
+func (r *perPodReadsRuntime) resolved(pod string) string {
+	if pod == "" {
+		return r.shared
+	}
+	return pod
+}
+
 func (r *perPodReadsRuntime) PodLacksMergedHeads(issue string) (string, bool) {
-	return r.PodLacksMergedHeadsOf(issue, r.shared)
+	return r.PodLacksMergedHeadsOf(issue, "")
 }
 
 func (r *perPodReadsRuntime) PodLacksMergedHeadsOf(_, pod string) (string, bool) {
+	pod = r.resolved(pod)
 	made, read := r.made[pod]
 	if !read || !sandboxContracts().BelowMergedHeads(made) {
 		return "", false
@@ -39,10 +47,11 @@ func (r *perPodReadsRuntime) PodLacksMergedHeadsOf(_, pod string) (string, bool)
 }
 
 func (r *perPodReadsRuntime) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
-	return r.PodLacksReviewCommitsOf(issue, r.shared, role)
+	return r.PodLacksReviewCommitsOf(issue, "", role)
 }
 
 func (r *perPodReadsRuntime) PodLacksReviewCommitsOf(_, pod string, role claim.Role) (string, runtime.DriftReason, bool) {
+	pod = r.resolved(pod)
 	made, read := r.made[pod]
 	if !read {
 		return "", runtime.DriftReason{}, false
@@ -63,18 +72,18 @@ func (r *perPodReadsRuntime) IssueKeepsVolumeOf(_, sandbox string, _ time.Time) 
 }
 
 func (r *perPodReadsRuntime) IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error {
-	return r.IssueRepositoryCacheWaitOf(issue, r.shared, repo)
+	return r.IssueRepositoryCacheWaitOf(issue, "", repo)
 }
 
 func (r *perPodReadsRuntime) IssueRepositoryCacheWaitOf(_, pod string, repo ghrepo.Repository) error {
-	if r.cold[pod] {
+	if pod = r.resolved(pod); r.cold[pod] {
 		return fmt.Errorf("pod %s needs a new clone, and the repository cache of %s is not ready", pod, repo)
 	}
 	return nil
 }
 
 func (r *perPodReadsRuntime) CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error {
-	return r.CheckIssueRepositoryCacheOf(ctx, issue, r.shared, repo)
+	return r.CheckIssueRepositoryCacheOf(ctx, issue, "", repo)
 }
 
 func (r *perPodReadsRuntime) CheckIssueRepositoryCacheOf(_ context.Context, issue, pod string, repo ghrepo.Repository) error {
@@ -189,6 +198,66 @@ func TestARoundWaitsForTheRepositoryCacheByItsOwnPodsCheckout(t *testing.T) {
 						t.Errorf("the round over pod %s (confirm %t) waits for the cache with %v, %v; want a wait only for the pod that needs a new clone (%s)", pod, confirm, wait, unread, tc.odd)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestATaskPodsRoundWaitsForTheCacheItsOwnReplacementNeeds(t *testing.T) {
+	t.Parallel()
+	keyedRound := supervise.PodRound(podUpdateKeyedPod)
+	for _, tc := range podsThatDiffer {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), keyedWorker(t, claim.RoleReviewer))
+			cold := map[string]bool{tc.odd: true}
+			rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, shared: podUpdatePod, cold: cold}
+			rig.rt.ScriptPodDrift(rig.tokens[claim.RoleReviewer], breaking(podUpdateDrift)...)
+
+			rig.sweepsSettled(3)
+			if tc.odd == podUpdateKeyedPod {
+				rig.wantNoRound("three sweeps while the task pod's replacement waits for its repository cache")
+				delete(cold, podUpdateKeyedPod)
+				rig.tick()
+			}
+			rig.awaitRound(claim.RoleReviewer, keyedRound)
+			rig.awaitAsked(claim.RoleReviewer, keyedRound)
+			rig.signal(claim.RoleReviewer, "a1b2c3d")
+			rig.settleAll()
+			rig.tick()
+			replaced := rig.awaitReplacement(1, "of the task pod, whose own replacement's cache is ready")
+			wantKeyedReplacement(t, replaced[0].Pod, rig.tokens[claim.RoleReviewer], keyedSandboxOf(t))
+		})
+	}
+}
+
+func TestATaskPodsRoundReadsTheReviewCommitGateOfItsOwnPod(t *testing.T) {
+	t.Parallel()
+	const critic = claim.Role("critic")
+	for _, tc := range podsThatDiffer {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), keyedWorker(t, critic))
+			made := map[string]sandbox.PodContract{}
+			for _, pod := range sharedAndTaskPods {
+				made[pod] = atReviewCommits(pod)
+			}
+			made[tc.odd] = belowReviewCommits(tc.odd)
+			rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, shared: podUpdatePod, made: made}
+			_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
+
+			if tc.odd != podUpdateKeyedPod {
+				rig.sweepsSettled(3)
+				rig.wantNoRound("three sweeps while only the shared pod, which runs no review role, lacks review commits")
+				return
+			}
+			reason, _ := sandboxContracts().ReviewRolesGap(belowReviewCommits(podUpdateKeyedPod), critic)
+			rig.tick()
+			if c := rig.awaitRound(critic, supervise.PodRound(podUpdateKeyedPod)); c.UpdateReasons != reason.Text {
+				t.Errorf("the task pod's round records %q, want its own review-commit gap %q", c.UpdateReasons, reason.Text)
+			}
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+				t.Errorf("the shared implementer records round %q, want none", c.UpdateRound)
 			}
 		})
 	}
