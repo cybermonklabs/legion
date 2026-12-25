@@ -310,15 +310,6 @@ filegroup(
 )
 
 filegroup(
-    name = "dispatch_broker_proof",
-    srcs = [
-        "package.json",
-        "src/dispatch-session.ts",
-    ],
-    visibility = ["//scripts:__pkg__"],
-)
-
-filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
