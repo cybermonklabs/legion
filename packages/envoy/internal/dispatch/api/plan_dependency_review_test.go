@@ -71,23 +71,15 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 				"/tasks/"+key+"/take", source.daemon, takeTaskBody(team, uuid.NewString(), source.revision(t, "deliver"))), http.StatusOK))
 			worker := source.worker(t, "session-delivery-subject")
 			binding := source.confirm(t, grant.Attempt, team, worker)
-			wantStatus(t, "accept the original reported commit", source.submit(t, grant.Attempt, binding, worker, report.Facts{
+			receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the original reported commit", source.submit(t, grant.Attempt, binding, worker, report.Facts{
 				Summary: "Produced the deliverable", Commit: wasReported, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: repo, Number: 42},
-			}), http.StatusOK)
+			}), http.StatusOK))
 			if example.carried {
 				writePull(actual, "")
-				tx, err := tour.database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback(ctx)
-				recorded, err := workflowstore.RecordTaskForwardMerges(ctx, tx, source.issue.Key, repo, 42, actual, base, []string{wasReported})
-				if err != nil || !recorded {
-					t.Fatalf("record the original report's checked head at the protected base: recorded=%t, err=%v", recorded, err)
-				}
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatal(err)
+				gate := &GateReader{s: tour.served}
+				if err := gate.recordTaskCarry(ctx, source.issue.Key, "deliver", repo, 42, base, actual, []string{receipt.ID}); err != nil {
+					t.Fatalf("record the original report's checked head at the protected base: %v", err)
 				}
 			}
 			writePull(actual, merge)
