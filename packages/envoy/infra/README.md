@@ -346,7 +346,9 @@ takes any write a listed key signs. So a rotation goes in this order:
    key from the list, restart each broker replica (a replica that served the old row refuses an
    emptied or cut-back log under it until it starts again), and restore the row, when the read
    listed the hold row: `Bootstrap` when the log is empty, otherwise the restore at the gen its
-   `RestoreGenError` names.
+   `RestoreGenError` names. The retirement window's row needs no repair: one the removed key signed
+   reads as unknown, so the auth service grants nothing by it, and the next open replaces it under
+   the new key.
 
 A key removed because it leaked takes step 4 as soon as no hold is live, since what it signed can
 no longer be trusted, and its cutover rows are deleted rather than re-signed, since it may have

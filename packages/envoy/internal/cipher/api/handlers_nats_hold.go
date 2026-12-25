@@ -57,6 +57,9 @@ type NATSHold struct {
 	// process trusts a row the other has moved past. cmd/cipherd makes one; nil gives the routes a
 	// floor of their own, as a test that runs no view does.
 	RowFloor *signedrecord.Floor
+	// WindowFloor is RowFloor for the retirement window's row, which the window's route and the
+	// same hold view read.
+	WindowFloor *signedrecord.Floor
 }
 
 // longestOperatorToken is the longest life the operator's token may have from its issue, the bound
@@ -162,8 +165,8 @@ type holdLogEntry struct {
 // operator's client read it, and what was refused, with the hold row it was refused against.
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
-	// no_row, gen_mismatch, hold_mismatch, paused_mismatch, row_exists, below_floor, clock_skew or
-	// issuer_unavailable.
+	// no_row, gen_mismatch, hold_mismatch, paused_mismatch, row_exists, below_floor, clock_skew,
+	// retirement_window, not_released, window_used or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
@@ -181,6 +184,9 @@ type holdRefusal struct {
 	// whose paused consumers a restored held row must list and the operator signs afresh; absent
 	// otherwise. The operator's client verifies it before it signs, since no route lists the log.
 	HeldEntry *holdLogEntry `json:"held_entry,omitempty"`
+	// On a 409 the retirement window decides, the window as the refused write read it, as
+	// GET /v1/nats-hold/retirement-window answers it; absent otherwise.
+	Window *retirementWindow `json:"window,omitempty"`
 }
 
 // writeHoldRefusal answers the hold routes' refusal of code with message, carrying the row and
@@ -204,6 +210,10 @@ func writeHoldRefusal(w http.ResponseWriter, status int, code, message string, c
 		if entry := conflict.HeldEntry; entry != nil {
 			body.HeldEntry = &holdLogEntry{Gen: int64(entry.Gen), Phase: entry.Phase, HoldID: entry.HoldID,
 				SignedAt: entry.SignedAt.UTC().Format(time.RFC3339Nano), Sig: entry.Sig, PausedConsumers: entry.PausedConsumers}
+		}
+		if conflict.Window != nil {
+			window := retirementWindowAnswer(*conflict.Window)
+			body.Window = &window
 		}
 	}
 	writeJSON(w, status, body)
@@ -501,6 +511,10 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 		return
 	case errors.Is(err, natshold.ErrNoRow):
 		s.writeHoldConflict(w, http.StatusNotFound, "no_row", err.Error(), conflict)
+		return
+	case errors.Is(err, natshold.ErrWindowBlocks):
+		w.Header().Set("Retry-After", retirementWindowRetryAfter)
+		s.writeHoldConflict(w, http.StatusConflict, "retirement_window", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrGenMismatch):
 		s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict)

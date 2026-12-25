@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "environment.go",
         "expiry.go",
+        "retirement.go",
         "seed.go",
         "service.go",
         "session.go",
@@ -30,6 +31,7 @@ go_test(
         "keeper_test.go",
         "printed_test.go",
         "probe_race_test.go",
+        "retirement_test.go",
         "rig_test.go",
         "seed_test.go",
         "service_test.go",

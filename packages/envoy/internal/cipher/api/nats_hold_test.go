@@ -115,9 +115,10 @@ func (r *holdRig) token(account string) string {
 }
 
 type holdAnswer struct {
-	status int
-	fields map[string]json.RawMessage
-	body   []byte
+	status     int
+	fields     map[string]json.RawMessage
+	body       []byte
+	retryAfter string
 }
 
 func (a holdAnswer) str(name string) string {
@@ -169,7 +170,7 @@ func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	answer := holdAnswer{status: response.StatusCode, body: answered}
+	answer := holdAnswer{status: response.StatusCode, body: answered, retryAfter: response.Header.Get("Retry-After")}
 	if len(bytes.TrimSpace(answered)) > 0 {
 		if err := json.Unmarshal(answered, &answer.fields); err != nil {
 			r.t.Fatalf("%s %s answered %d with a body that is no JSON object: %s", method, path, response.StatusCode, answered)

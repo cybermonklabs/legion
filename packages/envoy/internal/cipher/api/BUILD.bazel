@@ -1,6 +1,16 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:exclude settings_backend_count_test.go
+
+# keep
+RETIREMENT_WINDOW_CASES = [
+    "TestAHoldWaitsForTheRetirementWindowsWriter",
+    "TestARetirementWindowADatabaseWriterChangedReadsAsUnknown",
+    "TestASecondRetirementWindowWaitsForAHold",
+    "TestAnOpenReplacesTheWindowARetiredKeySigned",
+    "TestTheRetirementWindowOpensOnlyOnTheOperatorsSignatureOfItsNextGen",
+    "TestTheRetirementWindowOpensOnlyWhileTheHoldRowIsReleased",
+]
 
 # keep
 filegroup(name = "test_files")
@@ -20,6 +30,7 @@ go_library(
         "handlers_metadata.go",
         "handlers_nats_hold.go",
         "handlers_nats_hold_restore.go",
+        "handlers_nats_retirement_window.go",
         "handlers_oauth.go",
         "handlers_operator.go",
         "handlers_pane_sessions.go",
@@ -141,6 +152,7 @@ go_test(
         "minted_installations_test.go",
         "nats_hold_paused_test.go",
         "nats_hold_test.go",
+        "nats_retirement_window_test.go",
         "oauth_login_test.go",
         "oauth_routes_test.go",
         "other_issuer_test.go",
@@ -198,6 +210,10 @@ go_test(
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(RETIREMENT_WINDOW_CASES),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["testdata/unreadable-key-set-answers.json"],  # keep
@@ -272,6 +288,19 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_retirement_window_test",
+    size = "small",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(RETIREMENT_WINDOW_CASES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
 )
 
 # keep

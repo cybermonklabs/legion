@@ -358,6 +358,9 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if declared.Discard != deployed.Discard {
 		f.add("discard", declared.Discard, deployed.Discard, "", func(c *nats.StreamConfig) { c.Discard = declared.Discard })
 	}
+	if declared.DiscardNewPerSubject != deployed.DiscardNewPerSubject {
+		f.add("discard_new_per_subject", declared.DiscardNewPerSubject, deployed.DiscardNewPerSubject, "", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = declared.DiscardNewPerSubject })
+	}
 	limit(&f, "max_age", declared.MaxAge, deployed.MaxAge, loweredAge, func(c *nats.StreamConfig) { c.MaxAge = declared.MaxAge })
 	limit(&f, "max_bytes", declared.MaxBytes, deployed.MaxBytes, loweredBytes, func(c *nats.StreamConfig) { c.MaxBytes = declared.MaxBytes })
 	limit(&f, "max_msgs", declared.MaxMsgs, deployed.MaxMsgs, loweredMessages, func(c *nats.StreamConfig) { c.MaxMsgs = declared.MaxMsgs })
@@ -651,7 +654,7 @@ var streamRules = map[string]Rule{
 	"republish":                 declaredKey,
 	"allow_direct":              declaredKey,
 	"mirror_direct":             declaredKey,
-	"discard_new_per_subject":   serverDefault(""),
+	"discard_new_per_subject":   declaredKey,
 	"sealed":                    serverDefault(`false`).refusedOff("stream configuration update can not unseal a sealed stream"),
 	"deny_delete":               declaredKey,
 	"deny_purge":                declaredKey,

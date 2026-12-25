@@ -53,8 +53,8 @@ func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 	return schema, nil
 }
 
-func holdRoutes(cfg config.Config, st *store.Store, schema string, services []config.NATSService, tokens natscallout.PlatformTokens, floor *signedrecord.Floor) api.NATSHold {
-	hold := api.NATSHold{Pool: st.Pool, Schema: schema, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor}
+func holdRoutes(cfg config.Config, st *store.Store, schema string, services []config.NATSService, tokens natscallout.PlatformTokens, floor, windowFloor *signedrecord.Floor) api.NATSHold {
+	hold := api.NATSHold{Pool: st.Pool, Schema: schema, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor, WindowFloor: windowFloor}
 	if operator, listed := operatorEntry(services); listed && len(tokens.Verifiers) > 0 {
 		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}
@@ -75,5 +75,11 @@ func openHoldPool(st *store.Store, size int) (*pgxpool.Pool, error) {
 func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {
 	return func(ctx context.Context) (natshold.Reading, bool, error) {
 		return natshold.Read(ctx, pool, schema)
+	}
+}
+
+func windowReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.WindowReading, bool, error) {
+	return func(ctx context.Context) (natshold.WindowReading, bool, error) {
+		return natshold.ReadWindow(ctx, pool, schema)
 	}
 }

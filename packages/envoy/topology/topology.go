@@ -109,6 +109,10 @@ const (
 	FanoutStateBucket = "envoy_fanout"
 	// FanoutLivenessBucket holds fan-out's partition owners' liveness keys.
 	FanoutLivenessBucket = "envoy_fanout_liveness"
+	// RetirementsBucket holds the one record that the legacy relay is retired, under RetirementKey.
+	RetirementsBucket = "envoy_retirements"
+	// RetirementKey is RetirementsBucket's one key.
+	RetirementKey = "legacy-relay"
 )
 
 // The metadata keys of a store's configuration that the table names.
@@ -203,6 +207,9 @@ type Store struct {
 	AllowMsgTTL bool
 	// NoRollup makes a bucket refuse Nats-Rollup headers (allow_rollup_hdrs false).
 	NoRollup bool
+	// WriteOnce makes a bucket store one record of each key, ever: the server refuses a key's second
+	// write and its delete marker (discard_new_per_subject), and takes no roll-up and no purge.
+	WriteOnce bool
 	// AllowAtomic is whether the store takes atomic batch publishes (allow_atomic), which
 	// nats.go's StreamConfig cannot carry: each create sends it (CreateConfig).
 	AllowAtomic bool
@@ -366,6 +373,7 @@ func DeclaredFor(inputs Inputs) []Store {
 		rowsINFRA9386(),
 		rowsINFRA8376(),
 		rowsINFRA8633(),
+		rowsINFRA7057(),
 	)
 	for i := range stores {
 		stores[i].stamps = map[string]string{VersionMetadataKey: Version, InputsMetadataKey: digest}
@@ -387,8 +395,9 @@ func (s Store) Config() nats.StreamConfig {
 	var config nats.StreamConfig
 	switch {
 	case s.Bucket != nil:
-		config = bucketStream(s.Bucket, s.NoRollup)
+		config = bucketStream(s.Bucket, s.NoRollup || s.WriteOnce)
 		config.AllowMsgTTL = s.AllowMsgTTL
+		config.DiscardNewPerSubject, config.DenyPurge = s.WriteOnce, s.WriteOnce
 	case s.Object != nil:
 		config = objectStream(s.Object)
 	default:

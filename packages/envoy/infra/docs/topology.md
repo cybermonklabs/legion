@@ -14,7 +14,7 @@ Its streams are `ENVOY_NOTIFICATIONS` with ClickHouse's `clickhouse-notification
 key-value buckets are `envoy_dpop_proofs`, `legion_agents`, `legion_tasks`, `envoy_interests`,
 `envoy_sessions`, `envoy_known_sessions`, `envoy_roles`, `envoy_ci_state`,
 `envoy_webhook_redelivery`, `envoy_listener`, `envoy_last_seen`, `envoy_private_projects`,
-`envoy_ci_evidence`, `envoy_fanout` and `envoy_fanout_liveness`.
+`envoy_ci_evidence`, `envoy_fanout`, `envoy_fanout_liveness` and `envoy_retirements`.
 Apply the intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
 delete undeclared streams such as `ENVOY_CI_REVISIONS`. See
@@ -35,6 +35,13 @@ per-message TTL, purges denied, atomic batches and the republish of
 that INFRA-8633 and INFRA-8538 owe, so the row is unresolved: `apply` makes no such store, under
 the hold too, and prints it as `left stream ENVOY_MAILBOXES unmade: ...`; `check` prints it missing
 as owed.
+
+`envoy_retirements` holds one key, `legacy-relay`, which records that the legacy relay is retired.
+The key is written once ever, by the operator in the broker's retirement window
+([Operator grant](nats-permissions.md#operator-grant)): `discard_new_per_subject` has the hub refuse
+the key a second write and a delete marker from any user, and the stream takes no roll-up, delete or
+purge. `apply` turns those settings on in place on a bucket that lacks them, and `check` names one
+that is off.
 
 The `max_msg_size` of `ENVOY_NOTIFICATIONS`, owed to production's measurement of its largest
 retained source and at least 87,791 B, and of `ENVOY_MAILBOXES`, that source limit plus the

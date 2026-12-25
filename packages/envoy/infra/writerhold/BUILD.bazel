@@ -152,6 +152,7 @@ go_test(
         "restore_mismatch_test.go",
         "restore_refusals_test.go",
         "restore_released_entry_test.go",
+        "retirement_window_test.go",
         "servers_test.go",
         "servingbroker_test.go",
         "sessionbuilds_test.go",

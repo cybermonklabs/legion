@@ -260,6 +260,15 @@ PARTS = [
     [
         "TestHoldMeasureReadsMoreThanTheHubMayOweIt",
     ],
+    [
+        "TestRetirementWindowOpensRow",
+    ],
+    [
+        "TestHoldAStartWaitsForTheRetirementWindow",
+    ],
+    [
+        "TestHeldOperatorReadBack",
+    ],
 ]
 
 SUBTESTS = [
