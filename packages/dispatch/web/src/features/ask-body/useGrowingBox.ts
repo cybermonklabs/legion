@@ -46,11 +46,6 @@ export function useGrowingBox(
         }
         return undefined;
       }
-      if (reduced) {
-        free();
-        return undefined;
-      }
-      easeTo(box, innerHeight(), reduced);
       return undefined;
     }
     floor.current = Math.max(
