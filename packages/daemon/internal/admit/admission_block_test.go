@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -27,7 +26,7 @@ const blockRun = "7d3e9a41-0c6b-4f28-b5e1-93a2c4d8f067"
 
 func publishingAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
-	admission := newAdmissionForProject(t, testProject, cap, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := newAdmissionForProject(t, testProject, cap, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.store = publishingStore()
 	return admission
 }
@@ -91,7 +90,7 @@ func servedBlock(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[str
 	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		state, err := projection.Project(ctx, projection.Inputs{
 			Tx: tx, Store: record.NewStore(), Project: testProject, Cap: admission.cap,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow,
+			Now: fixedNow,
 		})
 		if err != nil {
 			return err
@@ -172,7 +171,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 
-		changed(t, pool, admission, 2, func() { tick(t, pool, admission, "tick") })
+		changed(t, pool, admission, 3, func() { tick(t, pool, admission, "tick") })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
@@ -186,9 +185,9 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, second, "todo")
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
-		assertWaiting(t, pool, []string{first, second})
+		assertWaiting(t, pool, []string{run, first, second})
 
-		changed(t, pool, admission, 1, func() {
+		changed(t, pool, admission, 2, func() {
 			applyMirrored(t, pool, admission, "rank", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: second, Rank: "0", HandedOver: handed}, engineStub{})
 		})
@@ -204,7 +203,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		applySweep(t, pool, admission, "sweep")
 
-		changed(t, pool, admission, 2, func() {
+		changed(t, pool, admission, 3, func() {
 			applyMirrored(t, pool, admission, "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: first, Rank: "A", HandedOver: handed,
 				Blockers: []string{blocker}}, engineStub{})
@@ -227,11 +226,12 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		reconcile(t, pool, admission, nil)
 		events := admissionEvents(t, pool)
-		if len(events) != 2 {
-			t.Fatalf("boot and its read wrote %d admission events, want two", len(events))
+		if len(events) != 3 {
+			t.Fatalf("boot and its reads wrote %d admission events, want three: the boot's, the read that starts %s's first phase, and the read of the line without it",
+				len(events), run)
 		}
-		if got, want := decodedBlock(t, events[1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
-			t.Fatalf("the last event carries the block %s, want the block the state serves, %v", events[1].Admission, want)
+		if got, want := decodedBlock(t, events[len(events)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
+			t.Fatalf("the last event carries the block %s, want the block the state serves, %v", events[len(events)-1].Admission, want)
 		}
 
 		tick(t, pool, admission, "tick")
@@ -268,7 +268,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 		t.Fatalf("the pod records of %s: %v", testProject, err)
 	}
 	listener := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods},
+		Clock: func() time.Time { return fixedNow }, Pods: pods},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	applyAsTheDaemon(t, pool, admission, "wake", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(token), At: fixedNow, Report: "role-message"}, listener)
@@ -289,9 +289,9 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 	after := admissionEvents(t, pool)
-	if len(after) != len(events)+3 {
-		t.Fatalf("the tick and its rank answers queued %d admission events, want three: one unread, one granting the slot and one with the rank read for the slot's new holder",
-			len(after)-len(events))
+	if len(after) != len(events)+4 {
+		t.Fatalf("the tick and its rank answers queued %d admission events, want four: one unread, one granting the slot, one with the read that starts "+
+			"the root's first phase and one with the rank read for the slot's holder", len(after)-len(events))
 	}
 	assertEachBlockChanged(t, after)
 	if got, want := decodedBlock(t, after[len(after)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
@@ -333,7 +333,7 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
-		published(t, pool, admission, []string{first}, 2)
+		published(t, pool, admission, []string{first}, 3)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 

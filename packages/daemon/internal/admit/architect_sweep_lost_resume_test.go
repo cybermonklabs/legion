@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,37 +16,26 @@ import (
 func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
-	changes := intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested,
-		Version: 4, Reason: "name the rollback path", Mark: seqMark(11)}
 	for _, tc := range []struct {
 		name    string
 		waiting record.Awaiting
-		gate    *record.DesignGate
 		answer  intake.Fact
 		names   []string
 	}{
-		{name: "a question with no gate rows", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
+		{name: "a question", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
 			answer: answeredBy("ask-q", 11), names: []string{"ask-q"}},
-		{name: "a question with the gate registered", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
-			gate:   &record.DesignGate{Issue: root, ArtifactID: "artifact-root", LatestVersion: 2},
-			answer: answeredBy("ask-q", 11), names: []string{"ask-q"}},
-		{name: "a gate wait answered by a changes request", waiting: record.Awaiting{GateVersion: 4, Since: seqMark(10)},
-			answer: changes, names: []string{"version 4", "name the rollback path"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
 			awaitingRoot(t, pool, tc.waiting)
-			if tc.gate != nil {
-				seedGate(t, pool, *tc.gate)
-			}
 			putArchitectRow(t, pool, root, seededEntry, handedBackAt)
 			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry)
 
 			applyFact(t, pool, admission, "answer", tc.answer)
-			if got := issue(t, pool, root); got.Phase != phase.Admitted || got.Awaiting != nil {
-				t.Fatalf("%s after the person's answer stands in %s waiting on %+v, want it resumed at admitted", root, got.Phase, got.Awaiting)
+			if got := issue(t, pool, root); got.Phase != phase.Planning || got.Awaiting != nil {
+				t.Fatalf("%s after the person's answer stands in %s waiting on %+v, want it resumed into its first phase", root, got.Phase, got.Awaiting)
 			}
 			resumed := architectRow(t, pool, root)
 			for _, want := range tc.names {
@@ -62,7 +50,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 			if len(starts) != 1 || starts[0].Entry != resumed.Entry {
 				t.Fatalf("the architect starts of %s after the sweep = %+v, want one at the entry %d the resume raised", root, starts, resumed.Entry)
 			}
-			sent := startText(t, pool, root, config.DesignGateRootIssues, starts[0])
+			sent := startText(t, pool, root, starts[0])
 			for _, want := range tc.names {
 				if !strings.Contains(sent, want) {
 					t.Errorf("the task sent again for entry %d is %q; it does not name %q, which the resume's own task %q named: "+
@@ -84,23 +72,22 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 	const root = "LEGION-100"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
+	awaitingRoot(t, pool, record.Awaiting{Ask: "ask-q", Since: seqMark(10)})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
 	markGivenEntry(t, pool, token, seededEntry)
 
-	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice})
+	applyFact(t, pool, admission, "answer", answeredBy("ask-q", 11))
 
 	if got := issue(t, pool, root); got.Phase != phase.Planning || got.Awaiting != nil {
-		t.Fatalf("%s after the approval stands in %s waiting on %+v, want it resumed and promoted to planning in the same pass: the case's premise",
+		t.Fatalf("%s after the answer stands in %s waiting on %+v, want it resumed and promoted to planning in the same pass: the case's premise",
 			root, got.Phase, got.Awaiting)
 	}
 	resumed := architectRow(t, pool, root)
-	if resumed.Entry != seededEntry+1 || resumed.EntryAwaiting == nil || resumed.EntryAwaiting.AnsweredBy != record.AnsweredByApproval ||
-		!strings.Contains(resumed.EntryTask, "was approved") {
+	if resumed.Entry != seededEntry+1 || resumed.EntryAwaiting == nil || resumed.EntryAwaiting.AnsweredBy != record.AnsweredByAsk ||
+		!strings.Contains(resumed.EntryTask, "ask-q") {
 		t.Fatalf("the architect row of %s after the resume = entry %d carrying %q, keeping the wait %+v; want entry %d carrying the resume's "+
-			"own task, which says the spec was approved, beside the approval's wait", root, resumed.Entry, resumed.EntryTask,
+			"own task, which names the answered ask, beside the answer's wait", root, resumed.Entry, resumed.EntryTask,
 			resumed.EntryAwaiting, seededEntry+1)
 	}
 	if starts := architectSweepStarts(t, pool, root); len(starts) != 1 || starts[0].entry != resumed.Entry {
@@ -126,7 +113,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 		!sameWait(requests[0].Awaiting, *resumed.EntryAwaiting) {
 		t.Errorf("the start sent again for entry %d = %+v, want the resume's own: no text and the wait %+v the row keeps", resumed.Entry,
 			requests, *resumed.EntryAwaiting)
-	} else if sent := startText(t, pool, root, config.DesignGateRootIssues, requests[0]); sent != resumed.EntryTask {
+	} else if sent := startText(t, pool, root, requests[0]); sent != resumed.EntryTask {
 		t.Errorf("the task sent again for entry %d, rendered as its send renders it, is %q, want the resume's own %q: the answer is the "+
 			"work this entry owes, and nothing the resume read has moved since", resumed.Entry, sent, resumed.EntryTask)
 	}

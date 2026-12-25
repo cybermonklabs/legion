@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -112,6 +111,21 @@ func superviseRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.
 	return got
 }
 
+func architectRequestsBesideTheFirstPhase(t *testing.T, pool *pgxpool.Pool, issue string) []record.SuperviseRequest {
+	t.Helper()
+	var architects []record.SuperviseRequest
+	for _, request := range superviseRequests(t, pool, issue) {
+		if request.Role == claim.RoleArchitect {
+			architects = append(architects, request)
+			continue
+		}
+		if request.Op != "start" || request.Phase != phase.Planning {
+			t.Fatalf("supervise request %+v of %s, want none but the architect's and the start of its first phase", request, issue)
+		}
+	}
+	return architects
+}
+
 func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -164,8 +178,8 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 
 	tick(t, pool, admission, "tick-2")
 	root := issue(t, pool, "LEGION-208")
-	if root.Phase != phase.Admitted || root.Awaiting != nil {
-		t.Fatalf("root = %+v (awaiting %+v), want it admitted again with no wait", root, root.Awaiting)
+	if root.Phase != phase.Planning || root.Awaiting != nil {
+		t.Fatalf("root = %+v (awaiting %+v), want it resumed into its first phase with no wait", root, root.Awaiting)
 	}
 	if root.Status != "in_progress" {
 		t.Fatalf("status = %s, want the status it ran with kept", root.Status)
@@ -175,11 +189,11 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	}
 	assertSlots(t, pool, held)
 	assertWaiting(t, pool, []string{"LEGION-300"})
-	requests := superviseRequests(t, pool, "LEGION-208")
-	if len(requests) != 1 || requests[0].Op != "start" || requests[0].Role != claim.RoleArchitect {
-		t.Fatalf("supervise requests = %+v, want the live architect's resume task", requests)
+	requests := architectRequestsBesideTheFirstPhase(t, pool, "LEGION-208")
+	if len(requests) != 1 || requests[0].Op != "start" {
+		t.Fatalf("architect requests = %+v, want the live architect's resume task", requests)
 	}
-	if task := startText(t, pool, "LEGION-208", config.DesignGateRootIssues, requests[0]); !strings.Contains(task, "ask-q") {
+	if task := startText(t, pool, "LEGION-208", requests[0]); !strings.Contains(task, "ask-q") {
 		t.Fatalf("resume task %q, want it to name the ask that was answered", task)
 	}
 	if !runQueuedArchitectStarts(t, pool, "LEGION-208") {
@@ -201,54 +215,30 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 
 func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		guarded bool
-	}{
-		{name: "decided on the pass that opens the second question"},
-		{name: "decided once the guard clears", guarded: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedSlotted(t, pool, "LEGION-208", "U")
-			seedArchitectClaim(t, pool, "LEGION-208", true)
-			admission := newAdmission(t, 1, nil)
-			if tc.guarded {
-				putIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Project: testProject, Title: "child", Tree: "LEGION-208", Parent: new("LEGION-208"), Phase: phase.Implementing,
-					Generation: 1, Status: "in_progress", Rank: "V", HandedOver: true})
-			}
-			seedHandBack(t, pool, "LEGION-208", "ask-q1", 5)
-			inTx(t, pool, func(tx pgx.Tx) {
-				records := record.NewStore()
-				if err := records.PutRootAsk(context.Background(), tx, record.RootAsk{Issue: "LEGION-208", Ask: "ask-q1",
-					Kind: record.AskQuestion, Open: false, Seq: 7, WaitingOn: "human", WaitingOnSeq: 5, ClosedBy: record.ClosedByPerson, ClosedSeq: 7,
-					ByTree: true, PersonAnswerSeq: 7}); err != nil {
-					t.Fatalf("record the answered question: %v", err)
-				}
-			})
-			seedHandBack(t, pool, "LEGION-208", "ask-q2", 9)
-			if tc.guarded {
-				tick(t, pool, admission, "tick-guarded")
-				if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
-					t.Fatalf("phase = %s, want the root held by its tree's member", got)
-				}
-				member := issue(t, pool, "LEGION-209")
-				member.Phase, member.Status = phase.Done, "done"
-				putIssue(t, pool, member)
-			}
-			tick(t, pool, admission, "tick-1")
-			root := issue(t, pool, "LEGION-208")
-			if root.Phase != phase.AwaitingPerson || root.Awaiting == nil || root.Awaiting.Ask != "ask-q2" {
-				t.Fatalf("root = %+v (awaiting %+v), want it waiting on the second question", root, root.Awaiting)
-			}
-			if root.Awaiting.AnsweredAt != nil {
-				t.Fatalf("awaiting = %+v, want the earlier answer to end no wait", root.Awaiting)
-			}
-			if root.Awaiting.Since.Seq != 9 {
-				t.Fatalf("the wait begins at %d, want the newest hand-back 9", root.Awaiting.Since.Seq)
-			}
-		})
+	pool := migratedPool(t)
+	seedSlotted(t, pool, "LEGION-208", "U")
+	seedArchitectClaim(t, pool, "LEGION-208", true)
+	admission := newAdmission(t, 1, nil)
+	seedHandBack(t, pool, "LEGION-208", "ask-q1", 5)
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.PutRootAsk(context.Background(), tx, record.RootAsk{Issue: "LEGION-208", Ask: "ask-q1",
+			Kind: record.AskQuestion, Open: false, Seq: 7, WaitingOn: "human", WaitingOnSeq: 5, ClosedBy: record.ClosedByPerson, ClosedSeq: 7,
+			ByTree: true, PersonAnswerSeq: 7}); err != nil {
+			t.Fatalf("record the answered question: %v", err)
+		}
+	})
+	seedHandBack(t, pool, "LEGION-208", "ask-q2", 9)
+	tick(t, pool, admission, "tick-1")
+	root := issue(t, pool, "LEGION-208")
+	if root.Phase != phase.AwaitingPerson || root.Awaiting == nil || root.Awaiting.Ask != "ask-q2" {
+		t.Fatalf("root = %+v (awaiting %+v), want it waiting on the second question", root, root.Awaiting)
+	}
+	if root.Awaiting.AnsweredAt != nil {
+		t.Fatalf("awaiting = %+v, want the earlier answer to end no wait", root.Awaiting)
+	}
+	if root.Awaiting.Since.Seq != 9 {
+		t.Fatalf("the wait begins at %d, want the newest hand-back 9", root.Awaiting.Since.Seq)
 	}
 }
 
@@ -271,19 +261,19 @@ func TestAHandBackNoLongerWithThePersonIsTakenIn(t *testing.T) {
 	putAsk(answered)
 	admission := newAdmission(t, 1, nil)
 	tick(t, pool, admission, "tick-answered")
-	if root := issue(t, pool, "LEGION-208"); root.Phase != phase.Admitted || root.DeclaredSeq != 0 {
-		t.Fatalf("root = %+v, want it admitted with its answered hand-back taken in", root)
+	if root := issue(t, pool, "LEGION-208"); root.Phase != phase.Planning || root.DeclaredSeq != 0 {
+		t.Fatalf("root = %+v, want it in its first phase with its answered hand-back taken in", root)
 	}
 
 	restored := answered
 	restored.Open, restored.Seq = true, 9
 	putAsk(restored)
 	tick(t, pool, admission, "tick-restored")
-	if root := issue(t, pool, "LEGION-208"); root.Phase != phase.Admitted || root.Awaiting != nil {
-		t.Fatalf("root = %+v (awaiting %+v), want it admitted, waiting on nothing", root, root.Awaiting)
+	if root := issue(t, pool, "LEGION-208"); root.Phase != phase.Planning || root.Awaiting != nil {
+		t.Fatalf("root = %+v (awaiting %+v), want it in its first phase, waiting on nothing", root, root.Awaiting)
 	}
-	if requests := superviseRequests(t, pool, "LEGION-208"); len(requests) != 0 {
-		t.Fatalf("supervise requests = %+v, want no new task for a hand-back the architect already took in", requests)
+	if requests := architectRequestsBesideTheFirstPhase(t, pool, "LEGION-208"); len(requests) != 0 {
+		t.Fatalf("architect requests = %+v, want no new task for a hand-back the architect already took in", requests)
 	}
 }
 
@@ -304,38 +294,6 @@ func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	}
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
 		t.Fatalf("phase = %s, want the released root decided", got)
-	}
-}
-
-func TestAWaitHeldByUntakenWorkStartsOnTheOwedPass(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedSlotted(t, pool, "LEGION-208", "U")
-	seedArchitectClaim(t, pool, "LEGION-208", false)
-	seedHandBack(t, pool, "LEGION-208", "ask-q", 5)
-	admission := newAdmission(t, 1, nil)
-	tick(t, pool, admission, "tick-1")
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
-		t.Fatalf("phase = %s, want the root to keep its slot while its task is untaken", got)
-	}
-
-	confirmed := fixedNow
-	if _, err := pool.Exec(context.Background(), `update pending_task_deliveries set confirmed_at = $1`, confirmed); err != nil {
-		t.Fatalf("confirm the architect's task: %v", err)
-	}
-	fact := intake.TaskConfirmed{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1}
-	applyUnsettled(t, pool, "supervise", "task-confirmed-1", fact, admission)
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
-		t.Fatalf("phase = %s, want no pass in the task confirmation", got)
-	}
-	if owed, paid := owedCounts(admission); owed != paid+1 {
-		t.Fatalf("owed = %d, paid = %d, want one pass owed by the confirmation", owed, paid)
-	}
-	if got := settleOwedPasses(t, pool, admission); got != 1 {
-		t.Fatalf("settled %d passes, want one owed by the confirmation", got)
-	}
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
-		t.Fatalf("phase = %s, want the wait to start once the task was taken", got)
 	}
 }
 

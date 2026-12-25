@@ -52,17 +52,6 @@ func (r *ncwRig) apply(source string, fact intake.Fact) intake.Result {
 	return result
 }
 
-func (r *ncwRig) approveGate(key string) {
-	r.t.Helper()
-	approved := 1
-	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: key, ArtifactID: "artifact-" + key, LatestVersion: 1,
-			ApprovedVersion: &approved}); err != nil {
-			r.t.Fatalf("approve the gate of %s: %v", key, err)
-		}
-	})
-}
-
 func (r *ncwRig) childOnChange() {
 	r.t.Helper()
 	seedSlottedInPhase(r.t, r.pool, testProject, ncwRoot, "B", phase.Implementing, func(root *record.Issue) {
@@ -72,8 +61,6 @@ func (r *ncwRig) childOnChange() {
 	putIssue(r.t, r.pool, record.Issue{Key: ncwChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: ncwChild, Tree: ncwRoot, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "B1",
 		LastDispatchSeq: 1})
-	r.approveGate(ncwRoot)
-	r.approveGate(ncwChild)
 	rcPullRequest(r.t, r.pool, ncwChild, 31)
 	rcMerge(r.t, r.pool, r.admission, ncwChild, 31)
 	rcRead(r.t, r.pool, r.admission, ncwChild, 1, time.Second, rcCheck(ncwChild, 31, "result-1"))
@@ -85,7 +72,6 @@ func (r *ncwRig) rootOnChange() {
 	seedSlottedInPhase(r.t, r.pool, testProject, ncwRoot, "B", phase.Merging, func(root *record.Issue) {
 		root.Status, root.DispatchStatus, root.LastDispatchSeq = "retro", "retro", 1
 	})
-	r.approveGate(ncwRoot)
 	rcPullRequest(r.t, r.pool, ncwRoot, 21)
 	rcMerge(r.t, r.pool, r.admission, ncwRoot, 21)
 	rcRead(r.t, r.pool, r.admission, ncwRoot, 1, time.Second, rcCheck(ncwRoot, 21, "result-1"))
@@ -225,21 +211,13 @@ type ncwStanding struct {
 	phase                  phase.Phase
 	status                 string
 	hold                   *record.Hold
-	gates                  map[record.DesignStep]record.DesignGate
 }
 
 func (r *ncwRig) standing(key string) ncwStanding {
 	r.t.Helper()
 	got := issue(r.t, r.pool, key)
-	var gates map[record.DesignStep]record.DesignGate
-	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		var err error
-		if gates, err = record.NewStore().GatesOf(context.Background(), tx, key); err != nil {
-			r.t.Fatalf("read the gates of %s: %v", key, err)
-		}
-	})
 	return ncwStanding{generation: got.Generation, nextChange: got.NextChange, changes: got.NextChanges, phase: got.Phase, status: got.Status,
-		hold: got.Hold, gates: gates}
+		hold: got.Hold}
 }
 
 func (r *ncwRig) movedNothing(key string, before ncwStanding, seq, matched, mark int64) {
@@ -336,11 +314,13 @@ func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 }
 
 func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcome {
-	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Admitted, status: "in_progress", shown: "todo", seq: seq, tree: key,
+	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
 		readmitted: fmt.Sprintf("3@%d", seq), queued: append(suspended,
-			key+" design_gates_publish",
 			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
 			superviseRow(key, "start", claim.RoleArchitect, "", 3, true),
+			key+" plan_record",
+			noticeRow(key, record.Notice{Kind: "phase-finished"}),
+			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
 		)}
 }
 

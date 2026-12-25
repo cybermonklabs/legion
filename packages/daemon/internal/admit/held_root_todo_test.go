@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -28,7 +27,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	newEngine := func() *workflow.Engine {
 		return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
+			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
 	}
 	todo := func(key, parent, rank string, seq int64, handedOver bool) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
@@ -76,8 +75,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		apply(t, pool, newAdmission(t, 1, quiet), "todo", todo(root, "", "A", 5, handed), newEngine())
 
 		readmitted := issue(t, pool, root)
-		if readmitted.Phase != phase.Admitted || readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Hold != nil {
-			t.Fatalf("the lingering root after the todo = %#v, want it re-admitted at generation 4 with no linger", readmitted)
+		if readmitted.Phase != phase.Planning || readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Hold != nil {
+			t.Fatalf("the lingering root after the todo = %#v, want it re-admitted at generation 4, planning, with no linger", readmitted)
 		}
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	})
@@ -234,7 +233,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		if back := issue(t, pool, child); back.Phase != phase.Admitted || back.Hold != nil || back.Generation != 3 || back.Status != "todo" || back.LingerUntil != nil {
 			t.Errorf("the carried child after a person's todo = %#v, want it re-admitted with no carry: phase admitted, no hold, generation 3, todo and lingering no more", back)
 		}
-		if line := waitingLine(t, pool, testProject, config.DesignGateRootIssues.Steps()); !slices.Contains(line, child) {
+		if line := waitingLine(t, pool, testProject); !slices.Contains(line, child) {
 			t.Errorf("the waiting line after a person's todo = %v, want %s queued in it again", line, child)
 		}
 		if starts := workerStartsOf(t, pool, child); len(starts) != 0 {

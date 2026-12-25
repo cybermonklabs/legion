@@ -57,7 +57,7 @@ func heldRowsOf(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[stri
 	inTx(t, pool, func(tx pgx.Tx) {
 		state, err := projection.Project(context.Background(), projection.Inputs{
 			Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow,
+			Now: fixedNow,
 		})
 		if err != nil {
 			t.Fatalf("project the state: %v", err)

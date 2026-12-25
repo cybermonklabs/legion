@@ -401,8 +401,8 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	for _, fact := range []intake.Fact{
 		intake.DispatchIssue{Key: "LEGION-105", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "backlog", Title: "LEGION-105"},
 		intake.ForeignIssue{Key: "OTHER-1", Seq: 1, Status: "todo"},
-		intake.DispatchClaim{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
-		intake.ReparentRead{}, intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
+		intake.DispatchClaim{}, intake.DispatchArtifact{}, intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{},
+		intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchCheckState{}, intake.ChildAdoption{},
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMerged{},
@@ -410,14 +410,14 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.MergeUnread{}, intake.ConflictConfirmDone{}, intake.ForwardMergeComputed{}, intake.PullRequestMissing{}, intake.PullRequestLinkReadDone{},
 		intake.PullRequestBranchReadDone{}, intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
 		intake.Push{}, intake.BasePush{},
-		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
+		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RestartPhase{}, intake.SignOff{},
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
 		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.WaitNews{},
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
 		intake.ClaimLaunched{}, intake.OlderPluginTask{},
-		intake.GateRequestFound{}, intake.LingerExpired{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
+		intake.LingerExpired{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
 		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
-		intake.PodBackstopDue{}, intake.DefectReport{}, intake.DefectWithdrawal{},
+		intake.PodBackstopDue{}, intake.DefectReport{}, intake.DefectWithdrawal{}, intake.DispatchReport{},
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}
@@ -495,7 +495,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 
 func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	t.Parallel()
-	const running = "LEGION-RUNNING"
+	const running = "LEGION-99999051"
 	for _, tc := range []struct {
 		name   string
 		full   bool
@@ -512,10 +512,10 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 		{name: "an unrecorded todo issue without the label, no slot free", full: true, fact: unlabelledTodo("LEGION-TODO")},
 		{name: "a held key's replay", hold: true, fact: intake.DispatchIssue{Key: "LEGION-9", ResolvedRepo: "acme/widgets", Seq: 20,
 			Type: "issue.updated", Status: "todo", Title: "LEGION-9", Rank: "0", HandedOver: handed}},
-		{name: "a new labelled root", fact: intake.DispatchIssue{Key: "LEGION-NEW", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
-			Status: "todo", Title: "LEGION-NEW", Rank: "Z", HandedOver: handed},
+		{name: "a new labelled root", fact: intake.DispatchIssue{Key: "LEGION-99999030", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
+			Status: "todo", Title: "LEGION-99999030", Rank: "Z", HandedOver: handed},
 			after: func(t *testing.T, pool *pgxpool.Pool) {
-				if got := maybeIssue(t, pool, "LEGION-NEW"); got == nil || got.Status != "todo" {
+				if got := maybeIssue(t, pool, "LEGION-99999030"); got == nil || got.Status != "todo" {
 					t.Fatalf("the new root = %#v, want it recorded waiting in the line", got)
 				}
 			}},
@@ -531,7 +531,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			registerController(t, pool)
 			seedSlottedInPhase(t, pool, testProject, running, "0", phase.Planning, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 			if tc.full {
-				seedSlotted(t, pool, "LEGION-FULL", "0")
+				seedSlotted(t, pool, "LEGION-99999019", "0")
 			}
 			seedWaiting(t, pool, inventoryRoot, "A")
 			seedNoRankRoute(t, pool)
@@ -575,7 +575,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 
 func TestACatchUpReleaseOwesItsPassWhenItCommits(t *testing.T) {
 	t.Parallel()
-	const held = "LEGION-HELD"
+	const held = "LEGION-99999022"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	timer := timed(admission)
@@ -772,9 +772,10 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 		t.Fatalf("the owed pass wrote %d pass lines, want one: %v", len(lines), lines)
 	}
 	line := lines[0]
-	if line["fact"] != "intake.OwedPass" || line["owed"] != true || line["paid"] != float64(1) || line["admitted"] != float64(1) ||
+	if line["fact"] != "intake.OwedPass" || line["owed"] != true || line["paid"] != float64(1) || line["admitted"] != float64(2) ||
 		line["released"] != float64(0) || line["paused"] != false || line["reads"] != float64(reads.live) {
-		t.Fatalf("the owed pass's line = %v, want fact intake.OwedPass, owed, paid 1, admitted 1, released 0, not paused and %d reads", line, reads.live)
+		t.Fatalf("the owed pass's line = %v, want fact intake.OwedPass, owed, paid 1, admitted 2 (the root's promotion and its first phase's start), "+
+			"released 0, not paused and %d reads", line, reads.live)
 	}
 	if _, ok := line["began"].(string); !ok {
 		t.Fatalf("the owed pass's line = %v, want its beginning", line)
@@ -942,7 +943,7 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const root = "LEGION-ROOT"
+			const root = "LEGION-99999049"
 			pool := migratedPool(t)
 			admission, reads := passCounted(t, 1)
 			seedRewritten(t, pool)
@@ -1083,11 +1084,11 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 			arrange: func(t *testing.T, pool *pgxpool.Pool) {
 				t.Helper()
 				ended := fixedNow.Add(-time.Minute)
-				putIssue(t, pool, record.Issue{Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Project: testProject, Title: "LEGION-CLOSED", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 1, Status: "done",
+				putIssue(t, pool, record.Issue{Key: "LEGION-99999013", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testProject, Title: "LEGION-99999013", Tree: "LEGION-99999013", Phase: phase.Done, Generation: 1, Status: "done",
 					DispatchStatus: "done", LingerUntil: &ended})
 				inTx(t, pool, func(tx pgx.Tx) {
-					if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: "LEGION-CLOSED", Generation: 1}); err != nil {
+					if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: "LEGION-99999013", Generation: 1}); err != nil {
 						t.Fatalf("seed the hand-over's fence: %v", err)
 					}
 				})
@@ -1193,7 +1194,7 @@ func TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree(t *testing.T) {
 
 func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 	t.Parallel()
-	const running = "LEGION-RUNNING"
+	const running = "LEGION-99999051"
 	todoNotice := func(issue string) effect {
 		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.TodoNotice}}
 	}
@@ -1257,7 +1258,7 @@ func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 
 func TestRootsArrivingWithinOneRestAreAdmittedInLineOrder(t *testing.T) {
 	t.Parallel()
-	const first, second = "LEGION-FIRST", "LEGION-SECOND"
+	const first, second = "LEGION-FIRST", "LEGION-99999052"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedNoRankRoute(t, pool)
@@ -1276,7 +1277,7 @@ func TestRootsArrivingWithinOneRestAreAdmittedInLineOrder(t *testing.T) {
 
 func TestAPassOwedAtAStopIsRunByTheBootsOwnPasses(t *testing.T) {
 	t.Parallel()
-	const root = "LEGION-ARRIVED"
+	const root = "LEGION-99999007"
 	pool := migratedPool(t)
 	stopped := quiet(t, 1)
 	seedNoRankRoute(t, pool)

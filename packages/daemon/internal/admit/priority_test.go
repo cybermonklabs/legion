@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -17,7 +16,7 @@ import (
 )
 
 func priorityEngine() *workflow.Engine {
-	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
@@ -66,7 +65,7 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
-	const key = "LEGION-LINGER"
+	const key = "LEGION-99999026"
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
 		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LingerUntil: &until, LastDispatchSeq: 1})
@@ -85,10 +84,10 @@ func TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead(t *testing.T)
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
-	seedSlotted(t, pool, "LEGION-1", "A")
+	seedSlottedInPhase(t, pool, testProject, "LEGION-1", "A", phase.Implementing, nil)
 	seedWaiting(t, pool, "LEGION-2", "B")
 	seedWaiting(t, pool, "LEGION-3", "C")
-	if got, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-2", "LEGION-3"}; !reflect.DeepEqual(got, want) {
+	if got, want := waitingLine(t, pool, testProject), []string{"LEGION-2", "LEGION-3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the line before the priority event = %#v, want %#v", got, want)
 	}
 

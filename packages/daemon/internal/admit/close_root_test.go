@@ -18,13 +18,13 @@ func TestAClosedRootFreesItsSlotForTheNextWaitingRoot(t *testing.T) {
 	var logged bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, nil)))
 	seedSlotted(t, pool, "LEGION-750", "A")
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
+	seedWaiting(t, pool, "LEGION-99999033", "B")
 
 	result, err := applyRankedFact(t, context.Background(), pool, "api", "close", intake.CloseRoot{Issue: "LEGION-750", Reason: "no change"}, admission.engine, admission)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("close = %+v, %v", result.Refusal, err)
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999033", Index: 0, AdmittedAt: fixedNow}})
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 		if strings.Contains(line, `msg="admission: slot `) {
@@ -33,7 +33,7 @@ func TestAClosedRootFreesItsSlotForTheNextWaitingRoot(t *testing.T) {
 	}
 	want := []string{
 		`msg="admission: slot released" issue=LEGION-750 slots=0 cap=1`,
-		`msg="admission: slot taken" issue=LEGION-NEXT slots=1 cap=1`,
+		`msg="admission: slot taken" issue=LEGION-99999033 slots=1 cap=1`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("slot lines\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

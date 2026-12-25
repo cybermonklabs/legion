@@ -98,7 +98,7 @@ func finishTodoWake(t *testing.T, pool *pgxpool.Pool, row record.OutboxRow, at t
 
 func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) {
 	t.Parallel()
-	const first, second, running = "LEGION-FIRST", "LEGION-SECOND", "LEGION-RUNNING"
+	const first, second, running = "LEGION-FIRST", "LEGION-99999052", "LEGION-99999051"
 	for _, recovery := range []bool{false, true} {
 		for _, tc := range []struct {
 			name       string
@@ -195,7 +195,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 			admission := quiet(t, 1)
 			registerController(t, pool)
 			if full {
-				seedSlotted(t, pool, "LEGION-RUNNING", "A")
+				seedSlotted(t, pool, "LEGION-99999051", "A")
 			}
 			abort := errors.New("abort after admission")
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "todo", unlabelledTodo("LEGION-1"),
@@ -318,7 +318,7 @@ func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	registerController(t, pool)
-	applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-HELD"), engineStub{}, admission)
+	applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-99999022"), engineStub{}, admission)
 	publishable, err := record.NewOutboxRow("LEGION-PUBLISHABLE", record.ControllerNotice{Kind: record.TodoNotice}, fixedNow.Add(20*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +350,7 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	finishTodoWake(t, r.direct, first, fixedNow.Add(todoWakeDelay))
 
 	r.clock.Set(second(35))
-	applyUnsettled(t, r.shared, "dispatch", "second-todo", unlabelledTodo("LEGION-SECOND"), engineStub{}, r.admission)
+	applyUnsettled(t, r.shared, "dispatch", "second-todo", unlabelledTodo("LEGION-99999052"), engineStub{}, r.admission)
 	proxied, laterFault := testdb.CommitFaults(t, r.direct.Config().ConnString())
 	laterPool := testpg.ForProject(openOutcomePool(t, proxied))
 	r.clock.Set(second(36))
@@ -360,7 +360,7 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	if err := testwait.Receive(t, "the second unknown payment", secondPayment); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("second payment returned %v, want unknown commit outcome", err)
 	}
-	secondWake := assertTodoWakeRow(t, r.direct, "LEGION-SECOND", second(35), second(35).Add(todoWakeDelay))
+	secondWake := assertTodoWakeRow(t, r.direct, "LEGION-99999052", second(35), second(35).Add(todoWakeDelay))
 	finishTodoWake(t, r.direct, secondWake, second(35).Add(todoWakeDelay))
 
 	r.clock.Set(second(70))

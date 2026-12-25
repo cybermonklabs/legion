@@ -79,19 +79,19 @@ func appliedFactKinds(t *testing.T) []string {
 	sort.Strings(list)
 	baselines := map[string]string{
 		"../workflow/engine.go": `
-			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			BackwardMove BasePush CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
-			ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
+			ForwardMergeComputed
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
-			OlderPluginTask OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
+			OlderPluginTask OwnersAcceptanceRepair PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
-			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
+			RestartPhase RetroBoundEnded RetroReport SessionLost
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
@@ -448,7 +448,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 func zeroFact(t *testing.T, kind string) intake.Fact {
 	t.Helper()
 	for _, fact := range []intake.Fact{
-		intake.GateRegistered{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.GateRequestFound{},
+		intake.DispatchArtifact{},
 		intake.CatchUpApplied{}, intake.DispatchAskOpened{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.PullRequestOpened{},
 		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
@@ -463,8 +463,8 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},
 		intake.TaskConfirmed{},
-		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
+		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{},
+		intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		intake.MergeUnread{},
 		intake.ForwardMergeComputed{},
 		intake.DefectReport{}, intake.DefectWithdrawal{},

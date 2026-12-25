@@ -82,9 +82,9 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	if got := issue(t, pool, rmRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
 		t.Fatalf("the re-admitted %s = %#v, want generation 2 at admitted and todo: the fixture must leave the root waiting in the line", rmRoot, got)
 	}
-	if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
+	if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject), rmRoot) {
 		t.Fatalf("the re-admitted %s holds a slot or stands outside the line (%v), want it waiting there behind %s's slot",
-			rmRoot, waitingLine(t, pool, testProject, nil), rmActive)
+			rmRoot, waitingLine(t, pool, testProject), rmActive)
 	}
 }
 
@@ -93,7 +93,6 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) {
 		root.Title, root.DispatchStatus, root.LastDispatchSeq = "root", "in_progress", 1
 	})
-	openRootGate(t, pool)
 	seedWaiting(t, pool, rmActive, "A")
 	midPhaseChild(t, pool, rmRoot, rmImplementing, phase.Implementing, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmMerging, phase.Merging, "in_progress")
@@ -106,21 +105,6 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 		putIssue(t, pool, record.Issue{Key: rmAdmitted, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 			Title: rmAdmitted, Tree: rmRoot, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B5", LastDispatchSeq: 1})
 	}
-}
-
-func openRootGate(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	seedGate(t, pool, record.DesignGate{Issue: rmRoot, ArtifactID: "artifact-300", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
-}
-
-func registerApprovedSpec(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
-	t.Helper()
-	putClaimRow(t, pool, rmRoot, rmRoot, "", claim.RoleArchitect, 2, "ready")
-	if states := claimStates(t, pool); states[string(architectToken(t, rmRoot))] != "ready" {
-		t.Fatalf("the claims = %v, want %s's architect started before it registers its spec", states, rmRoot)
-	}
-	applyFact(t, pool, admission, id, intake.GateRegistered{Issue: rmRoot, ArtifactID: "artifact-300", Version: 3, ApprovedVersion: 3,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
 }
 
 func promoteRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -142,9 +126,7 @@ func memberStarts(t *testing.T, pool *pgxpool.Pool, issue string) []memberStart 
 	t.Helper()
 	var got []memberStart
 	for _, start := range startsOf(t, pool, issue) {
-		if !start.news {
-			got = append(got, memberStart{role: start.role, withTask: start.task != "", needsSlot: start.needsSlot})
-		}
+		got = append(got, memberStart{role: start.role, withTask: start.task != "", needsSlot: start.needsSlot})
 	}
 	return got
 }
@@ -186,8 +168,8 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	if got, want := memberStarts(t, pool, rmImplementing), []memberStart{{role: claim.RoleImplementer, withTask: true, needsSlot: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the starts of the implementing %s = %+v, want %+v: its phase start, waiting for a slot", rmImplementing, got, want)
 	}
-	if !slices.Contains(waitingLine(t, pool, testProject, nil), rmImplementing) && !holdsSlot(t, pool, rmImplementing) {
-		t.Fatalf("the implementing %s stands neither in the line (%v) nor on a slot (%#v)", rmImplementing, waitingLine(t, pool, testProject, nil), slots(t, pool))
+	if !slices.Contains(waitingLine(t, pool, testProject), rmImplementing) && !holdsSlot(t, pool, rmImplementing) {
+		t.Fatalf("the implementing %s stands neither in the line (%v) nor on a slot (%#v)", rmImplementing, waitingLine(t, pool, testProject), slots(t, pool))
 	}
 	if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the starts of the merging %s = %+v, want %+v: its merger, with merging's task", rmMerging, got, want)
@@ -208,33 +190,7 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 }
 
 // If this test fails because it is brittle, delete it.
-func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
-	readmittedTree(t, pool, admission, false)
-	for _, key := range rmMembers {
-		if starts := memberStarts(t, pool, key); len(starts) != 0 {
-			t.Fatalf("the starts of %s while its root waits in the line = %+v, want none", key, starts)
-		}
-	}
-
-	registerApprovedSpec(t, pool, admission, "root-gate")
-	if holdsSlot(t, pool, rmRoot) {
-		t.Fatalf("the slots = %#v, want %s still on none: the registration promotes nothing", slots(t, pool), rmRoot)
-	}
-	assertMembersBack(t, pool, admission, lines)
-
-	before := membersStarted(t, pool)
-	applyFact(t, pool, admission, "tick-1", intake.ControllerTick{})
-	applyFact(t, pool, admission, "tick-2", intake.ControllerTick{})
-	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after two more passes = %#v, want them as the registration left them, %#v: once in a generation", got, before)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
+func TestReadmittedMembersComeBackOnceAtThePromotion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
@@ -244,10 +200,10 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 
 	before := membersStarted(t, pool)
-	registerApprovedSpec(t, pool, admission, "root-gate")
-	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick-1", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick-2", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after the registration = %#v, want them as the promotion left them, %#v: once in a generation", got, before)
+		t.Fatalf("the members after two more passes = %#v, want them as the promotion left them, %#v: once in a generation", got, before)
 	}
 }
 
@@ -261,23 +217,23 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), `update outbox set lease_token = 'member-start-lane', lease_until = now() + interval '1 hour'
 			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, rmImplementing); err != nil {
-			t.Fatalf("keep the member's start leased through the closed tree's registration: %v", err)
+			t.Fatalf("keep the member's start leased through the closed tree's pass: %v", err)
 		}
 	})
 	before := membersStarted(t, pool)
 
-	registerApprovedSpec(t, pool, admission, "root-gate")
-	line := waitingLine(t, pool, testProject, nil)
+	applyFact(t, pool, admission, "tick-closed-tree", intake.ControllerTick{})
+	line := waitingLine(t, pool, testProject)
 	if !slices.Contains(line, rmRoot) {
-		t.Fatalf("the waiting line after the registration = %v, want %s still waiting in it for the promotion that opens its tree", line, rmRoot)
+		t.Fatalf("the waiting line after a pass = %v, want %s still waiting in it for the promotion that opens its tree", line, rmRoot)
 	}
 	for _, key := range []string{rmImplementing, rmAdmitted} {
 		if slices.Contains(line, key) {
-			t.Fatalf("the waiting line after the registration = %v, want %s offered no place before its root's promotion", line, key)
+			t.Fatalf("the waiting line after a pass = %v, want %s offered no place before its root's promotion", line, key)
 		}
 	}
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after the registration = %#v, want them as the re-admission left them, %#v: nothing starts before the promotion", got, before)
+		t.Fatalf("the members after a pass = %#v, want them as the re-admission left them, %#v: nothing starts before the promotion", got, before)
 	}
 	if starts := memberStarts(t, pool, rmAdmitted); len(starts) != 0 {
 		t.Fatalf("the starts of the released %s before its root's promotion = %+v, want none", rmAdmitted, starts)
@@ -328,7 +284,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 		t.Fatalf("the root after its label came off = %#v, want it in todo with no label and its members still owed their return", got)
 	}
 
-	registerApprovedSpec(t, pool, admission, "root-gate")
+	applyFact(t, pool, admission, "tick-label-off", intake.ControllerTick{})
 	for _, key := range rmMembers {
 		if starts := memberStarts(t, pool, key); len(starts) != 0 {
 			t.Fatalf("the starts of %s while its root's label is off = %+v, want none", key, starts)
@@ -337,12 +293,13 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 	if got := issue(t, pool, rmReopened); got.Phase != phase.Done {
 		t.Fatalf("the reopened %s while its root's label is off = %#v, want it still at done", rmReopened, got)
 	}
-	if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, rmRoot) {
+	if line := waitingLine(t, pool, testProject); slices.Contains(line, rmRoot) {
 		t.Fatalf("the waiting line while %s's label is off = %v, want no first phase offered to a root still owing its members their return", rmRoot, line)
 	}
 
 	apply(t, pool, admission, "label-on", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
 }
 
@@ -360,7 +317,7 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 	}
 
 	before := membersStarted(t, pool)
-	registerApprovedSpec(t, pool, admission, "root-gate")
+	applyFact(t, pool, admission, "tick-held", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the members while the consumer holds their root = %#v, want them as the re-admission left them, %#v", got, before)
 	}
@@ -372,6 +329,7 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 	if admission.held(rmRoot) {
 		t.Fatalf("%s is still held once the consumer reached the listing's position", rmRoot)
 	}
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
 }
 
@@ -416,11 +374,11 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 				releaseForWait(t, pool, rmImplementing)
 			},
 			after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
+				if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject), rmRoot) {
 					t.Fatalf("after the resume %s holds a slot or stands outside the line (%v, slots %#v), want it waiting behind %s",
-						rmRoot, waitingLine(t, pool, testProject, nil), slots(t, pool), rmActive)
+						rmRoot, waitingLine(t, pool, testProject), slots(t, pool), rmActive)
 				}
-				registerApprovedSpec(t, pool, admission, "root-gate")
+				promoteRoot(t, pool, admission)
 			},
 		},
 		{
@@ -491,7 +449,6 @@ func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) { root.Generation = 2 })
-	openRootGate(t, pool)
 	midPhaseChild(t, pool, rmRoot, rmImplementing, phase.Implementing, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmMerging, phase.Merging, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmAccepting, phase.Accepting, "needs_review")
@@ -542,10 +499,9 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 				t.Fatalf("the root the earlier release promoted = %#v, want it still marked: the case's premise", got)
 			}
 
-			openRootGate(t, pool)
 			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 			if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-				t.Fatalf("the members after the gate opened = %#v, want them as the earlier release's promotion left them, %#v", got, before)
+				t.Fatalf("the members after a pass = %#v, want them as the earlier release's promotion left them, %#v", got, before)
 			}
 			if got := issue(t, pool, rmRoot); got.MembersOwed {
 				t.Fatalf("the root the earlier release promoted = %#v, want its stale mark cleared", got)

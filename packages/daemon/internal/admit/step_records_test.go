@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -257,7 +256,7 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 			for _, member := range members {
 				assertStepWrites(t, pool, member.key, end("stopped", member.kind, member.step, 1, 1), start(member.kind, member.step, 1, 2))
 			}
-			assertStepWrites(t, pool, unstarted)
+			assertStepWrites(t, pool, unstarted, start("step", 1, 1, 1))
 			var queued int
 			if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2
 				and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->>'phase' = $3`,
@@ -279,7 +278,7 @@ func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "finished root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "testing child", Tree: root.Key, Parent: &parent,

@@ -16,7 +16,7 @@ func TestAReadmittedRootWithAHandBackNeitherWaitsOnAPersonNorLeavesTheWorkflow(t
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	const root, running = "LEGION-100", "LEGION-RUN"
+	const root, running = "LEGION-100", "LEGION-99999050"
 
 	seedSlotted(t, pool, running, "A")
 

@@ -130,7 +130,7 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 				if len(reviewerStarts) != 0 {
 					t.Fatalf("%s queued %+v; want no reviewer start for a reviewer whose completion stands on its run", sweep, reviewerStarts)
 				}
-				if told := gateNotices(t, pool, key, "review-stuck"); len(told) != 0 {
+				if told := noticesOf(t, pool, key, "review-stuck"); len(told) != 0 {
 					t.Fatalf("%s told the architect of the round: %+v", sweep, told)
 				}
 				if got := handoff(); got != saved {

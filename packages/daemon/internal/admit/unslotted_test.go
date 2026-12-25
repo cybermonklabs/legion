@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -40,7 +39,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedSlotted(t, pool, "LEGION-1", "A")
 			seedWaiting(t, pool, "LEGION-5", "B")
 			waiting := issue(t, pool, "LEGION-5")
@@ -49,7 +48,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 				waiting.Generation = tc.generation
 			}
 			putIssue(t, pool, waiting)
-			assertWaiting(t, pool, []string{"LEGION-5"})
+			assertWaiting(t, pool, []string{"LEGION-1", "LEGION-5"})
 
 			apply(t, pool, admission, "taken", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-5", Rank: "B", HandedOver: true, ActorSession: tc.actor}, engine)
 			got := issue(t, pool, "LEGION-5")
@@ -70,8 +69,8 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 
 			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-5", Rank: "B", HandedOver: true}, engine)
 			next := waiting.Generation + 1
-			if got := issue(t, pool, "LEGION-5"); got.Phase != phase.Admitted || got.Generation != next || got.LingerUntil != nil || got.Status != "in_progress" {
-				t.Fatalf("LEGION-5 set back to todo = %#v, want it admitted at generation %d and running", got, next)
+			if got := issue(t, pool, "LEGION-5"); got.Phase != phase.Planning || got.Generation != next || got.LingerUntil != nil || got.Status != "in_progress" {
+				t.Fatalf("LEGION-5 set back to todo = %#v, want it at generation %d, running in its first phase, planning", got, next)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-5", Index: 0, AdmittedAt: fixedNow}})
 			if started := architectStarts(t, pool, "LEGION-5"); started != 1 {
@@ -84,7 +83,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 		const key = "LEGION-OPS"
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 		seedSlotted(t, pool, "LEGION-1", "A")
 		seedWaiting(t, pool, key, "B")
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -96,7 +95,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 				t.Fatalf("open the operator's tree under %s: %v", key, err)
 			}
 		})
-		assertWaiting(t, pool, []string{key})
+		assertWaiting(t, pool, []string{"LEGION-1", key})
 
 		apply(t, pool, admission, "taken", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: key, Rank: "B", HandedOver: true}, engine)
 		if got := issue(t, pool, key); got.Phase != phase.Done || got.LingerUntil != nil || got.Status != "in_progress" {
@@ -126,7 +125,7 @@ func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedWaiting(t, pool, "LEGION-754", "A")
 	waiting := issue(t, pool, "LEGION-754")
 	waiting.LastDispatchSeq = 1
@@ -162,8 +161,8 @@ func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	seedSlotted(t, pool, "LEGION-RUN", "A")
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	seedSlotted(t, pool, "LEGION-99999050", "A")
 	seedWaiting(t, pool, "LEGION-753", "B")
 	inTx(t, pool, func(tx pgx.Tx) {
 		row, err := record.NewOutboxRow("LEGION-753", record.OrdinaryStatusWrite("todo", "backlog", ""), fixedNow)
@@ -191,7 +190,7 @@ func TestAnUnknownStatusDoesNotReleaseAnUnslottedRoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	stranded := record.Issue{Key: "LEGION-UNKNOWN", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "unknown status", Tree: "LEGION-UNKNOWN",
 		Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1}
 	putIssue(t, pool, stranded)
@@ -224,7 +223,7 @@ func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			seedSlotted(t, pool, "LEGION-RUN", "A")
+			seedSlotted(t, pool, "LEGION-99999050", "A")
 			putIssue(t, pool, record.Issue{Key: "LEGION-81", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 				Title: "LEGION-81", Tree: "LEGION-81", Phase: phase.Admitted, Generation: 1, Status: status, DispatchStatus: status, Rank: "B",
 				HandedOver: true, LastDispatchSeq: 5})
@@ -244,13 +243,13 @@ func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
 			if got := issue(t, pool, "LEGION-OFF"); got.Phase != phase.Admitted || got.LingerUntil != nil {
 				t.Fatalf("LEGION-OFF after the boot read = %#v, want it left admitted: the label puts it back in the line", got)
 			}
-			if got := issue(t, pool, "LEGION-RUN"); got.Phase != phase.Admitted || got.Status != "in_progress" {
-				t.Fatalf("LEGION-RUN after the boot read = %#v, want it running as it was", got)
+			if got := issue(t, pool, "LEGION-99999050"); got.Phase != phase.Planning || got.Status != "in_progress" {
+				t.Fatalf("LEGION-99999050 after the boot read = %#v, want it running on its slot, its first phase planning started", got)
 			}
 			if got := issue(t, pool, "OTHER-1"); got.Phase != phase.Admitted || got.LingerUntil != nil {
 				t.Fatalf("OTHER-1 after the boot read = %#v, want another project's root left to its own daemon", got)
 			}
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow}})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999050", Index: 0, AdmittedAt: fixedNow}})
 			assertWaiting(t, pool, nil)
 			if started := architectStarts(t, pool, "LEGION-81"); started != 0 {
 				t.Fatalf("architect starts for LEGION-81 = %d, want none", started)

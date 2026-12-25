@@ -98,8 +98,10 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		t.Helper()
 		rows := startRows(t, pool, root)
 		architect, started := rows[claim.RoleArchitect]
-		if len(rows) != 1 || !started || architect.task != want || architect.needsSlot {
-			t.Fatalf("the re-admitted root's starts are %+v, want the architect's alone, carrying %q and waiting for no slot", rows, want)
+		_, planning := rows[claim.RolePlanner]
+		if len(rows) != 2 || !started || !planning || architect.task != want || architect.needsSlot {
+			t.Fatalf("the re-admitted root's starts are %+v, want the architect's, carrying %q and waiting for no slot, and its planner's, "+
+				"which starts its first phase", rows, want)
 		}
 	}
 
@@ -142,7 +144,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		survived(t, pool, tokens)
 	})
 
-	t.Run("the re-admitted root standing at admitted", func(t *testing.T) {
+	t.Run("the re-admitted root starting its own first phase", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, nil)
 		seedTree(t, pool, "", "")
@@ -150,8 +152,8 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Admitted {
-			t.Fatalf("the re-admitted root = %#v, want generation 2 standing at admitted", again)
+		if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Planning {
+			t.Fatalf("the re-admitted root = %#v, want generation 2 in its first phase, planning", again)
 		}
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
 		survived(t, pool, tokens)

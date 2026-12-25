@@ -65,7 +65,7 @@ func TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree(t *testin
 		pool := migratedPool(t)
 		admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-RUNNING", "A")
+		seedSlotted(t, pool, "LEGION-99999051", "A")
 		apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
 		apply(t, pool, admission, "todo-2", unlabelledTodo("LEGION-2"), engineStub{})
 		assertControllerNotices(t, pool, todo("LEGION-1"))
@@ -84,8 +84,8 @@ func TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree(t *testin
 		pool := migratedPool(t)
 		admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-RUNNING", "A")
-		seedWaiting(t, pool, "LEGION-WAITING", "B")
+		seedSlotted(t, pool, "LEGION-99999051", "A")
+		seedWaiting(t, pool, "LEGION-99999067", "B")
 		apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
 		assertControllerNotices(t, pool, nil)
 	})
@@ -112,7 +112,7 @@ func TestTheControllerTickWakesARegisteredControllerWhateverTheSlots(t *testing.
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-WAITING-ON-CLAIM", "A")
+		seedSlotted(t, pool, "LEGION-99999068", "A")
 		for i := range 24 {
 			tick(t, pool, admission, fmt.Sprintf("tick-%d", i))
 		}
@@ -122,8 +122,8 @@ func TestTheControllerTickWakesARegisteredControllerWhateverTheSlots(t *testing.
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-RUNNING", "A")
-		running := issue(t, pool, "LEGION-RUNNING")
+		seedSlotted(t, pool, "LEGION-99999051", "A")
+		running := issue(t, pool, "LEGION-99999051")
 		running.Phase = phase.Planning
 		putIssue(t, pool, running)
 		tick(t, pool, admission, "tick-1")
@@ -186,7 +186,7 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 				{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
 				{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
 			}, Held: []record.HeldIssue{
-				{Issue: "LEGION-209", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-208"}},
+				{Issue: "LEGION-209", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-300"}},
 			}}},
 		})
 	})

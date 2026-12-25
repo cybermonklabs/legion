@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,7 +35,6 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			engine := workflow.New(record.NewStore(), workflow.Config{
 				Project:              testProject,
 				Repositories:         testRepositories,
-				Steps:                config.DesignGateRootIssues.Steps(),
 				Linger:               time.Hour,
 				ProductionCheckRole:  claim.RoleTester,
 				ProductionCheckBound: 48 * time.Hour,
@@ -80,8 +78,8 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			}, engine)
 
 			got := issue(t, pool, root.Key)
-			if got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != tc.nextChange {
-				t.Fatalf("root after its todo = gen %d phase %s change %d, want gen 2 at admitted with change %d", got.Generation, got.Phase, got.NextChange, tc.nextChange)
+			if got.Generation != 2 || got.Phase != phase.Planning || got.NextChange != tc.nextChange {
+				t.Fatalf("root after its todo = gen %d phase %s change %d, want gen 2 in its first phase, planning, with change %d", got.Generation, got.Phase, got.NextChange, tc.nextChange)
 			}
 			var check *record.ProductionCheck
 			inTx(t, pool, func(tx pgx.Tx) {

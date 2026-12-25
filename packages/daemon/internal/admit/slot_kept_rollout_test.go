@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -34,7 +33,7 @@ func earlierSlotAdmission(cap int) *Admission {
 	log := silent()
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: clock, SlotRule: rule}, log, workflowtest.Core)
+		Clock: clock, SlotRule: rule}, log, workflowtest.Core)
 	admission := New(records, engine, cap, testProject, log)
 	admission.now = clock
 	return admission

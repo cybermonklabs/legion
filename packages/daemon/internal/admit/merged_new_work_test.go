@@ -58,35 +58,6 @@ func mnwSnapshot(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-func mnwGate(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
-}
-
-func mnwGates(t *testing.T, pool *pgxpool.Pool, key string) map[record.DesignStep]record.DesignGate {
-	t.Helper()
-	var gates map[record.DesignStep]record.DesignGate
-	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if gates, err = record.NewStore().GatesOf(context.Background(), tx, key); err != nil {
-			t.Fatalf("read the gates of %s: %v", key, err)
-		}
-	})
-	return gates
-}
-
-func mnwGateIdentity(gates map[record.DesignStep]record.DesignGate) map[record.DesignStep]string {
-	identity := map[record.DesignStep]string{}
-	for step, gate := range gates {
-		approved := "none"
-		if gate.ApprovedVersion != nil {
-			approved = fmt.Sprint(*gate.ApprovedVersion)
-		}
-		identity[step] = gate.ArtifactID + "@" + approved
-	}
-	return identity
-}
-
 type mnwOutcome struct {
 	name    string
 	none    bool
@@ -331,8 +302,8 @@ func mnwWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, r
 func mnwRerun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	got := issue(t, pool, key)
-	if got.Generation != generation || got.NextChange != 0 || got.Phase != phase.Admitted {
-		t.Fatalf("%s stands at generation %d in %s with change %d, want today's rerun at generation %d at admitted and no next change",
+	if got.Generation != generation || got.NextChange != 0 || got.Phase != phase.Planning {
+		t.Fatalf("%s stands at generation %d in %s with change %d, want today's rerun at generation %d in its first phase, planning, and no next change",
 			key, got.Generation, got.Phase, got.NextChange, generation)
 	}
 	if requests := mnwRequests(t, pool, key); len(requests) != 0 {
@@ -345,16 +316,16 @@ func mnwRerun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) r
 }
 
 type mnwPlacement struct {
-	name           string
-	subject        string
-	generation     uint64
-	seed           func(t *testing.T, pool *pgxpool.Pool, members bool)
-	move           intake.DispatchIssue
-	tree, gateFrom string
-	parent         *string
-	root           string
-	others         []string
-	ownTree        bool
+	name       string
+	subject    string
+	generation uint64
+	seed       func(t *testing.T, pool *pgxpool.Pool, members bool)
+	move       intake.DispatchIssue
+	tree       string
+	parent     *string
+	root       string
+	others     []string
+	ownTree    bool
 }
 
 func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
@@ -368,7 +339,6 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	}
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
-	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
 	if !lingers {
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -421,26 +391,24 @@ func mnwPlacements() []mnwPlacement {
 		{
 			name: "root, its linger still running", subject: mnwRoot, generation: 1, move: rootTodo,
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) { mnwClosedRoot(t, pool, true, members) },
-			tree: mnwRoot, gateFrom: mnwRoot, root: mnwRoot, others: []string{mnwMember},
+			tree: mnwRoot, root: mnwRoot, others: []string{mnwMember},
 		},
 		{
 			name: "root, its runtime tree gone", subject: mnwRoot, generation: 1, move: rootTodo,
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) { mnwClosedRoot(t, pool, false, members) },
-			tree: mnwRoot, gateFrom: mnwRoot, root: mnwRoot, others: []string{mnwMember},
+			tree: mnwRoot, root: mnwRoot, others: []string{mnwMember},
 		},
 		{
 			name: "child, its tree live", subject: mnwChild, generation: 1, move: childTodo,
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) {
 				seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
-				mnwGate(t, pool, mnwRoot)
 				putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1))
 				mnwSnapshot(t, pool, mnwChild)
-				mnwGate(t, pool, mnwChild)
 				if members {
 					midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
 				}
 			},
-			tree: mnwRoot, gateFrom: mnwChild, parent: new(mnwRoot), root: mnwRoot, others: []string{mnwRoot, mnwMember},
+			tree: mnwRoot, parent: new(mnwRoot), root: mnwRoot, others: []string{mnwRoot, mnwMember},
 		},
 		{
 			name: "labelled child, its root in backlog", subject: mnwChild, generation: 1, move: childTodo,
@@ -448,7 +416,6 @@ func mnwPlacements() []mnwPlacement {
 				root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
 				root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 				putIssue(t, pool, root)
-				mnwGate(t, pool, mnwRoot)
 				seedLifecycle(t, pool, mnwRoot)
 				child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1)
 				child.HandedOver = false
@@ -458,7 +425,7 @@ func mnwPlacements() []mnwPlacement {
 					midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
 				}
 			},
-			tree: mnwChild, gateFrom: mnwRoot, parent: new(mnwRoot), root: mnwRoot, others: []string{mnwRoot, mnwMember}, ownTree: true,
+			tree: mnwChild, parent: new(mnwRoot), root: mnwRoot, others: []string{mnwRoot, mnwMember}, ownTree: true,
 		},
 		{
 			name: "child handed over, a root of its own", subject: mnwChild, generation: 2,
@@ -467,19 +434,17 @@ func mnwPlacements() []mnwPlacement {
 				left := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
 				left.LingerUntil = new(fixedNow.Add(-time.Hour))
 				putIssue(t, pool, left)
-				mnwGate(t, pool, mnwRoot)
 				handed := mnwIssue(mnwChild, mnwChild, new(mnwRoot), phase.Done, "done", 2)
 				handed.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 				putIssue(t, pool, handed)
 				mnwSnapshot(t, pool, mnwChild)
-				mnwGate(t, pool, mnwChild)
 				seedLifecycle(t, pool, mnwChild)
 				putClaimRow(t, pool, mnwChild, mnwChild, "", claim.RoleArchitect, 2, "suspended")
 				if members {
 					midPhaseChild(t, pool, mnwChild, mnwLeaf, phase.Implementing, "in_progress")
 				}
 			},
-			tree: mnwChild, gateFrom: mnwChild, parent: new(mnwRoot), root: mnwChild, others: []string{mnwRoot, mnwLeaf},
+			tree: mnwChild, parent: new(mnwRoot), root: mnwChild, others: []string{mnwRoot, mnwLeaf},
 		},
 	}
 }
@@ -495,7 +460,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 					admission := quiet(t, 4)
 					place.seed(t, pool, members)
 					outcome.seed(t, pool, place.subject, issue(t, pool, place.subject).Tree, place.generation)
-					gates := mnwGateIdentity(mnwGates(t, pool, place.gateFrom))
 					treeRun := issue(t, pool, place.root).TreeRun()
 					others := map[string]string{}
 					for _, key := range place.others {
@@ -505,9 +469,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 					mnwMoves(t, pool, admission, place.move)
 
 					got := mnwStarted(t, pool, place.subject, place.generation+1, place.tree, place.parent, record.RequesterPerson)
-					if after := mnwGateIdentity(mnwGates(t, pool, place.subject)); !reflect.DeepEqual(after, gates) {
-						t.Fatalf("%s's gate after the request = %v, want the approved design %v", place.subject, after, gates)
-					}
 					if place.ownTree && got.TreeRun() != got.Generation {
 						t.Fatalf("%s's tree run = %d, want its own generation %d: it roots a tree of its own", place.subject, got.TreeRun(), got.Generation)
 					}
@@ -537,7 +498,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Verifying, "testing", 1)
 		putIssue(t, pool, root)
 		mnwSnapshot(t, pool, mnwRoot)
-		mnwGate(t, pool, mnwRoot)
 		seedLifecycle(t, pool, mnwRoot)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "controller"))
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, claim.RoleController)
@@ -549,7 +509,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
 		putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1))
 		mnwSnapshot(t, pool, mnwChild)
-		mnwGate(t, pool, mnwChild)
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller"))
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 	})
@@ -560,9 +519,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
 		putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "backlog", 1))
 		mnwSnapshot(t, pool, mnwChild)
-		mnwGate(t, pool, mnwChild)
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
-		gates := mnwGateIdentity(mnwGates(t, pool, mnwChild))
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 		others := map[string]string{mnwRoot: mnwState(t, pool, mnwRoot), mnwMember: mnwState(t, pool, mnwMember)}
 
@@ -574,9 +531,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		applyFact(t, pool, admission, "mnw-release-children", fact)
 
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleArchitect)
-		if after := mnwGateIdentity(mnwGates(t, pool, mnwChild)); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("%s's gate after the release = %v, want the approved design %v", mnwChild, after, gates)
-		}
 		if root := issue(t, pool, mnwRoot); root.TreeRun() != treeRun {
 			t.Fatalf("the tree run of %s after the release = %d, want %d", mnwRoot, root.TreeRun(), treeRun)
 		}
@@ -590,59 +544,17 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		}
 	})
 
-	t.Run("a person's approval of a parked root's spec", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 4)
-		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
-		putIssue(t, pool, root)
-		mnwSnapshot(t, pool, mnwRoot)
-		seedGate(t, pool, record.DesignGate{Issue: mnwRoot, ArtifactID: "spec-" + mnwRoot, LatestVersion: 4, ApprovedVersion: new(3), EverOpened: true})
-		seedLifecycle(t, pool, mnwRoot)
-		treeRun := issue(t, pool, mnwRoot).TreeRun()
-
-		view := &dispatch.Issue{Key: mnwRoot, Project: testProject, Title: mnwRoot, Status: "backlog", Labels: []string{dispatch.LegionLabel},
-			HandedOver: true, PrimaryArtifactID: "spec-" + mnwRoot}
-		applyFact(t, pool, admission, "mnw-approval", intake.DispatchArtifact{Key: mnwRoot, ArtifactID: "spec-" + mnwRoot,
-			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice, Issue: view})
-		want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}
-		if writes := statusWritesOf(t, pool, mnwRoot); !reflect.DeepEqual(writes, want) {
-			t.Fatalf("the status writes of %s after the approval = %#v, want the person's handover %#v", mnwRoot, writes, want)
-		}
-		gates := mnwGateIdentity(mnwGates(t, pool, mnwRoot))
-
-		echo := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "")
-		echo.DaemonActor = true
-		mnwMoves(t, pool, admission, echo)
-
-		got := mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-		if asked := mnwOneRequest(t, pool, mnwRoot); asked.person != "" {
-			t.Fatalf("the request of %s names the person %q, want none: the handover's echo names no actor", mnwRoot, asked.person)
-		}
-		if after := mnwGateIdentity(mnwGates(t, pool, mnwRoot)); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("%s's gate after the echo = %v, want the design the approval left %v", mnwRoot, after, gates)
-		}
-		if got.TreeRun() != treeRun {
-			t.Fatalf("the tree run of %s after the echo = %d, want its own run %d as it stood", mnwRoot, got.TreeRun(), treeRun)
-		}
-		if told := mnwCount(t, pool, mnwRoot, "notice", "next-change"); told != 1 {
-			t.Fatalf("next-change notices of %s = %d, want one", mnwRoot, told)
-		}
-	})
-
 	t.Run("a labelled child in verifying, its root in backlog", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
 		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 		putIssue(t, pool, root)
-		mnwGate(t, pool, mnwRoot)
 		seedLifecycle(t, pool, mnwRoot)
 		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
 		child.HandedOver = false
 		putIssue(t, pool, child)
 		mnwSnapshot(t, pool, mnwChild)
-		gates := mnwGateIdentity(mnwGates(t, pool, mnwRoot))
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
@@ -650,9 +562,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		got := mnwStarted(t, pool, mnwChild, 2, mnwChild, new(mnwRoot), record.RequesterPerson)
 		if got.TreeRun() != got.Generation {
 			t.Fatalf("%s's tree run = %d, want its own generation %d: it roots a tree of its own", mnwChild, got.TreeRun(), got.Generation)
-		}
-		if after := mnwGateIdentity(mnwGates(t, pool, mnwChild)); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("%s's gate after the request = %v, want the old root's approved design %v", mnwChild, after, gates)
 		}
 		if root := issue(t, pool, mnwRoot); root.TreeRun() != treeRun {
 			t.Fatalf("the tree run of %s after the request = %d, want %d", mnwRoot, root.TreeRun(), treeRun)
@@ -686,7 +595,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
 		putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1))
 		mnwSnapshot(t, pool, mnwChild)
-		mnwGate(t, pool, mnwChild)
 		rerun := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "architect")
 		echo := rerun
 		echo.StatusMoveSeq, echo.Requester = 0, ""
@@ -699,15 +607,11 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
-		mnwGate(t, pool, mnwRoot)
 		seedLifecycle(t, pool, mnwRoot)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+1, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+2, "person"))
 		got := mnwRerun(t, pool, mnwRoot, 2)
 		if got.TreeRun() != 2 {
 			t.Fatalf("the tree run of the rerun = %d, want 2: a whole-tree rerun raises it", got.TreeRun())
-		}
-		if gates := mnwGates(t, pool, mnwRoot); len(gates) != 0 {
-			t.Fatalf("the gate after the rerun = %+v, want it cleared with the tree's generation", gates)
 		}
 	})
 
@@ -716,12 +620,8 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		admission := quiet(t, 4)
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
 		putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1))
-		mnwGate(t, pool, mnwChild)
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "backlog", mnwSeq+1, "person"), mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+2, "person"))
 		mnwRerun(t, pool, mnwChild, 2)
-		if gates := mnwGates(t, pool, mnwChild); len(gates) != 0 {
-			t.Fatalf("the child's gate after the rerun = %+v, want it cleared with its generation", gates)
-		}
 	})
 
 	for _, door := range []struct {
@@ -739,15 +639,11 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
 			mnwHandedChild(t, pool)
-			gates := mnwGateIdentity(mnwGates(t, pool, mnwRoot))
 			treeRun := issue(t, pool, mnwRoot).TreeRun()
 
 			door.take(t, pool, admission)
 
 			mnwStarted(t, pool, mnwChild, 2, mnwChild, new(mnwRoot), record.RequesterPerson)
-			if after := mnwGateIdentity(mnwGates(t, pool, mnwChild)); !reflect.DeepEqual(after, gates) {
-				t.Fatalf("%s's gate after the hand-over = %v, want the old root's approved design %v", mnwChild, after, gates)
-			}
 			if root := issue(t, pool, mnwRoot); root.TreeRun() != treeRun {
 				t.Fatalf("the tree run of %s after the hand-over = %d, want %d", mnwRoot, root.TreeRun(), treeRun)
 			}
@@ -759,7 +655,6 @@ func mnwClosedChild(t *testing.T, pool *pgxpool.Pool, partial bool) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
 	putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1))
-	mnwGate(t, pool, mnwChild)
 	if partial {
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets", Number: 12,
@@ -794,18 +689,14 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
-		mnwGate(t, pool, mnwRoot)
 		seedLifecycle(t, pool, mnwRoot)
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
 		if class := mnwClass(t, pool, mnwRoot); class != record.MergeHistoryNone {
 			t.Fatalf("the class of %s = %s, want NONE", mnwRoot, class)
 		}
-		gates, member := mnwGates(t, pool, mnwRoot), mnwState(t, pool, mnwMember)
+		member := mnwState(t, pool, mnwMember)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "controller"))
 		mnwWaits(t, pool, mnwRoot, 1, claim.RoleController)
-		if after := mnwGates(t, pool, mnwRoot); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("the gate of %s while it waits = %+v, want %+v", mnwRoot, after, gates)
-		}
 		if after := mnwState(t, pool, mnwMember); after != member {
 			t.Fatalf("%s while its root waits = %s, want %s", mnwMember, after, member)
 		}
@@ -816,7 +707,7 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 	})
 
 	for _, lingers := range []bool{true, false} {
-		t.Run(fmt.Sprintf("a root whose gate never opened, lingering %t, with a slot free", lingers), func(t *testing.T) {
+		t.Run(fmt.Sprintf("a root that never ran, lingering %t, with a slot free", lingers), func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
 			root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
@@ -840,12 +731,8 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 		if class := mnwClass(t, pool, mnwChild); class != record.MergeHistoryNone {
 			t.Fatalf("the class of %s = %s, want NONE", mnwChild, class)
 		}
-		gates := mnwGates(t, pool, mnwChild)
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller"))
 		mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
-		if after := mnwGates(t, pool, mnwChild); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("the gate of %s while it waits = %+v, want %+v", mnwChild, after, gates)
-		}
 		if told := mnwCount(t, pool, mnwChild, "notice", "child-status"); told != 0 {
 			t.Fatalf("child-status notices of %s = %d, want none: nothing re-entered it", mnwChild, told)
 		}
@@ -1067,7 +954,6 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 				child.GitHubRepo = tc.github
 			}
 			putIssue(t, pool, child)
-			mnwGate(t, pool, mnwChild)
 			if tc.seed != nil {
 				tc.seed(t, pool)
 			}
@@ -1166,19 +1052,6 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 			t.Fatalf("the architect starts of %s that carry a task name entries %v, want each entry %d: a start of another entry would supersede the pending task",
 				mnwRoot, sent, row.Entry)
 		}
-	}
-	applyFact(t, pool, admission, "mnw-gate-request", intake.GateRequestFound{Issue: mnwRoot, Generation: root.TreeRun(), ArtifactID: "spec-" + mnwRoot,
-		RequestAsk: "ask-700", Since: 2})
-	var mirrored *record.RootAsk
-	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		mirrored, err = record.NewStore().RootAsk(context.Background(), tx, mnwRoot, "ask-700")
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
-	if mirrored == nil {
-		t.Fatalf("the gate request's fact at the tree's run %d mirrored nothing, want it taken", root.TreeRun())
 	}
 }
 
@@ -1831,7 +1704,6 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
-		mnwGate(t, pool, mnwRoot)
 		seedLifecycle(t, pool, mnwRoot)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 		mnwWaits(t, pool, mnwRoot, 1, record.RequesterPerson)
@@ -1882,7 +1754,6 @@ func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
 			putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
-			mnwGate(t, pool, mnwRoot)
 			seedLifecycle(t, pool, mnwRoot)
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 			mnwWaits(t, pool, mnwRoot, 1, record.RequesterPerson)

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -26,8 +25,7 @@ import (
 
 func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	clock := func() time.Time { return *now }
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 3, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.now = clock
 	return engine, admission
@@ -165,8 +163,8 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 				Title: root, Rank: "A", HandedOver: true}, engine)
-			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
-				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
+			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Planning || got.Lingers() {
+				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, in its first phase, planning, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
 			}
 
 			var ends, rated []record.StepRecord

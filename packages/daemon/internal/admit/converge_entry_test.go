@@ -445,7 +445,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 				applyUnsettled(t, pool, "supervise", "last-worker-loss", intake.ClaimFailed{
 					Issue: key, Role: role, Claim: token, Reason: "the launch budget ran out", StartRow: 19,
 				}, engine)
-				if notices := gateNotices(t, pool, key, "worker-restarts-stopped"); len(notices) != 1 {
+				if notices := noticesOf(t, pool, key, "worker-restarts-stopped"); len(notices) != 1 {
 					t.Fatalf("at the loss limit, got %+v; want one diagnostic before admission reads the run", notices)
 				}
 			}
@@ -458,7 +458,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 				if gate || !slices.Equal(rows, before) {
 					t.Fatalf("sweep gate open: %t, starts changed from %+v to %+v; want no replay", gate, before, rows)
 				}
-				if tc.name == "loss-limit-before-delivery" && len(gateNotices(t, pool, key, "worker-restarts-stopped")) != 1 {
+				if tc.name == "loss-limit-before-delivery" && len(noticesOf(t, pool, key, "worker-restarts-stopped")) != 1 {
 					t.Fatal("the sweep disturbed the loss-limit diagnostic")
 				}
 				return
@@ -685,7 +685,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 					t.Fatalf("technical member: tester still leads %t, no report taken %t, review debt live %t, tester debt live %t; want all four",
 						leadUnchanged, nothingTaken, reviewOwed, testerOwed)
 				}
-				if told := gateNotices(t, pool, key, "review-stuck"); len(told) != 0 {
+				if told := noticesOf(t, pool, key, "review-stuck"); len(told) != 0 {
 					t.Fatalf("the sweep told the architect of the member's round: %+v", told)
 				}
 				if got := issue(t, pool, key); got.Phase != phase.Testing || len(got.Running) != 2 {

@@ -222,7 +222,6 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	t.Helper()
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlottedInPhase(t, pool, testProject, pathsRoot, "A", phase.Implementing, nil)
-	seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: new(1)})
 	parent := pathsRoot
 	putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 		Project: testProject, Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 2})
@@ -274,20 +273,13 @@ func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
 		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
 }
 
-func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-	t.Helper()
-	readmitPathsRoot(t, pool, admission)
-	applyFact(t, pool, admission, "root-gate", intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
-}
-
 func readmitPathsRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	confirmNeverMerged(t, pool, pathsRoot)
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
-		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the fixture must re-admit the root", pathsRoot, got)
+	if got := issue(t, pool, pathsRoot); got.Generation != 2 || (got.Phase != phase.Planning && got.Phase != phase.Implementing) || got.LingerUntil != nil {
+		t.Fatalf("re-admitted %s = %#v, want generation 2 at its plan's first phase, planning or implementing, with no linger: the fixture must re-admit the root", pathsRoot, got)
 	}
 }
 
@@ -302,7 +294,6 @@ func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
 			seedPut(ctx, tx, records, child),
-			records.PutGate(ctx, tx, record.DesignGate{Issue: pathsRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 2, ApprovedVersion: new(2)}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: pathsChild, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head-42",
 				Generation: 1, State: record.PullRequestOpen}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: pathsChild, Tree: pathsRoot, Generation: 1}),
@@ -399,7 +390,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		old := seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
 
-		readmitAndOpen(t, pool, admission)
+		readmitPathsRoot(t, pool, admission)
 
 		assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
 		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
@@ -411,7 +402,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		lingeringRoot(t, pool)
 		seedDefaultPlan(t, pool, pathsRoot, 1)
 
-		readmitAndOpen(t, pool, admission)
+		readmitPathsRoot(t, pool, admission)
 
 		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
 	})
@@ -428,7 +419,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		}
 		old := storedPlanAt(t, pool, pathsRoot, 1)
 
-		readmitAndOpen(t, pool, admission)
+		readmitPathsRoot(t, pool, admission)
 
 		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
 		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
@@ -509,7 +500,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 					}
 				})
 
-				readmitAndOpen(t, pool, admission)
+				readmitPathsRoot(t, pool, admission)
 
 				assertPlanUnchanged(t, pool, pathsChild, 1, old)
 				if got := issue(t, pool, pathsChild); got.Generation != 2 {
@@ -557,7 +548,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			if closes != len(claim.Roles) {
 				t.Fatalf("the end of the linger of %s queued %d tree closes, want one for each role (%d): the fixture must close the tree", pathsRoot, closes, len(claim.Roles))
 			}
-			readmitAndOpen(t, pool, admission)
+			readmitPathsRoot(t, pool, admission)
 			assertPlanUnchanged(t, pool, pathsChild, 0, waiting)
 			if maybeIssue(t, pool, pathsChild) != nil {
 				t.Fatalf("%s is recorded before its release, want it unrecorded", pathsChild)
@@ -594,7 +585,7 @@ func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 		}
 	})
 
-	readmitAndOpen(t, pool, admission)
+	readmitPathsRoot(t, pool, admission)
 
 	left := storedPlanAt(t, pool, pathsRoot, 1)
 	if left == nil || len(left.Tasks) != 1 {
@@ -664,7 +655,7 @@ func TestReadmissionCarriesPlansWithTwoIndependentMerges(t *testing.T) {
 			lingeringRoot(t, pool)
 			old := seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, tc.a, done)
 
-			readmitAndOpen(t, pool, admission)
+			readmitPathsRoot(t, pool, admission)
 
 			stored := storedPlanAt(t, pool, pathsRoot, 2)
 			if stored == nil || stored.Version.ArtifactID != old.Version.ArtifactID ||
@@ -693,7 +684,7 @@ func TestReadmissionCarriesPlansWithTwoIndependentMerges(t *testing.T) {
 		lingeringRoot(t, pool)
 		old := seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done, "a")
 
-		readmitAndOpen(t, pool, admission)
+		readmitPathsRoot(t, pool, admission)
 
 		if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Implementing || got.Hold != nil {
 			t.Fatalf("%s = generation %d in %s (hold %+v), want generation 2 implementing, the first step of task a", pathsRoot, got.Generation, got.Phase, got.Hold)

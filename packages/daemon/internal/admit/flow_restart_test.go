@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
+func TestFlowRestartOpensNewMemberRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
@@ -27,10 +27,7 @@ func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
 	}
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	registerApprovedSpec(t, pool, admission, "root-gate")
-	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root; want its registration to restart the member without promotion")
-	}
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
@@ -39,7 +36,7 @@ func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
 	}
 }
 
-func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
+func TestFlowRestartOpensRunForPreRecordMember(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
@@ -60,10 +57,7 @@ func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
 	}
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	registerApprovedSpec(t, pool, admission, "root-gate")
-	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
-	}
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
@@ -72,7 +66,7 @@ func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
 	}
 }
 
-func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
+func TestFlowRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
@@ -85,10 +79,7 @@ func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 	}
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3,
 		Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	registerApprovedSpec(t, pool, admission, "root-gate")
-	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
-	}
+	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
@@ -109,7 +100,6 @@ func TestFlowUnseededRunStaysUnseededOnNextChange(t *testing.T) {
 	admission := quiet(t, 4)
 	putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Verifying, "testing", 1))
 	mnwSnapshot(t, pool, mnwRoot)
-	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
 	ctx := t.Context()
 	if _, err := applyRankedFact(t, ctx, pool, "daemon", "first-flow-boot", intake.DaemonBooted{Boot: 1}, admission.engine, admission); err != nil {

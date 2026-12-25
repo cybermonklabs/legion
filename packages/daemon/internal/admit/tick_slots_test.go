@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -37,26 +36,21 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	t.Parallel()
 	const slotCap = 4
 	pool := migratedPool(t)
-	steps := config.DesignGate("").Steps()
-	admission := newAdmissionForProject(t, acmeProject, slotCap, steps, silent())
+	admission := newAdmissionForProject(t, acmeProject, slotCap, silent())
 	registerControllerFor(t, pool, acmeProject)
 
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-1", "a", phase.Implementing, nil)
-	approvedGate(t, pool, "ACME-1")
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-2", "c", phase.Held, func(issue *record.Issue) {
 		issue.Hold = &record.Hold{From: phase.Implementing}
 	})
-	approvedGate(t, pool, "ACME-2")
 	personSince := fixedNow.Add(-2 * time.Hour)
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-3", "d", phase.AwaitingPerson, func(issue *record.Issue) {
 		issue.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 5, At: personSince}}
 	})
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-5", "e", phase.Implementing, nil)
-	approvedGate(t, pool, "ACME-5")
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-6", "f", phase.Implementing, func(issue *record.Issue) {
 		issue.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
 	})
-	approvedGate(t, pool, "ACME-6")
 	turnStart := fixedNow.Add(-30 * time.Minute)
 	records := claimStore(t, pool)
 	if err := records.PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, "ACME-5", claim.RoleImplementer),
@@ -105,7 +99,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 			t.Fatalf("read the claims: %v", err)
 		}
 		state, err := projection.Project(context.Background(), projection.Inputs{
-			Tx: tx, Store: record.NewStore(), Project: acmeProject, Steps: steps, Claims: claims,
+			Tx: tx, Store: record.NewStore(), Project: acmeProject, Claims: claims,
 			HolderClaims: record.HolderClaimsOf(claims), Now: fixedNow, Cap: slotCap,
 		})
 		if err != nil {
@@ -168,14 +162,17 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 		t.Fatalf("the tick's fact is marked %d times, want 1: its fact commits", marked)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-212", Index: 1, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-211"})
+	assertWaiting(t, pool, []string{"LEGION-211", "LEGION-212"})
+	if got := issue(t, pool, "LEGION-212").Phase; got != phase.Admitted {
+		t.Fatalf("LEGION-212 stands at %s after the tick that promoted it, want admitted: its first phase waits for the next rank read", got)
+	}
 
 	notice, payload := tickNoticeOf(t, pool, testProject)
 	want := record.ControllerNotice{Kind: record.TickNotice, Blocked: []record.BlockedIssue{
 		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
 		{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
 	}, Held: []record.HeldIssue{
-		{Issue: "LEGION-209", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-208"}},
+		{Issue: "LEGION-209", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-300"}},
 	}}
 	if !reflect.DeepEqual(notice, want) {
 		t.Fatalf("the tick notice = %#v, want %#v: the tick's lists and no slots reading", notice, want)

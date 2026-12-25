@@ -200,49 +200,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 	})
 
-	t.Run("a root whose design gate has never opened keeps its row", func(t *testing.T) {
-		const (
-			root    = "LEGION-40"
-			blocker = "LEGION-93"
-		)
-		pool := migratedPool(t)
-		admission := quiet(t, 2)
-		seedStarted(t, pool, root, phase.Admitted, nil)
-		seedMirror(t, pool, root, "in_progress", blocker)
-		seedMirror(t, pool, blocker, "in_progress")
-
-		tick(t, pool, admission, "the-pass")
-
-		if !holdsSlot(t, pool, root) {
-			t.Fatalf("%s holds no row, want the one its architect is writing the design in: the whole of that tree's work is its own, so its link holds it at nothing", root)
-		}
-		stored := issue(t, pool, root)
-		inTx(t, pool, func(tx pgx.Tx) {
-			ctx, records := context.Background(), record.NewStore()
-			issues, err := records.LiveIssues(ctx, tx, testProject)
-			if err != nil {
-				t.Fatalf("list the project's issues: %v", err)
-			}
-			facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
-			if err != nil {
-				t.Fatalf("read the line facts: %v", err)
-			}
-			if !record.CanWaitOnPerson(stored, facts.Gates[stored.Tree], true) {
-				t.Fatalf("the root whose gate has never opened may wait on no person, want it able to: the row it kept is what says the daemon started it")
-			}
-			waits, err := record.WaitsForSlot(ctx, tx, records, stored, admission.engine.GatedSteps())
-			if err != nil {
-				t.Fatalf("read whether %s waits for its slot: %v", root, err)
-			}
-			if waits {
-				t.Fatalf("%s is read as a root waiting for its slot, want it read as one whose architect runs: a person's decision on it reaches that architect rather than being kept for a start that is never queued", root)
-			}
-		})
-		if suspends := superviseOps(t, pool, root, "suspend"); suspends != 0 {
-			t.Errorf("the supervise rows of %s ask for %d suspensions, want none", root, suspends)
-		}
-	})
-
 	t.Run("a person's park of a waiting issue takes the mark of its release with it", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-50"

@@ -27,6 +27,14 @@ func sameRevisions(answer *record.RankDecision) {
 	answer.Revisions = &revisions
 }
 
+func staleByItsInputs(unread *record.RankUnread) bool {
+	return unread != nil && unread.Reason != record.RankReasonLineChanged
+}
+
+func staleByThePromotion(unread *record.RankUnread) bool {
+	return unread != nil && unread.Reason == record.RankReasonLineChanged
+}
+
 func TestADecisionWithoutRevisionsComparesSequences(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -53,7 +61,7 @@ func TestADecisionWithoutRevisionsComparesSequences(t *testing.T) {
 				Status: "todo", Title: "renamed", Rank: tc.rank, ResolvedRepo: "acme/widgets", HandedOver: true,
 			}, a)
 			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-			if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread == nil {
+			if got := readTestRank(t, pool, a); got.Decision == nil || !staleByItsInputs(got.Unread) {
 				t.Fatalf("the decision stood as current after a later sequence: rank %+v", got)
 			}
 			if !holdsSlot(t, pool, rankFirst) {
@@ -90,8 +98,8 @@ func TestALaterRevisionOfAReadIssueMakesTheDecisionStale(t *testing.T) {
 				t.Fatalf("%s did not take the free slot, rank %+v", rankFirst, readTestRank(t, pool, a))
 			}
 			unread := readTestRank(t, pool, a).Unread
-			if tc.names == "" && unread != nil {
-				t.Fatalf("unread = %+v after a title-only change, want the decision current", unread)
+			if tc.names == "" && !staleByThePromotion(unread) {
+				t.Fatalf("unread = %+v after a title-only change, want only the line change of the promotion the answer made", unread)
 			}
 			if tc.names != "" && (unread == nil || !strings.Contains(unread.Reason, tc.names)) {
 				t.Fatalf("stale reason = %+v, want one naming %s", unread, tc.names)
@@ -158,9 +166,10 @@ func TestASettingChangeOfAnotherProjectMakesTheDecisionStale(t *testing.T) {
 			sameRevisions(&answer)
 			applyUnsettled(t, pool, "rank-test", "project", intake.ProjectUpdated{Project: other, Seq: 2, RankRevision: &tc.revision}, a)
 			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-			if got := readTestRank(t, pool, a); (got.Unread != nil) != tc.stale || !holdsSlot(t, pool, rankFirst) {
-				t.Fatalf("rank %+v unread %+v, %s started %t; want stale %t and %s started", got, got.Unread, rankFirst,
-					holdsSlot(t, pool, rankFirst), tc.stale, rankFirst)
+			got := readTestRank(t, pool, a)
+			if tc.stale && !staleByItsInputs(got.Unread) || !tc.stale && !staleByThePromotion(got.Unread) || !holdsSlot(t, pool, rankFirst) {
+				t.Fatalf("rank %+v unread %+v, %s started %t; want stale by an input of its read %t (else only by the promotion's line change) and %s started",
+					got, got.Unread, rankFirst, holdsSlot(t, pool, rankFirst), tc.stale, rankFirst)
 			}
 		})
 	}
@@ -179,7 +188,7 @@ func TestTheRestOfTheRankRuleHoldsWithRevisions(t *testing.T) {
 			Key: "OTHER-4", Seq: 2, RankRevision: new(int64), Status: "todo", Blockers: []string{rankFirst},
 		}, a)
 		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-		if readTestRank(t, pool, a).Unread == nil || !holdsSlot(t, pool, rankFirst) {
+		if !staleByItsInputs(readTestRank(t, pool, a).Unread) || !holdsSlot(t, pool, rankFirst) {
 			t.Fatalf("rank %+v, slots %v; want the decision stale and %s on the free slot it still ranks", readTestRank(t, pool, a), slots(t, pool), rankFirst)
 		}
 	})
@@ -233,9 +242,10 @@ func TestRankReadSurvivesUnrelatedIssueObservations(t *testing.T) {
 					}, a)
 				}
 				applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-				if got := readTestRank(t, pool, a); (got.Unread == nil) != carriesRevision || !holdsSlot(t, pool, rankFirst) {
-					t.Fatalf("rank = %+v unread %+v, %s started %t; want current %t and %s started", got, got.Unread, rankFirst,
-						holdsSlot(t, pool, rankFirst), carriesRevision, rankFirst)
+				got := readTestRank(t, pool, a)
+				if carriesRevision && !staleByThePromotion(got.Unread) || !carriesRevision && !staleByItsInputs(got.Unread) || !holdsSlot(t, pool, rankFirst) {
+					t.Fatalf("rank = %+v unread %+v, %s started %t; want stale by an input of its read %t (else only by the promotion's line change) and %s started",
+						got, got.Unread, rankFirst, holdsSlot(t, pool, rankFirst), !carriesRevision, rankFirst)
 				}
 			})
 		}

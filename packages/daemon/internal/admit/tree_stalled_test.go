@@ -34,8 +34,6 @@ dispatch_url: http://127.0.0.1:8080
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
 projects:
   LEGION: {}
-gates:
-  design: root-issues
 github_apps:
   implement:
     app_id: "1"
@@ -121,7 +119,7 @@ func passFacts(t *testing.T, pool *pgxpool.Pool) (record.LineFacts, []record.Slo
 		if slots, err = records.Slots(ctx, tx); err != nil {
 			t.Fatalf("list the slots: %v", err)
 		}
-		if facts, err = record.ReadLineFacts(ctx, tx, records, testProject, issues, nil); err != nil {
+		if facts, err = record.ReadLineFacts(ctx, tx, records, testProject, issues); err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
 		if _, facts, _, _, err = blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, fixedNow); err != nil {
@@ -552,7 +550,7 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 		if err != nil {
 			t.Fatalf("list the slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
@@ -564,7 +562,7 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 		if err != nil {
 			t.Fatalf("read the claims of the project: %v", err)
 		}
-		working, err := admission.workingTrees(ctx, tx, issues, facts, claims, now)
+		working, err := admission.workingTrees(ctx, tx, issues, claims, now)
 		if err != nil {
 			t.Fatalf("read the trees at work: %v", err)
 		}
@@ -597,9 +595,6 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		const blockedRoot, blockedChild, blocker = "LEGION-510", "LEGION-511", "LEGION-519"
 		seedQuietRoot(t, pool, blockedRoot, "B", phase.Admitted)
-		blockedApproved := 1
-		seedGate(t, pool, record.DesignGate{Issue: blockedRoot, ArtifactID: "artifact-510", LatestVersion: 1,
-			ApprovedVersion: &blockedApproved, EverOpened: true})
 		seedQuietChild(t, pool, blockedRoot, blockedChild, "B1", phase.Admitted, "todo")
 		seedMirror(t, pool, blockedRoot, "in_progress")
 		seedMirrorChild(t, pool, blockedChild, "todo", blockedRoot, blocker)
@@ -608,9 +603,6 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		const childrenFirst, openChild = "LEGION-520", "LEGION-521"
 		seedQuietRoot(t, pool, childrenFirst, "C", phase.Admitted)
-		approved := 1
-		seedGate(t, pool, record.DesignGate{Issue: childrenFirst, ArtifactID: "artifact-520", LatestVersion: 1,
-			ApprovedVersion: &approved, EverOpened: true})
 		seedMirror(t, pool, childrenFirst, "in_progress")
 		seedMirrorChild(t, pool, openChild, "backlog", childrenFirst)
 		idle(childrenFirst, childrenFirst)
@@ -632,9 +624,6 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		const firstSlotRoot, firstSlot = "LEGION-760", "LEGION-761"
 		seedQuietRoot(t, pool, firstSlotRoot, "L", phase.Admitted)
-		firstSlotApproved := 1
-		seedGate(t, pool, record.DesignGate{Issue: firstSlotRoot, ArtifactID: "artifact-760", LatestVersion: 1,
-			ApprovedVersion: &firstSlotApproved, EverOpened: true})
 		seedQuietChild(t, pool, firstSlotRoot, firstSlot, "L1", phase.Admitted, "todo")
 		seedMirror(t, pool, firstSlotRoot, "in_progress")
 		seedMirrorChild(t, pool, firstSlot, "todo", firstSlotRoot)
@@ -687,23 +676,10 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		const personRoot, personChild = "LEGION-610", "LEGION-611"
 		seedQuietRoot(t, pool, personRoot, "M", phase.AwaitingPerson)
-		personApproved := 1
-		seedGate(t, pool, record.DesignGate{Issue: personRoot, ArtifactID: "artifact-610", LatestVersion: 1,
-			ApprovedVersion: &personApproved, EverOpened: true})
 		seedQuietChild(t, pool, personRoot, personChild, "M1", phase.Admitted, "todo")
 		seedMirror(t, pool, personRoot, "in_progress")
 		seedMirrorChild(t, pool, personChild, "todo", personRoot)
 		idle(personRoot, personRoot)
-
-		const gatedRoot, gatedChild = "LEGION-620", "LEGION-621"
-		seedQuietRoot(t, pool, gatedRoot, "N", phase.Admitted)
-		gatedApproved := 1
-		seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: "artifact-620", LatestVersion: 2,
-			ApprovedVersion: &gatedApproved, EverOpened: true})
-		seedQuietChild(t, pool, gatedRoot, gatedChild, "N1", phase.Admitted, "todo")
-		seedMirror(t, pool, gatedRoot, "in_progress")
-		seedMirrorChild(t, pool, gatedChild, "todo", gatedRoot)
-		idle(gatedRoot, gatedRoot)
 
 		facts, slots := passFacts(t, pool)
 		if _, blocked := facts.Held[blockedChild]; !blocked {
@@ -750,11 +726,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 			t.Fatalf("%s does not wait on a person: the mixed tree's premise is that its root does", mixedAwaiting)
 		}
 		words := passWords(t, pool, facts, slots)
-		line := waitingLine(t, pool, testProject, nil)
+		line := waitingLine(t, pool, testProject)
 		for _, member := range []struct {
 			key  string
 			word record.HeldReason
-		}{{personChild, record.HeldRootAwaitingPerson}, {gatedChild, record.HeldDesignGate}} {
+		}{{personChild, record.HeldRootAwaitingPerson}} {
 			if slices.Contains(line, member.key) {
 				t.Fatalf("%s stands in the waiting line %v: the daemon keeps it out of the line, which is why no entry of the line names what holds it",
 					member.key, line)
@@ -772,10 +748,6 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 			t.Fatalf("%s is not a slot holder waiting on a person (slots %#v): the tree is silent only while its root waits on the person as well",
 				personRoot, slots)
 		}
-		if got := words[gatedRoot]; got != record.HeldDesignGate {
-			t.Fatalf("the line leaves %s behind for %q, want %q: the tree is silent only while the closed gate holds its root as well",
-				gatedRoot, got, record.HeldDesignGate)
-		}
 
 		tick(t, pool, admission, "settle-before-measuring")
 		_, settledSlots := passFacts(t, pool)
@@ -783,7 +755,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		if admission.cap == 0 {
 			t.Fatal("the fixture holds no slots after the initial releases")
 		}
-		line = waitingLine(t, pool, testProject, nil)
+		line = waitingLine(t, pool, testProject)
 		for _, key := range []string{owedStart, firstSlot} {
 			if !slices.Contains(line, key) || holdsSlot(t, pool, key) {
 				t.Fatalf("%s is not waiting for the settled cap: line %v, slots %v", key, line, settledSlots)
@@ -792,7 +764,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		settled := settleMovements(t, pool, awaiting, blockedRoot, blockedChild, childrenFirst, owedStart,
 			firstSlotRoot, firstSlot, stopped, working, held, awaitingMerge, suspended, mixedAwaiting,
-			mixedAwaitingChild, mixedBlocked, mixedBlockedChild, personRoot, personChild, gatedRoot, gatedChild)
+			mixedAwaitingChild, mixedBlocked, mixedBlockedChild, personRoot, personChild)
 		admission.now = func() time.Time { return settled.Add(7 * time.Hour) }
 
 		tick(t, pool, admission, "waits")
@@ -805,20 +777,14 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	})
 
 	const deadAwaiting, deadParent, deadChild = "LEGION-800", "LEGION-810", "LEGION-811"
-	deadlockedProject := func(t *testing.T, architect supervise.ClaimState, opened bool) (*pgxpool.Pool, *Admission) {
+	deadlockedProject := func(t *testing.T, architect supervise.ClaimState, parentAt phase.Phase) (*pgxpool.Pool, *Admission) {
 		t.Helper()
 		deadPool := migratedPool(t)
 		registerController(t, deadPool)
 		deadAdmission := quiet(t, 2)
 		deadAdmission.UseStalledTreeNotice(bound)
 		seedQuietRoot(t, deadPool, deadAwaiting, "A", phase.AwaitingPerson)
-		seedQuietRoot(t, deadPool, deadParent, "B", phase.Admitted)
-		gate := record.DesignGate{Issue: deadParent, ArtifactID: "artifact-810", LatestVersion: 1}
-		if opened {
-			deadApproved := 1
-			gate.ApprovedVersion, gate.EverOpened = &deadApproved, true
-		}
-		seedGate(t, deadPool, gate)
+		seedQuietRoot(t, deadPool, deadParent, "B", parentAt)
 		seedQuietChild(t, deadPool, deadParent, deadChild, "B1", phase.Admitted, "todo")
 		seedMirror(t, deadPool, deadParent, "in_progress")
 		seedMirrorChild(t, deadPool, deadChild, "todo", deadParent)
@@ -839,29 +805,30 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		if len(deadSlots) != 2 {
 			t.Fatalf("the project holds %#v, want one slot for each of its two roots: the cap is full", deadSlots)
 		}
-		if opened {
+		if parentAt == phase.Admitted {
 			if _, waits := deadFacts.ChildWaits[deadParent]; !waits {
 				t.Fatalf("%s waits for no child of its own: the pass's own facts hold %v", deadParent, deadFacts.ChildWaits)
 			}
-			if got, want := waitingLine(t, deadPool, testProject, nil), []string{deadChild}; !reflect.DeepEqual(got, want) {
+			if got, want := waitingLine(t, deadPool, testProject), []string{deadChild}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("the waiting line of the project is %v, want %v: the child waits for a slot", got, want)
 			}
 			return deadPool, deadAdmission
 		}
 		words := passWords(t, deadPool, deadFacts, deadSlots)
 		for _, key := range []string{deadParent, deadChild} {
-			if words[key] != record.HeldDesignGate {
-				t.Fatalf("the line leaves %s behind for %q, want %q: the closed gate is what holds the parent's tree", key, words[key], record.HeldDesignGate)
+			if words[key] != record.HeldRootAwaitingPerson {
+				t.Fatalf("the line leaves %s behind for %q, want %q: the parent's wait on a person is what holds its tree", key, words[key],
+					record.HeldRootAwaitingPerson)
 			}
 		}
-		if got := waitingLine(t, deadPool, testProject, nil); len(got) != 0 {
+		if got := waitingLine(t, deadPool, testProject); len(got) != 0 {
 			t.Fatalf("the waiting line of the project is %v, want it empty: a free slot would have an issue to take it", got)
 		}
 		return deadPool, deadAdmission
 	}
 
 	t.Run("deadlocked", func(t *testing.T) {
-		deadPool, deadAdmission := deadlockedProject(t, supervise.StateIdle, false)
+		deadPool, deadAdmission := deadlockedProject(t, supervise.StateIdle, phase.AwaitingPerson)
 		deadSettled := settleMovements(t, deadPool, deadAwaiting, deadParent, deadChild)
 		deadAdmission.now = func() time.Time { return deadSettled.Add(7 * time.Hour) }
 
@@ -874,7 +841,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 			{issue: deadAwaiting, reason: deadAwaiting + " has stopped. " + stillness + "\n" + deadAwaiting +
 				" is in awaiting_person. No role works this phase. The record holds no pull request." + decide},
 			{issue: deadParent, reason: deadParent + " has stopped. " + stillness + "\n" + deadParent +
-				" is in admitted. No role works this phase. The record holds no pull request.\n" + deadChild +
+				" is in awaiting_person. No role works this phase. The record holds no pull request.\n" + deadChild +
 				" is in admitted. No role works this phase. The record holds no pull request." + decide},
 		}
 		if got := stalledNotices(t, deadPool); !reflect.DeepEqual(got, wantDeadlocked) {
@@ -884,7 +851,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	})
 
 	t.Run("line-moving", func(t *testing.T) {
-		livePool, liveAdmission := deadlockedProject(t, supervise.StateWorking, false)
+		livePool, liveAdmission := deadlockedProject(t, supervise.StateWorking, phase.AwaitingPerson)
 		liveSettled := settleMovements(t, livePool, deadAwaiting, deadParent, deadChild)
 		liveAdmission.now = func() time.Time { return liveSettled.Add(7 * time.Hour) }
 
@@ -896,11 +863,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	})
 
 	t.Run("released-slot-moves-the-line", func(t *testing.T) {
-		freePool, freeAdmission := deadlockedProject(t, supervise.StateIdle, true)
+		freePool, freeAdmission := deadlockedProject(t, supervise.StateIdle, phase.Admitted)
 		freeSettled := settleMovements(t, freePool, deadAwaiting, deadParent, deadChild)
 		freeAdmission.now = func() time.Time { return freeSettled.Add(7 * time.Hour) }
 		freeAdmission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGate("").Steps(), Clock: freeAdmission.now}, nil, workflowtest.Core)
+			Clock: freeAdmission.now}, nil, workflowtest.Core)
 
 		seedFixtureRank(t, freePool, freeAdmission)
 		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")
@@ -920,7 +887,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	const deadMerging = "LEGION-820"
 	silentWorkerProject := func(t *testing.T, silence, background time.Duration) (*pgxpool.Pool, *Admission) {
 		t.Helper()
-		silentPool, silentAdmission := deadlockedProject(t, supervise.StateIdle, false)
+		silentPool, silentAdmission := deadlockedProject(t, supervise.StateIdle, phase.AwaitingPerson)
 		if silence > 0 {
 			silentAdmission.UseWorkerSilence(silence, background)
 		}
@@ -1224,8 +1191,6 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 		registerController(t, pool)
 		records := claimStore(t, pool)
 		seedQuietRoot(t, pool, root, "A", phase.Admitted)
-		seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-950", LatestVersion: 1,
-			ApprovedVersion: new(1), EverOpened: true})
 		seedMirror(t, pool, root, "in_progress")
 		seedClaim(t, records, root, root, claim.RoleArchitect, supervise.StateIdle)
 		return pool, admission, records

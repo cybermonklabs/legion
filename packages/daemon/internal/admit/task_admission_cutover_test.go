@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,10 +23,6 @@ func TestTaskAdmissionOfFirstPhaseDoesNotAdvancePositionalWork(t *testing.T) {
 		HandedOver: true, LastDispatchSeq: 2,
 	})
 	seedLifecycle(t, pool, root)
-	seedGate(t, pool, record.DesignGate{
-		Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1, ApprovedVersion: new(1),
-		ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}, EverOpened: true,
-	})
 	assertStandsAs(t, pool, root, record.LineFirstPhase, record.PartReturned, false)
 
 	tick(t, pool, admission, "tick")

@@ -48,7 +48,7 @@ func TestACarriedRootPastItsReviewHoldsNoRowAndStillOpensItsTree(t *testing.T) {
 	seedSlotted(t, pool, "LEGION-100", "A")
 	carriedRoot(t, pool, carried, phase.Accepting, "B")
 
-	assertWaiting(t, pool, []string{carried})
+	assertWaiting(t, pool, []string{"LEGION-100", carried})
 
 	tick(t, pool, admission, "tick")
 

@@ -19,7 +19,7 @@ func TestPromotionWaitsForAReservedTreeCleanupThenAdmitsTheNextEpoch(t *testing.
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()
-	const tree = "LEGION-W"
+	const tree = "LEGION-99999065"
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)

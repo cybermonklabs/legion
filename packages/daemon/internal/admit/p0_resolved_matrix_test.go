@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -93,7 +92,7 @@ func echoOf(t *testing.T, stored record.Issue, seq int64, title string, own reco
 
 func engineAt(at time.Time) *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil, workflowtest.Core)
+		Clock: func() time.Time { return at }}, nil, workflowtest.Core)
 }
 
 func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry, bool) {
@@ -110,7 +109,7 @@ func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
@@ -131,7 +130,7 @@ func assertStandsAs(t *testing.T, pool *pgxpool.Pool, key string, kind record.Li
 	t.Helper()
 	entry, stands := lineEntryOf(t, pool, key)
 	if !stands {
-		t.Fatalf("%s stands nowhere in the waiting line %v, want it there as %s", key, waitingLine(t, pool, testProject, nil), kind)
+		t.Fatalf("%s stands nowhere in the waiting line %v, want it there as %s", key, waitingLine(t, pool, testProject), kind)
 	}
 	if entry.Kind != kind || entry.Part != part || entry.Holds != holds {
 		t.Fatalf("%s stands in the line as %s in part %s holding a slot %t, want %s in part %s holding a slot %t",
@@ -180,7 +179,7 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 	want := map[string]record.Priority{}
 	for r, rootPriority := range p0Priorities {
 		root := "LEGION-47" + string(rune('0'+r))
-		p0Tree(t, pool, root, "C"+string(rune('a'+r)), rootPriority, true)
+		p0Tree(t, pool, root, "C"+string(rune('a'+r)), rootPriority)
 		resolveAsOwn(t, pool, root)
 		for c, resolved := range p0Priorities {
 			member := root + string(rune('0'+c))
@@ -245,10 +244,6 @@ func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
 					seedMirror(t, pool, held, "todo", "LEGION-70")
 					seedMirror(t, pool, "LEGION-70", "in_progress")
 				}},
-				{name: "a closed design gate", seed: func(t *testing.T, pool *pgxpool.Pool) {
-					p0Tree(t, pool, "LEGION-40", "Bz", record.P2, false)
-					matrixMember(t, pool, "LEGION-40", held, "C", phase.Admitted, "todo", k.shape)
-				}},
 				{name: "an ancestor's hold", seed: func(t *testing.T, pool *pgxpool.Pool) {
 					p0Queued(t, pool, held, "C", record.NoPriority, func(issue *record.Issue) { k.shape(issue); issue.Ancestry = []string{"LEGION-1"} })
 				}},
@@ -264,9 +259,7 @@ func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
 					pool := migratedPool(t)
 					admission := quiet(t, 2)
 					p0Holder(t, pool, "LEGION-1", "A", record.P1)
-					if tc.name != "a closed design gate" {
-						p0Holder(t, pool, "LEGION-2", "B", record.P1)
-					}
+					p0Holder(t, pool, "LEGION-2", "B", record.P1)
 					tc.seed(t, pool)
 					p0Queued(t, pool, free, "D", record.NoPriority, k.shape)
 
@@ -310,7 +303,7 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			const root, member = "LEGION-100", "LEGION-101"
 			pool := migratedPool(t)
 			admission := quiet(t, 2)
-			p0Tree(t, pool, root, "A", record.P1, true)
+			p0Tree(t, pool, root, "A", record.P1)
 			matrixMember(t, pool, root, member, "A1", phase.Implementing, "in_progress", k.shape)
 			oweMemberStart(t, pool, root, member, phase.Implementing)
 			p0Holder(t, pool, "LEGION-1", "B", record.P1)
@@ -366,8 +359,6 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			k.shape(&standing)
 			putIssue(t, pool, standing)
 			seedLifecycle(t, pool, root)
-			seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1, ApprovedVersion: new(1),
-				ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}, EverOpened: true})
 			assertStandsAs(t, pool, root, record.LineFirstPhase, record.PartReturned, false)
 
 			tick(t, pool, admission, "tick")
@@ -382,7 +373,7 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
 			p0Holder(t, pool, "LEGION-1", "A", record.P1)
-			p0Tree(t, pool, root, "B", record.P1, true)
+			p0Tree(t, pool, root, "B", record.P1)
 			matrixMember(t, pool, root, child, "B1", phase.Admitted, "todo", k.shape)
 			assertStandsAs(t, pool, child, record.LineFirstPhase, record.PartStarting, false)
 
@@ -440,8 +431,8 @@ func answeredP0Root(t *testing.T, k p0Kind, holds bool) {
 
 	tick(t, pool, admission, "answered")
 
-	if got := issue(t, pool, root); got.Phase != phase.Admitted || got.Awaiting != nil {
-		t.Fatalf("%s after the answer stands in %s waiting on %+v, want it resumed at admitted with no wait", root, got.Phase, got.Awaiting)
+	if got := issue(t, pool, root); got.Phase != phase.Planning || got.Awaiting != nil {
+		t.Fatalf("%s after the answer stands in %s waiting on %+v, want it resumed into planning with no wait", root, got.Phase, got.Awaiting)
 	}
 	assertRowHolders(t, pool, want...)
 }
@@ -478,7 +469,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 
 				tick(t, pool, admission, "tick")
 
-				if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-8", "LEGION-9", "LEGION-80"}; !reflect.DeepEqual(line, want) {
+				if line, want := waitingLine(t, pool, testProject), []string{"LEGION-8", "LEGION-9", "LEGION-80"}; !reflect.DeepEqual(line, want) {
 					t.Fatalf("the waiting line is %v, want %v: the %s and the %s P0 issue by their rank, ahead of the P1 root ranked first",
 						line, want, first.name, second.name)
 				}
@@ -525,7 +516,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 				if !holdsSlot(t, pool, "LEGION-80") {
 					t.Fatal("LEGION-80, at P2, holds no slot: the cap had a row free, so this case does not show the bound alone held LEGION-9")
 				}
-				if line := waitingLine(t, pool, testProject, nil); len(line) == 0 || line[0] != "LEGION-9" {
+				if line := waitingLine(t, pool, testProject); len(line) == 0 || line[0] != "LEGION-9" {
 					t.Fatalf("the waiting line is %v, want LEGION-9 first: a P0 issue at the bound waits first", line)
 				}
 			})
@@ -537,14 +528,14 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		admission.UseP0Bound(new(1))
 		p0Holder(t, pool, "LEGION-1", "A", record.P1)
 		seedSlottedInPhase(t, pool, testProject, "LEGION-2", "A2", phase.Admitted, inherited.shape)
-		p0Tree(t, pool, "LEGION-970", "B", record.P0, true)
+		p0Tree(t, pool, "LEGION-970", "B", record.P0)
 		matrixMember(t, pool, "LEGION-970", "LEGION-971", "B1", phase.Admitted, "todo", nil)
 		p0Queued(t, pool, "LEGION-9", "C", record.NoPriority, explicit.shape)
 
 		tick(t, pool, admission, "tick")
 
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-2")
-		if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-9", "LEGION-971"}; !reflect.DeepEqual(line, want) {
+		if line, want := waitingLine(t, pool, testProject), []string{"LEGION-9", "LEGION-971"}; !reflect.DeepEqual(line, want) {
 			t.Fatalf("the waiting line is %v, want %v: Dispatch puts the explicit P0 before the member with no priority", line, want)
 		}
 		if got := waitingView(t, pool, "LEGION-9")["priority"]; got != float64(0) {
@@ -592,7 +583,7 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
@@ -771,7 +762,7 @@ func TestAMissingResolvedPriorityReplacesAKnownOne(t *testing.T) {
 
 func TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsStatus(t *testing.T) {
 	t.Parallel()
-	const root, member = "LEGION-A", "LEGION-A1"
+	const root, member = "LEGION-99999001", "LEGION-A1"
 	for _, tc := range []struct {
 		name     string
 		before   record.Priority
@@ -788,7 +779,7 @@ func TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsS
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
-			p0Tree(t, pool, root, "A", record.P1, true)
+			p0Tree(t, pool, root, "A", record.P1)
 			matrixMember(t, pool, root, member, "A1", phase.Implementing, "in_progress", func(issue *record.Issue) {
 				issue.Priority, issue.LastDispatchSeq = tc.before, 5
 			})
@@ -965,7 +956,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				pool := migratedPool(t)
 				admission := quiet(t, 1)
 				p0Holder(t, pool, "LEGION-1", "A", record.P1)
-				p0Tree(t, pool, "LEGION-500", "B", record.P1, true)
+				p0Tree(t, pool, "LEGION-500", "B", record.P1)
 				parent := "LEGION-500"
 				child := intake.ObservedIssue(dispatch.Issue{Key: "LEGION-501", Title: "LEGION-501", Status: "todo", Parent: &parent, Rank: "B1",
 					LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served})
@@ -1020,13 +1011,13 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 			}
 			p0Queued(t, pool, queuedFirst, "B", record.NoPriority, tc.kinds[queuedFirst].shape)
 			p0Queued(t, pool, queuedLast, "D", record.NoPriority, tc.kinds[queuedLast].shape)
-			p0Tree(t, pool, tree, "C", record.P1, true)
+			p0Tree(t, pool, tree, "C", record.P1)
 			matrixMember(t, pool, tree, childLate, "ZZ", phase.Admitted, "todo", tc.kinds[childLate].shape)
 			matrixMember(t, pool, tree, childEarly, "C1", phase.Admitted, "todo", tc.kinds[childEarly].shape)
 			p0Queued(t, pool, p1First, "0", record.P1, nil)
 			tick(t, pool, quiet(t, 0), "read-the-line")
 
-			if got := waitingLine(t, pool, testProject, nil); !reflect.DeepEqual(got, want) {
+			if got := waitingLine(t, pool, testProject); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the waiting line is %v, want %v", got, want)
 			}
 		})
@@ -1035,11 +1026,11 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 
 func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
-	const root, starting, returning = "LEGION-A", "LEGION-77", "LEGION-78"
+	const root, starting, returning = "LEGION-99999001", "LEGION-77", "LEGION-78"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, root, "B", record.P1, true)
+	p0Tree(t, pool, root, "B", record.P1)
 	resolveAsOwn(t, pool, root)
 	matrixMember(t, pool, root, starting, "B1", phase.Admitted, "todo", resolvedTo(record.P2))
 	matrixMember(t, pool, root, returning, "B2", phase.Implementing, "in_progress", resolvedTo(record.P2))

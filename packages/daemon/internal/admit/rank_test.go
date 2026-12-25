@@ -73,9 +73,14 @@ func TestRankBootPromotesByTheStoredDecisionAndReadsAgain(t *testing.T) {
 		t.Fatalf("the boot opened the tree of %s %t and of %s %t, want the first by the stored decision alone",
 			rankFirst, treeOpen(t, pool, rankFirst), rankSecond, treeOpen(t, pool, rankSecond))
 	}
+	if got := issue(t, pool, rankFirst).Phase; got != phase.Admitted {
+		t.Fatalf("%s stands at %s after the boot, want admitted on its slot: its first phase waits for the read the boot asks for", rankFirst, got)
+	}
 	ask := rankAsk(t, a)
-	if !slices.Equal(ask.Starting, []string{rankFirst, rankSecond}) || len(ask.Returned) != 0 || !slices.Equal(ask.Waiting, ask.Starting) {
-		t.Fatalf("boot ask = %+v, want both starting and waiting for a slot", ask)
+	if !slices.Equal(ask.Returned, []string{rankFirst}) || !slices.Equal(ask.Holding, []string{rankFirst}) ||
+		!slices.Equal(ask.Starting, []string{rankSecond}) || !slices.Equal(ask.Waiting, []string{rankSecond}) {
+		t.Fatalf("ask after the boot's grant = %+v, want %s holding with its first phase start returned, and %s starting and waiting for a slot",
+			ask, rankFirst, rankSecond)
 	}
 	old.Bands[0].Starting = []string{rankSecond, rankFirst}
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &old})
@@ -93,8 +98,6 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	seedUnslottedRoot(t, pool, rankFirst, "A", phase.Implementing)
 	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
 	seedUnslottedRoot(t, pool, rankSecond, "B", phase.Admitted)
-	seedGate(t, pool, record.DesignGate{Issue: rankSecond, ArtifactID: "artifact-" + rankSecond, LatestVersion: 1, ApprovedVersion: new(1),
-		ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}, EverOpened: true})
 	seedWaiting(t, pool, queued, "C")
 	assertStandsAs(t, pool, rankFirst, record.LineReturning, record.PartReturned, false)
 	assertStandsAs(t, pool, rankSecond, record.LineFirstPhase, record.PartReturned, false)
@@ -148,20 +151,31 @@ func rankRuleWaiting(t *testing.T, revisions bool) {
 		}
 	})
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-	if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread != nil {
-		t.Fatalf("rank state = %+v, unread %+v; want the answer taken with no unread state", got, got.Unread)
+	if taken, _ := a.RankDecision(); taken != ask.ID {
+		t.Fatalf("the answer to %+v was not taken: rank %+v", ask, readTestRank(t, pool, a))
+	}
+	if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread == nil || got.Unread.Reason != record.RankReasonLineChanged {
+		t.Fatalf("rank state = %+v, unread %+v; want the answer stored and unread only because %s's first phase start joined the line it ranks",
+			got, got.Unread, rankFirst)
 	}
 	if !holdsSlot(t, pool, rankFirst) {
 		t.Fatalf("%s did not take the free slot on the answer that ranks it", rankFirst)
 	}
+	if got := issue(t, pool, rankFirst).Phase; got != phase.Admitted {
+		t.Fatalf("%s stands at %s after the answer that promoted it, want admitted: its first phase waits for the next read", rankFirst, got)
+	}
 	retry := rankAsk(t, a)
-	if retry.ID <= ask.ID || !slices.Equal(retry.Waiting, []string{rankFirst}) {
-		t.Fatalf("retry = %+v after ask %+v, want %s waiting for a slot", retry, ask, rankFirst)
+	if retry.ID <= ask.ID || !slices.Equal(retry.Returned, []string{rankFirst}) || !slices.Equal(retry.Holding, []string{rankFirst}) ||
+		len(retry.Starting)+len(retry.Waiting) != 0 {
+		t.Fatalf("retry = %+v after ask %+v, want %s holding with its first phase start returned", retry, ask, rankFirst)
 	}
 	fresh := buildRuleRank(t, pool, a, retry, revisions)
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: retry, Answer: &fresh})
 	if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread != nil || !holdsSlot(t, pool, rankFirst) {
 		t.Fatalf("rank state = %+v, unread %+v, slots %v; want the fresh answer taken and %s holding", got, got.Unread, slots(t, pool), rankFirst)
+	}
+	if got := issue(t, pool, rankFirst).Phase; got != phase.Planning {
+		t.Fatalf("%s stands at %s after the fresh answer, want planning: the read that ranks its first phase start starts it", rankFirst, got)
 	}
 }
 
@@ -285,7 +299,7 @@ func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	const other = "OTHER-1"
-	b := newAdmissionForProject(t, "OTHER", 1, nil, nil)
+	b := newAdmissionForProject(t, "OTHER", 1, nil)
 	seedWaiting(t, pool, rankFirst, "A")
 	seedWaitingForProject(t, pool, "OTHER", other, "A")
 	rankBoot(t, pool, a)
@@ -364,7 +378,7 @@ func TestRankKeepsStaleAnswersAndRefusesMalformedOnesUnderTheFactLock(t *testing
 				t.Fatalf("rank state = %+v unread %+v, want the answer kept %t and an unread state naming %q without naming %s",
 					state, state.Unread, tc.kept, tc.reason, outsider)
 			}
-			if retry := rankAsk(t, a); retry.ID <= ask.ID || tc.name == "worker returns" && !slices.Equal(retry.Returned, []string{returning}) {
+			if retry := rankAsk(t, a); retry.ID <= ask.ID || tc.name == "worker returns" && !slices.Equal(retry.Returned, []string{rankFirst, returning}) {
 				t.Fatalf("retry = %+v after ask %+v", retry, ask)
 			}
 		})
@@ -455,24 +469,30 @@ func rankRuleHolders(t *testing.T, revisions bool) {
 				})
 			})
 			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-			if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread != nil {
-				t.Fatalf("rank state = %+v, unread %+v; want the answer taken with no unread state", got, got.Unread)
+			if taken, _ := a.RankDecision(); taken != ask.ID {
+				t.Fatalf("the answer to %+v was not taken: rank %+v", ask, readTestRank(t, pool, a))
+			}
+			if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread == nil || got.Unread.Reason != record.RankReasonLineChanged {
+				t.Fatalf("rank state = %+v, unread %+v; want the answer stored and unread only because %s's first phase start joined the line it ranks",
+					got, got.Unread, rankFirst)
 			}
 			if !holdsSlot(t, pool, rankFirst) {
 				t.Fatalf("%s did not take a free slot on the answer that ranks it", rankFirst)
 			}
+			if got := issue(t, pool, rankFirst).Phase; got != phase.Admitted {
+				t.Fatalf("%s stands at %s after the answer that promoted it, want admitted: its first phase waits for the next read", rankFirst, got)
+			}
 			if tc.covers {
-				if extra, asked := a.TakeRankAsk(); asked {
-					t.Fatalf("the pass of an answer that covers the holders asked %+v, want nothing", extra)
-				}
-				rankFact(t, pool, a, "next-pass", intake.ControllerTick{})
-				if retry := rankAsk(t, a); retry.ID <= ask.ID || !slices.Equal(retry.Holding, []string{rankFirst, low}) {
-					t.Fatalf("retry = %+v after answer to %+v, want %s and %s holding", retry, ask, rankFirst, low)
+				if extra := rankAsk(t, a); extra.ID <= ask.ID || !slices.Equal(extra.Returned, []string{rankFirst}) ||
+					!slices.Equal(extra.Holding, []string{rankFirst, low}) {
+					t.Fatalf("the pass of an answer that covers the holders asked %+v, want only the read of %s's first phase start, with %s and %s holding",
+						extra, rankFirst, rankFirst, low)
 				}
 				return
 			}
-			if retry := rankAsk(t, a); retry.ID <= ask.ID || !slices.Equal(retry.Starting, ask.Starting) {
-				t.Fatalf("retry = %+v after answer to %+v, want the same line", retry, ask)
+			if retry := rankAsk(t, a); retry.ID <= ask.ID || !slices.Equal(retry.Returned, []string{rankFirst}) || len(retry.Starting) != 0 ||
+				!slices.Contains(retry.Holding, rankFirst) {
+				t.Fatalf("retry = %+v after answer to %+v, want %s holding with its first phase start returned", retry, ask, rankFirst)
 			}
 		})
 	}
@@ -525,8 +545,12 @@ func rankRuleHiddenExpiry(t *testing.T, revisions bool) {
 	if got := readTestRank(t, pool, a).Unread; got == nil || got.Reason != record.RankReasonExpired {
 		t.Fatalf("rank unread after the grant = %+v, want the expiry standing until the fresh read", got)
 	}
-	if retry := rankAsk(t, a); !slices.Equal(retry.Holding, []string{rankFirst}) || len(retry.Starting)+len(retry.Returned) != 0 {
-		t.Fatalf("expiry ask = %+v, want a fresh read with %s holding and nothing in the line", retry, rankFirst)
+	if got := issue(t, pool, rankFirst).Phase; got != phase.Admitted {
+		t.Fatalf("%s stands at %s after the grant, want admitted: its first phase waits for the fresh read", rankFirst, got)
+	}
+	if retry := rankAsk(t, a); !slices.Equal(retry.Holding, []string{rankFirst}) || !slices.Equal(retry.Returned, []string{rankFirst}) ||
+		len(retry.Starting) != 0 {
+		t.Fatalf("expiry ask = %+v, want a fresh read with %s holding and its first phase start alone in the line", retry, rankFirst)
 	}
 }
 

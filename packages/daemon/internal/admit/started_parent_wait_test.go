@@ -110,7 +110,7 @@ func spSeedPhase(t *testing.T, pool *pgxpool.Pool, row record.PhaseRow) {
 
 func spNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
-	return gateNotices(t, pool, key, workflow.AwaitingChildrenNoticeKind)
+	return noticesOf(t, pool, key, workflow.AwaitingChildrenNoticeKind)
 }
 
 func spRetired(t *testing.T, pool *pgxpool.Pool, key string) []record.SuperviseRequest {
@@ -137,7 +137,7 @@ func spLine(t *testing.T, pool *pgxpool.Pool) []record.LineEntry {
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

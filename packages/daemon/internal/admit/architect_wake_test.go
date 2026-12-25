@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -23,8 +22,6 @@ const architectWakeGeneration = 2
 var (
 	pastTheHandshake   = workflow.StrandedReleaseWake + time.Minute
 	insideTheHandshake = workflow.StrandedReleaseWake - time.Minute
-	pastTheGate        = workflow.ArchitectGateWake + 30*time.Minute
-	insideTheGate      = workflow.ArchitectGateWake - 30*time.Minute
 )
 
 type architectWakeFixture struct {
@@ -34,7 +31,6 @@ type architectWakeFixture struct {
 	status         string
 	awaiting       *record.Awaiting
 	carried        bool
-	registered     bool
 	admittedAt     time.Time
 	entry          int64
 	raisedAt       time.Time
@@ -70,11 +66,6 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 		if f.carried {
 			if err := records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: f.key, Generation: f.generation}); err != nil {
 				t.Fatalf("record %s as a root a hand-over created: %v", f.key, err)
-			}
-		}
-		if f.registered {
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: f.key, ArtifactID: "artifact-" + f.key, LatestVersion: 1}); err != nil {
-				t.Fatalf("record the design gate %s registered: %v", f.key, err)
 			}
 		}
 	})
@@ -162,47 +153,11 @@ func architectWakes(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	return reasons
 }
 
-func architectWakeMarks(t *testing.T, pool *pgxpool.Pool, root string, generation uint64) []record.ArchitectStallArm {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select arm from architect_stalled_notices
-		where issue = $1 and tree = $1 and generation = $2 order by arm`, root, int64(generation))
-	if err != nil {
-		t.Fatalf("list the arms %s is marked told for: %v", root, err)
-	}
-	defer rows.Close()
-	var arms []record.ArchitectStallArm
-	for rows.Next() {
-		var arm string
-		if err := rows.Scan(&arm); err != nil {
-			t.Fatalf("read an arm %s is marked told for: %v", root, err)
-		}
-		arms = append(arms, record.ArchitectStallArm(arm))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("list the arms %s is marked told for: %v", root, err)
-	}
-	return arms
-}
-
 func assertNoArchitectWakes(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 		t.Fatalf("controller notices for %s = %q, want none", root, reasons)
 	}
-}
-
-func assertDesignGateOverdue(t *testing.T, pool *pgxpool.Pool, root string, count int, why string) []record.Notice {
-	t.Helper()
-	notices := gateNotices(t, pool, root, record.DesignGateOverdueNotice)
-	if len(notices) != count {
-		t.Fatalf("overdue design notices for %s = %+v, want %d: %s", root, notices, count, why)
-	}
-	for _, notice := range notices {
-		if notice.Role != claim.RoleArchitect {
-			t.Errorf("overdue design gate notice for %s targets %q, want the root's architect: %s", root, notice.Role, why)
-		}
-	}
-	return notices
 }
 
 func TestArchitectHandshakeStallsStayVisibleWithoutControllerNotices(t *testing.T) {
@@ -255,9 +210,6 @@ func TestArchitectHandshakeStallsStayVisibleWithoutControllerNotices(t *testing.
 			}
 
 			assertNoArchitectWakes(t, pool, root)
-			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
-				t.Fatalf("stall marks for %s = %v, want none: %s", root, marks, tc.why)
-			}
 			if tc.restarts {
 				if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
 					t.Fatalf("the architect starts of %s = %+v, want the one the first pass wrote", root, starts)
@@ -285,98 +237,6 @@ func TestStateListsBothArchitectHandshakeStalls(t *testing.T) {
 	want := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable}
 	if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
 		t.Fatalf("stall arms for %s = %v, want %v", root, arms, want)
-	}
-}
-
-func TestArchitectDesignStallTellsOnlyTheRootArchitect(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		controller bool
-	}{
-		{name: "with a controller", controller: true},
-		{name: "without a controller"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			if tc.controller {
-				registerController(t, pool)
-			}
-			admission := quiet(t, 2)
-			const slow, untaken = "LEGION-820", "LEGION-821"
-			fixture := architectWakeRoot(slow)
-			since := fixedNow.Add(-workflow.ArchitectGateWake - 2*time.Minute)
-			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = since, since, since
-			seedArchitectWakeRoot(t, pool, fixture)
-			fixture = architectWakeRoot(untaken)
-			fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
-			seedArchitectWakeRoot(t, pool, fixture)
-
-			want := []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}
-			if arms := architectStallArmsOf(t, pool, admission, slow); !slices.Equal(arms, want) {
-				t.Fatalf("state names %v for %s, want %v", arms, slow, want)
-			}
-			if !entrySweepGateOpens(t, pool, admission) {
-				t.Error("the entry sweep did not open for the root with no design-gate step registered")
-			}
-			applySweep(t, pool, admission, "overdue-design-1")
-			applySweep(t, pool, admission, "overdue-design-2")
-
-			notices := gateNotices(t, pool, slow, record.DesignGateOverdueNotice)
-			if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
-				t.Errorf("outbox notices for %s = %+v; want one overdue design gate notice for its architect", slow, notices)
-			} else if !strings.HasPrefix(notices[0].Reason, slow+" has waited more than 90 minutes (since "+since.UTC().Format(time.RFC3339)+")") {
-				t.Errorf("outbox reason for %s = %q; want the recorded admission time and the root", slow, notices[0].Reason)
-			}
-			if wakes := architectWakes(t, pool, slow); len(wakes) != 0 {
-				t.Errorf("controller notices for %s = %q; want none for its overdue design gate", slow, wakes)
-			}
-			if marks := architectWakeMarks(t, pool, slow, architectWakeGeneration); !slices.Equal(marks, want) {
-				t.Errorf("stall marks for %s = %v; want %v", slow, marks, want)
-			}
-			assertNoArchitectWakes(t, pool, untaken)
-			if marks := architectWakeMarks(t, pool, untaken, architectWakeGeneration); len(marks) != 0 {
-				t.Errorf("stall marks for %s = %v, want none", untaken, marks)
-			}
-			if entrySweepGateOpens(t, pool, admission) {
-				t.Error("the entry sweep still opens after the notice was queued")
-			}
-		})
-	}
-}
-
-func TestDesignGateReminderGivesTheActionForTheProjectsGate(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name            string
-		gate            config.DesignGate
-		requestApproval bool
-	}{
-		{name: "no steps", gate: config.DesignGateOff},
-		{name: "gates the spec", gate: config.DesignGateRootIssues, requestApproval: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmissionWithGate(t, 1, tc.gate, nil)
-			const root = "LEGION-820"
-			fixture := architectWakeRoot(root)
-			since := fixedNow.Add(-pastTheGate)
-			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = since, since, since
-			seedArchitectWakeRoot(t, pool, fixture)
-
-			applySweep(t, pool, admission, "remind-overdue-design")
-
-			notice := assertDesignGateOverdue(t, pool, root, 1, tc.name)[0]
-			if notice.TreeGeneration != architectWakeGeneration {
-				t.Errorf("notice targets run %d, want run %d", notice.TreeGeneration, architectWakeGeneration)
-			}
-			if asks := strings.Contains(notice.Reason, "dispatch request-approval"); asks != tc.requestApproval {
-				t.Errorf("notice instructs how to request approval = %t, want %t: %q", asks, tc.requestApproval, notice.Reason)
-			}
-			if !tc.requestApproval && !strings.Contains(notice.Reason, "current spec") {
-				t.Errorf("notice gives no instruction to register the current spec: %q", notice.Reason)
-			}
-		})
 	}
 }
 
@@ -460,7 +320,7 @@ func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *te
 				t.Fatalf("the architect starts of %s after two passes = %+v, want the one start of entry %d: %s", root, starts, tc.sent, tc.why)
 			}
 			start := starts[0]
-			sent := startText(t, pool, root, config.DesignGateRootIssues, start)
+			sent := startText(t, pool, root, start)
 			if start.Entry != tc.sent || start.Generation != architectWakeGeneration || sent == "" ||
 				!strings.Contains(sent, tc.names) {
 				t.Fatalf("the architect start of %s = entry %d of generation %d carrying %q, want the work of entry %d of generation %d naming %q: %s",
@@ -511,14 +371,6 @@ func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 			},
 			why: "a turn of the claim took the task, so the architect took what it was sent",
 		},
-		{
-			name: "a gate registered inside the gate bound",
-			change: func(f *architectWakeFixture) {
-				f.registered = true
-				f.admittedAt, f.raisedAt, f.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
-			},
-			why: "the gate arm reads a root with no step of its design gate registered, and this root registered one",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -535,7 +387,6 @@ func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 			if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 				t.Fatalf("the architect wakes of %s = %q, want none: %s", root, reasons, tc.why)
 			}
-			assertDesignGateOverdue(t, pool, root, 0, tc.why)
 		})
 	}
 }
@@ -582,9 +433,6 @@ func TestTheTookNothingArchitectWakeCountsATakenBackTaskFromTheRelaunchedAgentsR
 			applySweep(t, pool, admission, "taken-back-2")
 
 			assertNoArchitectWakes(t, pool, root)
-			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
-				t.Fatalf("stall marks for %s = %v, want none: %s", root, marks, tc.why)
-			}
 		})
 	}
 }
@@ -733,7 +581,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			var named []supervise.Claim
 			inTx(t, pool, func(tx pgx.Tx) {
 				var err error
-				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
+				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, claims, nil, fixedNow)
 				if err != nil {
 					t.Fatalf("read the stranded claims: %v", err)
 				}
@@ -753,9 +601,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			applySweep(t, pool, admission, "unreachable-1")
 			applySweep(t, pool, admission, "unreachable-2")
 			assertNoArchitectWakes(t, pool, root)
-			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
-				t.Fatalf("stall marks for %s = %v, want none: %s", root, marks, tc.why)
-			}
 		})
 	}
 }
@@ -806,93 +651,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 			assertNoArchitectWakes(t, pool, root)
 		})
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	registerController(t, pool)
-	admission := quiet(t, 1)
-	const root = "LEGION-826"
-	fixture := architectWakeRoot(root)
-	fixture.generation = architectWakeGeneration
-	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
-	seedArchitectWakeRoot(t, pool, fixture)
-
-	applySweep(t, pool, admission, "readmit-1")
-	assertDesignGateOverdue(t, pool, root, 1, "the root stood at admitted past the bound without a registered design-gate step")
-
-	readmitted := issue(t, pool, root)
-	readmitted.Generation = architectWakeGeneration + 1
-	putIssue(t, pool, readmitted)
-	if _, err := pool.Exec(context.Background(), `update issues set tree_generation = generation where key = $1`, root); err != nil {
-		t.Fatalf("raise the tree's run of %s with its re-admission: %v", root, err)
-	}
-	takeSlotAt(t, pool, root, fixedNow)
-	putArchitectRow(t, pool, root, seededEntry+1, fixedNow)
-	markGivenEntry(t, pool, architectToken(t, root), seededEntry+1)
-
-	applySweep(t, pool, admission, "readmit-2")
-	assertDesignGateOverdue(t, pool, root, 1, "the re-admitted run is inside its own bound, so the first run's wake is still the only one")
-
-	takeSlotAt(t, pool, root, fixedNow.Add(-pastTheGate))
-	putArchitectRow(t, pool, root, seededEntry+1, fixedNow.Add(-pastTheGate))
-
-	applySweep(t, pool, admission, "readmit-3")
-	assertDesignGateOverdue(t, pool, root, 2, "the new run has now stood past its own bound")
-	if marks := architectWakeMarks(t, pool, root, architectWakeGeneration+1); len(marks) != 1 {
-		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for the new run", root, marks)
-	}
-}
-
-func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	registerController(t, pool)
-	admission := quiet(t, 1)
-	const root = "LEGION-827"
-	fixture := architectWakeRoot(root)
-	fixture.stands, fixture.carried, fixture.status = phase.Implementing, true, "in_progress"
-	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
-	seedArchitectWakeRoot(t, pool, fixture)
-
-	applySweep(t, pool, admission, "handover-1")
-	applySweep(t, pool, admission, "handover-2")
-
-	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-		t.Fatalf("the architect wakes of the carried root = %q, want none: the gate arm reads a root standing at admitted", reasons)
-	}
-	assertDesignGateOverdue(t, pool, root, 0, "a carried root is past admitted")
-	inTx(t, pool, func(tx pgx.Tx) {
-		reached, err := workflow.ArchitectAtWork(context.Background(), tx, record.NewStore(), issue(t, pool, root),
-			record.PhaseEntry{}, record.RoleRun{})
-		if err != nil || !reached {
-			t.Fatalf("the architect reach over the carried root = %t, %v, want the root inside it: the quiet above must be the arm's own reading", reached, err)
-		}
-	})
-}
-
-func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	registerController(t, pool)
-	admission := quiet(t, 1)
-	const root = "LEGION-828"
-	fixture := architectWakeRoot(root)
-	fixture.admittedAt = fixedNow.Add(-6 * time.Hour)
-	fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-insideTheGate), fixedNow.Add(-insideTheGate)
-	seedArchitectWakeRoot(t, pool, fixture)
-
-	applySweep(t, pool, admission, "answered-1")
-	assertNoArchitectWakes(t, pool, root)
-	assertDesignGateOverdue(t, pool, root, 0, "its resume raised the entry inside the bound, and that is the later moment")
-
-	putArchitectRow(t, pool, root, seededEntry, fixedNow.Add(-pastTheGate))
-
-	applySweep(t, pool, admission, "answered-2")
-	applySweep(t, pool, admission, "answered-3")
-	assertDesignGateOverdue(t, pool, root, 1, "the root has now stood its own 90 minutes since the work came back to it")
 }
 
 func TestArchitectHandshakeStallDoesNotOpenTheEntrySweepGate(t *testing.T) {

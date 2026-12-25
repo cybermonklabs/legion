@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -42,11 +41,11 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "Admission", Rank: "B", HandedOver: handed}, engineStub{})
 	root := issue(t, pool, "LEGION-208")
-	if root.Phase != phase.Admitted || root.Status != "in_progress" || root.Tree != root.Key {
-		t.Fatalf("admitted root = %#v, want admitted root with truthful in_progress status and its own tree", root)
+	if root.Phase != phase.Planning || root.Status != "in_progress" || root.Tree != root.Key {
+		t.Fatalf("admitted root = %#v, want it planning, its first phase started in the pass that admitted it, with truthful in_progress status and its own tree", root)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}})
-	assertEffects(t, pool, []effect{
+	assertEffectsWithFirstPhase(t, pool, "LEGION-208", phase.Planning, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-208", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-208", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-208", ""), Entry: 1}},
@@ -59,7 +58,7 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{"LEGION-209"})
-	assertEffects(t, pool, []effect{
+	assertEffectsWithFirstPhase(t, pool, "LEGION-208", phase.Planning, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-208", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-208", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-208", ""), Entry: 1}},
@@ -70,27 +69,27 @@ func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE-1", "A")
-	seedSlotted(t, pool, "LEGION-ACTIVE-2", "B")
+	seedSlotted(t, pool, "LEGION-99999004", "A")
+	seedSlotted(t, pool, "LEGION-99999005", "B")
 
 	for _, event := range []intake.DispatchIssue{
 		{Key: "LEGION-C", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank C", Rank: "C", HandedOver: handed},
-		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank A", Rank: "A", HandedOver: handed},
-		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed},
+		{Key: "LEGION-99999001", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank A", Rank: "A", HandedOver: handed},
+		{Key: "LEGION-99999008", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed},
 	} {
 		apply(t, pool, admission, "arrive-"+event.Key, event, engineStub{})
 	}
 
-	apply(t, pool, admission, "leave-first", intake.DispatchIssue{Key: "LEGION-ACTIVE-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
+	apply(t, pool, admission, "leave-first", intake.DispatchIssue{Key: "LEGION-99999004", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
 	assertSlots(t, pool, []record.Slot{
-		{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow},
-		{Issue: "LEGION-ACTIVE-2", Index: 1, AdmittedAt: fixedNow},
+		{Issue: "LEGION-99999001", Index: 0, AdmittedAt: fixedNow},
+		{Issue: "LEGION-99999005", Index: 1, AdmittedAt: fixedNow},
 	})
 
-	apply(t, pool, admission, "leave-second", intake.DispatchIssue{Key: "LEGION-ACTIVE-2", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "B"}, engineStub{})
+	apply(t, pool, admission, "leave-second", intake.DispatchIssue{Key: "LEGION-99999005", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "B"}, engineStub{})
 	assertSlots(t, pool, []record.Slot{
-		{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow},
-		{Issue: "LEGION-B", Index: 1, AdmittedAt: fixedNow},
+		{Issue: "LEGION-99999001", Index: 0, AdmittedAt: fixedNow},
+		{Issue: "LEGION-99999008", Index: 1, AdmittedAt: fixedNow},
 	})
 	assertWaiting(t, pool, []string{"LEGION-C"})
 }
@@ -105,8 +104,8 @@ func TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	apply(t, pool, admission, "arrive-ops", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "held by the operator", Rank: "A", HandedOver: handed}, engineStub{})
-	apply(t, pool, admission, "arrive-b", intake.DispatchIssue{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-B", Index: 0, AdmittedAt: fixedNow}})
+	apply(t, pool, admission, "arrive-b", intake.DispatchIssue{Key: "LEGION-99999008", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed}, engineStub{})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999008", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{"LEGION-OPS"})
 	if !strings.Contains(logged.String(), "admission waits for its tree's other authority") || !strings.Contains(logged.String(), "issue=LEGION-OPS") {
 		t.Fatalf("log %q, want the held root's wait named", logged.String())
@@ -117,17 +116,17 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ROOT", "A")
-	parent := "LEGION-ROOT"
-	child := record.Issue{Key: "LEGION-CHILD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Parent: &parent, Tree: "LEGION-ROOT", Phase: phase.Admitted, OwnState: record.IssueAdmitted, Generation: 1, TreeGeneration: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1}
+	seedSlotted(t, pool, "LEGION-99999049", "A")
+	parent := "LEGION-99999049"
+	child := record.Issue{Key: "LEGION-99999012", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Parent: &parent, Tree: "LEGION-99999049", Phase: phase.Admitted, OwnState: record.IssueAdmitted, Generation: 1, TreeGeneration: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1}
 
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: parent, Rank: child.Rank}, engineStub{store: record.NewStore(), recordChild: &child})
 	if got := issue(t, pool, child.Key); !reflect.DeepEqual(withoutMovement(got), child) {
 		t.Fatalf("child record = %#v, want engine-owned child %#v", got, child)
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ROOT", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, nil)
-	assertEffects(t, pool, nil)
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999049", Index: 0, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, []string{child.Key})
+	assertEffectsWithFirstPhase(t, pool, "LEGION-99999049", phase.Planning, nil)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -137,9 +136,9 @@ func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
 	var logs bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, nil)))
 
-	apply(t, pool, admission, "orphan-todo", intake.DispatchIssue{Key: "LEGION-ORPHAN", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "orphan", Parent: "LEGION-MISSING", Rank: "A", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "orphan-todo", intake.DispatchIssue{Key: "LEGION-99999037", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "orphan", Parent: "LEGION-MISSING", Rank: "A", HandedOver: handed}, engineStub{})
 	apply(t, pool, admission, "top-todo", intake.DispatchIssue{Key: "LEGION-TOP", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "top of a tree of its own", Parent: "OTHR-7", Rank: "B", HandedOver: handed}, engineStub{})
-	orphan := issue(t, pool, "LEGION-ORPHAN")
+	orphan := issue(t, pool, "LEGION-99999037")
 	if orphan.Parent == nil || *orphan.Parent != "LEGION-MISSING" || orphan.Tree != orphan.Key {
 		t.Fatalf("orphan record = %#v, want root tree preserving missing parent", orphan)
 	}
@@ -152,7 +151,7 @@ func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
 			lines = append(lines, line)
 		}
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "LEGION-ORPHAN") || !strings.Contains(lines[0], "LEGION-MISSING") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "LEGION-99999037") || !strings.Contains(lines[0], "LEGION-MISSING") {
 		t.Fatalf("orphan logs = %q, want exactly one orphan line naming orphan and parent, and none for LEGION-TOP under OTHR-7", logs.String())
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: orphan.Key, Index: 0, AdmittedAt: fixedNow}})
@@ -164,10 +163,10 @@ func TestApplyFactDropsWaitingIssueWhenHumanMovesItOutOfTodo(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			seedWaiting(t, pool, "LEGION-WAITING", "A")
+			seedWaiting(t, pool, "LEGION-99999067", "A")
 
-			apply(t, pool, admission, "leave-"+status, intake.DispatchIssue{Key: "LEGION-WAITING", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: status, Title: "waiting", Rank: "A"}, engineStub{})
-			if got := issue(t, pool, "LEGION-WAITING"); got.Status != status {
+			apply(t, pool, admission, "leave-"+status, intake.DispatchIssue{Key: "LEGION-99999067", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: status, Title: "waiting", Rank: "A"}, engineStub{})
+			if got := issue(t, pool, "LEGION-99999067"); got.Status != status {
 				t.Fatalf("status = %q, want %q", got.Status, status)
 			}
 			assertSlots(t, pool, nil)
@@ -180,18 +179,18 @@ func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
+	seedSlotted(t, pool, "LEGION-99999003", "A")
+	seedWaiting(t, pool, "LEGION-99999033", "B")
 
-	apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A"}, engineStub{store: record.NewStore(), done: "LEGION-ACTIVE"})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
-	if got := issue(t, pool, "LEGION-NEXT"); got.Status != "in_progress" {
+	apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-99999003", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A"}, engineStub{store: record.NewStore(), done: "LEGION-99999003"})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999033", Index: 0, AdmittedAt: fixedNow}})
+	if got := issue(t, pool, "LEGION-99999033"); got.Status != "in_progress" {
 		t.Fatalf("promoted status = %q, want in_progress", got.Status)
 	}
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-NEXT", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
-		{kind: record.OutboxKindSupervise, issue: "LEGION-NEXT", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-NEXT", Role: claim.RoleArchitect, Generation: 1,
-			Task: architectStart(t, pool, admission, "LEGION-NEXT", ""), Entry: 1}},
+	assertEffectsWithFirstPhase(t, pool, "LEGION-99999033", phase.Planning, []effect{
+		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-99999033", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
+		{kind: record.OutboxKindSupervise, issue: "LEGION-99999033", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-99999033", Role: claim.RoleArchitect, Generation: 1,
+			Task: architectStart(t, pool, admission, "LEGION-99999033", ""), Entry: 1}},
 	})
 }
 
@@ -199,42 +198,41 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	until := fixedNow.Add(time.Hour)
-	lingering := record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1}
+	lingering := record.Issue{Key: "LEGION-99999026", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: "LEGION-99999026", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1}
 	putIssue(t, pool, lingering)
 	confirmNeverMerged(t, pool, lingering.Key)
 
 	fact := intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: lingering.Title, Rank: lingering.Rank, HandedOver: handed}
 	apply(t, pool, admission, "readmit", fact, engine)
 	readmitted := issue(t, pool, lingering.Key)
-	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Admitted || readmitted.Status != "in_progress" {
-		t.Fatalf("readmitted root = %#v, want generation 4, admitted, and no linger", readmitted)
+	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Planning || readmitted.Status != "in_progress" {
+		t.Fatalf("readmitted root = %#v, want generation 4, planning, and no linger", readmitted)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
 	readmittedEffects := []effect{
-		{kind: record.OutboxKindDesignGatesPublish, issue: lingering.Key, payload: record.DesignGatesPublish{Issue: lingering.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: lingering.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: lingering.Key, payload: record.SuperviseRequest{Op: "start", Tree: lingering.Key, Role: claim.RoleArchitect, Generation: 4,
 			Task: architectStart(t, pool, admission, lingering.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: lingering.Key, Seq: 2}}},
 	}
-	assertEffects(t, pool, readmittedEffects)
+	assertEffectsWithFirstPhase(t, pool, lingering.Key, phase.Planning, readmittedEffects)
 
 	apply(t, pool, admission, "own-echo", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "in_progress", Title: lingering.Title, Rank: lingering.Rank}, engine)
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
-	assertEffects(t, pool, readmittedEffects)
+	assertEffectsWithFirstPhase(t, pool, lingering.Key, phase.Planning, readmittedEffects)
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "timer", "old-linger", intake.LingerExpired{Issue: lingering.Key, Generation: 3}, engine, admission); err != nil {
 		t.Fatalf("ApplyFact old linger expiry: %v", err)
 	}
-	assertEffects(t, pool, readmittedEffects)
+	assertEffectsWithFirstPhase(t, pool, lingering.Key, phase.Planning, readmittedEffects)
 }
 
 func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
 	putIssue(t, pool, root)
 	confirmNeverMerged(t, pool, root.Key)
@@ -250,12 +248,7 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-210", payload: record.DesignGatesPublish{Issue: "LEGION-210", Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-211", payload: record.DesignGatesPublish{Issue: "LEGION-211", Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-212", payload: record.DesignGatesPublish{Issue: "LEGION-212", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+	assertEffectsWithFirstPhase(t, pool, root.Key, phase.Planning, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -272,7 +265,7 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
 	putIssue(t, pool, root)
 	confirmNeverMerged(t, pool, root.Key)
@@ -288,9 +281,7 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+	assertEffectsWithFirstPhase(t, pool, root.Key, phase.Planning, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -318,7 +309,7 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
 	putIssue(t, pool, root)
 	confirmNeverMerged(t, pool, root.Key)
@@ -334,9 +325,7 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+	assertEffectsWithFirstPhase(t, pool, root.Key, phase.Planning, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -356,7 +345,7 @@ func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	until := fixedNow.Add(time.Hour)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1}
 	putIssue(t, pool, root)
@@ -505,7 +494,7 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedSlotted(t, pool, "LEGION-100", "A")
 			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "root", Tree: "LEGION-208", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 2}
 			putIssue(t, pool, root)
@@ -610,7 +599,7 @@ func TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus(t *testing.T) 
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedSlotted(t, pool, "LEGION-1", "A")
 	seedWaiting(t, pool, "LEGION-2", "B")
 	seedWaiting(t, pool, "LEGION-3", "C")
@@ -628,7 +617,7 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 	pool := migratedPool(t)
 	facts := testpg.ForProject(pool)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedSlotted(t, pool, "LEGION-1", "A")
 	seedWaiting(t, pool, "LEGION-3", "C")
 	const title = "re\x00named"
@@ -671,9 +660,9 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	const key, artifact = "LEGION-4001", "4f2a9c1e-8b3d-4e7f-9a60-2c5d8e1b7f34"
-	until, approved := fixedNow.Add(time.Hour), 1
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	const key = "LEGION-4001"
+	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
 	const child = "LEGION-2"
 	parent := key
@@ -681,9 +670,6 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		ctx := context.Background()
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("seed gate: %v", err)
-		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestClosed, Issue: key, Repo: "acme/widgets", Number: 86, Branch: "legion/" + key, HeadSHA: "merged", CheckedHead: "merged", Failing: []string{}}); err != nil {
 			t.Fatalf("seed pull request: %v", err)
 		}
@@ -699,16 +685,13 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
 	readmitted := issue(t, pool, key)
-	if readmitted.Generation != 2 || readmitted.Phase != phase.Admitted {
-		t.Fatalf("readmitted = %#v, want generation 2, admitted", readmitted)
+	if readmitted.Generation != 2 || readmitted.Phase != phase.Planning {
+		t.Fatalf("readmitted = %#v, want generation 2, planning", readmitted)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		if pr, err := records.PullRequestOnBranch(context.Background(), tx, key, claim.IssueBranch(key)); err != nil || pr != nil {
 			t.Fatalf("generation 2 pull request = %#v, %v; want none", pr, err)
-		}
-		if gates, err := records.GatesOf(context.Background(), tx, key); err != nil || len(gates) != 0 {
-			t.Fatalf("generation 2 gates = %#v, %v; want none until its architect registers", gates, err)
 		}
 		rows, err := records.Phases(context.Background(), tx, key)
 		if err != nil {
@@ -725,8 +708,6 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		id   string
 		fact intake.Fact
 	}{
-		{id: "gen2-register", fact: intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1}},
-		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
 		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner), Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
 		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},
 	} {
@@ -739,7 +720,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	}
 	var messages int
 	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = 'dispatch_message'", child).Scan(&messages); err != nil || messages != 0 {
-		t.Fatalf("the child's Dispatch messages = %d, %v; want no READY posted by generation 2's approval", messages, err)
+		t.Fatalf("the child's Dispatch messages = %d, %v; want no READY posted by generation 2's work", messages, err)
 	}
 	if got := issue(t, pool, child); got.Phase != phase.Merging {
 		t.Fatalf("the child is in %s, want it left in merging", got.Phase)
@@ -759,9 +740,8 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-			const root, child, artifact = "LEGION-1", "LEGION-2", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-			approved := 1
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			const root, child = "LEGION-1", "LEGION-2"
 			seedSlotted(t, pool, root, "A")
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -780,7 +760,6 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 				}
 				for _, put := range []error{
 					seedPut(ctx, tx, records, *rootIssue),
-					records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved}),
 					seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 2}),
 					records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "child-implementer", HandoffCommit: "child-check", Pass: 1}),
 				} {
@@ -809,8 +788,8 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}})
 				return
 			}
-			if reopened.Tree != child || reopened.Phase != phase.Admitted || architectStarts != 1 {
-				t.Fatalf("reopened orphan = %#v with %d architect starts, want its own admitted root with its architect started", reopened, architectStarts)
+			if reopened.Tree != child || reopened.Phase != phase.Planning || architectStarts != 1 {
+				t.Fatalf("reopened orphan = %#v with %d architect starts, want its own root, planning, with its architect started", reopened, architectStarts)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 		})
@@ -832,7 +811,7 @@ func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-1", "LEGION-2"
 			seedSlotted(t, pool, root, "A")
 			liveRoot := issue(t, pool, root)
@@ -886,15 +865,15 @@ func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	until := fixedNow.Add(time.Hour)
-	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until})
-	confirmNeverMerged(t, pool, "LEGION-LINGER")
+	putIssue(t, pool, record.Issue{Key: "LEGION-99999026", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: "LEGION-99999026", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until})
+	confirmNeverMerged(t, pool, "LEGION-99999026")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
-	readmitted := issue(t, pool, "LEGION-LINGER")
-	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Admitted || readmitted.Status != "in_progress" {
-		t.Fatalf("reconciled root = %#v, want generation 4, admitted, and no linger", readmitted)
+	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-99999026", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	readmitted := issue(t, pool, "LEGION-99999026")
+	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Planning || readmitted.Status != "in_progress" {
+		t.Fatalf("reconciled root = %#v, want generation 4, planning, and no linger", readmitted)
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-LINGER", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999026", Index: 0, AdmittedAt: fixedNow}})
 }
 
 func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
@@ -902,13 +881,13 @@ func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	until := fixedNow.Add(time.Hour)
-	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until,
+	putIssue(t, pool, record.Issue{Key: "LEGION-99999026", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Title: "lingering", Tree: "LEGION-99999026", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until,
 		NextChange: 3, NextChanges: 1, MergerCompletionOwed: true})
-	confirmNeverMerged(t, pool, "LEGION-LINGER")
+	confirmNeverMerged(t, pool, "LEGION-99999026")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
-	readmitted := issue(t, pool, "LEGION-LINGER")
+	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-99999026", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	readmitted := issue(t, pool, "LEGION-99999026")
 	if readmitted.Generation != 4 || readmitted.NextChange != 0 || readmitted.MergerCompletionOwed {
 		t.Fatalf("re-admitted root = generation %d, next change %d, merger completion owed %v; want generation 4, no change open and nothing owed",
 			readmitted.Generation, readmitted.NextChange, readmitted.MergerCompletionOwed)
@@ -920,49 +899,28 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	until := fixedNow.Add(time.Hour)
-	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until})
-	putIssue(t, pool, record.Issue{Key: "LEGION-CHILD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Tree: "LEGION-LINGER", Parent: record.ParentOf("LEGION-LINGER"), Phase: phase.Done, Generation: 3, Status: "done", Rank: "B"})
+	putIssue(t, pool, record.Issue{Key: "LEGION-99999026", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: "LEGION-99999026", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until})
+	putIssue(t, pool, record.Issue{Key: "LEGION-99999012", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Tree: "LEGION-99999026", Parent: record.ParentOf("LEGION-99999026"), Phase: phase.Done, Generation: 3, Status: "done", Rank: "B"})
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: "LEGION-CHILD", ArtifactID: "artifact-child", LatestVersion: 2}); err != nil {
-			t.Fatalf("seed the child's gate: %v", err)
-		}
-		if err := records.RaiseTold(context.Background(), tx, "LEGION-CHILD", record.AudienceHolder, "",
-			[]record.NewsItem{{Step: record.DesignStepSpec, To: 2}}, fixedNow); err != nil {
-			t.Fatalf("seed what the child's holder took: %v", err)
-		}
-		if err := records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: "LEGION-CHILD", Role: claim.RoleImplementer, Claim: "implementer-claim", HandoffCommit: "abc123", Pass: 2, Verdict: "pass"}); err != nil {
+		if err := records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: "LEGION-99999012", Role: claim.RoleImplementer, Claim: "implementer-claim", HandoffCommit: "abc123", Pass: 2, Verdict: "pass"}); err != nil {
 			t.Fatalf("seed the child's handoff: %v", err)
 		}
 		if err := records.PutPullRequest(context.Background(), tx, record.PullRequest{
-			Issue: "LEGION-CHILD", Repo: "acme/widgets", Number: 9, Branch: "legion/LEGION-CHILD", HeadSHA: "abc",
+			Issue: "LEGION-99999012", Repo: "acme/widgets", Number: 9, Branch: "legion/LEGION-99999012", HeadSHA: "abc",
 			HeadUpdatedAt: fixedNow, CheckedHead: "abc", Failing: []string{"ci"},
 			State: record.PullRequestOpen,
 		}); err != nil {
 			t.Fatalf("seed the child's open pull request: %v", err)
 		}
 	})
-	confirmNeverMerged(t, pool, "LEGION-LINGER")
+	confirmNeverMerged(t, pool, "LEGION-99999026")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-99999026", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
 
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		gates, err := records.GatesOf(context.Background(), tx, "LEGION-CHILD")
-		if err != nil {
-			t.Fatalf("read the child's gate: %v", err)
-		}
-		if len(gates) != 0 {
-			t.Errorf("the child kept the last generation's design gate: %#v", gates)
-		}
-		told, err := records.TreeTold(context.Background(), tx, "LEGION-LINGER")
-		if err != nil {
-			t.Fatalf("read what the tree's holders took: %v", err)
-		}
-		if len(told) != 0 {
-			t.Errorf("the child kept what its holder took of the last generation's gate: %#v", told)
-		}
-		phases, err := records.Phases(context.Background(), tx, "LEGION-CHILD")
+		phases, err := records.Phases(context.Background(), tx, "LEGION-99999012")
 		if err != nil {
 			t.Fatalf("read the child's phases: %v", err)
 		}
@@ -971,7 +929,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 				t.Errorf("the child kept the last generation's handoff: %#v", row)
 			}
 		}
-		pr, err := records.PullRequestOnBranch(context.Background(), tx, "LEGION-CHILD", claim.IssueBranch("LEGION-CHILD"))
+		pr, err := records.PullRequestOnBranch(context.Background(), tx, "LEGION-99999012", claim.IssueBranch("LEGION-99999012"))
 		if err != nil {
 			t.Fatalf("read the child's pull request: %v", err)
 		}
@@ -988,38 +946,49 @@ func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedWaiting(t, pool, "LEGION-B", "B")
-	seedWaiting(t, pool, "LEGION-A", "A")
+	seedWaiting(t, pool, "LEGION-99999008", "B")
+	seedWaiting(t, pool, "LEGION-99999001", "A")
 	seedWaiting(t, pool, "LEGION-C", "C")
 	admission.cap = 2
 	summaries := []dispatch.IssueSummary{
 		{Key: "LEGION-C", ResolvedRepo: "acme/widgets", Title: "C", Status: "todo", Rank: "C", HandedOver: handed},
-		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed},
-		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Title: "A", Status: "todo", Rank: "A", HandedOver: handed},
+		{Key: "LEGION-99999008", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed},
+		{Key: "LEGION-99999001", ResolvedRepo: "acme/widgets", Title: "A", Status: "todo", Rank: "A", HandedOver: handed},
 	}
 
 	reconcile(t, pool, admission, summaries)
 	assertSlots(t, pool, []record.Slot{
-		{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow},
-		{Issue: "LEGION-B", Index: 1, AdmittedAt: fixedNow},
+		{Issue: "LEGION-99999001", Index: 0, AdmittedAt: fixedNow},
+		{Issue: "LEGION-99999008", Index: 1, AdmittedAt: fixedNow},
 	})
 	assertWaiting(t, pool, []string{"LEGION-C"})
 	firstEffects := effects(t, pool)
+	var promotions []effect
+	for _, got := range firstEffects {
+		if request, ok := got.payload.(record.SuperviseRequest); got.kind == record.OutboxKindDispatchStatus || ok && request.Role == claim.RoleArchitect {
+			promotions = append(promotions, got)
+		}
+	}
 	wantOrder := []struct {
 		issue string
 		kind  record.OutboxKind
 	}{
-		{"LEGION-A", record.OutboxKindDispatchStatus},
-		{"LEGION-A", record.OutboxKindSupervise},
-		{"LEGION-B", record.OutboxKindDispatchStatus},
-		{"LEGION-B", record.OutboxKindSupervise},
+		{"LEGION-99999001", record.OutboxKindDispatchStatus},
+		{"LEGION-99999001", record.OutboxKindSupervise},
+		{"LEGION-99999008", record.OutboxKindDispatchStatus},
+		{"LEGION-99999008", record.OutboxKindSupervise},
 	}
-	if len(firstEffects) != len(wantOrder) {
-		t.Fatalf("effects after raised-cap reconcile = %#v, want %#v in order", firstEffects, wantOrder)
+	if len(promotions) != len(wantOrder) {
+		t.Fatalf("status writes and architect starts after raised-cap reconcile = %#v, want %#v in order", promotions, wantOrder)
 	}
 	for i, want := range wantOrder {
-		if got := firstEffects[i]; got.issue != want.issue || got.kind != want.kind {
-			t.Fatalf("effect %d after raised-cap reconcile = %#v, want %s for %s", i+1, got, want.kind, want.issue)
+		if got := promotions[i]; got.issue != want.issue || got.kind != want.kind {
+			t.Fatalf("promotion effect %d after raised-cap reconcile = %#v, want %s for %s", i+1, got, want.kind, want.issue)
+		}
+	}
+	for _, key := range []string{"LEGION-99999001", "LEGION-99999008"} {
+		if got := issue(t, pool, key).Phase; got != phase.Planning {
+			t.Fatalf("%s after the raised-cap reconcile stands in %s, want planning: its first phase starts in the pass that admits it", key, got)
 		}
 	}
 
@@ -1047,7 +1016,7 @@ func TestReconcileReleasesSlotWhoseDispatchStatusLeftActiveSet(t *testing.T) {
 func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := newAdmissionForProject(t, "CAPTURE", 1, config.DesignGate("").Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := newAdmissionForProject(t, "CAPTURE", 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	js := testJetStream(t)
 	var stored atomic.Pointer[json.RawMessage]
 	readBack := func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {

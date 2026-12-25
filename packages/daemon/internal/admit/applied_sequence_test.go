@@ -16,7 +16,7 @@ import (
 
 func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 	t.Parallel()
-	const key = "LEGION-READ"
+	const key = "LEGION-99999048"
 	summary := dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: "read", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 5}
 	view := intake.ObservedIssue(dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: "read", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 5})
 	for _, at6 := range []struct {

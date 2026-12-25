@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -25,7 +24,7 @@ const owReason = "the admission pass stopped the implementer's implementing phas
 func owAdmission(t *testing.T, rule record.SlotRule) *Admission {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, SlotRule: rule}, silent(), workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }, SlotRule: rule}, silent(), workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, silent())
 	admission.now = func() time.Time { return fixedNow }
 	return admission
@@ -60,9 +59,6 @@ func owSeedWaiting(t *testing.T, pool *pgxpool.Pool) record.ChildrenWait {
 			ChildrenWaitedAt: &waited}
 		if err := seedPut(ctx, tx, records, parent); err != nil {
 			t.Fatalf("seed %s waiting: %v", spParent, err)
-		}
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: spParent, ArtifactID: "artifact-300", LatestVersion: 1, ApprovedVersion: new(1)}); err != nil {
-			t.Fatalf("seed the design gate of %s: %v", spParent, err)
 		}
 	})
 	seedLifecycle(t, pool, spParent)
@@ -353,8 +349,8 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, silent())
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-		const root, child, grandchild, artifact = "LEGION-208", "LEGION-209", "LEGION-210", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
+			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		const root, child, grandchild = "LEGION-208", "LEGION-209", "LEGION-210"
 		until, waited := fixedNow.Add(-time.Minute), fixedNow.Add(-2*time.Hour)
 		parent := root
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
@@ -375,7 +371,6 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &record.ChildrenWait{Start: phase.Reviewing, Task: "Review the widget.", Reason: "a child is open",
 						Since: waited}, ChildrenWaitedAt: &waited}),
-				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),

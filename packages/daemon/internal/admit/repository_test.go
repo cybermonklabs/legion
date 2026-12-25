@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -58,8 +57,8 @@ func TestARootIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T)
 	})
 	for key, want := range map[string][2]string{"LEGION-208": {"acme/tools", "release/v7.1"}, "LEGION-209": {"acme/widgets", "main"}} {
 		got := issue(t, pool, key)
-		if got.Repo != want[0] || got.DefaultBranch != want[1] || got.Phase != phase.Admitted {
-			t.Fatalf("%s = %#v, want it admitted on %s at %s", key, got, want[0], want[1])
+		if got.Repo != want[0] || got.DefaultBranch != want[1] || got.Phase != phase.Planning {
+			t.Fatalf("%s = %#v, want it admitted and planning on %s at %s", key, got, want[0], want[1])
 		}
 	}
 }
@@ -97,21 +96,21 @@ func TestARecordedRootsRepositoryFollowsDispatchAcrossAnEditAListingAndAReadmiss
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	until := fixedNow.Add(time.Hour)
-	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Project: testProject, Title: "lingering", Tree: "LEGION-LINGER",
+	putIssue(t, pool, record.Issue{Key: "LEGION-99999026", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Project: testProject, Title: "lingering", Tree: "LEGION-99999026",
 		Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1, HandedOver: true})
 
-	moved := testRepositories.prepared(rootTodo("LEGION-LINGER", 2, "acme/widgets"))
+	moved := testRepositories.prepared(rootTodo("LEGION-99999026", 2, "acme/widgets"))
 	moved.Status = "done"
 	apply(t, pool, admission, "repository-edited", moved, engine)
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-LINGER", Title: "LEGION-LINGER", Status: "done", Rank: "A", HandedOver: handed, LastSeq: 2, ResolvedRepo: "acme/widgets"},
+		{Key: "LEGION-99999026", Title: "LEGION-99999026", Status: "done", Rank: "A", HandedOver: handed, LastSeq: 2, ResolvedRepo: "acme/widgets"},
 	}, 10, 10, true)
-	confirmNeverMerged(t, pool, "LEGION-LINGER")
-	apply(t, pool, admission, "readmitted", rootTodo("LEGION-LINGER", 3, "acme/widgets"), engine)
+	confirmNeverMerged(t, pool, "LEGION-99999026")
+	apply(t, pool, admission, "readmitted", rootTodo("LEGION-99999026", 3, "acme/widgets"), engine)
 
-	got := issue(t, pool, "LEGION-LINGER")
+	got := issue(t, pool, "LEGION-99999026")
 	if got.Generation != 4 || got.Repo != "acme/widgets" || got.DefaultBranch != "main" || got.GitHubRepo != "acme/widgets" {
 		t.Fatalf("re-admitted root = %#v, want generation 4 on acme/widgets at main", got)
 	}

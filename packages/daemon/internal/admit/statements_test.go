@@ -73,13 +73,12 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		name string
 		fact intake.Fact
 	}{
-		{"a document version of a slotted root", intake.DispatchArtifact{Key: slottedKey(0), ArtifactID: "spec", Kind: intake.DispatchArtifactVersion, Version: 2}},
 		{"an observation of a slotted root", intake.DispatchIssue{Key: slottedKey(0), Seq: 5, Type: "issue.updated", Status: "in_progress",
 			Title: slottedKey(0), Rank: "A0000", HandedOver: handed, ResolvedRepo: "acme/widgets"}},
 		{"an observation of an issue Legion does not record", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 			Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}},
 	}
-	run := func(t *testing.T, held int, stalled, working bool) ([]int64, *pgxpool.Pool) {
+	run := func(t *testing.T, held int, working bool) ([]int64, *pgxpool.Pool) {
 		t.Helper()
 		pool := migratedPool(t)
 		for i := range held {
@@ -92,18 +91,7 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		counted := countedPool(t, pool, counter)
 		admission, reads := passCounted(t, 2*held+2)
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
-		if stalled {
-			if _, err := pool.Exec(context.Background(), `update slots set admitted_at = $1`, fixedNow.Add(-pastTheGate)); err != nil {
-				t.Fatalf("age the slots of %d roots past the gate arm's bound: %v", held, err)
-			}
-			if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", "tell-the-stalls", intake.EntrySweep{}, handlers...); err != nil {
-				t.Fatalf("apply the fact that tells the architects of %d stalled roots: %v", held, err)
-			}
-			for i := range held {
-				assertDesignGateOverdue(t, pool, slottedKey(i), 1, "the first fact told the root's architect")
-			}
-		}
-		seedGate(t, pool, record.DesignGate{Issue: slottedKey(0), ArtifactID: "spec", LatestVersion: 1})
+		tick(t, pool, admission, "first-phases")
 		sent := make([]int64, len(facts))
 		for i, tc := range facts {
 			counter.sent.Store(0)
@@ -123,22 +111,15 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 	}
 
 	const slotsHeld = 40
-	few, _ := run(t, 1, false, false)
-	many, pool := run(t, slotsHeld, false, false)
+	few, _ := run(t, 1, false)
+	many, pool := run(t, slotsHeld, false)
 	for i, tc := range facts {
 		if many[i] != few[i] {
 			t.Errorf("%s: %d statements with %d slots held, %d with 1; want as many", tc.name, many[i], slotsHeld, few[i])
 		}
 	}
-	fewStalled, _ := run(t, 2, true, false)
-	manyStalled, _ := run(t, slotsHeld, true, false)
-	for i, tc := range facts {
-		if manyStalled[i] != fewStalled[i] {
-			t.Errorf("%s: %d statements with %d stalled roots told already, %d with 2; want as many", tc.name, manyStalled[i], slotsHeld, fewStalled[i])
-		}
-	}
-	fewWorking, _ := run(t, 1, false, true)
-	manyWorking, _ := run(t, slotsHeld, false, true)
+	fewWorking, _ := run(t, 1, true)
+	manyWorking, _ := run(t, slotsHeld, true)
 	for i, tc := range facts {
 		if manyWorking[i] != fewWorking[i] {
 			t.Errorf("%s: %d statements with %d slotted issues at work on a plan's step beside as many roots, %d with 1; want as many",

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -33,7 +32,7 @@ func passCounted(t *testing.T, cap int) (*Admission, *passReads) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	reads := &passReads{Store: record.NewStore()}
 	admission := New(reads, engine, cap, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
@@ -54,7 +53,7 @@ func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission, reads := passCounted(t, 1)
-			seedWaiting(t, pool, "LEGION-ROOT", "A")
+			seedWaiting(t, pool, "LEGION-99999049", "A")
 
 			applyAsTheDaemon(t, pool, admission, "github", "push", tc.fact, admission.engine)
 
@@ -62,7 +61,7 @@ func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 				t.Fatalf("the push read the project's live records %d times, want 0: a fact that writes no record runs no pass", reads.live)
 			}
 			assertSlots(t, pool, nil)
-			assertWaiting(t, pool, []string{"LEGION-ROOT"})
+			assertWaiting(t, pool, []string{"LEGION-99999049"})
 		})
 	}
 }
@@ -79,7 +78,7 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 			t.Fatalf("seed the pull request of LEGION-PR: %v", err)
 		}
 	})
-	seedWaiting(t, pool, "LEGION-ROOT", "B")
+	seedWaiting(t, pool, "LEGION-99999049", "B")
 	tick(t, pool, quiet(t, 0), "rank")
 
 	applyUnsettled(t, pool, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
@@ -92,18 +91,23 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 	if reads.live != 0 {
 		t.Fatalf("the push read the project's live records %d times, want none: it owes its pass", reads.live)
 	}
-	assertWaiting(t, pool, []string{"LEGION-ROOT"})
+	assertWaiting(t, pool, []string{"LEGION-99999049"})
 
 	if applied := settleOwedPasses(t, pool, admission); applied != 1 {
 		t.Fatalf("%d owed passes settled the push, want one", applied)
 	}
-	if reads.live != 1 {
-		t.Fatalf("the owed pass read the project's live records %d times, want 1: one pass", reads.live)
+	if reads.live != 2 {
+		t.Fatalf("the owed pass read the project's live records %d times, want 2: one pass, which reads them again once it promotes the root", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
-		{Issue: "LEGION-ROOT", Index: 1, AdmittedAt: fixedNow},
+		{Issue: "LEGION-99999049", Index: 1, AdmittedAt: fixedNow},
 	})
+	assertWaiting(t, pool, []string{"LEGION-99999049"})
+	drainRank(t, pool, admission)
+	if got := issue(t, pool, "LEGION-99999049").Phase; got != phase.Planning {
+		t.Fatalf("the promoted root after the rank read of its first phase stands in %s, want planning", got)
+	}
 	assertWaiting(t, pool, nil)
 }
 
@@ -112,7 +116,7 @@ func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 2)
 	seedSlottedInPhase(t, pool, testProject, "LEGION-208", "A", phase.Testing, nil)
-	seedWaiting(t, pool, "LEGION-ROOT", "B")
+	seedWaiting(t, pool, "LEGION-99999049", "B")
 	tick(t, pool, quiet(t, 0), "rank")
 
 	applyUnsettled(t, pool, "api", "tester-handoff", intake.HandoffComplete{Issue: "LEGION-208",
@@ -125,17 +129,17 @@ func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 	if reads.live != 0 {
 		t.Fatalf("the completion read the project's live records %d times, want none: it owes its pass", reads.live)
 	}
-	assertWaiting(t, pool, []string{"LEGION-ROOT"})
+	assertWaiting(t, pool, []string{"LEGION-99999049"})
 
 	if applied := settleOwedPasses(t, pool, admission); applied != 1 {
 		t.Fatalf("%d owed passes settled the completion, want one", applied)
 	}
-	if reads.live != 1 {
-		t.Fatalf("the owed pass read the project's live records %d times, want 1: one pass", reads.live)
+	if reads.live != 2 {
+		t.Fatalf("the owed pass read the project's live records %d times, want 2: one pass, which reads them again once it promotes the root", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow},
-		{Issue: "LEGION-ROOT", Index: 1, AdmittedAt: fixedNow},
+		{Issue: "LEGION-99999049", Index: 1, AdmittedAt: fixedNow},
 	})
 }
 
@@ -143,17 +147,17 @@ func TestACatchUpReleaseAPauseHeldBackIsOwedThePassAfterTheResume(t *testing.T) 
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	seedWaiting(t, pool, "LEGION-HELD", "A")
-	admission.HoldForCatchUp("LEGION-HELD")
+	seedWaiting(t, pool, "LEGION-99999022", "A")
+	admission.HoldForCatchUp("LEGION-99999022")
 	pause := pauseTestProject(t, pool, fixedNow)
 
-	admission.ReleaseCatchUp("LEGION-HELD")
+	admission.ReleaseCatchUp("LEGION-99999022")
 	settleAdmission(t, pool, admission)
 	assertSlots(t, pool, nil)
 
 	endTestPause(t, pool, pause, fixedNow)
 	applyAsTheDaemon(t, pool, admission, "timer", "resumed-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-HELD", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999022", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
 }
 

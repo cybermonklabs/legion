@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -93,27 +92,17 @@ func (r servedRepositories) prepared(fact intake.DispatchIssue) intake.DispatchI
 
 func newAdmission(t *testing.T, cap int, log *slog.Logger) *Admission {
 	t.Helper()
-	return newAdmissionWithGate(t, cap, "", log)
+	return newAdmissionForProject(t, testProject, cap, log)
 }
 
-func newAdmissionWithGate(t *testing.T, cap int, gate config.DesignGate, log *slog.Logger) *Admission {
+func newAdmissionForProject(t *testing.T, project string, cap int, log *slog.Logger) *Admission {
 	t.Helper()
-	return newAdmissionWithSteps(t, cap, gate.Steps(), log)
+	return newAdmissionDrawing(t, project, cap, log, nil)
 }
 
-func newAdmissionWithSteps(t *testing.T, cap int, steps []record.DesignStep, log *slog.Logger) *Admission {
+func newAdmissionDrawing(t *testing.T, project string, cap int, log *slog.Logger, source func(uint64) (uint64, error)) *Admission {
 	t.Helper()
-	return newAdmissionForProject(t, testProject, cap, steps, log)
-}
-
-func newAdmissionForProject(t *testing.T, project string, cap int, steps []record.DesignStep, log *slog.Logger) *Admission {
-	t.Helper()
-	return newAdmissionDrawing(t, project, cap, steps, log, nil)
-}
-
-func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.DesignStep, log *slog.Logger, source func(uint64) (uint64, error)) *Admission {
-	t.Helper()
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: project, Repositories: testRepositories, Steps: steps,
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: project, Repositories: testRepositories,
 		ExperimentSource: source, Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, cap, project, log)
 	admission.now = func() time.Time { return fixedNow }
@@ -123,10 +112,11 @@ func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.D
 func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key, decided string) string {
 	t.Helper()
 	root := issue(t, pool, key)
+	root.Phase, root.TakenBack = phase.Admitted, false
 	var start workflow.ArchitectStart
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.RepositoryRenames(), admission.engine.GatedSteps(), root)
+		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.RepositoryRenames(), root)
 		if err != nil {
 			t.Fatalf("read what the architect task of %s is derived from: %v", key, err)
 		}
@@ -139,6 +129,13 @@ func apply(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID strin
 	t.Helper()
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
+	}
+}
+
+func applyFact(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) {
+	t.Helper()
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+		t.Fatalf("apply %s: %v", id, err)
 	}
 }
 
@@ -160,6 +157,38 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	t.Helper()
 	if got := effects(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("outbox effects = %#v, want %#v", got, want)
+	}
+}
+
+func assertEffectsWithFirstPhase(t *testing.T, pool *pgxpool.Pool, root string, first phase.Phase, want []effect) {
+	t.Helper()
+	var rest []effect
+	starts := 0
+	for _, got := range effects(t, pool) {
+		if got.issue != root {
+			rest = append(rest, got)
+			continue
+		}
+		switch payload := got.payload.(type) {
+		case record.PlanRecord:
+			continue
+		case record.Notice:
+			if payload.Kind == "phase-finished" && payload.Phase == phase.Admitted {
+				continue
+			}
+		case record.SuperviseRequest:
+			if payload.Op == "start" && payload.Role != claim.RoleArchitect && payload.Phase == first {
+				starts++
+				continue
+			}
+		}
+		rest = append(rest, got)
+	}
+	if starts != 1 {
+		t.Fatalf("starts of %s's first phase %s in the outbox = %d, want one: an admitted root's first phase starts in the pass that admits it", root, first, starts)
+	}
+	if !reflect.DeepEqual(rest, want) {
+		t.Fatalf("outbox effects beside %s's first phase = %#v, want %#v", root, rest, want)
 	}
 }
 
@@ -199,6 +228,17 @@ func effects(t *testing.T, pool *pgxpool.Pool) []effect {
 	return got
 }
 
+func noticesOf(t *testing.T, pool *pgxpool.Pool, key string, kind record.NoticeKind) []record.Notice {
+	t.Helper()
+	var got []record.Notice
+	for _, effect := range effects(t, pool) {
+		if notice, ok := effect.payload.(record.Notice); ok && effect.issue == key && notice.Kind == kind {
+			got = append(got, notice)
+		}
+	}
+	return got
+}
+
 func assertSlots(t *testing.T, pool *pgxpool.Pool, want []record.Slot) {
 	t.Helper()
 	got := slots(t, pool)
@@ -212,7 +252,7 @@ func assertSlots(t *testing.T, pool *pgxpool.Pool, want []record.Slot) {
 	}
 }
 
-func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []record.DesignStep) []string {
+func waitingLine(t *testing.T, pool *pgxpool.Pool, project string) []string {
 	t.Helper()
 	var got []string
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -225,7 +265,7 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []recor
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, project, issues, steps)
+		facts, err := record.ReadLineFacts(ctx, tx, records, project, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
@@ -242,7 +282,7 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []recor
 
 func assertWaiting(t *testing.T, pool *pgxpool.Pool, want []string) {
 	t.Helper()
-	if got := waitingLine(t, pool, testProject, nil); !reflect.DeepEqual(got, want) {
+	if got := waitingLine(t, pool, testProject); !reflect.DeepEqual(got, want) {
 		t.Fatalf("waiting = %#v, want %#v", got, want)
 	}
 }

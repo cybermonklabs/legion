@@ -33,14 +33,14 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 		admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		registerController(t, pool)
 		seedSlotted(t, pool, "LEGION-FIRST", "A")
-		seedSlotted(t, pool, "LEGION-SECOND", "B")
-		seedSlotted(t, pool, "LEGION-KEPT", "C")
-		second := issue(t, pool, "LEGION-SECOND")
+		seedSlotted(t, pool, "LEGION-99999052", "B")
+		seedSlotted(t, pool, "LEGION-99999023", "C")
+		second := issue(t, pool, "LEGION-99999052")
 		second.Status = "backlog"
 		putIssue(t, pool, second)
 
 		apply(t, pool, admission, "park-first", intake.DispatchIssue{Key: "LEGION-FIRST", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-FIRST", Rank: "A", HandedOver: handed}, engineStub{})
-		assertSlots(t, pool, []record.Slot{{Issue: "LEGION-KEPT", Index: 2, AdmittedAt: fixedNow}})
+		assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999023", Index: 2, AdmittedAt: fixedNow}})
 		assertControllerNotices(t, pool, slotFree("LEGION-FIRST"))
 	})
 	t.Run("a boot that finds a parked root", func(t *testing.T) {
@@ -60,10 +60,10 @@ func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T)
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+	seedSlotted(t, pool, "LEGION-99999003", "A")
 
-	apply(t, pool, admission, "rename", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ACTIVE", Index: 0, AdmittedAt: fixedNow}})
+	apply(t, pool, admission, "rename", intake.DispatchIssue{Key: "LEGION-99999003", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999003", Index: 0, AdmittedAt: fixedNow}})
 	assertControllerNotices(t, pool, nil)
 }
 

@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -58,7 +57,7 @@ func silent() *slog.Logger {
 func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logger) *Admission {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: acmeProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, SlotRule: rule}, log, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }, SlotRule: rule}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, cap, acmeProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	return admission
@@ -118,11 +117,6 @@ func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 		t.Fatalf("the %s token of %s: %v", role, key, err)
 	}
 	return token
-}
-
-func approvedGate(t *testing.T, pool *pgxpool.Pool, root string) {
-	t.Helper()
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "spec-" + root, LatestVersion: 1, ApprovedVersion: new(1)})
 }
 
 func openChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {

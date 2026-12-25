@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -61,10 +60,10 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+	putIssue(t, pool, record.Issue{Key: "LEGION-99999014", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-99999014", Tree: "LEGION-99999014", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
+		{Key: "LEGION-99999014", ResolvedRepo: "acme/widgets", Title: "LEGION-99999014", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
 	}, 5, 2, false)
 	assertSlots(t, pool, nil)
 
@@ -79,7 +78,7 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999014", Index: 0, AdmittedAt: fixedNow}})
 }
 
 func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCatchesUp(t *testing.T) {
@@ -99,27 +98,27 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 		{
 			name: "another recorded tree's issue.updated",
 			replay: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				apply(t, pool, admission, "other-rename", intake.DispatchIssue{Key: "LEGION-OTHER", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "Z"}, engineStub{})
+				apply(t, pool, admission, "other-rename", intake.DispatchIssue{Key: "LEGION-99999038", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "Z"}, engineStub{})
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			seedSlotted(t, pool, "LEGION-OTHER", "Z")
-			putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+			seedSlotted(t, pool, "LEGION-99999038", "Z")
+			putIssue(t, pool, record.Issue{Key: "LEGION-99999014", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-99999014", Tree: "LEGION-99999014", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-				{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
+				{Key: "LEGION-99999014", ResolvedRepo: "acme/widgets", Title: "LEGION-99999014", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
 			}, 3, 1, false)
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-OTHER", Index: 0, AdmittedAt: fixedNow}})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999038", Index: 0, AdmittedAt: fixedNow}})
 
 			tc.replay(t, pool, admission)
 
-			if got := issue(t, pool, "LEGION-EDGE"); got.Status != "todo" {
-				t.Fatalf("LEGION-EDGE promoted by an unrelated fact while the stream position was still owed = %#v", got)
+			if got := issue(t, pool, "LEGION-99999014"); got.Status != "todo" {
+				t.Fatalf("LEGION-99999014 promoted by an unrelated fact while the stream position was still owed = %#v", got)
 			}
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-OTHER", Index: 0, AdmittedAt: fixedNow}})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999038", Index: 0, AdmittedAt: fixedNow}})
 
 			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
 				t.Fatalf("ApplyFact position-reached: %v", err)
@@ -128,8 +127,8 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 				t.Fatalf("ApplyFact another-unrelated: %v", err)
 			}
 			assertWaiting(t, pool, nil)
-			if got := issue(t, pool, "LEGION-EDGE"); got.Status != "in_progress" {
-				t.Fatalf("LEGION-EDGE = %#v, want in_progress once the stream position catches up", got)
+			if got := issue(t, pool, "LEGION-99999014"); got.Status != "in_progress" {
+				t.Fatalf("LEGION-99999014 = %#v, want in_progress once the stream position catches up", got)
 			}
 		})
 	}
@@ -142,39 +141,39 @@ func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T)
 	admission := newAdmission(t, 1, log)
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Title: "A", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 5},
-		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 7},
+		{Key: "LEGION-99999001", ResolvedRepo: "acme/widgets", Title: "A", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 5},
+		{Key: "LEGION-99999008", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 7},
 	}, 0, 0, true)
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-B"})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999001", Index: 0, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, []string{"LEGION-99999008"})
 
 	admission = newAdmission(t, 1, log)
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Title: "A", Status: "in_progress", Rank: "A", HandedOver: handed, LastSeq: 5},
-		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 8},
+		{Key: "LEGION-99999001", ResolvedRepo: "acme/widgets", Title: "A", Status: "in_progress", Rank: "A", HandedOver: handed, LastSeq: 5},
+		{Key: "LEGION-99999008", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 8},
 	}, 0, 0, true)
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999001", Index: 0, AdmittedAt: fixedNow}})
 
-	apply(t, pool, admission, "a-done", intake.DispatchIssue{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "done", Title: "A", Rank: "A"}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-B", Index: 0, AdmittedAt: fixedNow}})
+	apply(t, pool, admission, "a-done", intake.DispatchIssue{Key: "LEGION-99999001", ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "done", Title: "A", Rank: "A"}, engineStub{})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999008", Index: 0, AdmittedAt: fixedNow}})
 }
 
 func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+	putIssue(t, pool, record.Issue{Key: "LEGION-99999014", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-99999014", Tree: "LEGION-99999014", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", LastSeq: 2},
+		{Key: "LEGION-99999014", ResolvedRepo: "acme/widgets", Title: "LEGION-99999014", Status: "todo", Rank: "A", LastSeq: 2},
 	}, 5, 2, false)
 	assertSlots(t, pool, nil)
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
-	if got := issue(t, pool, "LEGION-EDGE"); got.HandedOver {
-		t.Fatalf("released LEGION-EDGE = %#v, want HandedOver false: the held summary showed the label gone", got)
+	if got := issue(t, pool, "LEGION-99999014"); got.HandedOver {
+		t.Fatalf("released LEGION-99999014 = %#v, want HandedOver false: the held summary showed the label gone", got)
 	}
 	assertSlots(t, pool, nil)
 	assertWaiting(t, pool, nil)
@@ -186,24 +185,24 @@ func TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus(t *
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "backlog", Rank: "A", HandedOver: handed, LastSeq: 5},
+		{Key: "LEGION-99999014", ResolvedRepo: "acme/widgets", Title: "LEGION-99999014", Status: "backlog", Rank: "A", HandedOver: handed, LastSeq: 5},
 	}, 10, 2, false)
-	if got := maybeIssue(t, pool, "LEGION-EDGE"); got != nil {
+	if got := maybeIssue(t, pool, "LEGION-99999014"); got != nil {
 		t.Fatalf("unrecorded backlog key was recorded at boot = %#v, want none until release", got)
 	}
 	assertSlots(t, pool, nil)
 
-	apply(t, pool, admission, "stale-todo-replay", intake.DispatchIssue{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-EDGE", Rank: "A", HandedOver: handed}, engineStub{})
-	if got := maybeIssue(t, pool, "LEGION-EDGE"); got != nil {
-		t.Fatalf("stale replay recorded LEGION-EDGE while held = %#v, want it to wait for release", got)
+	apply(t, pool, admission, "stale-todo-replay", intake.DispatchIssue{Key: "LEGION-99999014", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-99999014", Rank: "A", HandedOver: handed}, engineStub{})
+	if got := maybeIssue(t, pool, "LEGION-99999014"); got != nil {
+		t.Fatalf("stale replay recorded LEGION-99999014 while held = %#v, want it to wait for release", got)
 	}
 	assertSlots(t, pool, nil)
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
-	if got := maybeIssue(t, pool, "LEGION-EDGE"); got != nil {
-		t.Fatalf("released LEGION-EDGE = %#v, want it left unrecorded: the listing never showed it todo", got)
+	if got := maybeIssue(t, pool, "LEGION-99999014"); got != nil {
+		t.Fatalf("released LEGION-99999014 = %#v, want it left unrecorded: the listing never showed it todo", got)
 	}
 	assertSlots(t, pool, nil)
 }
@@ -240,13 +239,13 @@ func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
 	pool := migratedPool(t)
 	real := record.NewStore()
 	failing := &failingSlotsStore{Store: real}
-	engine := workflow.New(real, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	engine := workflow.New(real, workflow.Config{Project: testProject, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	admission := New(failing, engine, 1, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.now = func() time.Time { return fixedNow }
-	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+	putIssue(t, pool, record.Issue{Key: "LEGION-99999014", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-99999014", Tree: "LEGION-99999014", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
+		{Key: "LEGION-99999014", ResolvedRepo: "acme/widgets", Title: "LEGION-99999014", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
 	}, 5, 2, false)
 	assertSlots(t, pool, nil)
 
@@ -266,7 +265,7 @@ func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
 	if admission.Held() {
 		t.Fatal("Held() = true after a successful release, want the hold cleared")
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999014", Index: 0, AdmittedAt: fixedNow}})
 }
 
 type failingSlotsStore struct {
@@ -378,18 +377,18 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			putIssue(t, pool, record.Issue{Key: "LEGION-HELD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-HELD", Tree: "LEGION-HELD", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-			putIssue(t, pool, record.Issue{Key: "LEGION-NEXT", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-NEXT", Tree: "LEGION-NEXT", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+			putIssue(t, pool, record.Issue{Key: "LEGION-99999022", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-99999022", Tree: "LEGION-99999022", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+			putIssue(t, pool, record.Issue{Key: "LEGION-99999033", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-99999033", Tree: "LEGION-99999033", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 			if tc.catchUp {
-				admission.HoldForCatchUp("LEGION-HELD")
+				admission.HoldForCatchUp("LEGION-99999022")
 			}
 
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-				{Key: "LEGION-HELD", ResolvedRepo: "acme/widgets", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: tc.heldLastSeq},
-				{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 1},
+				{Key: "LEGION-99999022", ResolvedRepo: "acme/widgets", Title: "LEGION-99999022", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: tc.heldLastSeq},
+				{Key: "LEGION-99999033", ResolvedRepo: "acme/widgets", Title: "LEGION-99999033", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 1},
 			}, 3, 1, false)
 			assertSlots(t, pool, nil)
-			assertWaiting(t, pool, []string{"LEGION-HELD", "LEGION-NEXT"})
+			assertWaiting(t, pool, []string{"LEGION-99999022", "LEGION-99999033"})
 
 			if tc.heldLastSeq > 1 {
 				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
@@ -403,16 +402,16 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 
 			if tc.catchUp {
 				assertSlots(t, pool, nil)
-				assertWaiting(t, pool, []string{"LEGION-HELD", "LEGION-NEXT"})
+				assertWaiting(t, pool, []string{"LEGION-99999022", "LEGION-99999033"})
 
-				admission.ReleaseCatchUp("LEGION-HELD")
+				admission.ReleaseCatchUp("LEGION-99999022")
 				if _, err := applyRankedFact(t, context.Background(), pool, "timer", "unrelated-after-catch-up", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact unrelated-after-catch-up: %v", err)
 				}
 			}
 
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-HELD", Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, []string{"LEGION-NEXT"})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999022", Index: 0, AdmittedAt: fixedNow}})
+			assertWaiting(t, pool, []string{"LEGION-99999033"})
 		})
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -94,7 +93,7 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 
 func twoStepsEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
 func reviewerStartsOf(t *testing.T, pool *pgxpool.Pool) []string {
@@ -291,11 +290,7 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 					issue.Running[1].Task != "b" || issue.Running[1].Phase != phase.Reviewing {
 					t.Fatalf("premise: the member reads phase %s with steps %+v, want a implementing beside b reviewing", issue.Phase, issue.Running)
 				}
-				facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
-				if err != nil {
-					t.Fatal(err)
-				}
-				silent, err := admission.silentWorkers(ctx, tx, issues, facts)
+				silent, err := admission.silentWorkers(ctx, tx, issues)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -313,7 +308,7 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				working, err := admission.workingTrees(ctx, tx, issues, facts, claims, fixedNow)
+				working, err := admission.workingTrees(ctx, tx, issues, claims, fixedNow)
 				if err != nil {
 					t.Fatal(err)
 				}

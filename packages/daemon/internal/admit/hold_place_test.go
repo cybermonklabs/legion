@@ -13,7 +13,7 @@ import (
 
 func heldLine(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	slotTree(t, pool, true)
+	slotTree(t, pool)
 	parent := "LEGION-1"
 	putIssue(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B"})

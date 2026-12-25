@@ -58,19 +58,17 @@ func closeTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, 
 		Type: "issue.closed", Status: "done", Title: key, Rank: rank, HandedOver: true}, admission.engine)
 }
 
-func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
+func TestAnAdmittedRootStartsItsFirstPhaseWithNoNewRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1})
 	before := slots(t, pool)
 
-	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
+	tick(t, pool, admission, "tick")
 
 	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
-		t.Fatalf("the root at its gate's opening = %#v, want its first phase started on the row it already held", got)
+		t.Fatalf("the admitted root after a pass = %#v, want its first phase started on the row it already held", got)
 	}
 	assertSlots(t, pool, before)
 }
@@ -104,7 +102,6 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1, ApprovedVersion: new(1)})
 	acceptingRoot(t, pool, "LEGION-100")
 	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Admitted, "todo", "A1")
 	seedSlotted(t, pool, "LEGION-200", "B")
@@ -188,12 +185,11 @@ func TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1, ApprovedVersion: new(1)})
 	acceptingRoot(t, pool, "LEGION-100")
 	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Implementing, "in_progress", "A1")
 	oweMemberStart(t, pool, "LEGION-100", "LEGION-101", phase.Implementing)
 	capMember(t, pool, "LEGION-100", "LEGION-102", phase.Admitted, "todo", "A0")
-	seedSlotted(t, pool, "LEGION-200", "B")
+	seedSlottedInPhase(t, pool, testProject, "LEGION-200", "B", phase.Implementing, nil)
 
 	assertWaiting(t, pool, []string{"LEGION-101", "LEGION-102"})
 

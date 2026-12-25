@@ -23,7 +23,6 @@ type midPhaseStart struct {
 	task      string
 	needsSlot bool
 	claimable bool
-	news      bool
 }
 
 func startsOf(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
@@ -45,7 +44,7 @@ func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string)
 			runnable[row.ID] = struct{}{}
 		}
 		all, err := tx.Query(ctx, `select id, coalesce(payload->>'role', ''), coalesce(payload->>'task', ''),
-			coalesce(payload->>'needsSlot', '') = 'true', coalesce(payload->>'news', '') = 'true'
+			coalesce(payload->>'needsSlot', '') = 'true'
 			from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, issue)
 		if err != nil {
 			t.Fatalf("list the starts of %s: %v", issue, err)
@@ -54,7 +53,7 @@ func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string)
 		for all.Next() {
 			var id int64
 			var row midPhaseStart
-			if err := all.Scan(&id, &row.role, &row.task, &row.needsSlot, &row.news); err != nil {
+			if err := all.Scan(&id, &row.role, &row.task, &row.needsSlot); err != nil {
 				t.Fatalf("scan a start of %s: %v", issue, err)
 			}
 			_, row.claimable = runnable[id]
@@ -106,8 +105,8 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, engine)
 
-	if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Admitted || again.Status != "in_progress" {
-		t.Fatalf("the re-admitted root = %#v, want generation 2 at admitted, in_progress", again)
+	if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Planning || again.Status != "in_progress" {
+		t.Fatalf("the re-admitted root = %#v, want generation 2 in its first phase, planning, in_progress", again)
 	}
 	var written string
 	if err := pool.QueryRow(context.Background(), `select coalesce((select payload->>'status' from outbox
@@ -179,7 +178,7 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 		claims = append(claims, c)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		stranded, err := workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
+		stranded, err := workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, claims, nil, fixedNow)
 		if err != nil {
 			t.Fatalf("read the stranded claims: %v", err)
 		}

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -49,7 +48,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	behind, taken := seedConvergeRows(t, pool, convergeRows()[:1])
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
+	seedWaiting(t, pool, "LEGION-99999033", "B")
 	registerController(t, pool)
 	admission := quiet(t, taken+1)
 	held := slottedKeys(t, pool)
@@ -57,14 +56,14 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	pause := pauseTestProject(t, pool, fixedNow)
 	tick(t, pool, admission, "paused-tick")
 	applySweep(t, pool, admission, "paused-sweep")
-	apply(t, pool, admission, "paused-fact", intake.DispatchIssue{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: "LEGION-NEXT", Rank: "B", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "paused-fact", intake.DispatchIssue{Key: "LEGION-99999033", ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "todo", Title: "LEGION-99999033", Rank: "B", HandedOver: handed}, engineStub{})
 
 	if got := slottedKeys(t, pool); !slices.Equal(got, held) {
 		t.Fatalf("slots while paused = %v, want %v alone: a paused project promotes nothing", got, held)
 	}
-	if got := issue(t, pool, "LEGION-NEXT"); got.Status != "todo" {
-		t.Fatalf("LEGION-NEXT stands %q while paused, want todo: it was promoted", got.Status)
+	if got := issue(t, pool, "LEGION-99999033"); got.Status != "todo" {
+		t.Fatalf("LEGION-99999033 stands %q while paused, want todo: it was promoted", got.Status)
 	}
 	for _, c := range behind {
 		if starts := convergeStarts(t, pool, c.key); len(starts) != 0 {
@@ -75,8 +74,8 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 
 	endTestPause(t, pool, pause, fixedNow)
 	tick(t, pool, admission, "resumed-tick")
-	if got := slottedKeys(t, pool); !slices.Equal(got, append(held, "LEGION-NEXT")) {
-		t.Fatalf("slots once the pause ended = %v, want %v and LEGION-NEXT", got, held)
+	if got := slottedKeys(t, pool); !slices.Equal(got, append(held, "LEGION-99999033")) {
+		t.Fatalf("slots once the pause ended = %v, want %v and LEGION-99999033", got, held)
 	}
 	assertConverged(t, pool, behind)
 }
@@ -84,12 +83,12 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
+	seedWaiting(t, pool, "LEGION-99999033", "B")
 	registerController(t, pool)
 	admission := quiet(t, 1)
 	pause := pauseTestProject(t, pool, fixedNow)
-	apply(t, pool, admission, "paused-fact", intake.DispatchIssue{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: "LEGION-NEXT", Rank: "B", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "paused-fact", intake.DispatchIssue{Key: "LEGION-99999033", ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "todo", Title: "LEGION-99999033", Rank: "B", HandedOver: handed}, engineStub{})
 	if got := slottedKeys(t, pool); len(got) != 0 {
 		t.Fatalf("slots while paused = %v, want none", got)
 	}
@@ -100,8 +99,8 @@ func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
 		t.Fatalf("apply the resume's pass: %v", err)
 	}
 
-	if got := slottedKeys(t, pool); !slices.Equal(got, []string{"LEGION-NEXT"}) {
-		t.Fatalf("slots after the resume's pass = %v, want LEGION-NEXT: the pass promotes", got)
+	if got := slottedKeys(t, pool); !slices.Equal(got, []string{"LEGION-99999033"}) {
+		t.Fatalf("slots after the resume's pass = %v, want LEGION-99999033: the pass promotes", got)
 	}
 	var ticks int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox
@@ -123,29 +122,26 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	admission.now = func() time.Time { return now }
 	began, ended := fixedNow.Add(-2*time.Hour), fixedNow
 	before := began.Add(-time.Minute)
-	const slow, unsent, unclaimed, failed = "LEGION-860", "LEGION-861", "LEGION-862", "LEGION-863"
-	roots := []string{slow, unsent, unclaimed, failed}
+	const unsent, unclaimed, failed = "LEGION-861", "LEGION-862", "LEGION-863"
+	roots := []string{unsent, unclaimed, failed}
 
-	fixture := architectWakeRoot(slow)
-	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = before, before, before
-	seedArchitectWakeRoot(t, pool, fixture)
-
-	fixture = architectWakeRoot(unsent)
-	fixture.registered, fixture.state, fixture.confirmed = true, supervise.StateSuspended, false
+	fixture := architectWakeRoot(unsent)
+	fixture.state, fixture.confirmed = supervise.StateSuspended, false
 	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = before, before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 	if _, err := pool.Exec(ctx, `update claims set suspended_by = $2 where token = $1`,
 		string(architectToken(t, unsent)), string(supervise.SuspendedByReleased)); err != nil {
 		t.Fatalf("record the architect of %s as stopped by the pause: %v", unsent, err)
 	}
+	admission.HoldForCatchUp(unsent)
 
 	fixture = architectWakeRoot(unclaimed)
-	fixture.registered, fixture.claimed, fixture.task = true, false, false
+	fixture.claimed, fixture.task = false, false
 	fixture.admittedAt, fixture.raisedAt = before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	fixture = architectWakeRoot(failed)
-	fixture.registered, fixture.state, fixture.task = true, supervise.StateFailed, false
+	fixture.state, fixture.task = supervise.StateFailed, false
 	fixture.admittedAt, fixture.raisedAt = before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -184,12 +180,7 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 		if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 			t.Fatalf("the architect wakes of %s after the resume's pass = %q, want none: the pause held the project for that time", root, reasons)
 		}
-		if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
-			t.Fatalf("the arms %s is marked told for after the resume's pass = %v, want none: a mark spent now would keep a real stall "+
-				"of the run from waking anybody", root, marks)
-		}
 	}
-	assertDesignGateOverdue(t, pool, slow, 0, "no time has passed since the pause ended")
 
 	assertArm := func(root string, want record.ArchitectStallArm) {
 		t.Helper()
@@ -205,18 +196,6 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	assertArm(unsent, record.ArchitectTookNothing)
 	assertArm(unclaimed, record.ArchitectClaimUnreachable)
 	assertArm(failed, record.ArchitectClaimUnreachable)
-	assertNoArchitectWakes(t, pool, slow)
-	assertDesignGateOverdue(t, pool, slow, 0, "only eleven minutes have passed since the pause ended")
-
-	now = ended.Add(pastTheGate)
-	applySweep(t, pool, admission, "after-the-pause-2")
-	notices := assertDesignGateOverdue(t, pool, slow, 1, "the root has registered no design-gate step and is past the bound since the pause ended")
-	if reason, since := notices[0].Reason, "(since "+ended.UTC().Format(time.RFC3339)+")"; !strings.Contains(reason, since) {
-		t.Errorf("the notice of %s = %q, want the pause end time %s as the start of the wait", slow, reason, since)
-	}
-	for _, root := range []string{unsent, unclaimed, failed} {
-		assertNoArchitectWakes(t, pool, root)
-	}
 }
 
 func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
@@ -260,7 +239,7 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			endTestPause(t, pool, pauseTestProject(t, pool, began), ended)
 			const root = "LEGION-880"
 			fixture := architectWakeRoot(root)
-			fixture.registered, fixture.state, fixture.lastReady = true, tc.state, tc.lastReady
+			fixture.state, fixture.lastReady = tc.state, tc.lastReady
 			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt, fixture.confirmed = tc.admitted, tc.admitted, tc.queued, false
 			seedArchitectWakeRoot(t, pool, fixture)
 
@@ -272,117 +251,6 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			assertNoArchitectWakes(t, pool, root)
 		})
 	}
-}
-
-func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
-	t.Parallel()
-	began, ended := fixedNow.Add(-2*time.Hour), fixedNow
-	ready := ended.Add(11*time.Minute + 30*time.Second)
-	for _, tc := range []struct {
-		name              string
-		change            func(*architectWakeFixture)
-		queued, confirmed time.Time
-		letOut, from      time.Time
-		why               string
-	}{
-		{
-			name: "a root the resume's pass admitted",
-			change: func(f *architectWakeFixture) {
-				f.admittedAt, f.raisedAt, f.state, f.lastReady, f.task = ended, ended, supervise.StateIdle, ready, false
-			},
-			queued: ended.Add(5 * time.Second), confirmed: ended.Add(12 * time.Minute),
-			from: ended.Add(12 * time.Minute),
-			why:  "the architect could take no turn of its entry before the pacing let its launch out, and it confirmed the entry's task then",
-		},
-		{
-			name: "an architect the pause stopped owing a launch",
-			change: func(f *architectWakeFixture) {
-				f.admittedAt, f.raisedAt = began.Add(-time.Hour), began.Add(-time.Hour)
-				f.state, f.lastReady, f.task = supervise.StateWorking, ready, false
-			},
-			queued: began.Add(-time.Hour), confirmed: began.Add(-time.Hour + time.Minute),
-			letOut: ended.Add(11 * time.Minute), from: ended.Add(11 * time.Minute),
-			why: "the architect the pause stopped could take no turn before the pacing let out the launch the pause owed it",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			registerController(t, pool)
-			admission := quiet(t, 1)
-			now := ended.Add(91 * time.Minute)
-			admission.now = func() time.Time { return now }
-			pause := pauseTestProject(t, pool, began)
-			endTestPause(t, pool, pause, ended)
-			const root = "LEGION-881"
-			fixture := architectWakeRoot(root)
-			tc.change(&fixture)
-			seedArchitectWakeRoot(t, pool, fixture)
-			putArchitectHandshake(t, pool, architectToken(t, root), seededEntry, architectWakeGeneration, tc.queued, tc.confirmed)
-			if !tc.letOut.IsZero() {
-				project, err := claim.ProjectToken(testProject)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
-					values (0, $1, $2, $3, $8, $4, $5, $6, $7)`, project, root, string(claim.RoleArchitect), pods.WakePause,
-					began.Add(time.Minute), tc.letOut, pause, string(architectToken(t, root))); err != nil {
-					t.Fatalf("record the architect's resume pause %d held: %v", pause, err)
-				}
-			}
-
-			if arms := architectStallArmsOf(t, pool, admission, root); len(arms) != 0 {
-				t.Fatalf("the state's reading of %s 91 minutes after the pause's end names the arms %v, want none: %s", root, arms, tc.why)
-			}
-			applySweep(t, pool, admission, "gate-let-out-1")
-			assertNoArchitectWakes(t, pool, root)
-			assertDesignGateOverdue(t, pool, root, 0, tc.why)
-			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
-				t.Fatalf("the arms %s is marked told for 91 minutes after the pause's end = %v, want none: %s", root, marks, tc.why)
-			}
-
-			now = tc.from.Add(91 * time.Minute)
-			want := []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}
-			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
-				t.Fatalf("the state's reading of %s 91 minutes after %s names the arms %v, want %v: %s", root, tc.from, arms, want, tc.why)
-			}
-			applySweep(t, pool, admission, "gate-let-out-2")
-			notices := assertDesignGateOverdue(t, pool, root, 1, tc.why)
-			if from := tc.from.UTC().Format(time.RFC3339); !strings.Contains(notices[0].Reason, from) {
-				t.Fatalf("the notice of %s = %q, want it to name %s, the moment the arm counted from", root, notices[0].Reason, from)
-			}
-		})
-	}
-}
-
-func TestTheGateArmTellsOfAnEntryNoTurnOfTheArchitectConfirmed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	registerController(t, pool)
-	admission := quiet(t, 1)
-	const root = "LEGION-882"
-	since := fixedNow.Add(-91 * time.Minute)
-	fixture := architectWakeRoot(root)
-	fixture.admittedAt, fixture.raisedAt, fixture.given, fixture.task = since, since, 0, false
-	seedArchitectWakeRoot(t, pool, fixture)
-	inTx(t, pool, func(tx pgx.Tx) {
-		row, err := record.NewOutboxRow(root, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect,
-			Generation: architectWakeGeneration, Task: seededArchitectTask(root), Entry: seededEntry}, since)
-		if err != nil {
-			t.Fatalf("build the architect start of %s: %v", root, err)
-		}
-		if err := record.NewStore().Enqueue(ctx, tx, row); err != nil {
-			t.Fatalf("queue the architect start of %s: %v", root, err)
-		}
-	})
-
-	want := []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}
-	why := "no turn of the architect has confirmed a task of the root's entry in the 91 minutes since its admission, which the wake pacing does not explain"
-	if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
-		t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
-	}
-	applySweep(t, pool, admission, "unconfirmed-gate")
-	assertDesignGateOverdue(t, pool, root, 1, why)
 }
 
 func TestTheEntrySweepsGateOwesNothingWhileTheProjectIsPaused(t *testing.T) {
