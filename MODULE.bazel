@@ -309,6 +309,10 @@ use_repo(
     "postgresql_x86_64",
 )
 
+postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "postgres_snapshot_host")
+
+postgres_snapshot_host(name = "postgres_snapshot_host")
+
 prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
 
 prepush_strace_source(
