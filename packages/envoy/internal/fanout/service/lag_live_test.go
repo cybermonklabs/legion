@@ -28,6 +28,8 @@ import (
 // within 5 seconds of the step before it, unless the step names its own bound, and holds, within a
 // second of its value, on every read over 2 seconds; each value takes now from real time at the
 // read. Once the replica drains, it exports no lag series.
+// Later authority passes stay outside the observation so their new sources cannot make the
+// quiet stream owe work again.
 func TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	const subject = "notifications.team.alpha"
@@ -40,6 +42,7 @@ func TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource(t *testing.T) {
 	opts := w.options("replica-a")
 	opts.LagClock = lagClock
 	opts.CheckpointEvery = 250 * time.Millisecond
+	opts.AuthorityPassEvery = time.Hour
 	var held *testnats.Withheld
 	r := w.startWith(t, 0, opts, func(proxy *testnats.Proxy) {
 		held = proxy.Withhold("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+scan.Durable(0), "")
@@ -54,9 +57,11 @@ func TestThePartitionLagGaugeReadsEachPartitionsOldestOwedSource(t *testing.T) {
 	if rest := 3*time.Second - time.Since(acquired); rest > 0 {
 		testwait.Span(t, rest, "the proxy holds the source's delivery back at least 3 seconds from the acquisition")
 	}
+	testwait.Receive(t, "the owner's first source pull to be held back after its initial authority pass", held.Held())
+	tail := fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, ">").Sequence
 	held.Release()
 
-	w.awaitCheckpoint(t, 0, src)
+	w.awaitCheckpoint(t, 0, tail)
 	r.requireLag(t, "once the checkpoint passed the source, before the next one-minute read", 5*time.Second, sinceStored)
 	lagClock.Advance(time.Minute)
 	r.requireLag(t, "after the one-minute read that follows the checkpoint passing the source", time.Second, func(time.Time) float64 { return 0 })
