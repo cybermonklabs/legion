@@ -316,6 +316,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			o.owedPasses(workflow.owedPasses)
 		}
 		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
+		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
 		workflow.keptSweepTicks = o.keptSweepTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
