@@ -1135,9 +1135,15 @@ function printedPair(read: LoadedRead, want: LoadedRead): readonly [string, stri
   } catch {
     return [read.stdout, want.stdout];
   }
+  if (
+    read.stdout !== `${JSON.stringify(got, null, 2)}\n` ||
+    want.stdout !== `${JSON.stringify(wanted, null, 2)}\n`
+  ) {
+    return [read.stdout, want.stdout];
+  }
   return [
     `${JSON.stringify(withoutKnownAdditions(got, wanted, knownAdditions()), null, 2)}\n`,
-    `${JSON.stringify(wanted, null, 2)}\n`,
+    want.stdout,
   ];
 }
 
@@ -1812,6 +1818,55 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (value) => answerDiff(value, v2Oracle ?? null),
     (problem) =>
       problem.startsWith(`$.items[0].repo: ${JSON.stringify(otherRepository)}, want absent`)
+  );
+  const addedCommit = "e".repeat(40);
+  let extraSubject: JsonValue | undefined;
+  let extraSubjectPath = "";
+  if (c2Answer !== undefined && oracle !== undefined) {
+    extraSubject = structuredClone(c2Answer);
+    const checks = checksOfAnswer(extraSubject);
+    const index = checks.findIndex((check) => check.block_id === "c-ci");
+    const subjects = objectOf(checks[index]?.pass_stands).subjects;
+    const [first] = objectsOf(subjects);
+    if (!Array.isArray(subjects) || first === undefined) extraSubject = undefined;
+    else {
+      const added = structuredClone(first);
+      added.basis = { ...objectOf(added.basis), commit: addedCommit };
+      subjects.push(added);
+      extraSubjectPath = `$.checks[${index}].pass_stands.subjects[${subjects.length - 1}]: `;
+    }
+  }
+  plant(
+    "c2-json's answer with c-ci holding one extra subject, which the listing must write whole",
+    extraSubject,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) =>
+      extraSubjectPath !== "" &&
+      problem.startsWith(`${extraSubjectPath}{`) &&
+      problem.endsWith("}, want absent") &&
+      problem.includes(`"commit":"${addedCommit}"`) &&
+      problem.includes('"ci":{')
+  );
+  const c2Read = firstReadOf("c2-json");
+  const c1Read = firstReadOf("c1-json");
+  let reindented: string | undefined;
+  if (c2Read !== undefined && c1Read !== undefined) {
+    try {
+      reindented = `${JSON.stringify(parsedJson(c2Read.stdout), null, 4)}\n`;
+    } catch {
+      reindented = undefined;
+    }
+  }
+  plant(
+    "c2-json's printed --json with only its indent changed, to four spaces",
+    reindented,
+    (value) => {
+      if (c2Read === undefined || c1Read === undefined || typeof value !== "string") return [];
+      const origins = githubOrigins();
+      const [printed, wanted] = printedPair({ ...c2Read, stdout: value }, c1Read);
+      return textDiff(normalizeText(printed, origins).value, normalizeText(wanted, origins).value);
+    },
+    (problem) => problem.startsWith("line ")
   );
   const countedRead = loadCell("c2-full")?.reads[0];
   let extraFetch: JsonValue | undefined;

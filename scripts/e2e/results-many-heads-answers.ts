@@ -188,13 +188,13 @@ export function withoutKnownAdditions(
 
 export function jsonDiff(got: JsonValue, want: JsonValue): string[] {
   const out: string[] = [];
-  const short = (value: JsonValue | undefined) =>
-    value === undefined ? "absent" : JSON.stringify(value).slice(0, 160);
+  const whole = (value: JsonValue | undefined) =>
+    value === undefined ? "absent" : JSON.stringify(value);
   const walk = (a: JsonValue | undefined, b: JsonValue | undefined, path: string) => {
     if (JSON.stringify(a) === JSON.stringify(b)) return;
     if (Array.isArray(a) && Array.isArray(b)) {
       if (a.length !== b.length) out.push(`${path}: ${a.length} items, want ${b.length}`);
-      for (let index = 0; index < Math.min(a.length, b.length); index++) {
+      for (let index = 0; index < Math.max(a.length, b.length); index++) {
         walk(a[index], b[index], `${path}[${index}]`);
       }
       return;
@@ -205,7 +205,7 @@ export function jsonDiff(got: JsonValue, want: JsonValue): string[] {
       }
       return;
     }
-    out.push(`${path}: ${short(a)}, want ${short(b)}`);
+    out.push(`${path}: ${whole(a)}, want ${whole(b)}`);
   };
   walk(got, want, "$");
   return out;
@@ -215,7 +215,8 @@ export function diffSummary(diff: readonly string[], shown = 5): string {
   const kinds = new Map<string, number>();
   for (const line of diff) {
     const kind = line.replace(/\[\d+\]/g, "[*]");
-    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    const key = kind.length > 200 ? `${kind.slice(0, 200)}…` : kind;
+    kinds.set(key, (kinds.get(key) ?? 0) + 1);
   }
   const listed = [...kinds].slice(0, shown).map(([kind, count]) => `${count}× ${kind}`);
   const more = kinds.size > shown ? `; and ${kinds.size - shown} more kinds` : "";
