@@ -146,7 +146,7 @@ func TestAgentSocketReadTypeGrantsNothing(t *testing.T) {
 		write := agentwire.CallRequest{Run: bob.ID, LeaseToken: bob.LeaseToken, Kind: agentwire.KindRoute,
 			Tool: "dispatch_issue_update", Step: 1, Call: 1,
 			Arguments: readTypeSocketArgs(t, map[string]string{"issue": issue.Key, "title": attemptedTitle})}
-		readTypeSocketRefusal(t, client, write, agentwire.CodeUnknownTool)
+		readTypeSocketRefusal(t, client, write, agentwire.CodeWriteNotApproved)
 		write.Row = &agentwire.PlanRow{Plan: 1, Row: 0}
 		readTypeSocketRefusal(t, client, write, agentwire.CodeWriteNotApproved)
 		var unchanged string
