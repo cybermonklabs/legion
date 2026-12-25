@@ -1,0 +1,201 @@
+import { Status } from "@legion/design/forms";
+import { Badge } from "@legion/design/ui";
+import type { z } from "zod";
+import {
+  failedOutcomes,
+  type PullCounts,
+  type PullEvent,
+  type PullRow,
+  pullDecisionSchema,
+} from "../../../../server/surfaces/pulls/contract";
+
+type Decision = z.infer<typeof pullDecisionSchema>;
+type Tone = "danger" | "attention" | "success";
+
+export const stateLabel: Record<PullRow["state"], string> = {
+  open: "Open",
+  draft: "Draft",
+  merged: "Merged",
+  closed: "Closed",
+  unknown: "Unknown state",
+};
+export const unitLabel: Record<keyof PullCounts, string> = {
+  reviews: "Reviews",
+  decisions: "Decisions",
+  attempts: "Attempts",
+  requests: "Requests",
+  jobs: "Jobs",
+  unresolved: "Unresolved",
+};
+const decisionLabel: Record<Decision, string> = {
+  approved: "Approved",
+  changes_requested: "Changes requested",
+};
+const decisionTone: Record<Decision, Tone> = {
+  approved: "success",
+  changes_requested: "attention",
+};
+const failed: ReadonlySet<string> = new Set(failedOutcomes);
+const outcomeLabel: Readonly<Record<string, string>> = {
+  ...decisionLabel,
+  commented: "Commented",
+  dismissed: "Dismissed",
+  success: "Succeeded",
+  failure: "Failed",
+  timed_out: "Timed out",
+  cancelled: "Cancelled",
+  skipped: "Skipped",
+  neutral: "Neutral",
+  action_required: "Action required",
+  startup_failure: "Startup failure",
+  stale: "Stale",
+  requested: "Requested",
+  queued: "Queued",
+  waiting: "Waiting",
+  pending: "Pending",
+  in_progress: "In progress",
+  completed: "Completed",
+};
+const toneText: Record<Tone, string> = {
+  danger: "text-danger",
+  attention: "text-attention-text",
+  success: "text-success",
+};
+const toneChip: Record<Tone, string> = {
+  danger: "border-danger/40 bg-danger/10 text-danger",
+  attention: "border-attention/60 bg-attention-tint text-attention-text",
+  success: "border-success/40 text-success",
+};
+
+export function countText(value: number | null) {
+  return value === null ? "Unknown" : value.toLocaleString();
+}
+
+export function plural(value: number, one: string, many: string) {
+  return `${value.toLocaleString()} ${value === 1 ? one : many}`;
+}
+
+export function eventTone(event: Pick<PullEvent, "kind" | "outcome">): Tone | undefined {
+  const outcome = event.outcome ?? "";
+  if (failed.has(outcome)) return "danger";
+  const decision = pullDecisionSchema.safeParse(outcome);
+  if (decision.success) return decisionTone[decision.data];
+  if (outcome === "success") return "success";
+  return event.kind === "request" ? "attention" : undefined;
+}
+
+export function Outcome({ event }: { event: Pick<PullEvent, "kind" | "outcome"> }) {
+  if (event.outcome === null) return null;
+  const tone = eventTone(event);
+  const label = Object.hasOwn(outcomeLabel, event.outcome)
+    ? outcomeLabel[event.outcome]
+    : event.outcome.replaceAll("_", " ");
+  return (
+    <span data-tone={tone} className={`font-semibold ${tone ? toneText[tone] : "text-text-muted"}`}>
+      {label}
+    </span>
+  );
+}
+
+export function PullState({ state }: { state: PullRow["state"] }) {
+  return (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-text">
+      <span aria-hidden="true" className="inline-flex">
+        <Status value={{ domain: "pull-request", state }} />
+      </span>
+      {stateLabel[state]}
+    </span>
+  );
+}
+
+/** A missing decision is unknown while no review is recorded, and "no decision" once one is. */
+export function PullDecision({ pull }: { pull: Pick<PullRow, "decision" | "changesRequested"> }) {
+  if (pull.decision === null)
+    return (
+      <span className="whitespace-nowrap text-text-muted">
+        {pull.changesRequested === null ? "Decision unknown" : "No decision"}
+      </span>
+    );
+  const tone = decisionTone[pull.decision];
+  return (
+    <span className={`whitespace-nowrap font-semibold ${toneText[tone]}`}>
+      {decisionLabel[pull.decision]}
+    </span>
+  );
+}
+
+function Chip({ tone, children }: { tone: Tone; children: string }) {
+  return (
+    <span
+      data-tone={tone}
+      className={`inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full border px-2 text-xs font-medium ${toneChip[tone]}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** The signals a check-in acts on; positive ones only, so a quiet pull request reads as one word. */
+export function Attention({ pull }: { pull: PullRow }) {
+  const signals = [
+    [pull.changesRequested, "change request", "change requests", "attention"],
+    [pull.failedJobs, "failed job", "failed jobs", "danger"],
+    [pull.counts.requests, "unstarted request", "unstarted requests", "attention"],
+    [pull.counts.unresolved, "unresolved", "unresolved", undefined],
+  ] as const;
+  const shown = signals.filter(([value]) => value !== null && value > 0);
+  const known = signals.every(([value]) => value !== null);
+  return (
+    <div
+      className="flex flex-wrap items-center gap-1"
+      data-unit="attention"
+      data-quiet={shown.length === 0 || undefined}
+    >
+      {shown.map(([value, one, many, tone]) => {
+        const label = plural(value ?? 0, one, many);
+        return tone ? (
+          <Chip key={one} tone={tone}>
+            {label}
+          </Chip>
+        ) : (
+          <Badge key={one}>{label}</Badge>
+        );
+      })}
+      {shown.length === 0 && (
+        <span className="text-xs text-text-muted">{known ? "None" : "Unknown"}</span>
+      )}
+    </div>
+  );
+}
+
+const dayFormat = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+const clockFormat = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
+});
+
+/** Milliseconds show only when present: a receipt time and a cutoff can differ by less than a second. */
+export function utcParts(value: string) {
+  const time = Date.parse(value);
+  const millis = time % 1000;
+  return {
+    day: dayFormat.format(time),
+    clock: `${clockFormat.format(time)}${millis ? `.${String(millis).padStart(3, "0")}` : ""}`,
+  };
+}
+
+export function UtcTime({ value }: { value: string }) {
+  const { day, clock } = utcParts(value);
+  return (
+    <time dateTime={value} className="whitespace-nowrap tabular-nums">
+      {day}, {clock} UTC
+    </time>
+  );
+}
