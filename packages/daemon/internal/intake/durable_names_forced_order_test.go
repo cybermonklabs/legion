@@ -124,6 +124,10 @@ var topologies = []topology{{name: "one copy"}, {name: "an R1 cluster", servers:
 
 func collide(t *testing.T, where topology, order collisionOrder, specFor func(jetstream.JetStream) ConsumerSpec, fresh bool) collision {
 	t.Helper()
+	var diagnosticStart time.Time
+	if fresh {
+		diagnosticStart = time.Now()
+	}
 	for _, point := range []testnatsinprocess.Point{order.predecessor, order.replacement} {
 		if point == "" {
 			continue
@@ -140,18 +144,36 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	if where.servers == 0 {
 		server, serverURL := testnats.StartInProcess(t)
 		url, servers = serverURL, []*testnatsinprocess.Server{server}
-		restart = func() { server.Stop(t); server.Start(t) }
+		restart = func() {
+			server.Stop(t)
+			if fresh {
+				t.Logf("row377 diagnostic elapsed=%s member=%s Stop returned", time.Since(diagnosticStart), server.Name())
+			}
+			server.Start(t)
+			if fresh {
+				t.Logf("row377 diagnostic elapsed=%s member=%s Start returned", time.Since(diagnosticStart), server.Name())
+			}
+		}
 	} else {
 		cluster := testnatsinprocess.StartCluster(t, where.servers)
 		url, servers = cluster.URL(), cluster.Servers
 		restart = func() {
 			for _, server := range cluster.Servers {
 				server.Stop(t)
+				if fresh {
+					t.Logf("row377 diagnostic elapsed=%s member=%s Stop returned", time.Since(diagnosticStart), server.Name())
+				}
 			}
 			for _, server := range cluster.Servers {
 				server.Start(t)
+				if fresh {
+					t.Logf("row377 diagnostic elapsed=%s member=%s Start returned", time.Since(diagnosticStart), server.Name())
+				}
 			}
 			cluster.AwaitReady(t)
+			if fresh {
+				t.Logf("row377 diagnostic elapsed=%s Cluster.AwaitReady returned", time.Since(diagnosticStart))
+			}
 		}
 	}
 	hooks := testnatsinprocess.Hook(t)
@@ -217,12 +239,18 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		t.Logf("held %s", replacement.Reached(t))
 		held.Release()
 		t.Logf("finished %s", hooks.Await(t, writeDone, testnatsinprocess.Consumer(predecessor), storeGeneration(parked.Gen), testnatsinprocess.After(mark)))
+		if fresh {
+			t.Logf("row377 diagnostic elapsed=%s write.done observed", time.Since(diagnosticStart))
+		}
 		replacement.Release()
 		result.boot = <-booted
 	} else {
 		result.boot = <-booted
 		held.Release()
 		t.Logf("finished %s", hooks.Await(t, writeDone, testnatsinprocess.Consumer(predecessor), storeGeneration(parked.Gen), testnatsinprocess.After(mark)))
+		if fresh {
+			t.Logf("row377 diagnostic elapsed=%s write.done observed", time.Since(diagnosticStart))
+		}
 	}
 	if result.boot != nil {
 		return result
@@ -231,11 +259,23 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	restart()
 	restarted := inProcessJetStream(t, url)
 	var after jetstream.Stream
+	streamAttempt := 0
 	testwait.Eventually(t, notificationStream+" answering after the restart", func() bool {
 		read, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		var err error
+		var attemptStart time.Time
+		if fresh {
+			streamAttempt++
+			t.Logf("row377 diagnostic elapsed=%s restarted.Stream attempt=%d start", time.Since(diagnosticStart), streamAttempt)
+			attemptStart = time.Now()
+		}
 		after, err = restarted.Stream(read, notificationStream)
+		if fresh {
+			attemptReturned := time.Now()
+			t.Logf("row377 diagnostic elapsed=%s restarted.Stream attempt=%d returned start=%s duration=%s result_success=%t error=%v",
+				attemptReturned.Sub(diagnosticStart), streamAttempt, attemptStart.Sub(diagnosticStart), attemptReturned.Sub(attemptStart), err == nil, err)
+		}
 		return err == nil
 	})
 	if clustered {
