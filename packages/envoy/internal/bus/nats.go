@@ -438,6 +438,7 @@ type Client struct {
 	streamReads                 atomic.Pointer[StreamReadAnswer]
 	readerReads                 atomic.Pointer[ReaderReadAnswer]
 	storeAnswers                atomic.Pointer[StoreAnswer]
+	storeHolds                  atomic.Pointer[func(StoredWrite)]
 	conditionalSends            atomic.Pointer[sendRecorder]
 	sendCheck                   sendCheck
 	closedHook                  func()

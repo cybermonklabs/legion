@@ -553,18 +553,25 @@ func refusedCreate(t *testing.T, api JetStreamAPI, requests *scriptedRequests, r
 
 // A write that the stream refuses as wrong last sequence, by 10164 or by a 10071 that names a
 // sequence above 0, decides nothing about the subject: another writer's value, this writer's own
-// earlier attempt whose answer was lost and a write still in flight are each refused so. The guard
-// reads the subject once more before it answers: a value then is ErrSubjectExists naming its
-// sequence, a record the leader cannot read is ErrUnreadableSubject, and a subject holding no value
-// is the write's own refusal as ErrCreateUnknown, never a write done.
+// earlier attempt whose answer was lost and a write still in flight are each refused so, whether the
+// write was one message, an atomic batch or a key's put that expects the subject. The guard reads
+// the subject once more before it answers: a value then is ErrSubjectExists naming its sequence, a
+// record the leader cannot read is ErrUnreadableSubject, and a subject holding no value is the
+// write's own refusal, as its write names it, beside ErrCreateUnknown, never a write done.
 func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 	t.Parallel()
+	inFlight := &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequenceConstant, Description: "wrong last sequence"}
+	above := &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"}
 	for _, refusal := range []struct {
-		name string
-		err  error
+		name  string
+		err   error
+		named error
 	}{
-		{"10164", wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequenceConstant, "wrong last sequence")},
-		{"10071 at 7", wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 7")},
+		{"10164", wrongLastSequence(inFlight.ErrorCode, inFlight.Description), ErrWrongLastSequence},
+		{"10071 at 7", wrongLastSequence(above.ErrorCode, above.Description), ErrWrongLastSequence},
+		{"a batch's 10164", batchRefusal(refusedStream, inFlight), ErrBatchBusy},
+		{"a batch's 10071 at 7", batchRefusal(refusedStream, above), ErrBatchConflict},
+		{"a put's 10164", fmt.Errorf("%w: %w", ErrSubjectInFlight, inFlight), ErrSubjectInFlight},
 	} {
 		for _, reread := range []struct {
 			name    string
@@ -591,7 +598,7 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 				}
 			}},
 			{"nothing", []string{refusedNotListed}, []string{refusedInfo}, func(t *testing.T, err error, unreadable int64) {
-				if !errors.Is(err, ErrCreateUnknown) || !errors.Is(err, ErrWrongLastSequence) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || unreadable != 0 {
+				if !errors.Is(err, ErrCreateUnknown) || !errors.Is(err, refusal.named) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || unreadable != 0 {
 					t.Fatalf("answered %v with %d counted unreadable, want the write's refusal as ErrCreateUnknown, uncounted", err, unreadable)
 				}
 			}},
@@ -610,6 +617,21 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 				reread.check(t, err, unreadableCount(t, registry, refusedStream, guardWriter))
 			})
 		}
+	}
+}
+
+// A batch the stream refuses at its limit of open batches was judged against no sequence, so the
+// guard answers it as the batch did, ErrBatchBusy, and reads nothing after it.
+func TestExpectEmptyGuardReadsNothingAgainAtTheOpenBatchLimit(t *testing.T) {
+	t.Parallel()
+	requests := &scriptedRequests{answers: []string{refusedNotListed}}
+	refusal := batchRefusal(refusedStream, &jetstream.APIError{Code: 429, ErrorCode: jsAtomicPublishTooManyInflight, Description: "atomic publish too many inflight"})
+	wrote, after, err := refusedCreate(t, JetStreamAPI{Requests: requests}, requests, refusal)
+	if !slices.Equal(wrote, []uint64{0}) {
+		t.Fatalf("wrote at expected sequences %v, want [0]", wrote)
+	}
+	if !errors.Is(err, ErrBatchBusy) || errors.Is(err, ErrCreateUnknown) || len(after) > 0 {
+		t.Fatalf("the batch at the open-batch limit answered %v after the reads %v, want ErrBatchBusy alone and no read", err, after)
 	}
 }
 

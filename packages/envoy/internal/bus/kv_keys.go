@@ -128,5 +128,5 @@ func (c *Client) writeKey(ctx context.Context, bucket, key string, value []byte,
 	if condition != nil {
 		condition(header)
 	}
-	return c.storeOnce(ctx, stream, &nats.Msg{Subject: subject, Header: header, Data: value}, named, nil)
+	return c.storeOnce(ctx, context.Background(), stream, &nats.Msg{Subject: subject, Header: header, Data: value}, named, nil)
 }
