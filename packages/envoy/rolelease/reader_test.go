@@ -1,0 +1,635 @@
+package rolelease_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleholder"
+	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
+)
+
+const (
+	rdGeneration    uint64 = 4
+	rdLegacySession        = "ses_03legacy"
+	rdLegacyEpoch   uint64 = 9
+)
+
+var (
+	rdRequest        = native.RoleLeaseReadRequest{Role: "reviewer", Project: recProject}
+	errNoRoleService = errors.New("the stack runs no role service")
+)
+
+type rdImpl struct {
+	public func(rolelease.RoleRecord) (rolelease.PublicAnswer, *rolelease.Active)
+	read   func(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error)
+	route  func(read rolelease.RoleRead, lease rolelease.LeaseRead) (rolelease.SendRouteDecision, error)
+}
+
+func rdReal() rdImpl {
+	return rdImpl{
+		public: rolelease.RoleRecord.Public,
+		read: func(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+			return r.Read(ctx, role)
+		},
+		route: func(_ rolelease.RoleRead, lease rolelease.LeaseRead) (rolelease.SendRouteDecision, error) {
+			return rolelease.DecideSendRoute(lease, rolelease.NoLeaseCall{}, false)
+		},
+	}
+}
+
+func rdWith(change func(*rdImpl)) rdImpl {
+	impl := rdReal()
+	change(&impl)
+	return impl
+}
+
+type rdWorld struct {
+	impl        rdImpl
+	bucket      *leasetest.Bucket
+	executor    *leasetest.Executor
+	service     func(ctx context.Context) ([]byte, error)
+	requests    []native.RoleLeaseReadRequest
+	listener    rolelease.ListenerAnswer
+	listenerErr error
+	asked       []string
+	pause       func()
+}
+
+func newRDWorld(impl rdImpl) *rdWorld {
+	return &rdWorld{
+		impl:     impl,
+		bucket:   leasetest.NewBucket(rolelease.LeaseBucket, nil),
+		executor: leasetest.NewExecutor(nil),
+		listener: rdLive(),
+	}
+}
+
+func (w *rdWorld) reader() rolelease.Reader {
+	return rolelease.Reader{ServiceRead: w.serviceRead, ListenerRead: w.listenerRead}
+}
+
+func (w *rdWorld) read(ctx context.Context) (rolelease.RoleRead, error) {
+	return w.impl.read(ctx, w.reader(), recRole)
+}
+
+func (w *rdWorld) serviceRead(ctx context.Context, request []byte) ([]byte, error) {
+	req, err := native.DecodeRoleLeaseReadRequest(request)
+	if err != nil {
+		return nil, fmt.Errorf("the role service refuses the request %s: %w", request, err)
+	}
+	w.requests = append(w.requests, req)
+	if w.service != nil {
+		return w.service(ctx)
+	}
+	record, err := rolelease.ReadRoleRecord(ctx, w.bucket, rdGeneration, recRole)
+	if err != nil {
+		return nil, err
+	}
+	answer, active := w.impl.public(record)
+	read := native.RoleLeaseRead{Result: native.LeaseResultNoLease}
+	switch answer {
+	case rolelease.PublicNoLease:
+	case rolelease.PublicLeased:
+		read = native.RoleLeaseRead{Result: native.LeaseResultLease, HolderGeneration: active.Pair.Generation, HolderEpoch: active.Pair.Count, ServingSide: native.ServingSide(active.Side)}
+		if h := active.Holder; h != nil {
+			read.Holder = &native.RoleLeaseHolder{Session: h.Session, ClientInstanceID: h.ClientInstanceID, HolderState: native.HolderLive}
+		}
+	default:
+		return nil, fmt.Errorf("the %s record has no public answer", record.State)
+	}
+	return native.EncodeRoleLeaseRead(read)
+}
+
+func (w *rdWorld) listenerRead(ctx context.Context, role string) (rolelease.ListenerAnswer, error) {
+	w.asked = append(w.asked, role)
+	if pause := w.pause; pause != nil {
+		w.pause = nil
+		pause()
+	}
+	return w.listener, w.listenerErr
+}
+
+func (w *rdWorld) pausedRead(ctx context.Context, between func()) (rolelease.RoleRead, error) {
+	paused, resume := make(chan struct{}), make(chan struct{})
+	w.pause = func() {
+		paused <- struct{}{}
+		<-resume
+	}
+	type answer struct {
+		read rolelease.RoleRead
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		read, err := w.read(ctx)
+		done <- answer{read, err}
+	}()
+	select {
+	case <-paused:
+	case a := <-done:
+		return rolelease.RoleRead{}, fmt.Errorf("the Reader answered %s, %v without reading the listener's role route", rdText(a.read), a.err)
+	}
+	between()
+	close(resume)
+	a := <-done
+	return a.read, a.err
+}
+
+func (w *rdWorld) reads(service, listener int) error {
+	for _, req := range w.requests {
+		if req != rdRequest {
+			return fmt.Errorf("the role service got the request %+v, want %+v", req, rdRequest)
+		}
+	}
+	for _, role := range w.asked {
+		if role != recRole {
+			return fmt.Errorf("the listener's role route was read for %q, want %q", role, recRole)
+		}
+	}
+	if len(w.requests) != service || len(w.asked) != listener {
+		return fmt.Errorf("the Reader read the role service %d times and the listener's role route %d times, want %d and %d", len(w.requests), len(w.asked), service, listener)
+	}
+	return nil
+}
+
+func rdEncoded(lease rolelease.Lease) (string, []byte, error) {
+	key, err := lease.Key()
+	if err != nil {
+		return "", nil, err
+	}
+	value, err := rolelease.EncodeLease(lease)
+	return key, value, err
+}
+
+func rdPut(b *leasetest.Bucket, lease rolelease.Lease) error {
+	key, value, err := rdEncoded(lease)
+	if err != nil {
+		return err
+	}
+	b.Put(key, value)
+	return nil
+}
+
+func rdLeaseRead(ctx context.Context, b *leasetest.Bucket) (rolelease.LeaseRead, error) {
+	key, err := rolelease.LeaseKey(rdGeneration, recRole)
+	if err != nil {
+		return rolelease.LeaseRead{}, err
+	}
+	read := rolelease.LeaseRead{Key: key}
+	entry, err := b.Get(ctx, key)
+	switch {
+	case err == nil:
+		read.Found, read.Entry = true, entry
+	case errors.Is(err, rolelease.ErrNotFound):
+		read.Absent, err = b.Absent(ctx, key)
+	}
+	return read, err
+}
+
+func rdLease(activating *rolelease.Activating, active *rolelease.Active) rolelease.Lease {
+	return rolelease.Lease{Generation: rdGeneration, Role: recRole, Activating: activating, Active: active}
+}
+
+func rdVacant(count uint64, side rolelease.Side) *rolelease.Active {
+	return &rolelease.Active{Pair: rolelease.Pair{Generation: rdGeneration, Count: count}, Side: side, Projects: map[string]rolelease.ProjectState{}}
+}
+
+func rdHeld(count uint64, side rolelease.Side) *rolelease.Active {
+	a := rdVacant(count, side)
+	a.Holder = &rolelease.Holder{Session: recSession, ClientInstanceID: "proc-1", LivePushContext: recDigest, ClaimedAt: rolelease.RecordTime(recNow)}
+	return a
+}
+
+func rdReturned(count uint64) *rolelease.Active {
+	a := rdHeld(count, rolelease.SideListener)
+	a.SideSeq, a.AdapterCut = 2, &rolelease.AdapterCut{Barrier: rolelease.StreamPosition{StreamID: recStream, Sequence: 57}}
+	return a
+}
+
+func rdLive() rolelease.ListenerAnswer {
+	return rolelease.ListenerAnswer{Holder: &listenerwire.RoleHolder{
+		Capabilities: []string{}, ClaimRevision: 31, ClientInstanceID: "proc-9", Holder: rdLegacySession,
+		HolderEpoch: rdLegacyEpoch, HolderState: "live", Role: recRole,
+	}}
+}
+
+func rdLapsed() rolelease.ListenerAnswer {
+	return rolelease.ListenerAnswer{Refusal: &listenerwire.RoleRefusal{
+		Error: "role " + recRole + " holder " + rdLegacySession + " lapsed; claim retained", Reason: roleholder.HolderLapsed,
+		Holder: rdLegacySession, HolderEpoch: rdLegacyEpoch, HolderState: "unresponsive", ClientInstanceID: "proc-9", ClaimRevision: 31,
+	}}
+}
+
+func rdUnclaimed() rolelease.ListenerAnswer {
+	return rolelease.ListenerAnswer{Refusal: &listenerwire.RoleRefusal{Error: "no holder for role " + recRole, Reason: roleholder.Unclaimed}}
+}
+
+func rdLegacy(state native.HolderState) rolelease.RoleRead {
+	return rolelease.RoleRead{
+		Authority:   rolelease.ReadLegacy,
+		Holder:      &native.RoleLeaseHolder{Session: rdLegacySession, ClientInstanceID: "proc-9", HolderState: state},
+		Pair:        rolelease.Pair{Generation: 0, Count: rdLegacyEpoch},
+		ServingSide: native.ServingListener,
+	}
+}
+
+func rdText(r rolelease.RoleRead) string {
+	holder := "no holder"
+	if r.Holder != nil {
+		holder = fmt.Sprintf("holder %+v", *r.Holder)
+	}
+	return fmt.Sprintf("{%q, %s, pair (%d, %d), side %q}", r.Authority, holder, r.Pair.Generation, r.Pair.Count, r.ServingSide)
+}
+
+func rdWant(what string, got rolelease.RoleRead, err error, want rolelease.RoleRead) error {
+	if err != nil || !reflect.DeepEqual(got, want) {
+		return fmt.Errorf("%s reads %s, %v; want %s", what, rdText(got), err, rdText(want))
+	}
+	return nil
+}
+
+func rdUnavailable(what string, got rolelease.RoleRead, err error) error {
+	if !errors.Is(err, rolelease.ErrReadUnavailable) || !reflect.DeepEqual(got, rolelease.RoleRead{}) {
+		return fmt.Errorf("%s reads %s, %v; want ErrReadUnavailable and no answer", what, rdText(got), err)
+	}
+	return nil
+}
+
+func rdKeyExistence(record rolelease.RoleRecord) (rolelease.PublicAnswer, *rolelease.Active) {
+	if record.State == rolelease.RecordPrepared || record.State == rolelease.RecordQuiesced {
+		return rolelease.PublicLeased, &rolelease.Active{Pair: rolelease.Pair{Generation: record.Lease.Generation}, Side: rolelease.SideListener}
+	}
+	return record.Public()
+}
+
+func rdEpochZero(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	read, err := r.Read(ctx, role)
+	if read.Authority == rolelease.ReadLegacy {
+		read.Pair = rolelease.Pair{}
+	}
+	return read, err
+}
+
+func rdReadPermits(read rolelease.RoleRead, lease rolelease.LeaseRead) (rolelease.SendRouteDecision, error) {
+	d, err := rdReal().route(read, lease)
+	if read.Authority == rolelease.ReadLegacy {
+		d = rolelease.SendRouteDecision{Route: rolelease.RouteNoLease, NoLease: &rolelease.NoLeaseDecision{Role: recRole, Directive: rolelease.NoLeaseLegacyBridge}}
+	}
+	return d, err
+}
+
+func rdNoLeaseAsVacant(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	read, err := r.Read(ctx, role)
+	if err == nil && read.Authority == rolelease.ReadLegacy {
+		read = rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: rolelease.Pair{Generation: rdGeneration}, ServingSide: native.ServingListener}
+	}
+	return read, err
+}
+
+func rdSkipReread(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	listener := r.ListenerRead
+	r.ListenerRead = func(ctx context.Context, role string) (rolelease.ListenerAnswer, error) {
+		answer, err := listener(ctx, role)
+		if h := answer.Holder; h != nil {
+			stripped := *h
+			stripped.HolderGeneration = nil
+			answer.Holder = &stripped
+		}
+		if f := answer.Refusal; f != nil {
+			stripped := *f
+			stripped.HolderGeneration = nil
+			answer.Refusal = &stripped
+		}
+		return answer, err
+	}
+	return r.Read(ctx, role)
+}
+
+func rdFallsBackToListener(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	service := r.ServiceRead
+	r.ServiceRead = func(ctx context.Context, request []byte) ([]byte, error) {
+		answer, err := service(ctx, request)
+		if err != nil {
+			return native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultNoLease})
+		}
+		return answer, nil
+	}
+	return r.Read(ctx, role)
+}
+
+func rdAnswersNoService(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	read, err := r.Read(ctx, role)
+	if errors.Is(err, rolelease.ErrReadUnavailable) {
+		return rolelease.RoleRead{}, errNoRoleService
+	}
+	return read, err
+}
+
+func TestAReaderOfARoleWithNoLeaseGetsTodaysClaim(t *testing.T) {
+	ctx := context.Background()
+	deadline := recAt(30 * time.Second)
+	prepare := prepared(recActivation, rolelease.MoverFirstUse, deadline)
+	quiesce := quiesced(recActivation, rolelease.MoverOperator, deadline, drainEvidence())
+	noLease := []struct {
+		name       string
+		activating *rolelease.Activating
+	}{
+		{"an absent lease", nil},
+		{"a prepared lease", prepare},
+		{"a quiesced lease", quiesce},
+	}
+	world := func(impl rdImpl, activating *rolelease.Activating) (*rdWorld, error) {
+		w := newRDWorld(impl)
+		if activating == nil {
+			return w, nil
+		}
+		return w, rdPut(w.bucket, rdLease(activating, nil))
+	}
+	holder := &native.RoleLeaseHolder{Session: recSession, ClientInstanceID: "proc-1", HolderState: native.HolderLive}
+
+	rows := []recRow[rdImpl]{
+		{"absent", func(impl rdImpl) error {
+			for _, run := range []struct {
+				name     string
+				listener rolelease.ListenerAnswer
+				want     rolelease.RoleRead
+			}{
+				{"a live holder's claim", rdLive(), rdLegacy(native.HolderLive)},
+				{"a lapsed holder's claim", rdLapsed(), rdLegacy(native.HolderUnresponsive)},
+			} {
+				w := newRDWorld(impl)
+				w.listener = run.listener
+				read, err := w.read(ctx)
+				if err := errors.Join(rdWant("an absent lease with "+run.name, read, err, run.want), w.reads(1, 1)); err != nil {
+					return err
+				}
+			}
+			w := newRDWorld(impl)
+			w.listenerErr = errors.New("GET /v1/roles/" + recRole + " answered 503")
+			read, err := w.read(ctx)
+			return errors.Join(rdUnavailable("an absent lease whose listener read fails", read, err), w.reads(1, 1))
+		}},
+		{"activating", func(impl rdImpl) error {
+			for _, run := range noLease[1:] {
+				w, err := world(impl, run.activating)
+				if err != nil {
+					return err
+				}
+				read, err := w.read(ctx)
+				if err := errors.Join(rdWant(run.name+" with today's claim", read, err, rdLegacy(native.HolderLive)), w.reads(1, 1)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"active", func(impl rdImpl) error {
+			for _, run := range []struct {
+				name   string
+				active *rolelease.Active
+				want   rolelease.RoleRead
+			}{
+				{"a held lease the role service serves", rdHeld(6, rolelease.SideRoleService), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingRoleService}},
+				{"a held lease the listener serves", rdHeld(6, rolelease.SideListener), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingListener}},
+				{"a vacant lease the role service serves", rdVacant(6, rolelease.SideRoleService), rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingRoleService}},
+				{"a vacant lease the listener serves", rdVacant(6, rolelease.SideListener), rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingListener}},
+				{"a held lease returned to the listener side", rdReturned(6), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingListener}},
+			} {
+				w := newRDWorld(impl)
+				if err := rdPut(w.bucket, rdLease(nil, run.active)); err != nil {
+					return err
+				}
+				read, err := w.read(ctx)
+				if err := errors.Join(rdWant(run.name, read, err, run.want), w.reads(1, 0)); err != nil {
+					return err
+				}
+				w.service = func(context.Context) ([]byte, error) { return nil, errGuardNoResponders }
+				read, err = w.read(ctx)
+				if err := errors.Join(rdUnavailable(run.name+" whose next read gets no responders", read, err), w.reads(2, 0)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"malformed", func(impl rdImpl) error {
+			held, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: holder, HolderGeneration: 4, HolderEpoch: 6, ServingSide: native.ServingRoleService})
+			if err != nil {
+				return err
+			}
+			for _, answer := range []string{
+				"",
+				"null",
+				string(held[:len(held)-1]),
+				string(held) + "\n",
+				`{"protocol":2,"result":"no_lease"}`,
+				`{"protocol":1,"result":"vacant"}`,
+				`{"protocol":1,"result":"no_lease","holder":null}`,
+				`{"protocol":1,"result":"no_lease","serving_side":"listener"}`,
+				`{"protocol":1,"result":"lease","holder":null,"holder_generation":0,"holder_epoch":6,"serving_side":"listener"}`,
+			} {
+				w := newRDWorld(impl)
+				w.service = func(context.Context) ([]byte, error) { return []byte(answer), nil }
+				read, err := w.read(ctx)
+				if err := errors.Join(rdUnavailable(fmt.Sprintf("the role service's answer %q", answer), read, err), w.reads(1, 0)); err != nil {
+					return err
+				}
+			}
+			badState := rdLive()
+			badState.Holder.HolderState = "asleep"
+			for _, run := range []struct {
+				name   string
+				answer rolelease.ListenerAnswer
+			}{
+				{"no answer", rolelease.ListenerAnswer{}},
+				{"both a holder and a refusal", rolelease.ListenerAnswer{Holder: rdLive().Holder, Refusal: rdUnclaimed().Refusal}},
+				{"a 200 that names no holder", rolelease.ListenerAnswer{Holder: &listenerwire.RoleHolder{Capabilities: []string{}, HolderState: "live", Role: recRole}}},
+				{"a 404 that is no role lookup's refusal", rolelease.ListenerAnswer{Refusal: &listenerwire.RoleRefusal{Error: "not found"}}},
+				{"a holder in no holder state", badState},
+			} {
+				w := newRDWorld(impl)
+				w.listener = run.answer
+				read, err := w.read(ctx)
+				if err := errors.Join(rdUnavailable("no_lease with the listener's "+run.name, read, err), w.reads(1, 1)); err != nil {
+					return err
+				}
+			}
+			w := newRDWorld(impl)
+			read, err := impl.read(ctx, w.reader(), "INFRA.re.viewer")
+			if !errors.Is(err, rolelease.ErrInvalidRequest) || errors.Is(err, rolelease.ErrReadUnavailable) || !reflect.DeepEqual(read, rolelease.RoleRead{}) {
+				return fmt.Errorf("a role that names no role mailbox reads %s, %v; want ErrInvalidRequest", rdText(read), err)
+			}
+			return w.reads(0, 0)
+		}},
+		{"activating-read-no-mutation", func(impl rdImpl) error {
+			for _, run := range []struct {
+				name     string
+				lease    *rolelease.Activating
+				route    rolelease.SendRoute
+				executed int
+			}{
+				{"an absent lease", nil, rolelease.RouteNoLease, 1},
+				{"a prepared lease", prepare, rolelease.RouteUnavailable, 0},
+				{"a quiesced lease", quiesce, rolelease.RouteUnavailable, 0},
+			} {
+				w, err := world(impl, run.lease)
+				if err != nil {
+					return err
+				}
+				read, err := w.read(ctx)
+				if err := rdWant(run.name+" with today's claim", read, err, rdLegacy(native.HolderLive)); err != nil {
+					return err
+				}
+				lease, err := rdLeaseRead(ctx, w.bucket)
+				if err != nil {
+					return err
+				}
+				route, err := impl.route(read, lease)
+				if err != nil {
+					return err
+				}
+				if route.NoLease != nil && route.NoLease.Directive == rolelease.NoLeaseLegacyBridge {
+					_, _ = w.executor.Execute(ctx, rolelease.ExecutorAction{Target: recRole, MsgID: "legacy-send-1"})
+				}
+				if calls := w.executor.Calls(); len(calls) != run.executed {
+					return fmt.Errorf("%s reads today's claim, and a new legacy send after that read ran %d legacy actions, want %d", run.name, len(calls), run.executed)
+				}
+				if route.Route != run.route {
+					return fmt.Errorf("a new send on %s routes %q, want %q", run.name, route.Route, run.route)
+				}
+			}
+			return nil
+		}},
+		{"no-lease-not-vacant", func(impl rdImpl) error {
+			want := rolelease.RoleRead{Authority: rolelease.ReadLegacy, Pair: rolelease.Pair{Generation: 0, Count: 0}, ServingSide: native.ServingListener}
+			for _, run := range noLease {
+				w, err := world(impl, run.activating)
+				if err != nil {
+					return err
+				}
+				w.listener = rdUnclaimed()
+				read, err := w.read(ctx)
+				if err == nil && read.Authority == rolelease.ReadLeased {
+					return fmt.Errorf("%s that no claim holds reads as canonical lease authority %s", run.name, rdText(read))
+				}
+				if err := errors.Join(rdWant(run.name+" that no claim holds", read, err, want), w.reads(1, 1)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+	}
+	faults := []recFault[rdImpl]{
+		{"grant authority on the lease key's existence", "activating", rdWith(func(i *rdImpl) { i.public = rdKeyExistence })},
+		{"answer epoch 0 for Activating", "activating", rdWith(func(i *rdImpl) { i.read = rdEpochZero })},
+		{"treat the no_lease read as permission for new legacy mutation", "activating-read-no-mutation", rdWith(func(i *rdImpl) { i.route = rdReadPermits })},
+		{"return vacant Active for the no_lease state", "no-lease-not-vacant", rdWith(func(i *rdImpl) { i.read = rdNoLeaseAsVacant })},
+	}
+	recRunRows(t, rdReal(), rows, faults)
+}
+
+func TestAReaderPausedAcrossAFirstLeaseAnswersTheLease(t *testing.T) {
+	ctx := context.Background()
+	quiesce := quiesced(recActivation, rolelease.MoverFirstUse, recAt(30*time.Second), drainEvidence())
+	generation := rdGeneration
+	rows := []recRow[rdImpl]{
+		{"first-lease-between-reads", func(impl rdImpl) error {
+			key, first, err := rdEncoded(rdLease(nil, rdHeld(1, rolelease.SideListener)))
+			if err != nil {
+				return err
+			}
+			want := rolelease.RoleRead{
+				Authority:   rolelease.ReadLeased,
+				Holder:      &native.RoleLeaseHolder{Session: recSession, ClientInstanceID: "proc-1", HolderState: native.HolderLive},
+				Pair:        rolelease.Pair{Generation: 4, Count: 1},
+				ServingSide: native.ServingListener,
+			}
+			for _, run := range []struct {
+				name       string
+				activating *rolelease.Activating
+			}{
+				{"an absent lease", nil},
+				{"a quiesced lease", quiesce},
+			} {
+				w := newRDWorld(impl)
+				if run.activating != nil {
+					if err := rdPut(w.bucket, rdLease(run.activating, nil)); err != nil {
+						return err
+					}
+				}
+				read, err := w.pausedRead(ctx, func() {
+					w.bucket.Put(key, first)
+					w.listener = rolelease.ListenerAnswer{Holder: &listenerwire.RoleHolder{
+						Capabilities: []string{}, ClaimRevision: 32, ClientInstanceID: "proc-1", Holder: recSession,
+						HolderEpoch: 1, HolderGeneration: &generation, HolderState: "live", Role: recRole,
+					}}
+				})
+				if err == nil && read.Pair.Generation == 0 && read.Pair.Count == 1 {
+					return fmt.Errorf("%s whose first lease commits between the reads pairs the lease's count 1 with generation 0: %s", run.name, rdText(read))
+				}
+				if err := errors.Join(rdWant(run.name+" whose first lease commits between the reads", read, err, want), w.reads(2, 1)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"reread-without-lease", func(impl rdImpl) error {
+			w := newRDWorld(impl)
+			w.listener.Holder.HolderGeneration = &generation
+			read, err := w.read(ctx)
+			return errors.Join(rdUnavailable("a holder_generation whose reread answers no_lease", read, err), w.reads(2, 1))
+		}},
+	}
+	faults := []recFault[rdImpl]{
+		{"skip the reread", "first-lease-between-reads", rdWith(func(i *rdImpl) { i.read = rdSkipReread })},
+	}
+	recRunRows(t, rdReal(), rows, faults)
+}
+
+func TestAReaderOnAStackWithNoRoleServiceAnswersUnavailable(t *testing.T) {
+	unavailable := func(what string, w *rdWorld, read rolelease.RoleRead, err, cause error) error {
+		if err := w.reads(1, 0); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if err := rdUnavailable(what, read, err); err != nil {
+			return err
+		}
+		if !errors.Is(err, cause) {
+			return fmt.Errorf("%s reads %v, which does not carry its cause %v", what, err, cause)
+		}
+		return nil
+	}
+	rows := []recRow[rdImpl]{
+		{"unanswered", func(impl rdImpl) error {
+			w := newRDWorld(impl)
+			w.service = func(ctx context.Context) ([]byte, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			read, err := w.read(ctx)
+			return unavailable("a read the role service does not answer", w, read, err, context.DeadlineExceeded)
+		}},
+		{"no-responders", func(impl rdImpl) error {
+			w := newRDWorld(impl)
+			w.service = func(context.Context) ([]byte, error) { return nil, errGuardNoResponders }
+			read, err := w.read(context.Background())
+			return unavailable("a read with NATS's no-responders answer", w, read, err, errGuardNoResponders)
+		}},
+	}
+	fallback := rdWith(func(i *rdImpl) { i.read = rdFallsBackToListener })
+	noService := rdWith(func(i *rdImpl) { i.read = rdAnswersNoService })
+	faults := []recFault[rdImpl]{
+		{"call ListenerRead", "unanswered", fallback},
+		{"call ListenerRead", "no-responders", fallback},
+		{"answer no service", "unanswered", noService},
+		{"answer no service", "no-responders", noService},
+	}
+	recRunRows(t, rdReal(), rows, faults)
+}
