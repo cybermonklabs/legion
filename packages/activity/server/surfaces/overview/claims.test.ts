@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Coverage } from "../../../shared/contract";
 import { type Checkin, checkinSchema } from "./checkin/contract";
 import { type ClaimContext, claimsFor, type OverviewSources, type SourceState } from "./claims";
-import { fixtureCut, fixtureSince, overviewFixture } from "./claims-fixture";
+import { fixtureCut, fixtureQuery, fixtureSince, overviewFixture } from "./claims-fixture";
 import { type Overview, overviewSchema } from "./contract";
 import { claimsSchema } from "./figures";
 
@@ -357,6 +357,48 @@ test("S5 still loading earlier days: the Pulls figures are partial and keep thei
     await recovers(f);
   }));
 
+test("S5 complete only from a day before the window (probe F): the open list and its line are partial with that day, the lists after the window start and the checkpoint stay complete, and without the day everything is complete", () =>
+  withFixture(async (f) => {
+    const completeFrom = Date.parse("2026-12-22T00:00:00.000Z");
+    expect(fixtureQuery.from).toBe("2026-12-22T21:00:00.000Z");
+    const restore = f.flip.pullsLoading(completeFrom);
+    const loading = await read(f);
+    expect(loading.states).toEqual({
+      ...complete,
+      openPulls: "partial",
+      notMergedThrough: "partial",
+    });
+    for (const figure of ["openPulls", "notMergedThrough"] as const)
+      expect([figure, loading.claims[figure].detail?.includes("22 Dec")]).toEqual([figure, true]);
+    expect(loading.values).toEqual(baseline);
+    const earlyCheckpoint = await read(f, {}, "2026-12-21T12:00:00.000Z");
+    expect(earlyCheckpoint.states).toMatchObject({ merged: "partial", doneThrough: "partial" });
+    expect(earlyCheckpoint.claims.merged.detail).toContain("22 Dec");
+    restore();
+    const control = await read(f);
+    expect(control.states).toEqual(complete);
+    expect((await read(f, {}, "2026-12-21T12:00:00.000Z")).states).toEqual(complete);
+  }));
+
+test("S5 behind and still loading earlier days: the Pulls figures name both gaps", () =>
+  withFixture(async (f) => {
+    const older = to - 30 * minute;
+    const behind = f.flip.pullsBehind(older);
+    const loading = f.flip.pullsLoading(Date.parse("2026-12-22T00:00:00.000Z"));
+    const both = await read(f);
+    expect(both.states).toMatchObject({ openPulls: "partial", notMergedThrough: "partial" });
+    for (const figure of ["openPulls", "notMergedThrough"] as const)
+      for (const text of ["20:30", "its refresh failed: the read failed", "22 Dec"])
+        expect([figure, text, both.claims[figure].detail?.includes(text)]).toEqual([
+          figure,
+          text,
+          true,
+        ]);
+    loading();
+    behind();
+    await recovers(f);
+  }));
+
 test("S7 a participating host with no transcript receipt: the session count and host receipts are partial, and the host is listed as not read", () =>
   withFixture(async (f) => {
     const restore = f.flip.hostMissing("beta");
@@ -497,12 +539,16 @@ test("a ready cohort with no sessions, pull requests or changes reads complete z
     expect(none.overview.work.history).toEqual({ basis: "scope-at-end", points: [] });
   }));
 
-const sourceStates: Record<SourceState["state"], SourceState> = {
-  current: { state: "current", observed: observedAt },
-  loading: { state: "loading", observed: observedAt, completeFrom: to - hour },
-  behind: { state: "behind", observed: to - hour, reason: "its refresh failed: the read failed" },
+const reason = "its refresh failed: the read failed";
+const sourceStates = {
+  current: { state: "current", observed: observedAt, completeFrom: null },
+  loadingOld: { state: "current", observed: observedAt, completeFrom: from - 24 * hour },
+  loading: { state: "current", observed: observedAt, completeFrom: to - hour },
+  behind: { state: "behind", observed: to - hour, reason, completeFrom: null },
+  behindLoading: { state: "behind", observed: to - hour, reason, completeFrom: to - hour },
   missing: { state: "missing", reason: "the last refresh did not prepare it" },
-};
+} satisfies Record<string, SourceState>;
+type SourceCase = keyof typeof sourceStates;
 const hostRow = (host: string, through: number | null): Coverage => ({
   source: "transcripts",
   host,
@@ -518,24 +564,27 @@ const hostCases = {
 } satisfies Record<string, Coverage[]>;
 type Case = {
   sessions: "current" | "missing";
-  overview: SourceState["state"];
-  pulls: SourceState["state"];
+  overview: SourceCase;
+  pulls: SourceCase;
   hosts: keyof typeof hostCases;
   refresh: "good" | "failed";
   checkpoint: "inside" | "early";
 };
+const sourceCases = Object.keys(sourceStates) as SourceCase[];
 const options = {
   sessions: ["current", "missing"],
-  overview: ["current", "loading", "behind", "missing"],
-  pulls: ["current", "loading", "behind", "missing"],
+  overview: sourceCases,
+  pulls: sourceCases,
   hosts: ["read", "gapped", "lagging", "unread"],
   refresh: ["good", "failed"],
   checkpoint: ["inside", "early"],
 } as const;
-const sourceSteps: Partial<Record<SourceState["state"], readonly SourceState["state"][]>> = {
-  current: ["loading", "behind"],
-  loading: ["missing"],
-  behind: ["missing"],
+const sourceSteps: Partial<Record<SourceCase, readonly SourceCase[]>> = {
+  current: ["loadingOld", "behind"],
+  loadingOld: ["loading"],
+  loading: ["behindLoading", "missing"],
+  behind: ["behindLoading", "missing"],
+  behindLoading: ["missing"],
 };
 const worse: { [K in keyof Case]: Partial<Record<Case[K], readonly Case[K][]>> } = {
   sessions: { current: ["missing"] },
@@ -556,6 +605,7 @@ function claimsOfCase(item: Case, experiments = false) {
   };
   const context: ClaimContext = {
     experiments,
+    from,
     to,
     checkpoint: item.checkpoint === "early" ? from - hour : to - hour,
     retainedFrom: from,
@@ -595,8 +645,8 @@ test("claim properties: no source current gives no figure complete", () => {
   for (const item of cases()) {
     if (
       item.sessions === "current" ||
-      item.overview === "current" ||
-      item.pulls === "current" ||
+      sourceStates[item.overview].state === "current" ||
+      sourceStates[item.pulls].state === "current" ||
       item.hosts === "read" ||
       item.refresh === "good" ||
       item.checkpoint === "inside"

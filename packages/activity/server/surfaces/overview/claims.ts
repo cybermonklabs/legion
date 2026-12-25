@@ -10,11 +10,14 @@ import {
 } from "../../selection";
 import type { Claims } from "./figures";
 
-/** The state of one source of the Overview for one request; `observed` is its receipt cutoff. */
+/**
+ * The state of one source of the Overview for one request. `observed` is its receipt cutoff, and
+ * `completeFrom`, while a first fill still loads earlier days, the UTC day from which its data is
+ * complete.
+ */
 export type SourceState =
-  | { state: "current"; observed: number }
-  | { state: "loading"; observed: number; completeFrom: number }
-  | { state: "behind"; observed: number; reason: string }
+  | { state: "current"; observed: number; completeFrom: number | null }
+  | { state: "behind"; observed: number; reason: string; completeFrom: number | null }
   | { state: "missing"; reason: string };
 
 /** The states the Overview's figures depend on, read once in a route's `withSelection`. */
@@ -34,6 +37,8 @@ export interface OverviewSources {
 /** What a claim needs from the request besides its sources. */
 export interface ClaimContext {
   experiments: boolean;
+  /** The window start. */
+  from: number;
   /** The event cutoff. */
   to: number;
   checkpoint?: number;
@@ -43,7 +48,7 @@ export interface ClaimContext {
 
 /** The claim context of a request outside the check-in. */
 export function claimContext(read: SelectionRead): ClaimContext {
-  return { experiments: read.receipt.scope.kind === "experiments", to: read.to };
+  return { experiments: read.receipt.scope.kind === "experiments", from: read.from, to: read.to };
 }
 /** The latest snapshot of the issue `key` at the event time `at`, received by `$observedAt`. */
 export function snapshotAt(key: string, at = "$to") {
@@ -83,11 +88,10 @@ function preparationState(
   if (preparation?.generation == null || preparation.observedAt === null)
     return { state: "missing", reason: preparation?.reason ?? notPrepared };
   const observed = Math.min(observedAt, preparation.observedAt);
+  const { completeFrom } = preparation;
   if (preparation.generation !== read.receipt.generation)
-    return { state: "behind", observed, reason: preparation.reason ?? notPrepared };
-  if (preparation.completeFrom !== null && preparation.completeFrom > read.from)
-    return { state: "loading", observed, completeFrom: preparation.completeFrom };
-  return { state: "current", observed };
+    return { state: "behind", observed, reason: preparation.reason ?? notPrepared, completeFrom };
+  return { state: "current", observed, completeFrom };
 }
 
 /**
@@ -103,7 +107,7 @@ export function readOverviewSources(
   const preparation = surfacePreparation(db, "overview");
   markSurfaceAge(read.receipt, preparation, read.from);
   const sessions: SourceState = hasSessionSpans(db, read.receipt.generation)
-    ? { state: "current", observed: observedAt }
+    ? { state: "current", observed: observedAt, completeFrom: null }
     : { state: "missing", reason: "the read model has no session periods for this generation" };
   return {
     sessions,
@@ -143,22 +147,28 @@ const calendarDay = new Intl.DateTimeFormat("en-GB", {
 });
 const time = (at: number) => `${clock.format(at)} UTC`;
 
+/**
+ * The source's gap for a figure whose records start at `start`: how old its data is, and from
+ * which day its data is complete when that day is after `start`. A figure that reads every earlier
+ * record, such as a state at the cut, leaves `start` out.
+ */
 function gap(
   source: SourceState,
-  words: { behind: string; loading: string; missing: string }
+  words: { behind: string; loading: string; missing: string },
+  start = Number.NEGATIVE_INFINITY
 ): string | null {
-  if (source.state === "behind")
-    return `${words.behind} ${time(source.observed)}: ${source.reason}.`;
-  if (source.state === "loading")
-    return `${words.loading} ${calendarDay.format(source.completeFrom)}; earlier days are loading.`;
   if (source.state === "missing") return `${words.missing}: ${source.reason}.`;
-  return null;
+  const behind =
+    source.state === "behind" ? `${words.behind} ${time(source.observed)}: ${source.reason}.` : null;
+  const loading =
+    source.completeFrom !== null && source.completeFrom > start
+      ? `${words.loading} ${calendarDay.format(source.completeFrom)}; earlier days are loading.`
+      : null;
+  return [behind, loading].filter((text) => text !== null).join(" ") || null;
 }
 
 function through(sources: readonly SourceState[], to: number) {
-  const live = sources.flatMap((source) =>
-    source.state === "current" || source.state === "loading" ? [source.observed] : []
-  );
+  const live = sources.flatMap((source) => (source.state === "current" ? [source.observed] : []));
   const older = sources.flatMap((source) => (source.state === "behind" ? [source.observed] : []));
   const times = live.length > 0 ? live : older;
   return new Date(Math.min(to, ...times)).toISOString();
@@ -171,16 +181,21 @@ function through(sources: readonly SourceState[], to: number) {
 export function claimsFor(sources: OverviewSources, context: ClaimContext): Claims {
   const { sessions, overview, pulls, hosts, refreshError } = sources;
   const { to, checkpoint, retainedFrom } = context;
-  const page = gap(overview, {
+  const listsStart = Math.min(context.from, checkpoint ?? context.from);
+  const pageWords = {
     behind: "This page's data is from",
     loading: "Data from",
     missing: "This page has no data yet",
-  });
-  const pullData = gap(pulls, {
+  };
+  const pullWords = {
     behind: "Pull request data is from",
     loading: "Pull request data from",
     missing: "Pull request data is not ready",
-  });
+  };
+  const page = gap(overview, pageWords);
+  const pageLists = gap(overview, pageWords, listsStart);
+  const pullData = gap(pulls, pullWords);
+  const pullLists = gap(pulls, pullWords, listsStart);
   const noSessions =
     sessions.state === "current"
       ? null
@@ -241,7 +256,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const work = "Dispatch issue snapshots";
   const pullRequests = "GitHub pull requests";
   const pageRecords = figure(checkin, [overview], noIssues ?? missing(overview, page), [
-    page,
+    pageLists,
     early,
   ]);
   const workFigure = figure(work, [overview], noIssues ?? missing(overview, page), [page]);
@@ -253,7 +268,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     hosts: figure("transcripts", [sessions], noSessions, [
       lagging.length > 0 ? "Work on these hosts after their read time is not shown yet." : null,
     ]),
-    merged: figure(pullRequests, [pulls], noIssues ?? missing(pulls, pullData), [pullData]),
+    merged: figure(pullRequests, [pulls], noIssues ?? missing(pulls, pullData), [pullLists]),
     finished: pageRecords,
     records: pageRecords,
     checkpoint: figure(
@@ -263,7 +278,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         (overview.state === "missing"
           ? `The comment history is not ready: ${overview.reason}. You can still set a checkpoint.`
           : null),
-      [page, early]
+      [pageLists, early]
     ),
     openPulls: figure(pullRequests, [pulls, overview], noIssues ?? missing(pulls, pullData), [
       pullData,
@@ -273,14 +288,14 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     series: workFigure,
     forecast: workFigure,
     doneThrough: line(`${pullRequests} and ${checkin}`, [
-      [pulls, pullData],
-      [overview, page],
+      [pulls, pullLists],
+      [overview, pageLists],
     ]),
     notMergedThrough: line(`${pullRequests} and ${work}`, [
       [pulls, pullData],
       [overview, page],
     ]),
-    recordsThrough: line(checkin, [[overview, page]]),
+    recordsThrough: line(checkin, [[overview, pageLists]]),
     workThrough: line(work, [[overview, page]]),
   };
 }

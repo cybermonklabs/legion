@@ -39,6 +39,10 @@ An unknown figure shows "Unknown" and the reason, with no number, no time and no
 A partial figure shows its value with the gap beside it.
 A complete figure shows its value alone.
 Each block states once the time its lists are read through.
+A source "still loading" has data complete only from a UTC day, while a first fill loads earlier days; it can also be older at the same time, and the figure then names both gaps.
+A figure counts the loading as a gap only when it reads records from before that day.
+The open pull requests, the open work and the states at the cut read every earlier record, so any loading day is a gap for them.
+The check-in lists read from the earlier of the window start and the checkpoint.
 
 | Figure | Unknown when | Partial when |
 |---|---|---|

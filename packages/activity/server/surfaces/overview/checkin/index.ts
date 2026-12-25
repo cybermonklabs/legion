@@ -300,7 +300,8 @@ class CheckinRead {
 
   pulls(after: { open?: string; merged?: string } = {}) {
     if (this.claims().merged.state === "unknown") return null;
-    const current = this.sources.overview.state === "current";
+    const { overview } = this.sources;
+    const current = overview.state === "current" && overview.completeFrom === null;
     const pulls = readPulls(
       this.db,
       this.selection,
