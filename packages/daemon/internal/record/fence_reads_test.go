@@ -138,6 +138,11 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				StopRow: func(store.Pause, store.PauseStopClaim) (store.PauseRow, error) { return store.PauseRow{}, nil }})
 			return err
 		},
+		"store Store.ScanConversations": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.ScanConversations(ctx, []store.AgentConversation{{Session: "session-1", Project: "TEST", Issue: "TEST-1",
+				Role: "implementer", Token: "legion-test-test-1-implementer", StartedAt: time.Now(), RecordedAt: time.Now()}})
+			return err
+		},
 		"record ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ReadLineFacts(ctx, tx, records, "TEST", nil, nil)
 			return err
