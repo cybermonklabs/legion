@@ -7,7 +7,7 @@ preplan_writer=0031d91331fc7f175b75e08c1b4aee00248d3620
 holds_writer=b1ddce75e431fa459907f78c64122907951dd86b
 unattested_writer=7a5969af083f634b7d189a758c6760cabd0dbead
 planner_writer=a1d9a8204b6e00dbafd5e29ffbadbadb6c6b7de9
-# The historical writers build in older release trees and write that release's state, which ran with the design gate; this tree's copies build only here.
+# The writers build in older release trees, whose state holds the design gate, so their harnesses come from harness_source: this tree's copies write no gate state.
 harness_source=00e95d382e8ad00160c2ea99cc9f7e9db4089dee
 holds_writer_forms=failed,escalated,paused-failed,children-retro,children-merge,agent-wait,textless-behind,textless-level
 review_hold_forms=review-handoff-undecided,review-handoff-approved,review-handoff-stale-approval
