@@ -68,8 +68,12 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 
 Open work lists the open issues of the selection with their recorded prerequisites at the same cutoff.
 It reads the same issues as the page header.
-An issue's state at the cut comes from its latest Dispatch record at or before the cut, received by the observation time.
-An issue with no record at the cut is unknown: the header, the open-work counts and the completion series count it, but the open-work list does not show it.
+An issue's state at the cut has two sources.
+The first is its latest Dispatch record at or before the cut, received by the observation time.
+The second, for an issue with no such record, is its issue life in the store: its status, assignee and prerequisites are the last value of each of the life's histories at or before the cut, never the life's current value, and its title is the life's.
+An issue that has Dispatch records takes nothing from its life, so at a cut before its first record it has no state.
+A life has no receipt time, so each of its changes counts as received at its event time.
+An issue with no state at the cut is unknown: the header, the open-work counts and the completion series count it, but the open-work list does not show it.
 An issue whose creation record is after the cut, received by the observation time, is left out of every figure.
 A prerequisite chain alone does not establish a finish date.
 Dispatch closure is not delivery.
