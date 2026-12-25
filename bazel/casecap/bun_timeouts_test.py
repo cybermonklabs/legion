@@ -814,17 +814,21 @@ class BunTimeoutTest(TestCase):
         leaky = GATE + 'export function leakyGate() {\n  return hostGate();\n}\n'
         leak = 'import { leakyGate } from "./host-tools";\nleakyGate().test("a", () => {}, 30_000);\n'
         direct = 'import { hostGate } from "./host-tools";\nhostGate().test("a", () => {}, 30_000);\n'
-        provider = "test/host-tools.ts"
-        cases = {
-            "leakyGate raise": (leak, leak.replace("30_000", "900_000")),
-            "hostGate raise": (direct, direct.replace("30_000", "900_000")),
-            "leakyGate new row": (leak, leak + 'leakyGate().test("b", () => {}, 900_000);\n'),
-        }
-        for name, (before, after) in cases.items():
-            with self.subTest(name=name):
-                err, _, _ = self.check_change({FILE: before, provider: leaky}, {FILE: after}, [(FILE, provider)])
-                self.assertIn("Bun row", err)
-                self.assertIn("rose" if name == "hostGate raise" else "timeout is UNKNOWN", err)
+        base, edits, commands = {}, {}, []
+        for slug, source, changed in (
+            ("leak", leak, leak.replace("30_000", "900_000")),
+            ("direct", direct, direct.replace("30_000", "900_000")),
+            ("row", leak, leak + 'leakyGate().test("b", () => {}, 900_000);\n'),
+        ):
+            provider, caller = f"test/host-tools-{slug}.ts", f"test/caller-{slug}.test.ts"
+            base[provider] = leaky
+            base[caller] = source.replace("./host-tools", f"./host-tools-{slug}")
+            edits[caller] = changed.replace("./host-tools", f"./host-tools-{slug}")
+            commands.append((caller, provider))
+        err, _, _ = self.check_change(base, edits, commands)
+        for slug in ("leak", "row"):
+            self.assertRegex(err, rf"test/host-tools-{slug}\.ts:[^\n]*Bun row[^\n]*timeout is UNKNOWN")
+        self.assertRegex(err, r"test/caller-direct\.test\.ts:[^\n]*Bun row[^\n]*timeout rose from 30000 to 900000")
 
     def test_hidden_paths_to_the_wrapper_stay_in_scope(self):
         provider = "test/host-tools.ts"
@@ -943,33 +947,64 @@ class BunTimeoutTest(TestCase):
                 self.assertNotEqual(raised, register, name)
                 pairs.append((before, {**before, **after}))
                 labels.append((name, mutation))
-                if name in ("only a bound createRequire", "unknown dynamic import without static import",
-                            "constant relay import without static import", "helper dynamic import"):
-                    with self.subTest(name=name, mutation=mutation, check="command"):
-                        err, _, _ = self.check_change(before, after, [tuple(before)])
-                        self.assertIn(f"{provider}:", err)
-                        self.assertIn("timeout is UNKNOWN", err)
         findings, _ = compare_all(pairs, {}, provider)
         for (name, mutation), problems in zip(labels, findings, strict=True):
             with self.subTest(name=name, mutation=mutation):
                 self.assert_unknown(problems, 1)
 
         unrelated = 'const entry = "./other";\nawait import(entry);\n'
-        before = {FILE: unrelated, provider: gate, "test/other.ts": "export const other = 1;"}
-        err, _, _ = self.check_change(before, {FILE: unrelated + "\n"}, [(FILE, provider)])
-        self.assertEqual(err, "")
+        unrelated_caller, unrelated_provider = "test/unrelated.test.ts", "test/host-tools-u.ts"
+        base = {unrelated_caller: unrelated, unrelated_provider: gate, "test/other.ts": "export const other = 1;"}
+        changed = {unrelated_caller: unrelated + "\n"}
+        commands = [(unrelated_caller, unrelated_provider, "test/other.ts")]
+        command_routes = (
+            "only a bound createRequire", "constant relay import without static import", "helper dynamic import",
+        )
+        for i, name in enumerate(command_routes):
+            route = {}
+            for path, text in {provider: cases[name][0], FILE: cases[name][1], **extra.get(name, {})}.items():
+                stem = path.removeprefix("test/").removesuffix(".ts")
+                if path == FILE:
+                    text = text.removeprefix(caller)
+                for module in ("host-tools", "relay", "helper"):
+                    text = text.replace(f"./{module}", f"./{module}-{i}")
+                if path == FILE:
+                    route_path = f"test/caller-{i}.test.ts"
+                    changed[route_path] = text.replace("30_000", "900_000")
+                else:
+                    route_path = f"test/{stem}-{i}.ts"
+                route[route_path] = text
+            base.update(route)
+            commands.append(tuple(route))
+        err, _, _ = self.check_change(base, changed, commands)
+        for i, name in enumerate(command_routes):
+            with self.subTest(name=name, check="command"):
+                self.assertRegex(
+                    err, rf"test/host-tools-{i}\.ts:[^\n]*timeout is UNKNOWN[^\n]*a file that calls it changed: test/caller-{i}\.test\.ts",
+                )
+        self.assertNotIn(unrelated_provider, err)
+
+        gate, source = cases["unknown dynamic import without static import"]
+        err, _, _ = self.check_change(
+            {provider: gate, FILE: source}, {FILE: source.replace("30_000", "900_000")}, [(FILE, provider)],
+        )
+        self.assertRegex(err, rf"{provider}:[^\n]*timeout is UNKNOWN[^\n]*a file that changed may load it: {FILE}")
 
     def test_a_mock_of_the_wrapper_module_keeps_its_callers_in_scope(self):
-        provider = "test/host-tools.ts"
+        provider_a, provider_b = "test/host-tools-a.ts", "test/host-tools-b.ts"
+        caller_a, caller_b = "test/mock-a.test.ts", "test/mock-b.test.ts"
         gate = GATE + 'export function skipWithout(...names: string[]): boolean {\n  return names.length === 0;\n}\n'
         caller = 'import { skipWithout } from "./host-tools";\nskipWithout("jj");\n'
         mocking = 'import {{ mock }} from "bun:test";\nmock.module("{}", () => ({{ skipWithout: () => false }}));\n'
-        base = {FILE: caller, provider: gate}
-        err, _, _ = self.check_change(base, {FILE: mocking.format("./host-tools") + caller}, [(FILE, provider)])
-        self.assertIn(f"{provider}:", err)
-        self.assertIn(f"a file that mocks a module of its command changed: {FILE}", err)
-        err, _, _ = self.check_change(base, {FILE: mocking.format("@oh-my-pi/pi-coding-agent") + caller}, [(FILE, provider)])
-        self.assertIn(f"a file that calls it changed: {FILE}", err)
+        source_a, source_b = (caller.replace("./host-tools", f"./host-tools-{name}") for name in ("a", "b"))
+        base = {caller_a: source_a, caller_b: source_b, provider_a: gate, provider_b: gate}
+        err, _, _ = self.check_change(
+            base, {caller_a: mocking.format("./host-tools-a") + source_a,
+                   caller_b: mocking.format("@oh-my-pi/pi-coding-agent") + source_b},
+            [(caller_a, provider_a), (caller_b, provider_b)],
+        )
+        self.assertRegex(err, rf"{provider_a}:[^\n]*a file that mocks a module of its command changed: {caller_a}")
+        self.assertRegex(err, rf"{provider_b}:[^\n]*a file that calls it changed: {caller_b}")
 
     def test_wrapper_scope_has_no_independent_import_exemption(self):
         skip, gate, unrelated, mocked, raised, flag, constant = self.results["wrapper_scope_has_no_independent_import_exemption"]
