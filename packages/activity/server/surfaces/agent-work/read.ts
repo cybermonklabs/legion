@@ -21,6 +21,7 @@ import {
   readLaunchUsage,
   readSenderSessions,
   type SenderSession,
+  sessionSenderSql,
   sessionTitleSql,
   type TitleTable,
 } from "./summary-details";
@@ -582,9 +583,14 @@ export class AgentWorkRead {
         detail:
           "Some direct deliveries in the selection lack a single identifiable issue or host at an endpoint.",
       });
+    const partialTranscripts = this.receipt.coverage.some(
+      ({ source, host, state }) => source === "transcripts" && host !== null && state === "partial"
+    );
     const uncertain = (Object.keys(labels) as WorkMeasure[]).filter(
       (measure) =>
-        partialClaims.includes(labels[measure]) || (measure === "betweenIssues" && unresolvedPairs)
+        partialTranscripts ||
+        partialClaims.includes(labels[measure]) ||
+        (measure === "betweenIssues" && unresolvedPairs)
     );
     return {
       receipt: { ...this.receipt, coverage },
@@ -805,17 +811,18 @@ export class AgentWorkRead {
         )
         .all(bindings);
     const pageSort = `p.at DESC, p.host DESC, p.session DESC, ${launch ? "p.peerSession" : "p.name"} DESC${delivery ? ", p.channel DESC" : ""}`;
+    const sessionSender = sessionSenderSql("p.channel", "p.name", "p.peerSession");
     const senderKeys = delivery
       ? `sender_keys AS (
-        SELECT peerHost AS host, peerSession AS session_id FROM page
-        WHERE channel IN ('envoy-agent', 'codex-agent') AND peerHost IS NOT NULL AND peerSession IS NOT NULL
+        SELECT p.peerHost AS host, p.peerSession AS session_id FROM page p
+        WHERE ${sessionSender} AND p.peerHost IS NOT NULL AND p.peerSession IS NOT NULL
       ),`
       : "";
     const extraTitleKeys = delivery ? "UNION SELECT * FROM sender_keys" : "";
     const senderTitle = delivery ? "s.uniqueTitle AS senderTitle" : "NULL AS senderTitle";
     const senderJoin = delivery
       ? `LEFT JOIN titles s ON s.host = p.peerHost AND s.session_id = p.peerSession
-        AND p.channel IN ('envoy-agent', 'codex-agent')`
+        AND ${sessionSender}`
       : "";
     return this.db
       .query<GroupRow, Bindings>(`${this.prefix}, page AS MATERIALIZED (${projection}),

@@ -116,6 +116,17 @@ export const migrations: readonly Migration[] = [
     id: "agent-work.007",
     sql: "DELETE FROM agent_work_generation;",
   },
+  {
+    id: "agent-work.008",
+    sql: `
+      CREATE TABLE agent_work_launch_roles (
+        host TEXT NOT NULL, session_id TEXT NOT NULL, child_session TEXT NOT NULL, role TEXT NOT NULL,
+        PRIMARY KEY (host,session_id,child_session)
+      ) WITHOUT ROWID, STRICT;
+      ALTER TABLE agent_work_generation ADD COLUMN launch_roles_id TEXT;
+      DELETE FROM agent_work_generation;
+    `,
+  },
 ];
 
 type QuarterRow = AgentWorkAggregate | AgentWorkLaunch;
@@ -162,7 +173,8 @@ function savedPublication(path: string, id: string): Published | null {
       >(`SELECT g.id, g.start_at AS "from", g.end_at AS "to",
       g.observed_at AS observedAt, a.complete_from AS completeFrom, a.complete_to AS completeTo
       FROM generation g JOIN agent_work_generation a ON a.id = g.id AND a.buckets_id = g.id
-      WHERE g.id = ? AND a.complete_from IS NOT NULL AND a.complete_to IS NOT NULL`)
+      WHERE g.id = ? AND a.complete_from IS NOT NULL AND a.complete_to IS NOT NULL
+        AND a.launch_roles_id = g.id`)
       .get(id);
     if (!saved) return null;
     const sessions = db
@@ -203,9 +215,11 @@ const activityInsert = `INSERT INTO agent_work_activity
 const deliveryInsert = `INSERT INTO agent_work_deliveries
   (host,session_id,bucket_at,name,channel,count,peer_session,peer_host,first_at,last_at)
   VALUES (?,?,?,?,?,?,?,?,?,?)`;
-const launchInsert = `INSERT INTO agent_work_launches(host,session_id,child_session,started_at,ended_at,name)
-  VALUES (?,?,?,?,?,?)`;
-const insertStatements = [activityInsert, deliveryInsert, launchInsert];
+const launchInsert = `INSERT INTO agent_work_launches
+  (host,session_id,child_session,started_at,ended_at,name) VALUES (?,?,?,?,?,?)`;
+const launchRoleInsert = `INSERT INTO agent_work_launch_roles
+  (host,session_id,child_session,role) VALUES (?,?,?,?)`;
+const insertStatements = [activityInsert, deliveryInsert, launchInsert, launchRoleInsert];
 const rowsPerChunk = 4096;
 
 async function prepare(
@@ -362,7 +376,7 @@ async function prepare(
   const chunks: Array<{ table: number; rows: Uint8Array<ArrayBuffer> }> = [];
   let failed = false;
   const collect = async () => {
-    const pending: SQLQueryBindings[][][] = [[], [], []];
+    const pending: SQLQueryBindings[][][] = insertStatements.map(() => []);
     const append = (table: number, bindings: SQLQueryBindings[]) => {
       const rows = pending[table];
       if (!rows) throw new Error("Invalid Agent work table index.");
@@ -381,6 +395,7 @@ async function prepare(
           if ("childSession" in row) {
             if (!sessions.has(sessionKey(row.host, row.sessionId))) continue;
             append(2, [row.host, row.sessionId, row.childSession, row.at, row.endedAt, row.name]);
+            if (row.role) append(3, [row.host, row.sessionId, row.childSession, row.role]);
           } else if (row.kind === "message") {
             const candidates = row.peerSession ? peerHosts.get(row.peerSession) : undefined;
             const peerHost = candidates?.length === 1 ? (candidates[0] ?? null) : null;
@@ -444,11 +459,10 @@ async function prepare(
     } else {
       clearWarmScope(db);
       db.exec(`DELETE FROM agent_work_activity; DELETE FROM agent_work_deliveries; DELETE FROM agent_work_launches;
+        DELETE FROM agent_work_launch_roles;
         ${indexes.map((index) => `DROP INDEX ${index.split(" ", 1)[0]};`).join("\n")}`);
     }
-    const statements = insertStatements.map((sql, index) =>
-      db.query(warmScope ? warmInsert(sql, index) : sql)
-    );
+    const statements = insertStatements.map((sql) => db.query(warmScope ? warmInsert(sql) : sql));
     const decoder = new TextDecoder();
     for (const { table, rows } of chunks) {
       const insert = statements[table];
@@ -464,8 +478,9 @@ async function prepare(
     }
     db.run("DELETE FROM agent_work_generation");
     db.run(
-      "INSERT INTO agent_work_generation (id,buckets_id,complete_from,complete_to) VALUES (?,?,?,?)",
-      [id, id, window.from, window.to]
+      `INSERT INTO agent_work_generation (id,buckets_id,complete_from,complete_to,launch_roles_id)
+        VALUES (?1,?1,?2,?3,?1)`,
+      [id, window.from, window.to]
     );
     return undefined;
   };

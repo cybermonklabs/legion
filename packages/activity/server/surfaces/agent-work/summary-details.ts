@@ -45,7 +45,7 @@ const sessionDistribution = `SELECT count(*) AS sessions, coalesce(max(count), 0
   FROM (SELECT count, row_number() OVER (ORDER BY count) AS position, count(*) OVER () AS n
     FROM session_counts)`;
 
-/** Counts launches by exact parent session and by the name recorded with the launch. */
+/** Counts launches by exact parent session and recorded role, with the evidence name as a fallback. */
 export function readLaunchUsage(
   db: Database,
   prefix: string,
@@ -53,8 +53,15 @@ export function readLaunchUsage(
   facts: string
 ): { total: number; usage: LaunchUsage } {
   const result = db
-    .query<UsageRow, Bindings>(`${prefix}, launches AS MATERIALIZED (
-    SELECT e.host, e.session_id, e.name, count(*) AS count ${facts} GROUP BY e.host, e.session_id, e.name
+    .query<UsageRow, Bindings>(`${prefix}, launch_facts AS (
+    SELECT e.host, e.session_id, e.child_session, e.name ${facts}
+  ), launches AS MATERIALIZED (
+    SELECT f.host, f.session_id, coalesce(r.role, f.name) AS name, count(*) AS count
+    FROM launch_facts f LEFT JOIN agent_work_launch_roles r
+      ON r.host = f.host AND r.session_id = f.session_id AND r.child_session = f.child_session
+      AND EXISTS (SELECT 1 FROM agent_work_generation a JOIN generation g ON g.id = a.id
+        WHERE a.launch_roles_id = g.id)
+    GROUP BY f.host, f.session_id, 3
   ), session_counts AS (
     SELECT sum(count) AS count FROM launches GROUP BY host, session_id
   ), leaders AS (
@@ -93,7 +100,13 @@ export function readCompactionUsage(
   };
 }
 
-/** Identifies displayed senders whose counted deliveries all name one direct peer. */
+/** Matches deliveries with a recorded session sender, including relays that name their actor. */
+export function sessionSenderSql(channel: string, name: string, peerSession: string) {
+  return `(${channel} IN ('envoy-agent', 'codex-agent')
+    OR (${channel} = 'dispatch-relay' AND ${name} = ${peerSession}))`;
+}
+
+/** Identifies displayed senders whose counted deliveries all name the same session. */
 export function readSenderSessions(
   db: Database,
   prefix: string,
@@ -109,7 +122,7 @@ export function readSenderSessions(
     SELECT e.name, min(e.peer_host) AS host, min(e.peer_session) AS session ${facts}
       AND e.name IN (SELECT value FROM json_each($senderNames)) AND e.name <> 'Unknown sender'
     GROUP BY e.name
-    HAVING min(e.channel IN ('envoy-agent', 'codex-agent')
+    HAVING min(${sessionSenderSql("e.channel", "e.name", "e.peer_session")}
         AND e.peer_host IS NOT NULL AND e.peer_session IS NOT NULL) = 1
       AND min(e.peer_host) = max(e.peer_host) AND min(e.peer_session) = max(e.peer_session)
   `)

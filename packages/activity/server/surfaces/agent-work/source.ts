@@ -273,6 +273,7 @@ export type AgentWorkLaunch = {
   at: number;
   endedAt: number | null;
   name: string;
+  role: string | null;
 };
 
 export interface AgentWorkEvidence {
@@ -442,6 +443,7 @@ export async function* readSubagentWork(
         endedAt: launch.endedAt,
         childSession: launch.id,
         name: launch.title || launch.role || "Unknown subagent",
+        role: launch.role,
       };
     }
   }

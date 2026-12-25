@@ -8,6 +8,8 @@ import * as timeline from "../timeline";
 import type { WorkEvent, WorkSummary } from "./contract";
 import * as agentWork from "./index";
 import { AgentWorkRead } from "./read";
+import { refresh as refreshStorage } from "./storage";
+import { hasCurrentSummaryCells } from "./summary-cell-read";
 import {
   publishSummaries,
   rebuildSummaryCells,
@@ -251,7 +253,8 @@ async function fixture(run: (get: Get, model: Model, generation: string) => Prom
       q(2)
     );
 
-    const launch = db.query("INSERT INTO agent_work_launches VALUES (?, ?, ?, ?, ?, ?)");
+    const launch = db.query(`INSERT INTO agent_work_launches
+      (host, session_id, child_session, started_at, ended_at, name) VALUES (?, ?, ?, ?, ?, ?)`);
     launch.run(host, "receiver", "child", claimFrom, claimFrom + 8000, "Worker");
     launch.run(host, "receiver", "outside-child", claimTo, null, "Outside");
 
@@ -372,7 +375,8 @@ test.each([false, true])(
       compaction.run(remote, "recipient", middle, 5, middle, middle + 4);
 
       db.run(
-        `INSERT INTO agent_work_launches VALUES
+        `INSERT INTO agent_work_launches
+          (host, session_id, child_session, started_at, ended_at, name) VALUES
         (?, 'shared', 'worker-child', ?, NULL, 'Worker'),
         (?, 'shared', 'analyst-child', ?, NULL, 'Analyst'),
         (?, 'recipient', 'other-child', ?, NULL, 'Outside project')`,
@@ -483,6 +487,178 @@ test.each([false, true])(
   }
 );
 
+test.each([false, true])("ranks subagent roles with prepared cells=%s", async (prepared) => {
+  await fixture(async (get, { db }, generation) => {
+    const launchRecords = [
+      ["api", "Review API", "Reviewer"],
+      ["ui", "Review UI", "Reviewer"],
+      ["architecture", "Design an API", "Architect"],
+      ["build", "Implement an API", "Builder"],
+      ["plan", "Plan the release", "Planner"],
+      ["test", "Run the checks", "Tester"],
+      ["write", "Draft the notes", "Writer"],
+      ["analysis", "Analyst", ""],
+    ] as const;
+    const launchStore: StoreReader = async function* (sql, params, decode) {
+      if (sql.includes("session_id AS id, title")) {
+        expect(params.sessions).toEqual(["shared"]);
+        for (const [index, [id, title, role]] of launchRecords.entries()) {
+          yield decode({
+            host,
+            sessionId: "shared",
+            id,
+            title,
+            role,
+            at: q(2) + index,
+            endedAt: null,
+            format: "omp",
+          });
+        }
+      } else if (sql.includes("AS launchTouched")) {
+        expect(params.sessions).toEqual(["ui"]);
+        yield decode({
+          host,
+          sessionId: "ui",
+          earliestAt: null,
+          wholeSession: 0,
+          launchTouched: 1,
+        });
+      } else if (sql.includes("AS parentSession")) {
+        expect(params.sessions).toEqual(["ui"]);
+        yield decode({
+          host,
+          sessionId: "ui",
+          parentSession: "shared",
+          title: "Review UI",
+          role: "Builder",
+          at: q(2) + 1,
+          endedAt: null,
+        });
+      }
+    };
+    const [writer] = refreshStorage(launchStore);
+    const signal = new AbortController().signal;
+    const allSessions = [[host, "shared"]] as const;
+    const cut = { from, to, observedAt: to, previous: null };
+    const cold = await writer.prepare(cut, signal, { allSessions, changedSessions: [] });
+    db.transaction(() => {
+      cold(db, generation);
+      if (prepared) publishSummaries(db, generation, from, to);
+    })();
+    expect(hasCurrentSummaryCells(db, generation)).toBe(prepared);
+    const { rows } = await metadata(get, generation, { section: "subagent" });
+    expect(
+      rows.filter((row) => row.name.startsWith("Review ")).map(({ id, name }) => [id, name])
+    ).toEqual([
+      ["subagent-ui", "Review UI"],
+      ["subagent-api", "Review API"],
+    ]);
+    const initial = await summary(get, { hours: "24" });
+    expect(initial.totals.subagents).toBe(8);
+    expect(initial.subagentUsage).toEqual({
+      sessions: 1,
+      median: 8,
+      max: 8,
+      top: [
+        { name: "Reviewer", count: 2 },
+        { name: "Analyst", count: 1 },
+        { name: "Architect", count: 1 },
+        { name: "Builder", count: 1 },
+        { name: "Planner", count: 1 },
+      ],
+    });
+
+    const update = await writer.prepare({ ...cut, previous: to, observedAt: to + 1 }, signal, {
+      allSessions,
+      changedSessions: [[host, "ui"]],
+      previousGeneration: generation,
+    });
+    db.transaction(() => {
+      update(db, generation);
+      if (prepared) publishSummaries(db, generation, from, to, generation);
+    })();
+    expect(hasCurrentSummaryCells(db, generation)).toBe(prepared);
+    const updated = await summary(get, { hours: "24" });
+    expect(updated.totals.subagents).toBe(8);
+    expect(updated.subagentUsage).toEqual({
+      sessions: 1,
+      median: 8,
+      max: 8,
+      top: [
+        { name: "Builder", count: 2 },
+        { name: "Analyst", count: 1 },
+        { name: "Architect", count: 1 },
+        { name: "Planner", count: 1 },
+        { name: "Reviewer", count: 1 },
+      ],
+    });
+
+    db.run("DELETE FROM agent_work_generation");
+    db.run(
+      `INSERT INTO agent_work_generation (id, buckets_id, complete_from, complete_to, cells_id)
+        VALUES (?1, ?1, ?2, ?3, ?4)`,
+      [generation, q(1), q(4), prepared ? generation : null]
+    );
+    const rolledBack = await summary(get, { hours: "24" });
+    expect(rolledBack.totals.subagents).toBe(8);
+    expect(rolledBack.subagentUsage?.top).toEqual([
+      { name: "Analyst", count: 1 },
+      { name: "Design an API", count: 1 },
+      { name: "Draft the notes", count: 1 },
+      { name: "Implement an API", count: 1 },
+      { name: "Plan the release", count: 1 },
+    ]);
+  });
+});
+
+test("keeps saved launches readable by the previous warm writer", async () => {
+  await fixture(async (_get, { db }) => {
+    db.exec(`CREATE TEMP TABLE agent_work_old_launches (
+      host, session_id, child_session, started_at, ended_at, name,
+      PRIMARY KEY (host, session_id, child_session)
+    ) WITHOUT ROWID`);
+    db.run(
+      `INSERT OR IGNORE INTO agent_work_old_launches SELECT d.* FROM agent_work_launches d
+      WHERE d.started_at >= ?`,
+      [q(1)]
+    );
+    expect(db.query("SELECT name FROM agent_work_old_launches ORDER BY started_at").all()).toEqual([
+      { name: "Worker" },
+      { name: "Outside" },
+    ]);
+  });
+});
+
+test("labels a relay only when it names a resolved session actor", async () => {
+  await fixture(async (get, { db }, generation) => {
+    const sender = "ses_relay_actor";
+    db.run(
+      `INSERT INTO memberships (issue_key, host, session_id, title, started_at, ended_at, evidence)
+        VALUES ('OTHER-1', ?, ?, 'Recorded relay title', ?, ?, '["title"]')`,
+      [remote, sender, from, to]
+    );
+    db.run(
+      `INSERT INTO agent_work_deliveries VALUES
+        (?, 'receiver', ?, ?, 'dispatch-relay', 7, ?, ?, 'OTHER-1', 'DEMO-1', ?, ?)`,
+      [host, q(2), sender, sender, remote, q(2), q(2)]
+    );
+    async function checkRelay(title: string | null) {
+      const result = await summary(get, { hours: "24" });
+      expect(result.totals.betweenIssues).toBe(5);
+      expect(result.peak).toMatchObject({ sender, senderTitle: title });
+      expect(result.senders).toContainEqual({ name: sender, count: 7, title });
+      expect(result.senders).toContainEqual({ name: "Dispatch", count: 1, title: null });
+      const { rows } = await metadata(get, generation, { section: "message", sender });
+      expect(rows).toMatchObject([{ name: sender, senderTitle: title, count: 7 }]);
+    }
+    await checkRelay("Recorded relay title");
+    db.transaction(() => publishSummaries(db, generation, from, to))();
+    await checkRelay("Recorded relay title");
+    db.run("UPDATE agent_work_deliveries SET peer_host = NULL WHERE name = ?", [sender]);
+    await checkRelay(null);
+  });
+});
+
 test("keeps rolling bounds on the published quarters and labels an empty complete window", async () => {
   await fixture(async (get) => {
     const rolling = await summary(get, { hours: "24" });
@@ -505,6 +681,43 @@ test("keeps rolling bounds on the published quarters and labels an empty complet
     );
     expect(empty.availability.window).toBe("unavailable");
     expect((await summary(get, { project: "MISSING" })).totals).toEqual(empty.totals);
+  });
+});
+
+test("marks fact measures uncertain when a member host has partial transcript coverage", async () => {
+  await fixture(async (get, { db }) => {
+    const selected = {
+      host,
+      session: "receiver",
+      from: stamp(q(2)),
+      to: stamp(q(2) + 1),
+    };
+    const hold = db.query(`UPDATE coverage SET state = 'partial', complete_through = ?,
+      detail = 'One transcript import is held.' WHERE source = 'transcripts' AND host = ?`);
+    hold.run(q(2) + minute, remote);
+    const complete = await summary(get, selected);
+    expect(complete.receipt.window).toEqual({ from: stamp(q(2)), to: stamp(q(3)) });
+    expect(complete.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "transcripts", host, state: "complete" })
+    );
+    expect(complete.availability.uncertain).toEqual([]);
+    expect(complete.totals).toMatchObject({ modelRecords: 4, compactions: 1, messages: 4 });
+
+    hold.run(q(2) + minute, host);
+    const partial = await summary(get, selected);
+    expect(partial.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "transcripts", host, state: "partial" })
+    );
+    expect(partial.totals).toEqual(complete.totals);
+    expect(partial.modelClock).toEqual(complete.modelClock);
+    expect(partial.availability.uncertain).toEqual([
+      "commands",
+      "modelRecords",
+      "subagents",
+      "messages",
+      "compactions",
+      "betweenIssues",
+    ]);
   });
 });
 

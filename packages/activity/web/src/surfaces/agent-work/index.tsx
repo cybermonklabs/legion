@@ -101,6 +101,7 @@ function CommandGroup({
   controls,
   uncertain,
   describeCommands = false,
+  describeTime = describeCommands,
 }: {
   title: string;
   rows: WorkSummary["commands"];
@@ -108,6 +109,7 @@ function CommandGroup({
   controls: EvidenceControls;
   uncertain: boolean;
   describeCommands?: boolean;
+  describeTime?: boolean;
 }) {
   const longest = rows[0]?.durationMs ?? 0;
   const listed = rows.reduce((sum, { count }) => sum + count, 0);
@@ -135,11 +137,11 @@ function CommandGroup({
             <tr>
               <th scope="col">Command kind</th>
               <th scope="col">Starts</th>
-              <th scope="col" aria-describedby={describeCommands ? "command-time-note" : undefined}>
+              <th scope="col" aria-describedby={describeTime ? "command-time-note" : undefined}>
                 Recorded time
               </th>
             </tr>
-            {describeCommands && (
+            {describeTime && (
               <tr>
                 <td colSpan={3} id="command-time-note" className="agent-work-time-note">
                   Commands can run at the same time, so these hours can be more than the clock time.
@@ -225,6 +227,7 @@ function CommandsAndModels({
             total={commandGroups?.waiting}
             controls={controls}
             uncertain={commandsUncertain}
+            describeTime={summary.commands.length === 0}
           />
           {totals.commands > 0 && (
             <EvidenceButton
@@ -521,8 +524,9 @@ function Summary({
     active: effectiveChoice,
     toggle: (choice: EvidenceChoice) => setActive(chosen(effectiveChoice, choice) ? null : choice),
   };
-  const claimsIncomplete = receipt.coverage.some(
-    ({ source, state }) => source === "issue claims" && state !== "complete"
+  const scopeIncomplete = receipt.coverage.some(
+    ({ source, state }) =>
+      (source === "issue claims" || source === "issue pairs") && state !== "complete"
   );
   const measurementIncomplete = receipt.coverage.some(
     ({ source, state }) =>
@@ -611,7 +615,7 @@ function Summary({
               }
             : receipt
         }
-        selectionIncomplete={!available || measurementIncomplete || claimsIncomplete}
+        selectionIncomplete={!available || measurementIncomplete || scopeIncomplete}
       />
     </div>
   );

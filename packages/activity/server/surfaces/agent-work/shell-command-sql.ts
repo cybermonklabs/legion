@@ -26,13 +26,14 @@ const word = String.raw`(?:[^ \t\r\n;&|()<>'"\\$\x00\x60]|${singleQuote}|${quote
 const redirect = String.raw`(?:&>>?|[0-9]*(?:<<<|>>|<>|<&|>&|>\||[<>]))`;
 const functionHead = String.raw`[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \t]*\)`;
 const lex = sqlString(
-  String.raw`#[^\r\n]*|${redirect}[ \t]*${word}|[0-9]*<<-?|${functionHead}|${arithmetic}|${word}|\r?\n|&&|\|\||\|&|[^ \t]`
+  String.raw`#[^\r\n]*|${redirect}[ \t]*${word}|[0-9]*<<-?|${functionHead}|${arithmetic}|\(\(|${word}|\r?\n|&&|\|\||\|&|[^ \t]`
 );
 const unsupportedToken = sqlString(
-  String.raw`^(?:[0-9]*<<-?|${functionHead}|[()<>'"\\$\x00\x60])$`
+  String.raw`^(?:[0-9]*<<-?|${functionHead}|\(\(|[<>'"\\$\x00\x60])$`
 );
 const ignoredToken = sqlString(`^(?:#|${redirect}|${continuation}$)`);
-const separators = `[';', '&', '&&', '|', '||', '|&', '\\n', '\\r\\n']`;
+const separators = `[';', '&', '&&', '|', '||', '|&', '\\n', '\\r\\n', '(', ')']`;
+const introducers = `['do', 'if', 'then', 'else', 'elif', '!']`;
 const skip = `['cd', 'pushd', 'set', 'export', 'source', '.', 'true']`;
 const loops = `['for', 'while', 'until']`;
 const unsupportedHead = `['case', 'select', 'function', 'coproc']`;
@@ -118,7 +119,9 @@ const flock = wrapper("flock", {
 });
 const lock = `(?:[^-\\x00][^\\x00]*|-)${boundary}`;
 const flockFile = `(?:${flock}${lock}|${flock}--${boundary}${operand})`;
-const duration = String.raw`(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[smhd]?${boundary}`;
+const literalDuration = String.raw`(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[smhd]?`;
+const quotedDuration = String.raw`"(?:${variable}|\$\{[^\x00]*\}|\$\([^\x00]*\)|${backticks})"`;
+const duration = `(?:${literalDuration}|${quotedDuration})${boundary}`;
 const prefixes = `(?:${[
   `${assignment}${boundary}`,
   `!${boundary}`,
@@ -168,7 +171,7 @@ function commandName(head: string) {
   return bind(
     "basename",
     `arrayElement(splitByChar('/', ${head}), -1)`,
-    `if(has(${skippedName}, basename), '', basename)`
+    `multiIf(has(${skippedName}, basename), '', basename = 'task', 'task (shell)', basename)`
   );
 }
 
@@ -191,14 +194,16 @@ function simpleCommand(words: string, explicitPrograms: boolean): string {
 }
 
 function commandSegments(tokens: string, explicitPrograms: boolean) {
-  return `arrayMap(part -> (part[1], ${simpleCommand(
-    "if(part[1] IN ('do', 'if', 'then', 'else', 'elif', '!'), arraySlice(part, 2), part)",
-    explicitPrograms
-  )}, part[2]), arrayMap(part -> arrayFilter(w -> NOT has(${separators}, w) AND NOT match(w, ${ignoredToken}), part),
+  const body = `arraySlice(part, arrayFirstIndex(w -> NOT has(${introducers}, w), arrayPushBack(part, '')))`;
+  return `arrayMap(part -> ${bind(
+    "body",
+    body,
+    `(part[1], ${simpleCommand("body", explicitPrograms)}, body[1])`
+  )}, arrayMap(part -> arrayFilter(w -> NOT has(${separators}, w) AND NOT match(w, ${ignoredToken}), part),
     arraySplit(w -> has(${separators}, w), ${tokens})))`;
 }
 
-function firstCommand(segments: string) {
+function firstCommand(segments: string, truncated: string) {
   const phases = "state.1";
   const outerBody = `NOT has(arrayPopBack(${phases}), toUInt8(0))`;
   const enterBody = `arrayPushBack(arrayPopBack(${phases}), toUInt8(1))`;
@@ -219,12 +224,31 @@ function firstCommand(segments: string) {
     empty(${phases}), (${phases}, ${label}, part.2),
     NOT has(${phases}, toUInt8(0)), (${phases}, ${bodyName}, ${first}),
     state), ${segments}, (CAST([], 'Array(UInt8)'), '', ''))`,
-    `if(empty(result.3), result.2, result.3)`
+    `multiIf(notEmpty(result.3), result.3,
+      ${truncated} AND notEmpty(result.1) AND result.2 != 'wait loop', '',
+      result.2)`
+  );
+}
+
+function firstUnsupportedToken(tokens: string) {
+  const previous = `if(i = 1, ';', ${tokens}[i - 1])`;
+  const groupDepths = `arrayCumSum(arrayMap(w -> toInt32(multiIf(w = '(', 1, w = ')', -1, 0)), ${tokens}))`;
+  const testDepths = `arrayCumSum(arrayMap(w -> toInt32(multiIf(w = '[[', 1, w = ']]', -1, 0)), ${tokens}))`;
+  return bind(
+    "groupDepths",
+    groupDepths,
+    `arrayFirstIndex((w, i, groups, tests) -> match(w, ${unsupportedToken}) OR
+      (w = '(' AND (tests > 0 OR groupDepths[-1] != 0 OR NOT
+        has(arrayConcat(${separators}, ${introducers}, ['while', 'until']), ${previous}))) OR
+      (w = ')' AND (tests > 0 OR groups < 0)),
+      ${tokens}, arrayEnumerate(${tokens}), groupDepths, ${testDepths})`
   );
 }
 
 function classify(text: string, explicitPrograms: boolean): string {
-  const prefix = "substring(shellText, 1, 4096)";
+  const maxBytes = 4096;
+  const prefix = `substring(shellText, 1, ${maxBytes})`;
+  const truncated = `length(shellText) > ${maxBytes}`;
   const input = `if(position(${prefix}, char(0)) = 0, ${prefix}, '')`;
   return bind(
     "shellText",
@@ -234,15 +258,16 @@ function classify(text: string, explicitPrograms: boolean): string {
       `extractAll(${input}, ${lex})`,
       bind(
         "completeTokens",
-        "if(length(shellText) > 4096, arrayPopBack(tokens), tokens)",
+        `if(${truncated}, arrayPopBack(tokens), tokens)`,
         bind(
           "stop",
-          `arrayFirstIndex(w -> match(w, ${unsupportedToken}), completeTokens)`,
+          firstUnsupportedToken("completeTokens"),
           firstCommand(
             commandSegments(
               "if(stop = 0, completeTokens, arraySlice(completeTokens, 1, stop - 1))",
               explicitPrograms
-            )
+            ),
+            truncated
           )
         )
       )

@@ -254,6 +254,11 @@
   font-size: 13px;
 }
 
+.agent-work-interval > strong {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .agent-work-interval:hover,
 .agent-work-interval[aria-expanded="true"] {
   background: var(--color-surface-hover);

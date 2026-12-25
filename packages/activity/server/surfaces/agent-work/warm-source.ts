@@ -198,6 +198,7 @@ export async function* readAgentWorkChangedLaunches(
         at: row.at,
         endedAt: row.endedAt,
         name: row.title || row.role || "Unknown subagent",
+        role: row.role,
       };
   }
 }

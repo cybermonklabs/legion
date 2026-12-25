@@ -64,11 +64,16 @@ export function stageWarmScope(db: Database, scope: WarmScope) {
     CREATE TEMP TABLE IF NOT EXISTS agent_work_changed_children (
       host TEXT,session_id TEXT, PRIMARY KEY (host,session_id)
     ) WITHOUT ROWID;
+    CREATE TEMP TABLE IF NOT EXISTS agent_work_next_launch_roles (
+      host TEXT, session_id TEXT, child_session TEXT, role TEXT,
+      PRIMARY KEY (host,session_id,child_session)
+    ) WITHOUT ROWID;
     DELETE FROM agent_work_refresh_sessions;
     DELETE FROM agent_work_refresh_quarters;
     DELETE FROM agent_work_fact_ranges;
     DELETE FROM agent_work_launch_ranges;
-    DELETE FROM agent_work_changed_children;`);
+    DELETE FROM agent_work_changed_children;
+    DELETE FROM agent_work_next_launch_roles;`);
   const session = db.query("INSERT INTO agent_work_refresh_sessions VALUES (?,?)");
   for (const pair of scope.sessions) session.run(...pair);
   const facts = db.query("INSERT INTO agent_work_fact_ranges VALUES (?,?,?)");
@@ -108,10 +113,8 @@ export function stageWarmScope(db: Database, scope: WarmScope) {
 }
 
 /** Inserts prepared replacements into temporary tables without touching published facts. */
-export function warmInsert(sql: string, index: number) {
-  const name = tables[index]?.name;
-  if (!name) throw new Error("Invalid Agent work table index.");
-  return sql.replace(`INSERT INTO agent_work_${name}`, `INSERT INTO agent_work_next_${name}`);
+export function warmInsert(sql: string) {
+  return sql.replace("INSERT INTO agent_work_", "INSERT INTO agent_work_next_");
 }
 
 /** Publishes only actual changes and records all affected quarter and endpoint keys. */
@@ -161,4 +164,8 @@ export function publishWarmScope(
       SELECT ${columns.map((field) => `n.${field}`).join(",")} FROM ${right}
       ON CONFLICT (${keyList}) DO UPDATE SET ${values.map((field) => `${field}=excluded.${field}`).join(",")}`);
   }
+  db.exec(`DELETE FROM agent_work_launch_roles WHERE (host,session_id,child_session)
+      IN (SELECT host,session_id,child_session FROM agent_work_old_launches
+        UNION ALL SELECT host,session_id,child_session FROM agent_work_next_launches);
+    INSERT INTO agent_work_launch_roles SELECT * FROM agent_work_next_launch_roles;`);
 }
