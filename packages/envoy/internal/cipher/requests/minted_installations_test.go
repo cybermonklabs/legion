@@ -149,17 +149,27 @@ func TestARepositoryTargetOfAMintedInstallationsProfileNamingExactlyItsRepositor
 	for _, profile := range []struct {
 		name         string
 		repositories []string
+		stored       []string
 		exact        []string
 	}{
-		{"one repository", []string{"ada/proofs"}, []string{"https://github.com/ada/proofs"}},
-		{"two repositories", []string{"ada/notes", "ada/proofs"}, []string{"https://github.com/ada/Proofs", "https://github.com/ada/notes"}},
+		{"one repository", []string{"ada/proofs"}, nil, []string{"https://github.com/ada/proofs"}},
+		{"two repositories", []string{"ada/notes", "ada/proofs"}, nil, []string{"https://github.com/ada/Proofs", "https://github.com/ada/notes"}},
+		// A profile may write one repository in two spellings: policy.ParseProfiles lowercases
+		// the account and compacts the list as written, so both entries stay. Such a profile
+		// takes the same targets as one that writes it once, since the release compares the two
+		// lists folded (secrets' repositoriesMismatch) and so does the scope.
+		{"two spellings of one repository", []string{"ada/Proofs", "ada/proofs"}, []string{"ada/proofs"}, []string{"https://github.com/ada/proofs"}},
 	} {
 		t.Run(profile.name, func(t *testing.T) {
 			t.Parallel()
 			listed, _ := json.Marshal(profile.repositories)
 			file := policytest.ProfilesFile(`{"name": "TOKENS_REPO", "source": "APP_TOKENS", "github": {"accounts": ["ada"], "repositories": ` + string(listed) +
 				`, "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`)
-			m, enrollmentID, key := mintedFixture(t, policy.TierAgent, cutTokens(t, profile.repositories...), file)
+			stored := profile.stored
+			if stored == nil {
+				stored = profile.repositories
+			}
+			m, enrollmentID, key := mintedFixture(t, policy.TierAgent, cutTokens(t, stored...), file)
 			create := func(locations ...string) (Request, error) {
 				return m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_REPO", locations...), "")
 			}
@@ -199,6 +209,16 @@ func TestARepositoryTargetOfAMintedInstallationsProfileNamingExactlyItsRepositor
 			release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 			if err != nil || release.Values["TOKENS_REPO"] != "ghs_stored_ada" {
 				t.Fatalf("Values = %+v, %v; want ada's stored token", release, err)
+			}
+
+			// The account alone takes the same profile, so a profile that writes a repository in
+			// two spellings is not one that serves --target ada and refuses --target ada/proofs.
+			account, err := create("https://github.com/ada")
+			if err != nil || account.GrantID == nil {
+				t.Fatalf("Create(TOKENS_REPO, --target ada) = %+v, %v; want a grant", account, err)
+			}
+			if release, err := m.Values(t.Context(), *account.GrantID, enrollmentID, ReleaseCall{}); err != nil || release.Values["TOKENS_REPO"] != "ghs_stored_ada" {
+				t.Fatalf("Values of --target ada = %+v, %v; want ada's stored token", release, err)
 			}
 
 			// Each repeated form names the profile's repositories and nothing else, so each is
