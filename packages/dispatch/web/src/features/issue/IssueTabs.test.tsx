@@ -34,7 +34,6 @@ test("IssueTabs opens Threads next to Conversation at its canonical route", asyn
       "Spec",
       "Verification",
       "Plan",
-      "Steps",
       "Conversation",
       "Threads",
       "Children",
@@ -53,8 +52,6 @@ test("IssueTabs opens Threads next to Conversation at its canonical route", asyn
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/verification");
     await user.click(screen.getByRole("tab", { name: "Plan" }));
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/plan");
-    await user.click(screen.getByRole("tab", { name: "Steps" }));
-    expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/steps");
     await user.click(screen.getByRole("tab", { name: "Collaborators" }));
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/collaborators");
   } finally {

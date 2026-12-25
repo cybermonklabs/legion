@@ -138,6 +138,10 @@ func (p threadPage) args(key string) []any {
 	return []any{key, p.author, at, id, p.limit}
 }
 
+func (p threadPage) commentArgs(key, artifact string) []any {
+	return append(p.args(key), artifact, p.person)
+}
+
 type selectedThreads struct {
 	positions []threadPosition
 	before    *string
@@ -202,7 +206,7 @@ type commentThreadPage struct {
 	Remaining int                `json:"remaining"`
 }
 
-var commentThreadRows = `
+var commentThreadsWith = `
  with threads as (
   select coalesce(reply_to, id) as id, max(created_at) as last_activity_at
   from comments
@@ -215,8 +219,7 @@ var commentThreadRows = `
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )`
 
-var commentThreadPageQuery = commentThreadRows + selectThreadPage
-var conversationCommentThreadQuery = commentThreadRows + selectConversationThreadPage(`extract(epoch from last_activity_at)`)
+var conversationCommentThreadQuery = commentThreadsWith + selectConversationThreadPage(`extract(epoch from last_activity_at)`)
 
 // Historical replies can point to other replies. Walk only the descendants
 // of this artifact page's selected roots, without changing unscoped pages.
@@ -230,13 +233,15 @@ const scopedCommentThreadRows = `
  select ` + inboxsql.CommentColumns + `
  from comments where id in (select id from thread_ids) order by created_at, id`
 
-func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
+var commentThreadPageQuery = commentThreadsWith + selectThreadPage
+
+func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
 	pool := s.deps.Store.Pool
 	statement := commentThreadPageQuery
 	if page.conversation {
 		statement = conversationCommentThreadQuery
 	}
-	selected, err := selectThreads(ctx, pool, statement, page.conversation, append(page.args(key), artifact, page.person)...)
+	selected, err := selectThreads(ctx, pool, statement, page.conversation, page.commentArgs(key, artifact)...)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -259,7 +264,7 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if err != nil {
 		return commentThreadPage{}, err
 	}
-	comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
+	comments, err = s.hydrateCommentReads(ctx, pool, everyReader, who, comments)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
@@ -383,7 +388,7 @@ var (
 	conversationAskPageQueryAll      = askThreadPageStatement("", true)
 	conversationAskPageQueryOpen     = askThreadPageStatement(" and "+asks.NodeStateOf("a")+" = 'open'", true)
 	conversationAskPageQueryAnswered = askThreadPageStatement(" and "+asks.NodeStateOf("a")+" = 'answered'", true)
-	askThreadRowsQuery               = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
+	askThreadRowsQuery               = `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + inboxsql.AskReadFrom + `
   join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
   order by picked.pos`
 )

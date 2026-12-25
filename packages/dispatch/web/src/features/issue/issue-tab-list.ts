@@ -10,7 +10,6 @@ export function issueTabs(
     { id: "spec", label: "Spec" },
     { id: "verification", label: "Verification" },
     { id: "plan", label: "Plan" },
-    { id: "steps", label: "Steps" },
     { id: "conversation", label: "Conversation" },
     waitingCount === 0
       ? { id: "threads", label: "Threads" }
