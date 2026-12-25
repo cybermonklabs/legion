@@ -34,7 +34,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
 	c.boot_token_hash, c.capability_hash, c.terminal_capability_hash, c.terminal_capability_generation,
-	c.uncertain_streak, c.last_start_row, c.serving_generation,
+	c.uncertain_streak, c.last_start_row, c.start_kind, c.stopped_start_row, c.serving_generation,
 	c.given_entry, c.served_entry, c.role_entries, c.handshake_entry, c.handshake_generation, c.handshake_queued_at,
 	c.handshake_confirmed_at, c.serving_check_look, c.serving_check_opened_at, c.serving_retro_run,
 	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation,
@@ -421,12 +421,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
-		release_stopped, terminal_capability_hash, terminal_capability_generation)
+		release_stopped, terminal_capability_hash, terminal_capability_generation, start_kind, stopped_start_row)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, $98)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -453,6 +453,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		terminal_capability_hash = excluded.terminal_capability_hash,
 		terminal_capability_generation = excluded.terminal_capability_generation,
 		last_start_row = excluded.last_start_row,
+		start_kind = excluded.start_kind,
+		stopped_start_row = excluded.stopped_start_row,
 		-- When the claim's start began, for a claim in a state of a start that has not reached its
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
@@ -594,6 +596,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
+		string(c.StartKind), c.StoppedStartRow,
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1259,7 +1262,7 @@ type storedAnswer struct {
 func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	var (
 		c                                                    supervise.Claim
-		token, role, state                                   string
+		token, role, state, startKind                        string
 		cause, pendingCause                                  string
 		failedAt                                             *time.Time
 		generation, treeEpoch                                int64
@@ -1346,7 +1349,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
 		&c.Budgets.PromptRetires, &c.BootTokenHash, &c.CapabilityHash, &c.TerminalCapabilityHash, &terminalCapabilityGeneration,
 		&c.UncertainStreak,
-		&c.LastStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry, &roleEntries,
+		&c.LastStartRow, &startKind, &c.StoppedStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry, &roleEntries,
 		&c.Handshake.Entry, &handshakeGeneration, &handshakeQueued, &handshakeConfirmed,
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
 		&enrollmentID, &enrollmentIC, &c.PodSessionRegistered,
@@ -1412,6 +1415,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		c.Readmissions = nil
 	}
 	c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
+	c.StartKind = supervise.StartKind(startKind)
 	c.FailureCause, c.PendingCause = supervise.FailureCause(cause), supervise.FailureCause(pendingCause)
 	c.FailedAt = orZero(failedAt)
 	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)

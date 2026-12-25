@@ -17,3 +17,5 @@ const PullRequestDraftVersion = 20261212225005
 const AttestationBlockIdentityVersion = 20261222161400
 
 const DismissedReviewsVersion = 20261222161500
+
+const IssueStoppedByVersion = 20261225183748

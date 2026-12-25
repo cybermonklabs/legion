@@ -190,6 +190,24 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	return nil
 }
 
+func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) error {
+	tag, err := tx.Exec(ctx, "update issues set stopped_by = $2 where key = any($1) and stopped_by = ''", keys, by)
+	if err != nil {
+		return fmt.Errorf("mark %d issues stopped by %s: %w", len(keys), by, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+func (s *Postgres) ClearStopped(ctx context.Context, tx pgx.Tx, key string) error {
+	tag, err := tx.Exec(ctx, "update issues set stopped_by = '' where key = $1 and stopped_by <> ''", key)
+	if err != nil {
+		return fmt.Errorf("clear the stop that holds %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into issue_holds (issue, held_at) values ($1, $2)
 		on conflict (issue) do update set held_at = excluded.held_at`, key, at); err != nil {
