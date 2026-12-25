@@ -364,7 +364,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindPlanRecord:               {{"a plan record's write", record.PlanRecord{}, false}},
 		record.OutboxKindAttestationRecord:        {{"a verdict written to Dispatch", record.AttestationRecord{}, false}},
 		record.OutboxKindIssueSuspend:             {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
-		record.OutboxKindTreeCloseDue:              {{"a linger's close", record.TreeCloseDue{}, false}},
+		record.OutboxKindTreeCloseDue:             {{"a linger's close", record.TreeCloseDue{}, false}},
 		record.OutboxKindWorkspaceRemove:          {{"a workspace's removal", record.WorkspaceRemove{}, false}},
 		record.OutboxKindGateSeed:                 {{"a gate's seed", record.GateSeed{}, false}},
 		record.OutboxKindPendingBasisSeed:         {{"a pending basis's seed", record.PendingBasisSeed{}, false}},
