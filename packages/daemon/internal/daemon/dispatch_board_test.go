@@ -728,6 +728,12 @@ func (b *liveDispatch) unmetOf(issue liveDispatchIssue) []string {
 	return unmet
 }
 
+func (b *liveDispatch) unmetNow(key string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unmetOf(b.issues[key])
+}
+
 func (b *liveDispatch) lastSeq(key string) int64 {
 	issue := b.issues[key]
 	_, seq := issue.boardRank()

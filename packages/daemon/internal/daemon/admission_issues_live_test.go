@@ -438,6 +438,7 @@ func (r *admissionIssuesLive) publishStatus(key, status, parent, session string)
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+			"unmet_blockers": []string{},
 		},
 	})
 	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)

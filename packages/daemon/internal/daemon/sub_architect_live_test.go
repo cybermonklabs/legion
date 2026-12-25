@@ -680,6 +680,7 @@ func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []s
 
 func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, parent string, blockers []string) string {
 	r.t.Helper()
+	wasDone := r.board.statusOf(key) == record.DoneStatus
 	r.board.place(key, status, parent, false)
 	r.links.link(key, blockers)
 	r.seq++
@@ -690,14 +691,28 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 	issue := map[string]any{
 		"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
 		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"unmet_blockers": r.links.unmet(key),
 	}
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers
 	}
-	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+	published := r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": issue,
 	})
+	if (status == record.DoneStatus) == wasDone {
+		return published
+	}
+	for _, dependent := range r.links.dependentsOf(key) {
+		r.seq++
+		unmet := r.links.unmet(dependent)
+		r.publishDispatch("notifications.dispatch.issue."+dependent+".issue.eligibility_changed", map[string]any{
+			"issue_key": dependent, "project": r.cfg.Project, "seq": r.seq, "type": "issue.eligibility_changed",
+			"actor": map[string]string{"kind": "system", "id": "dispatch"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"payload": map[string]any{"key": dependent, "eligible": len(unmet) == 0, "unmet_blockers": unmet},
+		})
+	}
+	return published
 }
 
 func (r *subArchitectLive) register(issue string, role claim.Role, session string, since int) *subArchitectSession {
@@ -852,6 +867,29 @@ func (d *linkedDispatch) of(key string) []string {
 	return slices.Clone(d.links[key])
 }
 
+func (d *linkedDispatch) unmet(key string) []string {
+	unmet := []string{}
+	for _, blocker := range d.of(key) {
+		if d.board.statusOf(blocker) != record.DoneStatus {
+			unmet = append(unmet, blocker)
+		}
+	}
+	return unmet
+}
+
+func (d *linkedDispatch) dependentsOf(key string) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var dependents []string
+	for dependent, blockers := range d.links {
+		if slices.Contains(blockers, key) {
+			dependents = append(dependents, dependent)
+		}
+	}
+	slices.Sort(dependents)
+	return dependents
+}
+
 func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	key := issueOfDispatchPath(req.URL.Path)
 	blockers := d.of(key)
@@ -869,6 +907,7 @@ func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	issue["blocked_by"] = blockers
+	issue["unmet_blockers"] = d.unmet(key)
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(issue); err != nil {
 		d.board.t.Errorf("write the Dispatch issue %s: %v", key, err)
