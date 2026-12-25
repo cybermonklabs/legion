@@ -1,0 +1,3 @@
+# #10646 description edit (decision f86b1109 point 4), work in progress
+
+Not published. `body-pre-r9.md` is the body before the ledger splice, with (b) line 233's `c-window-deadline` read from stand-in `20261225T013622Z-cca23618b302-0e65`, (c) C-217-late dropped from the record list, the stand-in rule added to the CI clause bullet, and line 16's result ids shortened to their first 8 characters for room. `../data/ci-owed.tsv` names each row's stand-in run in place of "CI clause owed", and `../tools/internal/w3/ledger.go` writes such a clause as given (unbuilt and unchecked: w3ledger and w3check have not run on it). `ci-owed-before.tsv` is the table before.
