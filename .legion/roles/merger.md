@@ -12,8 +12,9 @@
   If the rules read fails, or the rules require `merge-bot` alongside `ci` or a `merge_queue` rule, tell the architect with the read and end the turn.
   Read the head and its source with `gh pr view -R cybermonklabs/legion <number> --json headRefOid,isCrossRepository`.
   When `isCrossRepository` is true, read the issue's comments, including any departure for this head whose `Reason:` says its head branch is in a fork.
-  Post once on the issue for this head that the pull request waits for a merge route for forks.
-  Call `declare_wait` with `waiting_on` naming the pull request, head and missing merge route, then end the turn before any train submission, merge or enqueue.
+  Post once on the issue that the fork pull request, named by number and head, waits for a merge route.
+  Call the `legion` tool's `declare_wait` with `waiting_on` naming the pull request, head and missing merge route, and a `wake_at` to read the issue again.
+  End the turn before any train submission, merge or enqueue.
   For a pull request from a branch of cybermonklabs/legion, take the first matching route below.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
@@ -25,7 +26,8 @@
   On a gone holder or a failed role read, tell the architect once with the read and end the turn.
   If the answer is `unclaimed` and a `merge_queue` rule stands, take the GitHub queue case below.
   After a rollback, `main` requires `ci` again, with no `merge_queue` rule, and the train leaves its Envoy role unclaimed.
-  For those rules and an `unclaimed` answer, tell the architect once with the reads and end the turn.
+  For those rules and an `unclaimed` answer, tell the architect once with the reads.
+  End the turn after that notification, with no Legion tool call.
   When the train has a holder, take step 1's cases with this train route in place of steps 2 and 3.
   Once the issue's architect has accepted the head that you read, recorded in Dispatch as the issue's checks require, send the holder this line alone with `envoy_send`, once for each head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
   If the read shows no acceptance for that head, ask the architect once to record it.

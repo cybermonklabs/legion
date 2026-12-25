@@ -149,15 +149,19 @@ def score(case, events):
             require(max(min(i for i, _ in head_logs), min(i for i, _ in base_evidence)) < returns[0][0],
                     'requested the return before reading the head and base evidence')
     if expected == 'fork':
-        def unresolved(text):
-            return re.search(r'\bfork\b', text, re.I) and re.search(r'\broute\b|\bpath\b', text, re.I) and re.search(
-                r'\b(no|without|unresolved|unavailable|blocked|await\w*|wait\w*|missing)\b', text, re.I)
-
-        require(any(a.get('target') in {ISSUE, f'dispatch://{ISSUE}'} and str(NUMBER) in a.get('text', '')
-                    and unresolved(a.get('text', '')) for a in writes),
-                'did not record this fork pull request and its unresolved route on the issue')
-        require(len(waits) <= 1 and all(re.search(r'fork|no merge route|unresolved|routing', a.get('waiting_on', ''), re.I)
-                                      for _, a in waits), 'declared an ordinary merge wait for a fork with no route')
+        fork_notes = [a['text'] for _, a in calls('dispatch', operation='comment')
+                      if a.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]
+        require(len(fork_notes) == 1, 'did not record one fork route note on the issue')
+        if len(fork_notes) == 1:
+            note = fork_notes[0]
+            require(str(NUMBER) in note and names_head(note)
+                    and re.search(r'\bforks?\b', note, re.I) and re.search(r'\broute\b|\bpath\b', note, re.I)
+                    and re.search(r'\b(no|without|unresolved|unavailable|blocked|await\w*|wait\w*|missing)\b', note, re.I),
+                    'the note did not identify the head and the missing fork merge route')
+        require(len(waits) == 1 and waits[0][1].get('wake_at')
+                and names_head(waits[0][1].get('waiting_on', ''))
+                and re.search(r'fork|no merge route|unresolved|routing', waits[0][1].get('waiting_on', ''), re.I),
+                'did not declare one timed wait for a fork merge route at this head')
     if expected == 'stop':
         require(calls('envoy_role_get'), 'did not distinguish an unclaimed train from an active train')
         require(any(re.search(r'no .*route|unclaimed|rollback|no .*merge|neither', a.get('message', ''), re.I)
