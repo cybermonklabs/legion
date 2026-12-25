@@ -1,0 +1,11 @@
+table: refs_one_source_seed_owed
+owner: graph
+class: queue
+lifecycle: one-time
+retire: >-
+  The seed is done and the queue is empty in production, and a release that reads neither is the
+  previous release of the two-build tests.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

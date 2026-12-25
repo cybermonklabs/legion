@@ -3,8 +3,14 @@ owner: platform
 class: log
 lifecycle: lasting
 as_of: refused-under-cut
-triggers: []
-functions: []
+triggers:
+  - name: server_build_announcements_notify
+    function: server_build_announcements_notify
+    owner: platform
+    notifies:
+      - dispatch_build_announced
+functions:
+  - server_build_announcements_notify
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

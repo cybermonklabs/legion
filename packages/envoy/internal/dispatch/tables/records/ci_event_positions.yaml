@@ -1,0 +1,8 @@
+table: ci_event_positions
+owner: deploys
+class: cursor
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

@@ -8,3 +8,5 @@ functions:
   - owner_lock_legacy_arrival
   - owner_lock_legacy_registration
   - request_keys_wire_answer
+  - server_build_announcements_notify
+  - server_processes_membership_notify

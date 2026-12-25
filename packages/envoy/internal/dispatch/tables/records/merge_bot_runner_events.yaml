@@ -1,0 +1,8 @@
+table: merge_bot_runner_events
+owner: deploys
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

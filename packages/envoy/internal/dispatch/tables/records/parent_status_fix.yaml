@@ -3,11 +3,8 @@ owner: issues
 class: backfill
 lifecycle: one-time
 retire: >-
-  The parent status fix has run on every database. Production held no marker row at
-  2026-12-02T20:11:29Z, so the fix had not run there.
-lifecycle_reason: >-
-  `api.RunParentStatusFixAtBoot`: "the fix runs once per database"
-  (`D/api/parent_status_fix.go:3-10`), called at boot (`main.go:1004`)
+  No release since legion-envoy-v42.0.0 reads the table. The task table-drops of
+  dispatch://INFRA-7373 drops it.
 as_of: refused-under-cut
 triggers: []
 functions: []

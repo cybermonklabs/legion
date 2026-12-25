@@ -1145,6 +1145,22 @@ dispatch_build_test(
 
 # keep
 dispatch_build_test(
+    name = "dispatch_previous_schema_test",
+    size = "small",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    deadline = 60,
+    env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousReleaseServesTheSchemaOfThisTree",
+)
+
+# keep
+dispatch_build_test(
     name = "dispatch_twobuild_same_test",
     size = "medium",
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},

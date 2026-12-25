@@ -63,10 +63,26 @@ triggers:
     function: comments_watermark
     owner: posts
     writes:
+      - comment_list_marks
       - comment_watermarks
   - name: comments_written_version
     function: comments_written_version
     owner: posts
+  - name: meaning_vectors_comment_changed
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_comment_deleted
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_comment_insert
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
   - name: user_threads_comment
     function: user_threads_comment
     owner: asks
@@ -74,13 +90,16 @@ triggers:
       - user_threads
 functions:
   - block_grammar_owe
-  - comment_watermark_bump
+  - comment_list_mark
   - comments_question_revisions
   - comments_search
   - comments_search_term_queue
   - comments_watermark
   - comments_written_version
   - item_blocks_owe
+  - meaning_vectors_owner_changed
+  - meaning_vectors_queue_owner_if_source
+  - meaning_vectors_sync_owner
   - question_owner_bump
   - refs_forms_owe
   - refs_grammar_owe

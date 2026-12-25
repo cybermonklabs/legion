@@ -3,9 +3,14 @@ owner: posts
 class: projection
 lifecycle: lasting
 as_of: refused-under-cut
-triggers: []
-functions: []
+triggers:
+  - name: comment_watermarks_guard
+    function: comment_watermarks_guard
+    owner: posts
+functions:
+  - comment_watermarks_guard
 written_by:
+  - comment_list_mark
   - comment_side_table_watermark
   - comment_watermark_bump
   - comments_watermark

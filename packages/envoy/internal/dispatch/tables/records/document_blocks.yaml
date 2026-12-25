@@ -4,6 +4,70 @@ class: projection
 lifecycle: lasting
 as_of: cut-read
 triggers:
+  - name: backlink_mark_document_blocks_delete
+    function: backlink_mark_document_blocks
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_document_blocks_insert
+    function: backlink_mark_document_blocks
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_document_blocks_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_document_blocks_update
+    function: backlink_mark_document_blocks
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: check_states_owe_check_block_delete
+    function: check_states_owe_check_block
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: check_states_owe_check_block_insert
+    function: check_states_owe_check_block
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: check_states_owe_check_block_update
+    function: check_states_owe_check_block
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: document_blocks_asks_refs_forms_added
+    function: document_blocks_owe_asks_added
+    owner: graph
+    writes:
+      - refs_forms_owed
+  - name: document_blocks_asks_refs_forms_gone
+    function: document_blocks_owe_asks_gone
+    owner: graph
+    writes:
+      - refs_forms_owed
+  - name: document_blocks_asks_refs_forms_moved
+    function: document_blocks_owe_asks_moved
+    owner: graph
+    writes:
+      - refs_forms_owed
   - name: document_blocks_question_revisions_changed
     function: document_blocks_question_revisions
     owner: graph
@@ -20,6 +84,15 @@ triggers:
     writes:
       - question_document_revisions
 functions:
+  - backlink_mark_document_blocks
+  - backlink_mark_pending
+  - backlink_mark_truncate
+  - block_id_key
+  - check_states_owe
+  - check_states_owe_check_block
+  - document_blocks_owe_asks_added
+  - document_blocks_owe_asks_gone
+  - document_blocks_owe_asks_moved
   - document_blocks_question_revisions
   - question_document_bump
 readers:

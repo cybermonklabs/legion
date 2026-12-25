@@ -1,6 +1,5 @@
 package catalogstore_test
 
-
 import (
 	"maps"
 	"os"

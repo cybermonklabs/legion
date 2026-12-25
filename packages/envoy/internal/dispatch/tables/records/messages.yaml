@@ -4,6 +4,21 @@ class: entity
 lifecycle: lasting
 as_of: shadowed
 triggers:
+  - name: meaning_vectors_message_changed
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_message_deleted
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_message_insert
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
   - name: messages_block_grammar_owed
     function: block_grammar_owe
     owner: graph
@@ -53,6 +68,9 @@ triggers:
 functions:
   - block_grammar_owe
   - item_blocks_owe
+  - meaning_vectors_owner_changed
+  - meaning_vectors_queue_owner_if_source
+  - meaning_vectors_sync_owner
   - messages_search
   - messages_search_items_queue
   - messages_search_term_queue

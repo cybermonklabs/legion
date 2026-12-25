@@ -3,8 +3,14 @@ owner: search
 class: queue
 lifecycle: lasting
 as_of: refused-under-cut
-triggers: []
-functions: []
+triggers:
+  - name: search_items_queue_notify
+    function: search_items_queue_notify
+    owner: search
+    notifies:
+      - dispatch_events
+functions:
+  - search_items_queue_notify
 written_by:
   - document_search_items_queue
   - issues_search_items_queue

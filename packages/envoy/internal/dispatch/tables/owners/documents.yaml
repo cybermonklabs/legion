@@ -7,9 +7,14 @@ functions:
   - artifact_reviews_carries_version
   - artifact_reviews_event_seq
   - artifact_reviews_own_row
+  - artifact_version_search
+  - artifact_version_text
   - artifact_version_text_sha256
+  - artifact_versions_file_text
   - artifact_versions_search
+  - artifact_versions_version_count
   - artifacts_ref_key
   - decisions_documents
   - document_edit_notices_notify
   - issue_embedding_spec
+  - task_progress_owe

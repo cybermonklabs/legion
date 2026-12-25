@@ -1,0 +1,17 @@
+table: merge_window_events
+owner: deploys
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: merge_window_events_notify
+    function: merge_window_notify
+    owner: deploys
+    notifies:
+      - dispatch_merge_window
+functions:
+  - merge_window_notify
+written_by:
+  - merge_window_group_rows
+  - merge_window_journal_claimed_dispatch_changes
+  - merge_window_journal_dispatch_changes
