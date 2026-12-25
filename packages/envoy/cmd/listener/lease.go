@@ -414,7 +414,35 @@ func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
 	return l.standDown(next)
 }
 
+// MUTATION, a red control and never merged: a loaded runner's late renewals. pod-a of the
+// never-subscribed rows renews 600 ms late at every fifth renewal; pod-b of the two stop rows
+// renews 500 ms late at its first term's first renewal, the one its take ends with.
+var lateRenewals = struct {
+	sync.Mutex
+	count map[string]int
+}{count: map[string]int{}}
+
+func lateRenewal(l *lease) {
+	l.mu.Lock()
+	term := l.term
+	l.mu.Unlock()
+	lateRenewals.Lock()
+	lateRenewals.count[l.key+"/"+l.instance]++
+	n := lateRenewals.count[l.key+"/"+l.instance]
+	lateRenewals.Unlock()
+	switch {
+	case l.instance == "pod-a" && (l.key == "lease.listener-box-handback-giveup" || l.key == "lease.listener-box-handback-stop"):
+		if n%5 == 3 {
+			time.Sleep(600 * time.Millisecond)
+		}
+	case l.instance == "pod-b" && term == 1 && n == 1 &&
+		(l.key == "lease.listener-box-stop-in-ack-wait-hold" || l.key == "lease.listener-box-stop-in-hold"):
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 func (l *lease) renew() time.Duration {
+	lateRenewal(l)
 	start := l.now()
 	l.mu.Lock()
 	lapsed := !start.Before(l.validUntil)
