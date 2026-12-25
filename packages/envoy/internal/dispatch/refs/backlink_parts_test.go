@@ -28,8 +28,8 @@ import (
 // definition stored is no stored count of this one.
 func TestClaimIsNotACount(t *testing.T) {
 	t.Parallel()
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("crash-after-claim-row", func(t *testing.T) {
-		t.Parallel()
 		ctx := context.Background()
 		database := storetest.Open(t)
 		newBacklinkSeed(t, database)
@@ -56,7 +56,6 @@ func TestClaimIsNotACount(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, next.Definition, backlinkReaders)
 	})
 	t.Run("two-first-claims", func(t *testing.T) {
-		t.Parallel()
 		ctx := context.Background()
 		database := storetest.Open(t)
 		newBacklinkSeed(t, database)
@@ -106,7 +105,6 @@ func TestClaimIsNotACount(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, first.Definition, backlinkReaders)
 	})
 	t.Run("completed-zero", func(t *testing.T) {
-		t.Parallel()
 		ctx := context.Background()
 		database, _, worker := backlinkSettledSeed(t, "definition")
 		if q := baseBacklinkCount(t, database.Pool, "ACME-5", nil); q != 0 {
@@ -122,7 +120,6 @@ func TestClaimIsNotACount(t *testing.T) {
 		}
 	})
 	t.Run("other-definition-only", func(t *testing.T) {
-		t.Parallel()
 		ctx := context.Background()
 		database := storetest.Open(t)
 		newBacklinkSeed(t, database)
@@ -219,8 +216,8 @@ func TestPrivateParts(t *testing.T) {
 				execFixture(t, tx, "remove the comment's mention", `delete from refs where from_kind = 'comment' and from_id = $1`, comments[0])
 			}, parts: 1},
 	} {
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			database := storetest.Open(t)
 			newMarkSeed(t, database)
 			var comments []string
@@ -252,7 +249,6 @@ func TestPrivateParts(t *testing.T) {
 		})
 	}
 	t.Run("interaction-credential", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		newMarkSeed(t, database)
 		linkInteraction(t, database, backlinkAliceSessionMadeBy, "ACME-4")
@@ -277,7 +273,6 @@ func TestPrivateParts(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkAliceSession, backlinkAlice, backlinkBob, backlinkNobody})
 	})
 	t.Run("author-and-interaction", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		newMarkSeed(t, database)
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) { privateCitation(t, tx, backlinkAliceMadeBy) })
@@ -302,7 +297,6 @@ func TestPrivateParts(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkAliceSession, backlinkAlice, backlinkBob, backlinkNobody})
 	})
 	t.Run("interaction-part-gone", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		newMarkSeed(t, database)
 		interaction := linkInteraction(t, database, backlinkAliceSessionMadeBy, "ACME-4")
@@ -323,7 +317,6 @@ func TestPrivateParts(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkAliceSession, backlinkAlice, backlinkNobody})
 	})
 	t.Run("credential-without-author-part", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		newMarkSeed(t, database)
 		linkInteraction(t, database, backlinkProvedSessionMadeBy, "ACME-4")
@@ -775,8 +768,8 @@ func TestRebuildRefsKeepsQ(t *testing.T) {
 func TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues(t *testing.T) {
 	t.Parallel()
 	for _, kind := range itemKinds {
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
 			database := storetest.Open(t)
 			seed := newBacklinkSeed(t, database)
 			tables, err := kind.tables()

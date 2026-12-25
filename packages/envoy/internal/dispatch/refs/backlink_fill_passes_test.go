@@ -253,6 +253,8 @@ func fillUnstored(t *testing.T, q store.Queryer, definition string) []string {
 
 func newLargeFillSeed(t *testing.T, large map[string]int) *store.Store {
 	t.Helper()
+	began := time.Now()
+	defer func() { t.Logf("TIMING seed %s of %v", time.Since(began), large) }()
 	database := newFillSeed(t)
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
 		document, _ := createReferenceArtifact(t, tx, "", "ACME", "large")
@@ -263,6 +265,7 @@ func newLargeFillSeed(t *testing.T, large map[string]int) *store.Store {
 				select $1::uuid, $2::text || '-' || n::text, 'large-' || $2::text || '-' || n::text, 'issue', $2::text, 'mentions', 1
 				from pg_catalog.generate_series(1, $3::int) n
 			`, document, key, large[key])
+			t.Logf("TIMING seeded %s at %s", key, time.Since(began))
 		}
 	})
 	return database

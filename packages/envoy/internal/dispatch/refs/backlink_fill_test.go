@@ -142,19 +142,9 @@ func fillRound(t *testing.T, worker *BacklinkWorker) backlinkFillRound {
 //     (TestTheBacklinkFillChild) with N = 3, so 6 passes for 3 slots. The second starts once the
 //     first holds the 3 slots, and its passes look for a slot again for several back-offs with no
 //     pass of the barrier moving; then each pass the check lets go stands past its commit until the
-//     passes stand still again, so the slot its commit freed goes to a pass that had found none;
-//   - stretch-ends-at-its-cap: over the fill's seed with ACME-7 and ACME-8 of 100,001 and 100,000
-//     links and ACME-9 of at least backlinkFillAloneLinks links, which would take the running sum of
-//     links one past backlinkFillAloneTotal, a round with N = 2 at the barrier counts ACME-7 and
-//     then ACME-8 alone, each holding both slots (requireCountedAlone), and then ACME-9 and ACME-3
-//     at once, one slot each: the stretch ends before the issue that would pass the cap;
-//   - stretch-after-a-restart: over the same seed, a worker's round with one pass stops at its
-//     count of ACME-8, after it stored ACME-7's, as a crash there would stop it; a new worker's
-//     round with N = 2 counts ACME-8 alone, and then ACME-9 and ACME-3 at once, though the issues
-//     left hold fewer links than backlinkFillAloneTotal: the stretch is the same over every issue,
-//     stored or not.
+//     passes stand still again, so the slot its commit freed goes to a pass that had found none.
 //
-// The cases before the last four run with one pass (fillRound), and compare the exact order of the
+// The first four cases run with one pass (fillRound), and compare the exact order of the
 // counts' commits. Each ends with every stored count Q. The fill's rank and each of its count
 // transactions hold max_parallel_workers_per_gather at 0, so the fill takes no parallel worker
 // from the reads.
@@ -189,22 +179,20 @@ func TestFillOrder(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 		return database, worker, order.read()
 	}
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("most-links-first", func(t *testing.T) {
-		t.Parallel()
 		_, _, order := filled(t)
 		if len(order) < 4 || !slices.Equal(order[:4], fillOrder[:4]) {
 			t.Errorf("the fill counted %q, want the issues with links first, the most first: %q", order, fillOrder[:4])
 		}
 	})
 	t.Run("zero-links-last", func(t *testing.T) {
-		t.Parallel()
 		_, _, order := filled(t)
 		if len(order) != len(fillOrder) || !slices.Equal(order[len(order)-2:], fillOrder[len(fillOrder)-2:]) {
 			t.Errorf("the fill counted %q, want the issues with no link last, in key order: %q", order, fillOrder[len(fillOrder)-2:])
 		}
 	})
 	t.Run("new-issue-during-fill", func(t *testing.T) {
-		t.Parallel()
 		database := newFillSeed(t)
 		worker := newBacklinkWorker(t, database, "definition")
 		order := &filledInOrder{}
@@ -253,7 +241,6 @@ func TestFillOrder(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
 	t.Run("issue-made-after-the-end", func(t *testing.T) {
-		t.Parallel()
 		database, worker, _ := filled(t)
 		worker.at = nil
 		settleBacklinks(t, database, worker)
@@ -276,7 +263,6 @@ func TestFillOrder(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
 	t.Run("n-passes-most-links-first", func(t *testing.T) {
-		t.Parallel()
 		database := newFillSeed(t)
 		worker := newBacklinkWorker(t, database, "definition")
 		barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, slices.Sorted(maps.Keys(fillLinks)))
@@ -294,7 +280,6 @@ func TestFillOrder(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
 	t.Run("n-slots-two-processes", func(t *testing.T) {
-		t.Parallel()
 		database := newFillSeed(t)
 		worker := newBacklinkWorker(t, database, "definition")
 		issues := slices.Sorted(maps.Keys(fillLinks))
@@ -346,76 +331,112 @@ func TestFillOrder(t *testing.T) {
 		}
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
-	stretchSeed := func(t *testing.T) (*store.Store, []string) {
-		t.Helper()
-		large := map[string]int{"ACME-7": 100_001, "ACME-8": 100_000, "ACME-9": backlinkFillAloneTotal - 200_001 + 1}
-		if large["ACME-9"] < backlinkFillAloneLinks {
-			t.Fatalf("ACME-9 has %d links, fewer than backlinkFillAloneLinks: the case would not hold the stretch to its cap", large["ACME-9"])
-		}
-		return newLargeFillSeed(t, large), append(slices.Sorted(maps.Keys(fillLinks)), slices.Sorted(maps.Keys(large))...)
+}
+
+func newStretchFillSeed(t *testing.T) (*store.Store, []string) {
+	t.Helper()
+	large := map[string]int{"ACME-7": 100_001, "ACME-8": 100_000, "ACME-9": backlinkFillAloneTotal - 200_001 + 1}
+	if large["ACME-9"] < backlinkFillAloneLinks {
+		t.Fatalf("ACME-9 has %d links, fewer than backlinkFillAloneLinks: the case would not hold the stretch to its cap", large["ACME-9"])
 	}
-	t.Run("stretch-ends-at-its-cap", func(t *testing.T) {
-		t.Parallel()
-		const passes = 2
-		database, issues := stretchSeed(t)
-		worker := newBacklinkWorker(t, database, "definition")
-		barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, issues)
-		atBacklinkFillBarrier(worker, backlinkFillBarrierKey, 0)
-		run := startFillRound(t, worker, passes, func() { barrier.releaseAll(t) })
-		stopped := func() string {
-			if run.over() {
-				return fmt.Sprintf("the round ended (%v)", run.err)
-			}
-			return ""
+	return newLargeFillSeed(t, large), append(slices.Sorted(maps.Keys(fillLinks)), slices.Sorted(maps.Keys(large))...)
+}
+
+// TestFillOrderStretchEndsAtItsCap holds the end of the stretch of issues the fill counts alone:
+// over the fill's seed with ACME-7 and ACME-8 of 100,001 and 100,000 links and ACME-9 of at least
+// backlinkFillAloneLinks links, which would take the running sum of links one past
+// backlinkFillAloneTotal, a round with N = 2 at the barrier counts ACME-7 and then ACME-8 alone,
+// each holding both slots (requireCountedAlone), and then ACME-9 and ACME-3 at once, one slot each:
+// the stretch ends before the issue that would pass the cap. Every stored count is then Q.
+func TestFillOrderStretchEndsAtItsCap(t *testing.T) {
+	t.Parallel()
+	began := time.Now()
+	const passes = 2
+	database, issues := newStretchFillSeed(t)
+	t.Logf("TIMING %s after 1 database, issues := newStretchFillSeed", time.Since(began))
+	worker := newBacklinkWorker(t, database, "definition")
+	barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, issues)
+	t.Logf("TIMING %s after 2 barrier := holdBacklinkFillBarrier", time.Since(began))
+	atBacklinkFillBarrier(worker, backlinkFillBarrierKey, 0)
+	run := startFillRound(t, worker, passes, func() { barrier.releaseAll(t) })
+	t.Logf("TIMING %s after 3 run := startFillRound", time.Since(began))
+	stopped := func() string {
+		if run.over() {
+			return fmt.Sprintf("the round ended (%v)", run.err)
 		}
-		for _, issue := range []string{"ACME-7", "ACME-8"} {
-			requireCountedAlone(t, database, worker.Definition, barrier, issue, passes, stopped)
-			barrier.release(t, issue)
+		return ""
+	}
+	for _, issue := range []string{"ACME-7", "ACME-8"} {
+		requireCountedAlone(t, database, worker.Definition, barrier, issue, passes, stopped)
+		t.Logf("TIMING %s after 4 requireCountedAlone "+issue, time.Since(began))
+		barrier.release(t, issue)
+		t.Logf("TIMING %s after 5 barrier.release "+issue, time.Since(began))
+	}
+	requireCountedTogether(t, database, worker.Definition, barrier, []string{"ACME-3", "ACME-9"}, passes, stopped)
+	t.Logf("TIMING %s after 6 requireCountedTogether", time.Since(began))
+	barrier.releaseAll(t)
+	t.Logf("TIMING %s after 7 barrier.releaseAll", time.Since(began))
+	if round := run.wait(t); !round.ended || round.counted != len(issues) {
+		t.Errorf("the round counted %d issues and ended %t, want every issue, %d, and its end", round.counted, round.ended, len(issues))
+	}
+	t.Logf("TIMING %s after the round", time.Since(began))
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	t.Logf("TIMING %s after 8 requireBacklinkCountsAreQ", time.Since(began))
+}
+
+// TestFillOrderStretchAfterARestart holds the same stretch across a stop, over the seed of
+// TestFillOrderStretchEndsAtItsCap: a worker's round with one pass stops at its count of ACME-8,
+// after it stored ACME-7's, as a crash there would stop it; a new worker's round with N = 2 counts
+// ACME-8 alone, and then ACME-9 and ACME-3 at once, though the issues left hold fewer links than
+// backlinkFillAloneTotal: the stretch is the same over every issue, stored or not. Every stored
+// count is then Q.
+func TestFillOrderStretchAfterARestart(t *testing.T) {
+	t.Parallel()
+	began := time.Now()
+	const passes = 2
+	database, issues := newStretchFillSeed(t)
+	t.Logf("TIMING %s after 9 database, issues := newStretchFillSeed", time.Since(began))
+	first := newBacklinkWorker(t, database, "definition")
+	order := &filledInOrder{}
+	recordFilled(first, order, func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+		if point == backlinkFillAfterSlot && issue == "ACME-8" {
+			return errBacklinkStopped
 		}
-		requireCountedTogether(t, database, worker.Definition, barrier, []string{"ACME-3", "ACME-9"}, passes, stopped)
-		barrier.releaseAll(t)
-		if round := run.wait(t); !round.ended || round.counted != len(issues) {
-			t.Errorf("the round counted %d issues and ended %t, want every issue, %d, and its end", round.counted, round.ended, len(issues))
-		}
-		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+		return nil
 	})
-	t.Run("stretch-after-a-restart", func(t *testing.T) {
-		t.Parallel()
-		const passes = 2
-		database, issues := stretchSeed(t)
-		first := newBacklinkWorker(t, database, "definition")
-		order := &filledInOrder{}
-		recordFilled(first, order, func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
-			if point == backlinkFillAfterSlot && issue == "ACME-8" {
-				return errBacklinkStopped
-			}
-			return nil
-		})
-		if _, err := first.fill(context.Background(), 1); !errors.Is(err, errBacklinkStopped) {
-			t.Fatalf("the fill stopped at its count of ACME-8 answered %v, want the fault that stopped it", err)
+	if _, err := first.fill(context.Background(), 1); !errors.Is(err, errBacklinkStopped) {
+		t.Fatalf("the fill stopped at its count of ACME-8 answered %v, want the fault that stopped it", err)
+	}
+	t.Logf("TIMING %s after the first worker", time.Since(began))
+	if got := order.read(); !slices.Equal(got, []string{"ACME-7"}) {
+		t.Fatalf("the stopped fill committed the counts of %q, want ACME-7's alone", got)
+	}
+	next := &BacklinkWorker{Pool: database.Pool, Definition: first.Definition, Process: "backlink-test-next", Logger: first.Logger, build: first.build}
+	barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, issues)
+	t.Logf("TIMING %s after 10 barrier := holdBacklinkFillBarrier", time.Since(began))
+	atBacklinkFillBarrier(next, backlinkFillBarrierKey, 0)
+	run := startFillRound(t, next, passes, func() { barrier.releaseAll(t) })
+	t.Logf("TIMING %s after 11 run := startFillRound", time.Since(began))
+	stopped := func() string {
+		if run.over() {
+			return fmt.Sprintf("the round ended (%v)", run.err)
 		}
-		if got := order.read(); !slices.Equal(got, []string{"ACME-7"}) {
-			t.Fatalf("the stopped fill committed the counts of %q, want ACME-7's alone", got)
-		}
-		next := &BacklinkWorker{Pool: database.Pool, Definition: first.Definition, Process: "backlink-test-next", Logger: first.Logger, build: first.build}
-		barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, issues)
-		atBacklinkFillBarrier(next, backlinkFillBarrierKey, 0)
-		run := startFillRound(t, next, passes, func() { barrier.releaseAll(t) })
-		stopped := func() string {
-			if run.over() {
-				return fmt.Sprintf("the round ended (%v)", run.err)
-			}
-			return ""
-		}
-		requireCountedAlone(t, database, next.Definition, barrier, "ACME-8", passes, stopped)
-		barrier.release(t, "ACME-8")
-		requireCountedTogether(t, database, next.Definition, barrier, []string{"ACME-3", "ACME-9"}, passes, stopped)
-		barrier.releaseAll(t)
-		if round := run.wait(t); !round.ended || round.counted != len(issues)-1 {
-			t.Errorf("the new worker's round counted %d issues and ended %t, want every issue but ACME-7, %d, and the fill's end", round.counted, round.ended, len(issues)-1)
-		}
-		requireBacklinkCountsAreQ(t, database, next.Definition, backlinkReaders)
-	})
+		return ""
+	}
+	requireCountedAlone(t, database, next.Definition, barrier, "ACME-8", passes, stopped)
+	t.Logf("TIMING %s after 12 requireCountedAlone", time.Since(began))
+	barrier.release(t, "ACME-8")
+	t.Logf("TIMING %s after 13 barrier.release", time.Since(began))
+	requireCountedTogether(t, database, next.Definition, barrier, []string{"ACME-3", "ACME-9"}, passes, stopped)
+	t.Logf("TIMING %s after 14 requireCountedTogether", time.Since(began))
+	barrier.releaseAll(t)
+	t.Logf("TIMING %s after 15 barrier.releaseAll", time.Since(began))
+	if round := run.wait(t); !round.ended || round.counted != len(issues)-1 {
+		t.Errorf("the new worker's round counted %d issues and ended %t, want every issue but ACME-7, %d, and the fill's end", round.counted, round.ended, len(issues)-1)
+	}
+	t.Logf("TIMING %s after the round", time.Since(began))
+	requireBacklinkCountsAreQ(t, database, next.Definition, backlinkReaders)
+	t.Logf("TIMING %s after 16 requireBacklinkCountsAreQ", time.Since(began))
 }
 
 // TestFillResumesAfterACrash holds the fill across a stop: a worker's fill is stopped by a fault in
@@ -696,8 +717,8 @@ func TestHotWriteDuringFill(t *testing.T) {
 	settleBacklinks(t, database, worker)
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("n-fill-passes", func(t *testing.T) {
-		t.Parallel()
 		ctx := context.Background()
 		database := newFillSeed(t)
 		var comment string

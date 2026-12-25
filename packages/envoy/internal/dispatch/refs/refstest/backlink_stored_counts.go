@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -215,6 +216,8 @@ func RequireBacklinkCountsAreQ[R any](t testing.TB, q store.Queryer, reads Backl
 	}
 	candidates := backlinkCandidateParts(t, q)
 	for _, issue := range issues {
+		began := time.Now()
+		defer func() { t.Logf("TIMING the check of %s began %s before the end", issue, time.Since(began)) }()
 		var exists bool
 		if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&exists); err != nil {
 			t.Fatalf("read whether %s exists: %v", issue, err)
