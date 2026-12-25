@@ -521,9 +521,9 @@ pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_a
 pinned_release_archive(
     name = "omp_linux_amd64",
     build_file_content = 'exports_files(["bin/omp"])',
-    digest_arg = "OMP_SHA256",
-    digest_file = "//packages/daemon:docker/worker.Dockerfile",
+    ci_tools = "//:.github/ci-tools.yaml",
     pin = "//:.omp-pin",
+    row = "omp",
     strip_prefix = "omp-v{version}-linux-x64",
     url = "https://github.com/{owner}/{repo}/releases/download/v{version}/omp-v{version}-linux-x64.tar.gz",
 )

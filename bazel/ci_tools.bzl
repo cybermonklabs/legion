@@ -11,8 +11,8 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
   of (jj), is written as one executable. An archive a member is taken out of is first held to the
   row's `primary_digest`, so no unverified archive is extracted.
-pinned_release_archive: an asset that a pin file of its own names and a Dockerfile ARG holds the
-  digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
+pinned_release_archive: an asset that a pin file of its own names. Its digest comes from the
+  manifest's no_second_source row (Oh My Pi).
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
   Codex's .codex-pin), held to its registry integrity.
 
@@ -20,22 +20,23 @@ Each repository writes ci_tools_row.txt at its root, one line naming what it hol
 (bazel/tools/defs.bzl) names that file where it needs the repository's own directory (QUINT_HOME).
 """
 
-def ci_tools_row(text, name):
-    """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
+def ci_tools_row(text, name, section = "tools"):
+    """The fields of the named row in a section of .github/ci-tools.yaml, as strings.
 
-    A row starts at a `  -` line under `tools:`, alone or with a first key or a comment after it,
+    A row starts at a `  -` line, alone or with a first key or a comment after it,
     and holds flat `key: value` lines indented four spaces; its `name:` may sit on the dash line or
     below it, as the manifest's first row, which opens with a comment, has it. Starlark has no YAML
     reader, and a row of another shape fails its caller's fetch by name. ci_tools_excerpt
     (bazel/ci_tools_excerpt.bzl) reads a row in this shape too.
     """
     rows = []
-    in_tools = False
+    heading = section + ":"
+    in_section = False
     for line in text.splitlines():
-        if line.startswith("tools:"):
-            in_tools = True
+        if line.startswith(heading):
+            in_section = True
             continue
-        if not in_tools:
+        if not in_section:
             continue
         if line and not line.startswith(" ") and not line.startswith("#"):
             break
@@ -245,17 +246,15 @@ def _pinned_release_archive_impl(rctx):
     if scheme != "github" or ".." in pin or [p for p in parts if not p or [c for c in p.elems() if c not in allowed]]:
         fail("pinned_release_archive: %s holds %r, which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..'" % (rctx.attr.pin, pin))
     url = rctx.attr.url.replace("{owner}", owner).replace("{repo}", repo).replace("{version}", version)
-    digest = None
-    prefix = "ARG %s=" % rctx.attr.digest_arg
-    for line in rctx.read(rctx.attr.digest_file).splitlines():
-        if line.startswith(prefix):
-            digest = line[len(prefix):].strip()
+    name = rctx.attr.row
+    row = ci_tools_row(rctx.read(rctx.attr.ci_tools), name, section = "no_second_source")
+    digest = row.get("digest") if row else None
     if not digest or len(digest) != 64 or [c for c in digest.elems() if c not in "0123456789abcdef"]:
-        fail("pinned_release_archive: %s holds no %s<64 hex>, the sha256 of the archive %s names" % (rctx.attr.digest_file, prefix, rctx.attr.pin))
+        fail("pinned_release_archive: row %s needs a 64-digit lowercase hexadecimal digest in %s" % (name, rctx.attr.ci_tools))
 
     fetched = rctx.download(url = url, output = "%s/%s" % (_DOWNLOADS, _base_name(url)), sha256 = digest, allow_fail = True)
     if not fetched.success:
-        fail("pinned_release_archive: %s, the archive %s names, did not download with the sha256 %s that %s of %s pins" % (url, rctx.attr.pin, digest, prefix, rctx.attr.digest_file))
+        fail("pinned_release_archive: %s, the archive %s names, did not download with the sha256 %s that row %s of %s pins" % (url, rctx.attr.pin, digest, name, rctx.attr.ci_tools))
     rctx.extract(archive = "%s/%s" % (_DOWNLOADS, _base_name(url)), strip_prefix = _expand(rctx.attr.strip_prefix, version))
     _finish(rctx, "%s %s %s" % (pin, version, digest), version)
 
@@ -263,13 +262,13 @@ pinned_release_archive = repository_rule(
     implementation = _pinned_release_archive_impl,
     attrs = {
         "build_file_content": attr.string(mandatory = True, doc = "The repository's BUILD.bazel; each {version} is the pin's version."),
-        "digest_arg": attr.string(mandatory = True, doc = "The ARG of digest_file whose value is the archive's sha256."),
-        "digest_file": attr.label(allow_single_file = True, mandatory = True, doc = "The Dockerfile that holds the archive's sha256 as an ARG."),
+        "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest that holds the archive's digest."),
         "pin": attr.label(allow_single_file = True, mandatory = True, doc = "The pin file: github:<owner>/<repo>@<version> on one line."),
+        "row": attr.string(mandatory = True, doc = "The name of the archive's row under no_second_source."),
         "strip_prefix": attr.string(doc = "The directory of the archive whose contents are extracted; each {version} is the pin's version."),
         "url": attr.string(mandatory = True, doc = "The archive's address, with {owner}, {repo} and {version} from the pin."),
     },
-    doc = "A release archive that a pin file names and a Dockerfile ARG holds the sha256 of.",
+    doc = "A release archive that a pin file names and the tool manifest holds to a digest.",
 )
 
 def _npm_pinned_tarball_impl(rctx):

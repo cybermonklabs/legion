@@ -1369,9 +1369,10 @@ no_second_source:
       with curl, sha256sum and tar, which are not dependency commands. A second source here is
       therefore a ghcr copy and a way for a credentialed job to read it without the helper.
 
-  # Bazel and the worker image both fetch the archive named by .omp-pin. Update the worker
-  # Dockerfile's OMP_SHA256 and this digest when the pin changes.
-  - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
+  # Bazel uses this digest for the release named by .omp-pin. Keep the Dockerfile's
+  # OMP_SHA256 in sync for builds of the worker image.
+  - name: omp
+    url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
     digest: 1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
