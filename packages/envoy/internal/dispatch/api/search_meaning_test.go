@@ -1165,16 +1165,20 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 }
 
 func crowdOneItemsWindows(
-	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
+	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32, blocks ...string,
 ) {
 	t.Helper()
+	if len(blocks) == 0 {
+		blocks = []string{"b1"}
+	}
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select $6, $5 || '#c' || n, 'another window of one item',
-		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
+		       md5(n::text), md5(n::text), $1, $2::vector, now(),
+		       array[($7::text[])[1 + n % cardinality($7::text[])]], $3
 		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind])
+	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind], blocks)
 		return err
 	}); err != nil {
 		t.Fatalf("write %d windows of %s %s: %v", rows, kind, owner, err)
