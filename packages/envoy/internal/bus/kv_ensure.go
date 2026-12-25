@@ -245,7 +245,7 @@ func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStream
 // StreamsOperatorMadeEnvVar and the update that SetKeyValueMaxAge and ClearKeyValueMaxAge share.
 func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	owner := clientOwning(conn)
-	_, operatorMade := operatorMadeOn(conn)
+	operatorMade := owner != nil && owner.operatorMade
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)
