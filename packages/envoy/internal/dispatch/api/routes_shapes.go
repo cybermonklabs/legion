@@ -97,10 +97,6 @@ type issueResultsQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-type deliveryPipelineQuery struct {
-	At string `query:"at"`
-}
-
 type issueListQuery struct {
 	Order        string   `query:"order" enum:"status,rank"`
 	Pinned       bool     `query:"pinned"`

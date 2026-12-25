@@ -44,7 +44,7 @@ func (s *server) getProjectDelivery(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	from, to, err := parseDeliveryWindow(v2Query[projectDeliveryQuery](r).window())
+	from, to, err := parseDeliveryWindow(v2Query[projectDeliveryQuery](r).window(), s.clock().Now().UTC())
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return

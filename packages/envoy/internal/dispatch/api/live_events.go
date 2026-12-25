@@ -20,7 +20,7 @@ const (
 )
 
 func (s *server) startEventsView(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError) {
-	if view.Window != nil || view.Query != nil || view.At != nil || view.SessionID != nil {
+	if view.Window != nil || view.Query != nil || view.SessionID != nil {
 		refusal := liveRefusal(sub, "INVALID_FRAME", "an events view names its kind and nothing else")
 		return nil, &refusal
 	}

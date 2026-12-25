@@ -223,8 +223,6 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/graphstore/reasoning.go":                      {"planRetarget"},
 	"internal/dispatch/graphstore/pointer_check.go":                  {"lockLenses"},
 	"internal/dispatch/graphstore/scope.go":                          {"lockScopeNodes"},
-	"internal/dispatch/legion/store.go":                              {"QueueLockObservations"},
-	"internal/dispatch/legionfacts/feeds.go":                         {"lockCursors"},
 	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"lockStagingStarts"},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"lockStagingPullRequests"},
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},

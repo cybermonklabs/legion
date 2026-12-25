@@ -165,18 +165,6 @@ func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 		t.Errorf("the deploy runs ship %v, want run 502 to ship acme/widgets#1 alone", shipped)
 	}
 
-	widgets := getDeliveryMeasures(t, handler, history.window(-time.Hour, 6*time.Hour, "repo", "acme/widgets")).Measures
-	if got := widgets.DeployFrequency.DeploysWithPRs; got != 1 {
-		t.Errorf("acme/widgets has %d deploys with pull requests, want 1 (run 502)", got)
-	}
-	if got := widgets.LeadTime.MergeToProduction.MaxMinutes; got == nil || *got != 240 {
-		t.Errorf("acme/widgets's longest merge to production is %v minutes, want 240 (run 502's deploy)", showFloat(got))
-	}
-	legion := getDeliveryMeasures(t, handler, history.window(-time.Hour, 6*time.Hour, "repo", "acme/legion")).Measures
-	if got := legion.LeadTime.MergeToProduction.MaxMinutes; got == nil || *got != 300 {
-		t.Errorf("acme/legion's longest merge to production is %v minutes, want 300 (its route deploy)", showFloat(got))
-	}
-
 	waiting := getDeliveryTimeline(t, handler, history.window(150*time.Minute, 6*time.Hour)).Waiting
 	want := []delivery.DeliveryWaitingPRView{
 		{MergedAt: history.merged, DeployedAt: new(history.merged.Add(4 * time.Hour))},

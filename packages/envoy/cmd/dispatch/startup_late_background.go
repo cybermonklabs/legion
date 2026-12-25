@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -14,23 +13,12 @@ func (state *startupState) startLateBackgroundLoops() {
 	background := state.background
 	wakes, leases := state.wakes, state.leases
 	eventsWake, checkStatesWake := wakes.events, wakes.checkStates
-	factsEventsWake, factsStateWake, factsChangesWake, factsWorkflow := wakes.factsEvents, wakes.factsState, wakes.factsChanges, wakes.factsWorkflow
-	legionFactsLeases, maintenanceSweepLeases, checkStatesLeases := leases.legionFacts, leases.maintenanceSweep, leases.checkStates
+	maintenanceSweepLeases, checkStatesLeases := leases.maintenanceSweep, leases.checkStates
 	if wakes.gitHubAuthority != nil {
 		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
 	}
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
 	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
-	go legionfacts.Run(ctx, legionfacts.Deps{
-		Pool:         database.Pool,
-		Build:        processBuild(),
-		Horizon:      background.EventHorizon(),
-		Leases:       legionFactsLeases,
-		Events:       factsEventsWake,
-		Observations: factsStateWake,
-		Deliveries:   factsChangesWake,
-		Workflow:     factsWorkflow,
-	})
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval

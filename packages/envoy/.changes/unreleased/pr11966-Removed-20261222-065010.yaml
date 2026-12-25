@@ -1,0 +1,18 @@
+kind: Removed
+body: |-
+  Dispatch no longer computes flow numbers of its own: the Legion facts consumer, the Legion
+  metrics and the delivery measures are gone, and the board, Delivery and Pipeline numbers come
+  from the event store's views alone. The routes `GET /api/v1|v2/delivery/measures` and
+  `GET /api/v1|v2/delivery/pipeline` are removed, the delivery timeline no longer carries
+  `measures`, and the live socket no longer serves the `measures` and `pipeline` views. Each server process opens one connection
+  fewer to Postgres, since the facts consumer's lease is gone.
+  The Legion state intake writes `legion_current` itself: each state event and whole read upserts
+  one row per issue and field, with `changed_at` the moment the field took its value, and appends
+  each row it moved to `legion_observations`, whose readers stay: the observations route and the
+  check of whether a triage child ever started. After any gap in the events it reads the daemon's
+  state whole, as before. The facts engine's tables stay in the schema for this release, since the
+  release before it still writes them during the roll, and a later release drops them.
+  `GET /api/v1|v2/projects/{key}/legion/observations` stays and keeps answering new changes.
+time: 2026-12-22T06:50:10Z
+custom:
+    Issue: pr11966

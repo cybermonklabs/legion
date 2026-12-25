@@ -17,8 +17,6 @@ import (
 
 const (
 	deliveryLiveTimeline = "timeline"
-	deliveryLiveMeasures = "measures"
-	deliveryLivePipeline = "pipeline"
 	legionBoardView      = "legion"
 	legionIssueView      = "legion_issue"
 )
@@ -166,46 +164,23 @@ type deliveryLiveClasses struct {
 	withChanges []string
 	out         []string
 
-	reads     viewReads
-	unownedP0 bool
-	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
-	read      func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
+	reads viewReads
+	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
+	read  func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 
 var deliveryLiveKinds = map[string]deliveryLiveClasses{
 	deliveryLiveTimeline: {
-		body:        reflect.TypeFor[deliveryTimelineWithMeasures](),
+		body:        reflect.TypeFor[delivery.DeliveryTimelineResponse](),
 		lists:       []string{"prs", "runs", "session_groups"},
 		maps:        []string{"issue_titles", "session_titles", "session_pr_counts", "components"},
 		counts:      []string{"facet_counts", "color_counts"},
-		whole:       map[string][]string{"waiting": nil, "measures": {"computed_at", "window", "freshness"}},
+		whole:       map[string][]string{"waiting": nil},
 		withChanges: []string{"window"},
 		out:         []string{"freshness"},
 		reads:       viewReadsDelivery,
-		unownedP0:   true,
 		parse:       parseDeliveryWindowView,
 		read:        (*deliveryHub).readDeliveryView,
-	},
-	deliveryLiveMeasures: {
-		body:        reflect.TypeFor[deliveryMeasuresResponse](),
-		whole:       map[string][]string{"measures": nil, "flags_source": nil, "unowned_p0": nil, "targets": nil, "status": nil},
-		withChanges: []string{"window"},
-		out:         []string{"computed_at", "freshness"},
-		reads:       viewReadsDelivery,
-		unownedP0:   true,
-		parse:       parseDeliveryWindowView,
-		read:        (*deliveryHub).readDeliveryView,
-	},
-	deliveryLivePipeline: {
-		body: reflect.TypeFor[deliveryPipelineResponse](),
-		whole: map[string][]string{
-			"days": nil, "pr_checks": nil, "staging_e2e": nil, "staging_apply": nil, "production_apply": nil,
-			"merge_to_production": nil, "opened_to_merge": nil, "targets": nil,
-		},
-		out:   []string{"computed_at", "freshness"},
-		reads: viewReadsDelivery,
-		parse: parsePipelineLiveView,
-		read:  (*deliveryHub).readPipelineView,
 	},
 	legionBoardView: {
 		body: reflect.TypeFor[legionBoardResponse](),

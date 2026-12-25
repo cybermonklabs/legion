@@ -29,7 +29,7 @@ import {
   type DeliveryLiveRevs,
   type DeliveryLiveSnapshot,
   type DeliveryLiveView,
-  type DeliveryTimelineWithMeasures,
+  type DeliveryTimelineResponse,
   type DispatchEvent,
   type EventsLiveResume,
   type EventsLiveView,
@@ -105,7 +105,7 @@ const EVENT_KEYS = allOf<keyof DispatchEvent>()([
   "payload",
   "trees",
 ]);
-const TIMELINE_KEYS = allOf<keyof DeliveryTimelineWithMeasures>()([
+const TIMELINE_KEYS = allOf<keyof DeliveryTimelineResponse>()([
   "window",
   "prs",
   "waiting",
@@ -115,7 +115,6 @@ const TIMELINE_KEYS = allOf<keyof DeliveryTimelineWithMeasures>()([
   "components",
   "issue_titles",
   "freshness",
-  "measures",
   "session_groups",
   "session_titles",
   "session_pr_counts",
@@ -197,7 +196,7 @@ test("a snapshot frame is the timeline's GET body with a revision for every key 
     for (const counts of COUNTS) {
       expect(keysOf(frame.revs.counts[counts])).toEqual(keysOf(frame.body[counts]));
     }
-    expect(keysOf(frame.revs.fields)).toEqual(["measures", "waiting", "window"]);
+    expect(keysOf(frame.revs.fields)).toEqual(["waiting", "window"]);
     for (const revision of [
       ...leaves(frame.revs.items, 2),
       ...leaves(frame.revs.maps, 2),
@@ -230,7 +229,7 @@ test("a delta frame carries lists by id, maps by key, counts two levels deep, an
   expect(delta.maps.issue_titles).toEqual({ "ACME-2": null });
   expect(delta.counts.facet_counts.author).toEqual({ hubot: null });
   expect(delta.items.prs.remove).toEqual(["acme/widgets#1", "acme/widgets#2"]);
-  expect(Object.keys(delta.set).sort()).toEqual(["measures", "waiting", "window"]);
+  expect(Object.keys(delta.set).sort()).toEqual(["waiting", "window"]);
 
   for (const section of Object.keys(delta.revs)) {
     expect(REV_CHANGE_KEYS).toContain(section as keyof DeliveryLiveRevChanges);

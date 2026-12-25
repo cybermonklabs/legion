@@ -14,7 +14,7 @@ import (
 func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError) {
 	classes, known := deliveryLiveKinds[view.Kind]
 	if !known {
-		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "view.kind must be timeline, measures, pipeline, legion or legion_issue")
+		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "view.kind must be timeline, legion or legion_issue")
 	}
 	if view.Project != nil && classes.reads != viewReadsLegion {
 		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "only a legion view names a project")
@@ -32,9 +32,6 @@ func invalidLiveView(code, message string) *LiveError {
 }
 
 func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	if view.At != nil {
-		return invalidLiveView("INVALID_FRAME", "a "+view.Kind+" view names a window, not an at")
-	}
 	if view.Window == nil {
 		return invalidLiveView("INVALID_FRAME", "a "+view.Kind+" view names its window")
 	}
@@ -56,26 +53,9 @@ func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *Liv
 	return nil
 }
 
-func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	if view.Window != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a pipeline view names at most an at")
-	}
-	spec.key = "pipeline|now|"
-	if view.At != nil {
-		at, err := parseOptionalRFC3339(url.Values{"at": {*view.At}}, "at", time.Time{})
-		if err != nil {
-			return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
-		}
-		at = at.UTC()
-		spec.at = &at
-		spec.key = "pipeline|" + at.Format(time.RFC3339Nano) + "|"
-	}
-	return nil
-}
-
 func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	if view.Window != nil || view.At != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a legion view names a project, not a window, an at or a query")
+	if view.Window != nil || view.Query != nil {
+		return invalidLiveView("INVALID_FRAME", "a legion view names a project, not a window or a query")
 	}
 	if view.Project == nil {
 		return invalidLiveView("INVALID_FRAME", "a legion view names its project")
@@ -90,8 +70,8 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 }
 
 func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	if view.Project != nil || view.Window != nil || view.At != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a legion_issue view names an issue, not a project, a window, an at or a query")
+	if view.Project != nil || view.Window != nil || view.Query != nil {
+		return invalidLiveView("INVALID_FRAME", "a legion_issue view names an issue, not a project, a window or a query")
 	}
 	var issue string
 	if len(view.Issue) == 0 || json.Unmarshal(view.Issue, &issue) != nil || issue == "" {
@@ -116,7 +96,7 @@ func (spec *deliveryLiveSpec) readWindow(window *DeliveryLiveWindow) (string, *L
 		spec.preset = *window.Preset
 		return "preset:" + strconv.Itoa(spec.preset), nil
 	case window.Preset == nil && window.From != nil && window.To != nil:
-		from, to, err := parseDeliveryWindow(url.Values{"from": {*window.From}, "to": {*window.To}})
+		from, to, err := parseDeliveryWindow(url.Values{"from": {*window.From}, "to": {*window.To}}, time.Now().UTC())
 		if err != nil {
 			return refuse(apicode.InvalidQuery.V1Name(), err.Error())
 		}

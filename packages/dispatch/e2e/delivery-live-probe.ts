@@ -15,9 +15,7 @@ import type {
   DeliveryLiveMap,
   DeliveryLiveRevs,
   DeliveryLiveView,
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   LiveServerFrame,
   LiveSubscribe,
 } from "../web/src/api/types";
@@ -50,7 +48,7 @@ export interface ProbeFrameLine {
   readonly set: readonly string[] | null;
   readonly code?: string;
   readonly message?: string;
-  readonly freshness?: DeliveryTimelineWithMeasures["freshness"];
+  readonly freshness?: DeliveryTimelineResponse["freshness"];
   readonly stale?: readonly string[];
 }
 
@@ -87,7 +85,7 @@ export interface ProbeCompareLine {
   readonly equal: boolean;
   readonly prs: ProbeIdsComparison | null;
   readonly runs: ProbeIdsComparison | null;
-  readonly measures: { readonly equal: boolean; readonly differ: readonly string[] } | null;
+  readonly fields: { readonly equal: boolean; readonly differ: readonly string[] } | null;
   readonly error?: { readonly code: string; readonly message: string };
 }
 
@@ -121,27 +119,6 @@ const MAPS = [
   "components",
 ] as const satisfies readonly DeliveryLiveMap[];
 const COUNTS = ["facet_counts", "color_counts"] as const satisfies readonly DeliveryLiveCounts[];
-
-type MeasureField = Exclude<keyof DeliveryMeasuresResponse, "window" | "computed_at" | "freshness">;
-type PipelineField = Exclude<keyof DeliveryPipelineResponse, "computed_at" | "freshness">;
-
-const MEASURE_FIELDS: Readonly<Record<MeasureField, true>> = {
-  flags_source: true,
-  measures: true,
-  status: true,
-  targets: true,
-  unowned_p0: true,
-};
-const PIPELINE_FIELDS: Readonly<Record<PipelineField, true>> = {
-  days: true,
-  merge_to_production: true,
-  opened_to_merge: true,
-  pr_checks: true,
-  production_apply: true,
-  staging_apply: true,
-  staging_e2e: true,
-  targets: true,
-};
 
 const SERVER_FRAME_TYPES: Readonly<Record<DeliveryServerFrame["type"], true>> = {
   delta: true,
@@ -186,10 +163,7 @@ function isServerFrame(value: unknown): value is DeliveryServerFrame {
   );
 }
 
-const isTimeline = (body: DeliveryLiveBody): body is DeliveryTimelineWithMeasures => "prs" in body;
-const isMeasures = (body: DeliveryLiveBody): body is DeliveryMeasuresResponse =>
-  "flags_source" in body;
-const isPipeline = (body: DeliveryLiveBody): body is DeliveryPipelineResponse => "days" in body;
+const isTimeline = (body: DeliveryLiveBody): body is DeliveryTimelineResponse => "prs" in body;
 const isLegionBoard = (body: DeliveryLiveBody): body is LegionBoardResponse =>
   "columns" in body && "header" in body;
 
@@ -263,21 +237,17 @@ function parseView(text: string): DeliveryLiveView {
     throw new UsageError("--view is a JSON object");
   }
   const kind = "kind" in value ? value.kind : undefined;
-  if (kind === "timeline" || kind === "measures") {
+  if (kind === "timeline") {
     const window = "window" in value ? value.window : undefined;
     if (typeof window !== "object" || window === null) {
       throw new UsageError(
-        `a ${kind} view's "window" is {"preset": 7 | 14 | 28 | 84} or {"from": ..., "to": ...}`
+        `a timeline view's "window" is {"preset": 7 | 14 | 28 | 84} or {"from": ..., "to": ...}`
       );
     }
     if (!("query" in value) || typeof value.query !== "string") {
       throw new UsageError(
-        `a ${kind} view's "query" is the GET route's query string without from and to ("" for none)`
+        `a timeline view's "query" is the GET route's query string without from and to ("" for none)`
       );
-    }
-  } else if (kind === "pipeline") {
-    if ("at" in value && typeof value.at !== "string") {
-      throw new UsageError(`a pipeline view's "at" is an RFC 3339 time`);
     }
   } else if (kind === "legion") {
     if (!("project" in value) || typeof value.project !== "string" || value.project === "") {
@@ -286,9 +256,7 @@ function parseView(text: string): DeliveryLiveView {
       );
     }
   } else {
-    throw new UsageError(
-      `--view's "kind" is timeline, measures, pipeline or legion, not ${String(kind)}`
-    );
+    throw new UsageError(`--view's "kind" is timeline or legion, not ${String(kind)}`);
   }
   const view = value as DeliveryLiveView;
   return view;
@@ -598,7 +566,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   return held;
 }
 
-type Checked = Pick<ProbeCompareLine, "prs" | "runs" | "measures">;
+type Checked = Pick<ProbeCompareLine, "prs" | "runs" | "fields">;
 
 interface Read {
   readonly route: string;
@@ -620,14 +588,11 @@ function compareIds(
   return { equal: missing.length === 0 && extra.length === 0, extra, missing };
 }
 
-function differences(a: unknown, b: unknown, path: string, tolerance = 0): string[] {
+function differences(a: unknown, b: unknown, path: string): string[] {
   if (a === b) return [];
-  if (typeof a === "number" && typeof b === "number") {
-    return Math.abs(a - b) <= tolerance ? [] : [path];
-  }
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return [path];
-    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`, tolerance));
+    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`));
   }
   if (
     typeof a === "object" &&
@@ -640,27 +605,15 @@ function differences(a: unknown, b: unknown, path: string, tolerance = 0): strin
     const left = new Map<string, unknown>(Object.entries(a));
     const right = new Map<string, unknown>(Object.entries(b));
     const keys = [...new Set([...left.keys(), ...right.keys()])].sort();
-    return keys.flatMap((key) =>
-      differences(left.get(key), right.get(key), `${path}.${key}`, tolerance)
-    );
+    return keys.flatMap((key) => differences(left.get(key), right.get(key), `${path}.${key}`));
   }
   return [path];
-}
-
-function compareFields<F extends string>(
-  held: Readonly<Record<F, unknown>>,
-  answer: Readonly<Record<F, unknown>>,
-  fields: Readonly<Record<F, true>>
-): NonNullable<Checked["measures"]> {
-  const names = Object.keys(fields) as F[];
-  const differ = names.flatMap((field) => differences(held[field], answer[field], field));
-  return { differ, equal: differ.length === 0 };
 }
 
 export function compareLegionBoards(
   held: LegionBoardResponse,
   answer: LegionBoardResponse
-): NonNullable<Checked["measures"]> {
+): NonNullable<Checked["fields"]> {
   const without = (board: LegionBoardResponse) => {
     const { computed_at: _computed, telemetry, ...rest } = board;
     const { window: _window, ...kept } = telemetry;
@@ -671,7 +624,7 @@ export function compareLegionBoards(
 }
 
 function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
-  const query = (base: string, window: DeliveryTimelineWithMeasures["window"]) => {
+  const query = (base: string, window: DeliveryTimelineResponse["window"]) => {
     const params = new URLSearchParams(base);
     params.set("from", window.from);
     params.set("to", window.to);
@@ -680,51 +633,21 @@ function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
   switch (view.kind) {
     case "timeline": {
       if (!isTimeline(body)) throw new Error("the timeline view's snapshot is not a timeline body");
-      const params = query(view.query, body.window);
       return [
-        read<DeliveryTimelineWithMeasures>(`/api/v1/delivery/timeline?${params}`, (answer) => ({
-          measures: compareFields(body.measures, answer.measures, MEASURE_FIELDS),
-          prs: compareIds(
-            (body.prs ?? []).map((pr) => pr.id),
-            (answer.prs ?? []).map((pr) => pr.id)
-          ),
-          runs: compareIds(
-            (body.runs ?? []).map((run) => run.id),
-            (answer.runs ?? []).map((run) => run.id)
-          ),
-        })),
-        read<DeliveryMeasuresResponse>(`/api/v1/delivery/measures?${params}`, (answer) => ({
-          measures: compareFields(body.measures, answer, MEASURE_FIELDS),
-          prs: null,
-          runs: null,
-        })),
-      ];
-    }
-    case "measures": {
-      if (!isMeasures(body)) throw new Error("the measures view's snapshot is not a measures body");
-      return [
-        read<DeliveryMeasuresResponse>(
-          `/api/v1/delivery/measures?${query(view.query, body.window)}`,
+        read<DeliveryTimelineResponse>(
+          `/api/v1/delivery/timeline?${query(view.query, body.window)}`,
           (answer) => ({
-            measures: compareFields(body, answer, MEASURE_FIELDS),
-            prs: null,
-            runs: null,
+            fields: null,
+            prs: compareIds(
+              (body.prs ?? []).map((pr) => pr.id),
+              (answer.prs ?? []).map((pr) => pr.id)
+            ),
+            runs: compareIds(
+              (body.runs ?? []).map((run) => run.id),
+              (answer.runs ?? []).map((run) => run.id)
+            ),
           })
         ),
-      ];
-    }
-    case "pipeline": {
-      if (!isPipeline(body)) throw new Error("the pipeline view's snapshot is not a pipeline body");
-      const route =
-        view.at === undefined
-          ? "/api/v1/delivery/pipeline"
-          : `/api/v1/delivery/pipeline?${new URLSearchParams({ at: view.at })}`;
-      return [
-        read<DeliveryPipelineResponse>(route, (answer) => ({
-          measures: compareFields(body, answer, PIPELINE_FIELDS),
-          prs: null,
-          runs: null,
-        })),
       ];
     }
     case "legion": {
@@ -732,7 +655,7 @@ function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
       return [
         read<LegionBoardResponse>(
           `/api/v1/projects/${encodeURIComponent(view.project)}/legion/board`,
-          (answer) => ({ measures: compareLegionBoards(body, answer), prs: null, runs: null })
+          (answer) => ({ fields: compareLegionBoards(body, answer), prs: null, runs: null })
         ),
       ];
     }
@@ -760,7 +683,7 @@ async function compareRead(
     at: now(),
     equal: false,
     error: { code, message: reason },
-    measures: null,
+    fields: null,
     prs: null,
     route: route.route,
     runs: null,
@@ -783,7 +706,7 @@ async function compareRead(
     );
   }
   const checked = route.check(answer);
-  const equal = [checked.prs, checked.runs, checked.measures].every(
+  const equal = [checked.prs, checked.runs, checked.fields].every(
     (part) => part === null || part.equal
   );
   return {

@@ -313,10 +313,10 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			waits:   []time.Duration{200 * ms, 400 * ms, 800 * ms, 1000 * ms, 1000 * ms},
 		},
 		{
-			caller:  "B26 legionfacts heldBackoff (duty.Backoff)",
-			backoff: Backoff{Base: 250 * ms, Cap: 10 * sec},
+			caller:  "B26 delivery recordWatch backoff (duty.Backoff)",
+			backoff: Backoff{Base: 1 * sec, Cap: 30 * sec},
 			reading: byPrevious,
-			waits:   []time.Duration{250 * ms, 500 * ms, 1000 * ms, 2 * sec, 4 * sec, 8 * sec, 10 * sec, 10 * sec},
+			waits:   []time.Duration{1 * sec, 2 * sec, 4 * sec, 8 * sec, 16 * sec, 30 * sec, 30 * sec},
 		},
 		{
 			caller:  "B27 mergewindow passRetry",

@@ -940,14 +940,13 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
 	client := rig.dialBuild(t, "dev", asUser("alice"))
-	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
+	preset, query, session := 7, "repo=acme/widgets", "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	for _, test := range []struct {
 		name  string
 		frame LiveSubscribe
 	}{
 		{"a window", liveSubscribe("a", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveEventsView, Window: &DeliveryLiveWindow{Preset: &preset}}}, "")},
 		{"a query", liveSubscribe("b", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveEventsView, Query: &query}}, "")},
-		{"an at", liveSubscribe("c", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveEventsView, At: &at}}, "")},
 		{"a session", liveSubscribe("d", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveEventsView}, SessionID: &session}, "")},
 		{"a since that is not a number", liveSubscribe("e", eventsView(), `{"since":"seven"}`)},
 		{"a negative since", liveSubscribe("f", eventsView(), `{"since":"-1"}`)},

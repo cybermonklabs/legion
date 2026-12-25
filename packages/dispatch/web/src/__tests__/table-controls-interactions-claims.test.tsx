@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
-import type { DeliveryTimelineWithMeasures } from "../api/types";
+import type { DeliveryTimelineResponse } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { inboxIssue, setInboxViewport } from "../features/inbox/inbox-page-fixture";
@@ -16,7 +16,7 @@ import { installFakeLiveSockets, snapshotFrame } from "./live-socket-harness";
 import { answerRegistry } from "./registry-states";
 import { plannerAgent } from "./search-fixture";
 
-function deliverySnapshot(): DeliveryTimelineWithMeasures {
+function deliverySnapshot(): DeliveryTimelineResponse {
   const now = Date.now();
   const to = new Date(now).toISOString();
   const merged = new Date(now - 3_600_000).toISOString();
@@ -43,66 +43,6 @@ function deliverySnapshot(): DeliveryTimelineWithMeasures {
     },
     freshness,
     issue_titles: { "CORE-1": "Ship widgets" },
-    measures: {
-      computed_at: to,
-      flags_source: "none",
-      freshness,
-      measures: {
-        change_failure_rate: {
-          per_deploy: {
-            confirmed: 0,
-            confirmed_or_pending: 0,
-            pending: 0,
-            rate: 0,
-            rejected: 0,
-            reverts: 0,
-            total: 0,
-            upper_bound_rate: 0,
-          },
-          per_pr: { confirmed: 0, pending: 0, rate: 0, rejected: 0, reverts: 0, total: 0 },
-        },
-        daily: [],
-        deploy_frequency: {
-          deploys_with_prs: 0,
-          per_day: 0,
-          successful_deploys: 0,
-          with_prs_per_day: 0,
-        },
-        deploy_run_success: { cancelled: 0, concluded: 0, rate: null, reached_production: 0 },
-        lead_time: {
-          first_commit_to_production: {
-            max_minutes: null,
-            median_minutes: null,
-            p90_minutes: null,
-          },
-          merge_to_production: { max_minutes: null, median_minutes: null, p90_minutes: null },
-          opened_to_merge: { max_minutes: null, median_minutes: null, p90_minutes: null },
-          opened_to_production: { max_minutes: null, median_minutes: null, p90_minutes: null },
-        },
-        rework_share: 0,
-        time_to_restore: { median_minutes: null },
-      },
-      status: {
-        change_failure_rate: null,
-        change_failure_rate_upper_bound: null,
-        deploy_run_success: null,
-        deploys_per_day: false,
-        merge_to_production: null,
-        merge_to_production_median: null,
-        opened_to_merge: null,
-        unowned_p0: true,
-      },
-      targets: {
-        change_failure_rate: 0.05,
-        deploy_run_success_rate: 0.9,
-        deploys_per_day: 20,
-        merge_to_production_minutes: 45,
-        opened_to_merge_median_minutes: 60,
-        unowned_p0: 0,
-      },
-      unowned_p0: [],
-      window,
-    },
     prs: [
       {
         additions: 12,

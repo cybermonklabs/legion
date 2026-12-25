@@ -374,11 +374,8 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 
 func shotLiveViews(issue string) map[string]LiveView {
 	from, to := pipelineFixtureTime(26, 0, 0), pipelineFixtureTime(33, 0, 0)
-	at := pipelineFixtureTime(32, 12, 0)
 	return map[string]LiveView{
 		deliveryLiveTimeline: {DeliveryLiveView: timelineRange(from, to, "")},
-		deliveryLiveMeasures: {DeliveryLiveView: measuresRange(from, to, "")},
-		deliveryLivePipeline: {DeliveryLiveView: livePipelineView(&at)},
 		legionIssueView:      {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
 		liveEventsView:       eventsView(),
 	}

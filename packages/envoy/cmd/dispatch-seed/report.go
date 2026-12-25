@@ -41,8 +41,7 @@ var reportTables = []string{
 	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
 	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",
 	"events", "embeddings", "search_term_stats", "search_term_totals",
-	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
-	"issue_facts", "issue_facts_computed", "issue_filings",
+	"legion_settings", "legion_current", "workflow_nodes", "workflow_tuples",
 }
 
 func (r *seedRun) report(ctx context.Context) error {

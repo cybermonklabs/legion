@@ -330,8 +330,8 @@ var _ = declareRoute(routeDecl{
 		"yes. state is pass, fail, no_result or unread.\n\n" +
 		"The run conclusion supplies case. success passes. failure, timed_out, action_required, " +
 		"startup_failure, stale and unlisted completed conclusions fail. neutral, skipped, cancelled, " +
-		"not_completed, absent, ambiguous, no_head and not_derived_at give no_result. The read classes a conclusion as the " +
-		"measures do (delivery.ProofOfCheckRun, measures.OutcomeOf), by cievidence.Conclusion.Class, which gives each " +
+		"not_completed, absent, ambiguous, no_head and not_derived_at give no_result. The read classes a conclusion as " +
+		"delivery.ProofOfCheckRun does, by cievidence.Conclusion.Class, which gives each " +
 		"conclusion GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, " +
 		"no result, cancelled or not completed.\n\n" +
 		routeDescriptionNumbers.Sprintf("detail names the case in at most %d runes.\n\n", ciUnreadDetailRunes) +

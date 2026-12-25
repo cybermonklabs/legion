@@ -84,78 +84,33 @@ Colouring the merges by Parent agent adds **Own colour and lane**: the values yo
 get a colour of their own, and a lane of their own when swimlanes are on, and every other value
 shares one **Other** colour and lane. With none chosen, the colours and lanes are as usual.
 
-## The measures route
+## Deploys and lead time
 
-The Delivery page no longer shows the delivery measures. `GET /api/v2/delivery/measures` (see
-[For agents](#for-agents)) still computes them from the facts Dispatch stores, by these
-definitions, and judges each against its target: **met**, **missed**, or no data when the window
-holds nothing to measure. Its `measures.daily` gives the per-day figures; a day the window only
-partly covers is marked partial.
+A **deploy** is a run of the deploy workflow on `main` whose production job succeeded: a job named
+in **Production jobs** in **Settings → Delivery timeline** (a renamed job lists its old and new
+names) and, when **Production apply step** names a step, one whose step of that name succeeded
+too, so a run that stood down without applying is no deploy. Runs on other branches are not
+deploys.
 
-- **Deploy**: a run of the deploy workflow on `main` whose production job succeeded: a job named
-  in **Production jobs** in **Settings → Delivery timeline** (a renamed job lists its old and new
-  names) and, when **Production apply step** names a step, one whose step of that name succeeded
-  too, so a run that stood down without applying is no deploy. A run counts on the day it started.
-  Runs on other branches count in no figure.
-- **Deploys a day**: deploys in the window divided by the window's length in days.
-- **Lead time**: from a pull request's merge to the first deploy of its repository, recorded and
-  deployed at or after the merge, whose commit holds the merge commit. Dispatch asks GitHub once
-  for each pair of a deploy and a merge, and keeps the answer, so a pull request merged just before
-  a deploy can read as waiting for up to a few reconcile passes. A rollback deploys no pull request
-  again. A pull request merged before its repository's first recorded deploy reads deployed but
-  counts no lead time, since Dispatch has no record of the deploy that shipped it first: the list
-  leaves its **Lead time** empty and sorts it last, and its details say `not measured: merged
-  before the first recorded deploy`. The route answers the median, the 90th percentile and the
-  longest, and the time from the first commit and from opening the pull request.
-- **Pull request open → merge**: the median and 90th percentile, over every pull request merged in
-  the window.
-- **Change failure rate**: confirmed failed changes over deploys and over pull requests. Only a
-  flag the dora role holder has confirmed counts; pending flags are counted separately, as the rate
-  if every one were confirmed. Until flags are recorded the rate is zero, and `flags_source` is
-  `none`.
-- **Time to restore**: the median time from a broken pull request's deploy to its fix's deploy,
-  over confirmed flags.
-- **Rework share**: pull requests whose title starts with `fix`, `revert` or `hotfix`, over all
-  pull requests merged in the window.
-- **Deploy runs reaching production**: runs that reached the production job, over runs that
-  concluded success or failure. A cancelled run is not an attempt, and the route counts it apart.
-- **P0 issues with no owner**: open issues that work at P0, by a priority of their own or one they
-  inherit from an issue above them, with neither a claim nor a route, in every project. It follows
-  neither the window nor the filters.
-
-The filters narrow every figure drawn from pull requests: lead time, rework share and the per-pull
-request failure rate. Deploys and runs follow the window alone, and a deploy counts as one that
-shipped a pull request when it is, for at least one pull request, the first production deploy that
-contains it, whenever that pull request merged and whatever the filters.
-
-## The targets
-
-| Figure | Target |
-| --- | --- |
-| Deploys a day | at least 20 |
-| Change failure rate, per deploy | under 5% |
-| Merge → production, for every change | under 45 minutes |
-| Pull request open → merge, median | under 60 minutes |
-| Deploy runs reaching production | at least 90% |
-| P0 issues with no owner | 0 |
-
-"Under" is met strictly below the target. "At least" is met at the target.
+A pull request's **Lead time** runs from its merge to the first deploy of its repository, recorded
+and deployed at or after the merge, whose commit holds the merge commit. Dispatch asks GitHub once
+for each pair of a deploy and a merge, and keeps the answer, so a pull request merged just before
+a deploy can read as waiting for up to a few reconcile passes. A rollback deploys no pull request
+again. A pull request merged before its repository's first recorded deploy reads deployed but
+counts no lead time, since Dispatch has no record of the deploy that shipped it first: the list
+leaves its **Lead time** empty and sorts it last, and its details say `not measured: merged
+before the first recorded deploy`.
 
 ## For agents
 
-`GET /api/v2/delivery/measures?from=<RFC 3339>&to=<RFC 3339>` answers these figures, the
-targets, whether each is met, and the unowned P0 issues. It takes the timeline's parameters:
-`from` and `to` (the last seven days when both are left out, at most 84 days apart), `q` for the
-search, and any filter repeated for several values, such as `&repo=acme/widgets&priority=P0`. Any
-signed-in person or agent token reads it. `GET /api/v2/delivery/timeline` carries the same
-answer as its `measures` for its own window and filters, so an agent reading both needs only the
-timeline. The routes and the page's live updates compute from the same stored facts with the same
-code, so they agree. A project's Delivery and Pipeline tabs read other routes, whose numbers the
-telemetry store computes, so they need not agree with these. `flags_source` says whether recorded
-flags fed the change failure rate;
-`none` means no flags are recorded yet. The delivery routes answer alike at the same paths under
-the deprecated `/api/v1` until a deployment ends it
-([The HTTP API](/legion/dispatch/running-dispatch/#the-http-api)).
+`GET /api/v2/delivery/timeline?from=<RFC 3339>&to=<RFC 3339>` answers the page's pull requests,
+runs and counts. It takes `from` and `to` (the last seven days when both are left out, at most 84
+days apart), `q` for the search, and any filter repeated for several values, such as
+`&repo=acme/widgets&priority=P0`. Any signed-in person or agent token reads it. The route and the
+page's live updates compute from the same stored facts with the same code, so they agree. A
+project's Delivery and Pipeline tabs read other routes, whose numbers the telemetry store
+computes. The delivery routes answer alike at the same paths under the deprecated `/api/v1` until
+a deployment ends it ([The HTTP API](/legion/dispatch/running-dispatch/#the-http-api)).
 
 `GET /ws/live` is the one websocket each browser tab keeps open for all of its live views.
 A signed-in person's upgrade must carry a nonempty `web_build` query parameter; otherwise Dispatch refuses it before upgrading with HTTP 400 `WEB_BUILD_REQUIRED`.
@@ -170,8 +125,8 @@ Every client message is one JSON object:
 ```
 
 `sub` identifies that subscription in every response. `unsubscribe` with the same `sub` ends it.
-A delivery view is `timeline` or `measures` with its window and GET-route query, or `pipeline`
-with optional `at`; it may resume with `{"seq":"…","revs":{…}}`. An event-feed view is
+A delivery view is `timeline` with its window and GET-route query; it may resume with
+`{"seq":"…","revs":{…}}`. An event-feed view is
 `{"kind":"events"}` and resumes with `{"since":"<event id>"}`. An agent view is
 `{"kind":"agent","session_id":"<uuid>"}` and never has a resume. A resume of the wrong shape, or
 a resume that carries a member its view does not take, is an `INVALID_FRAME` error. Any other
@@ -247,7 +202,8 @@ first connection does not open by then, or is refused, the probe ends with exit 
 connection that is refused or does not open is dialled again, as the page does. When `--minutes`
 is up, the probe writes an `end` line, `{ at, type: "end" }`; a signal, a refusal or a failure
 writes none. When the time is up, `--compare` reads the GET routes for the last window it applied
-and writes, for each, whether the pull request ids, run ids and every measure equal what it holds;
+and writes, for each, whether the pull request ids and run ids equal what it holds (for a legion
+view, whether the board's every field but `computed_at` does, as `fields`);
 it exits 1 when one does not, when no snapshot arrived to compare, or when a read receives nothing
 for `--read-within <seconds>`, a time that starts over as each piece of the answer arrives; without
 that flag a read has the page's own request deadline, `REQUEST_DEADLINE_MS` (30 s).
@@ -329,8 +285,8 @@ beside a `telemetry` member whose `state` is `configured`, `not_configured` or `
 moment the failing jobs look back from; left out, it is now. A person or token that does not see
 the project is answered `404 PROJECT_NOT_FOUND`, as for a project that does not exist.
 
-The global Pipeline page is gone. `GET /api/v2/delivery/pipeline` still answers the numbers it
-showed, which Dispatch computes from the facts it stores; its optional `at` works as above.
+The global Pipeline page is gone, and with it `GET /api/v2/delivery/pipeline` and
+`GET /api/v2/delivery/measures`, the numbers Dispatch computed from the facts it stores.
 
 ## Merge window
 

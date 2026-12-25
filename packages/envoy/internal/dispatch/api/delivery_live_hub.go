@@ -177,19 +177,17 @@ type hubGeneration struct {
 	ready                                           chan struct{}
 	wakeWork, wakeChanges, wakeFreshness, connected chan struct{}
 	barrier                                         chan chan struct{}
-	feeds                                           chan hubEventFeed
+	feeds                                           chan relaySubscription
 
 	views map[string]*deliveryView
 	conns map[deliveryLiveConn]map[string]*deliverySub
 
-	change  delivery.ChangeCursor
-	epoch   int64
-	p0      map[string]struct{}
-	p0Heard map[string]bool
-	fresh   deliveryFreshnessHeard
-	sent    deliveryFreshnessVerdict
-	known   bool
-	heard   int64
+	change delivery.ChangeCursor
+	epoch  int64
+	fresh  deliveryFreshnessHeard
+	sent   deliveryFreshnessVerdict
+	known  bool
+	heard  int64
 }
 
 type hubClock interface {
@@ -217,17 +215,16 @@ type deliveryView struct {
 	computing             bool
 	marks                 map[string]int
 	reading               bool
-	heardIssues           map[string]bool
+	heardIssues           map[string]struct{}
 	heardSessions         map[string]string
 	settings              delivery.DeliverySettings
 	pop                   deliveryPopulation
-	pipe                  pipelinePopulation
 	readFrom              time.Time
 	body                  *deliveryLiveEncoded
 	seq                   int64
 	readingSeq            int64
 	changedAt             *time.Time
-	from, at              time.Time
+	from                  time.Time
 	expiry                time.Time
 	issues, ancestors     map[string]struct{}
 	sessions              map[string]string
@@ -249,7 +246,6 @@ type deliveryLiveSpec struct {
 	preset      int
 	from, to    time.Time
 	query       url.Values
-	at          *time.Time
 	project     string
 	visible     []string
 	issue       string
@@ -422,10 +418,9 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 		ready:    make(chan struct{}),
 		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), wakeFreshness: make(chan struct{}, 1), connected: make(chan struct{}, 1),
 		barrier: make(chan chan struct{}),
-		feeds:   make(chan hubEventFeed),
+		feeds:   make(chan relaySubscription),
 		views:   map[string]*deliveryView{},
 		conns:   map[deliveryLiveConn]map[string]*deliverySub{},
-		p0:      map[string]struct{}{},
 	}
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",

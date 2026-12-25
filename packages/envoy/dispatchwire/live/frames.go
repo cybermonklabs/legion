@@ -13,16 +13,15 @@ type DeliveryLiveWindow struct {
 	To     *string `json:"to,omitempty"`
 }
 
-// DeliveryLiveView is one view a page shows. A timeline or measures view names its Window and
-// Query, the query string the page would send to the GET route without from/to (search and every
-// facet); a pipeline view names at most an At; a legion view names its Project and nothing else,
-// since the board has no window; and a legion_issue view names its Issue and nothing else, which
-// is all GET /api/v1/issues/{key}/legion reads.
+// DeliveryLiveView is one view a page shows. A timeline view names its Window and Query, the
+// query string the page would send to the GET route without from/to (search and every facet); a
+// legion view names its Project and nothing else, since the board has no window; and a
+// legion_issue view names its Issue and nothing else, which is all GET
+// /api/v1/issues/{key}/legion reads.
 type DeliveryLiveView struct {
 	Kind    string              `json:"kind"`
 	Window  *DeliveryLiveWindow `json:"window,omitempty"`
 	Query   *string             `json:"query,omitempty"`
-	At      *string             `json:"at,omitempty"`
 	Project *string             `json:"project,omitempty"`
 	Issue   json.RawMessage     `json:"issue,omitempty"`
 }

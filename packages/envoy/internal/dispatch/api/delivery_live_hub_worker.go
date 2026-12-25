@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -121,13 +120,11 @@ type deliveryViewRead struct {
 	changedAt         *time.Time
 	settings          delivery.DeliverySettings
 	pop               deliveryPopulation
-	pipe              pipelinePopulation
-	from, at          time.Time
+	from              time.Time
 	body              deliveryLiveEncoded
 	expiry            time.Time
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
-	p0                map[string]struct{}
 	prs, runs         int
 	unfetchable       int
 	times             deliveryRecomputeTimes
@@ -157,10 +154,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	if err == nil {
 		h.holdLegionSubsLocked(g, view, checks, now)
 	}
-	if read.p0 != nil {
-		g.installP0Locked(read.p0)
-	}
-	g.p0Heard = nil
 	sent := 0
 	switch {
 	case g.views[spec.key] != view:
@@ -186,9 +179,9 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		if g.epoch != epoch {
 			read.seq, read.changedAt = 0, nil
 		}
-		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
+		view.settings, view.pop, view.readFrom = read.settings, read.pop, read.from
 		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
-		view.from, view.at, view.expiry = read.from, read.at, read.expiry
+		view.from, view.expiry = read.from, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
 		if spec.kind == legionBoardView {
@@ -253,18 +246,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil
 	}
-	if classes.unownedP0 {
-		g.p0Heard = map[string]bool{}
-	}
 	h.mu.Unlock()
-	if classes.unownedP0 {
-		started = time.Now()
-		read.p0, err = delivery.OpenP0Keys(ctx, pool)
-		read.times.read += time.Since(started)
-		if err != nil {
-			return read, err
-		}
-	}
 	now := h.clock.Now()
 	started = time.Now()
 	body, err := classes.read(h, ctx, spec, now, &read)
@@ -302,31 +284,6 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 	return answer, nil
 }
 
-func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	pool := h.server.deps.Store.Pool
-	var err error
-	if read.settings, err = delivery.GetSettings(ctx, pool); err != nil {
-		return nil, err
-	}
-	read.at = now
-	if spec.at != nil {
-		read.at = *spec.at
-	}
-	if read.pipe, err = h.server.readPipelinePopulation(ctx, read.settings, read.at); err != nil {
-		return nil, err
-	}
-	computing := time.Now()
-	body := deliveryPipelineCompute(read.settings, read.pipe, read.at, now)
-	if spec.at == nil {
-		read.expiry = pipelineNextExpiry(read.pipe, now)
-	}
-	read.from = measures.WindowStart(read.at)
-	read.prs, read.runs = len(read.pipe.leadTimes.prs), len(read.pipe.checks.Runs)+len(read.pipe.deploys.Runs)
-	read.unfetchable = read.pipe.leadTimes.unfetchable
-	read.times.compute = time.Since(computing)
-	return body, nil
-}
-
 func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	pool := h.server.deps.Store.Pool
 	var err error
@@ -337,16 +294,12 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if spec.preset > 0 {
 		from, to = now.Add(-spec.days()), now
 	}
-	if read.pop, err = h.server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
+	if read.pop, err = h.server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query); err != nil {
 		return nil, err
 	}
 	read.issues = map[string]struct{}{}
 	read.sessions = map[string]string{}
-	labeled := read.pop.labeled()
 	name := func(issue *string, sessions []string) {
-		if !labeled {
-			return
-		}
 		if issue != nil {
 			read.issues[*issue] = struct{}{}
 		}
@@ -364,12 +317,12 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 		return nil, err
 	}
 	computing := time.Now()
-	body := deliveryLiveCompute(spec.kind, read.settings, read.pop, from, to, now)
+	body := deliveryTimelineCompute(read.settings, read.pop, from, to)
 	if spec.preset > 0 {
 		read.expiry = nextExpiry(read.pop, spec.days(), now)
 	}
 	read.from = from
-	read.prs, read.runs = len(read.pop.prs), len(read.pop.applyRuns)+len(read.pop.windowRuns)
+	read.prs, read.runs = len(read.pop.prs), len(read.pop.applyRuns)
 	read.unfetchable = read.pop.unfetchable
 	read.times.compute = time.Since(computing)
 	return body, nil
@@ -379,30 +332,18 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	started := time.Now()
 	h.mu.Lock()
 	view.computing = true
-	spec, settings, pop, pipe := view.spec, view.settings, view.pop, view.pipe
+	spec, settings, pop := view.spec, view.settings, view.pop
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
 	now := h.clock.Now()
 	var times deliveryRecomputeTimes
 	computing := time.Now()
-	var body any
-	var from, at, expiry time.Time
-	var prs, runs int
-	if spec.kind == deliveryLivePipeline {
-		at = now
-		narrowed := pipe.narrowedTo(settings, at)
-		body = deliveryPipelineCompute(settings, narrowed, at, now)
-		expiry = pipelineNextExpiry(narrowed, now)
-		from = measures.WindowStart(at)
-		prs, runs = len(narrowed.leadTimes.prs), len(narrowed.checks.Runs)+len(narrowed.deploys.Runs)
-	} else {
-		from = now.Add(-spec.days())
-		narrowed := pop.narrowedTo(settings, from)
-		body = deliveryLiveCompute(spec.kind, settings, narrowed, from, now, now)
-		expiry = nextExpiry(narrowed, spec.days(), now)
-		prs, runs = len(narrowed.prs), len(narrowed.applyRuns)+len(narrowed.windowRuns)
-	}
+	from := now.Add(-spec.days())
+	narrowed := pop.narrowedTo(settings, from)
+	body := deliveryTimelineCompute(settings, narrowed, from, now)
+	expiry := nextExpiry(narrowed, spec.days(), now)
+	prs, runs := len(narrowed.prs), len(narrowed.applyRuns)
 	times.compute = time.Since(computing)
 	encoding := time.Now()
 	encoded, revision, err := encodeDeliveryBody(spec.kind, body)
@@ -417,7 +358,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 		slog.Error("dispatch: delivery live expiry could not encode its body", "view", spec.kind, "error", err)
 		view.expiry = time.Time{}
 	default:
-		view.body, view.from, view.at, view.expiry = &encoded, from, at, expiry
+		view.body, view.from, view.expiry = &encoded, from, expiry
 		sending := time.Now()
 		sent = h.sendLocked(g, view)
 		times.diff = time.Since(sending)
@@ -457,13 +398,6 @@ func recomputeMarks(marks map[string]int) string {
 		field = strconv.AppendInt(field, int64(marks[kind]), 10)
 	}
 	return string(field)
-}
-
-func deliveryLiveCompute(kind string, settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) any {
-	if kind == deliveryLiveTimeline {
-		return deliveryTimelineCompute(settings, pop, from, to, now)
-	}
-	return deliveryMeasuresCompute(settings, pop, from, to, now)
 }
 
 func (h *deliveryHub) sendLocked(g *hubGeneration, view *deliveryView) int {

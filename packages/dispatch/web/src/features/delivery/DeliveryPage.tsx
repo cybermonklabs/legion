@@ -5,7 +5,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { isDeliveryNotConfigured } from "../../api/client";
 import { queryString } from "../../api/paths";
 import { deliveryTimelineQuery } from "../../api/queries";
-import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
+import type { DeliverySessionGroup, DeliveryTimelineResponse } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
@@ -384,7 +384,7 @@ function DeliveryControls({
   counted: boolean;
   data:
     | Pick<
-        DeliveryTimelineWithMeasures,
+        DeliveryTimelineResponse,
         | "facet_counts"
         | "components"
         | "issue_titles"

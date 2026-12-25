@@ -14,7 +14,7 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
+import { seedDeliveryFixture, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { blockId } from "./editor";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
@@ -601,7 +601,6 @@ export async function seedReviewRoutes({
   const issue = workspace.issues.workflow;
 
   await seedDeliveryFixture();
-  await seedPipelineRows();
 
   await sql(
     `UPDATE delivery_settings

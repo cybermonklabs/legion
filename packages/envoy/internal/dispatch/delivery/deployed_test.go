@@ -171,8 +171,8 @@ func TestDeployedEventWaitsForAShippingRun(t *testing.T) {
 }
 
 // TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository: a pull request row keeps GitHub's
-// spelling of its repository, Acme/Widgets, and the settings hold acme/widgets: the waiting line,
-// a deploy's earlier pull requests and the issue.deployed pass all read it.
+// spelling of its repository, Acme/Widgets, and the settings hold acme/widgets: the waiting line
+// and the issue.deployed pass both read it.
 func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -186,10 +186,6 @@ func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) 
 	}
 	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
 	attributeLinearHistory(t, ctx, pool, settings.DeployRepo, settings.Production())
-	deploys, err := ReadDeploys(ctx, pool, settings, merged.Add(30*time.Minute), merged.Add(3*time.Hour))
-	if err != nil || len(deploys.Earlier) != 1 {
-		t.Errorf("the deploy's earlier pull requests = %+v, %v; want Acme/Widgets#501", deploys.Earlier, err)
-	}
 	if written, err := RecordDeployedEvents(ctx, pool, settings, events.NewBroker()); err != nil || written != 1 {
 		t.Errorf("RecordDeployedEvents wrote %d events, %v; want 1", written, err)
 	}

@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags farm
-
 go_library(
     name = "legionbench",
     srcs = [
@@ -28,8 +26,6 @@ go_library(
 go_test(
     name = "legionbench_test",
     srcs = [
-        "change_lock_holds_farm_test.go",
-        "facts_read_farm_test.go",
         "load_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legionbench/legionbench_test.tsv",
@@ -39,15 +35,9 @@ go_test(
     embed = [":legionbench"],
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/testcleanup",
-        "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

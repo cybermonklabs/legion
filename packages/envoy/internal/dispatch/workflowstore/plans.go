@@ -41,17 +41,6 @@ var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 // document, its version and its tasks.
 var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}
 
-// PlansChannel is the Postgres notification channel a write of a plan signals its issue on, with
-// the issue's key as its payload. A plan is an input of the issue's stored Legion facts, since the
-// metrics' fallback timeline orders the issue's phases by it, and the rows its write appends carry
-// no source event (NoEvent), so the Legion facts consumer listens on this channel to compute the
-// issue's row again (legionfacts.WorkflowSignals); the plan's own event, `plan.recorded`, is the
-// route's (api/plans.go). PutPlan sends it as PutStep sends RunsChannel: inside the write's
-// own transaction, so Postgres delivers it at the commit, to every Dispatch process that listens,
-// and never for a write rolled back; and only where the write appended a tuple, so a write that
-// arrives late, twice or out of order, which changes nothing, sends nothing.
-const PlansChannel = "dispatch_workflow_plans"
-
 // PutPlan records one generation's plan inside the caller's transaction and returns it as stored.
 // The Legion daemon writes it under one ID for the run, at the start and at each later version
 // of the owner's plan it takes. The first write links the node to the issue and fixes its maker.
@@ -69,10 +58,8 @@ const PlansChannel = "dispatch_workflow_plans"
 // document and version. A task's needs and its attesters each name tasks of the plan, and an
 // attester's place counts from 1. Invalid input is refused ErrPlanInput before writing.
 //
-// Only a write that appends a tuple signals PlansChannel. It sends the signal in the caller's
-// transaction so it reaches listeners at commit, not if the write rolls back. It answers the
-// fields it set beside the plan, as PutStep answers a run's, so its caller can append its event
-// for them; a write that set none answers none.
+// It answers the fields it set beside the plan, as PutStep answers a run's, so its caller can
+// append its event for them; a write that set none answers none.
 func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, []string, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
@@ -123,11 +110,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 		return Plan{}, nil, fmt.Errorf("%w: plan %s is part of %s, and this write names %s", ErrPlanOtherIssue, id, other.issue, write.Issue)
 	case err != nil:
 		return Plan{}, nil, err
-	}
-	if len(set) > 0 {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, PlansChannel, write.Issue); err != nil {
-			return Plan{}, nil, fmt.Errorf("signal the plans of %s: %w", write.Issue, err)
-		}
 	}
 	plan, err := planFrom(id, written.attributes)
 	if err != nil {

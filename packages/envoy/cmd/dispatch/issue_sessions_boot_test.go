@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,10 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -69,11 +66,6 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	database, wantPairs := openOwedFillDB(t)
 	databaseURL := databaseURLOf(t, database)
 
-	before, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, time.Now().UTC())
-	if err != nil {
-		t.Fatalf("compute the facts of %s before the fill: %v", issueSessionsBootProject, err)
-	}
-
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin helper transaction: %v", err)
@@ -119,26 +111,8 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	gotPairs := readIssueSessions(t, ctx, database.Pool)
 	requireSameIssueSessions(t, gotPairs, wantPairs)
 
-	factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
-	passAt, build := factsPassOf(t, ctx, database.Pool, issueSessionsBootProject)
-	after, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, passAt)
-	if err != nil {
-		t.Fatalf("compute the facts of %s from the filled issue_sessions at %s: %v", issueSessionsBootProject, passAt, err)
-	}
-	if len(after) == 0 {
-		t.Fatalf("the facts computation answers no row of %s from the filled issue_sessions at %s, so the comparison holds nothing",
-			issueSessionsBootProject, passAt)
-	}
-	if moved := requireFactsAsComputed(t, ctx, database, issueSessionsBootProject, build, after); len(moved) == 0 {
-		t.Logf("the %d issue_facts rows the first facts pass wrote at %s are the rows the facts computation gives from the filled issue_sessions",
-			len(after), passAt.Format(time.RFC3339Nano))
-	}
-	explaintest.RequireControlFails(t, "facts computed from the clone before the fill, with no pairs", "the control",
-		"facts a pass computed before the fill from facts it computed after it", nil, func(tb testing.TB) {
-			requireFactsAsComputed(tb, ctx, database, issueSessionsBootProject, build, before)
-		})
-	t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening, wrote %d issue_facts rows",
-		len(gotPairs), factRows)
+	t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening",
+		len(gotPairs))
 }
 
 func openOwedFillDB(t *testing.T) (*store.Store, map[issueSessionPair]time.Time) {
@@ -158,9 +132,6 @@ func openOwedFillDB(t *testing.T) (*store.Store, map[issueSessionPair]time.Time)
 	}
 	if fillCount != 1 || !notStarted {
 		t.Fatalf("issue_sessions_fill before boot: rows=%d notStarted=%v, want 1 row with null cursor", fillCount, notStarted)
-	}
-	if n := countRows(t, ctx, database.Pool, `select count(*) from issue_facts`); n != 0 {
-		t.Fatalf("issue_facts holds %d rows before boot, want 0", n)
 	}
 
 	wantPairs := readMainIssueSessions(t, ctx, database.Pool)
@@ -223,11 +194,6 @@ func requireBootBlocked(t *testing.T, ctx context.Context, database *store.Store
 		t.Fatalf("Dispatch logged its listening line while FillIssueSessions was still blocked on the table lock:\n%s",
 			process.Output.String())
 	}
-
-	if factRows := countRows(t, ctx, database.Pool, `select count(*) from issue_facts`); factRows != 0 {
-		t.Fatalf("issue_facts holds %d rows while FillIssueSessions is still blocked on the table lock:\n%s",
-			factRows, process.Output.String())
-	}
 	return waiters
 }
 
@@ -289,58 +255,6 @@ func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *
 		}
 		return readWith(waiters, process.Output), true
 	})
-}
-
-func waitForIssueFacts(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, project string) int {
-	t.Helper()
-	return testwait.Until(t, "Dispatch to write issue_facts for "+project, func() (withOutput[int], bool) {
-		rows := countRows(t, ctx, database.Pool, `select count(*) from issue_facts where project_key = $1`, project)
-		select {
-		case <-process.Exited:
-			t.Fatalf("Dispatch exited before writing issue_facts for %s (%s):\n%s",
-				project, process.Cmd.ProcessState, process.Output.String())
-		default:
-		}
-		return readWith(rows, process.Output), rows > 0
-	}).read
-}
-
-func factsPassOf(t *testing.T, ctx context.Context, pool *store.Pool, project string) (time.Time, string) {
-	t.Helper()
-	var builds int
-	var build string
-	var at time.Time
-	if err := pool.QueryRow(ctx, `
-		select count(distinct written_build), min(written_build), max(updated_at)
-		  from issue_facts
-		 where project_key = $1
-	`, project).Scan(&builds, &build, &at); err != nil {
-		t.Fatalf("read the facts pass of %s: %v", project, err)
-	}
-	if builds != 1 {
-		t.Fatalf("issue_facts of %s holds %d builds, want the one build of the first facts pass", project, builds)
-	}
-	return at, build
-}
-
-func requireFactsAsComputed(tb testing.TB, ctx context.Context, database *store.Store, project, build string, rows []legionfacts.Row) []string {
-	tb.Helper()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		tb.Fatalf("begin the facts comparison's transaction: %v", err)
-	}
-	moved, err := legionfacts.WriteProject(ctx, tx, legionfacts.ProjectWrite{Project: project, Rows: rows, Whole: true, Build: build})
-	if rollbackErr := tx.Rollback(context.Background()); rollbackErr != nil {
-		err = errors.Join(err, fmt.Errorf("roll back: %w", rollbackErr))
-	}
-	if err != nil {
-		tb.Fatalf("write the computed facts of %s in a transaction rolled back: %v", project, err)
-	}
-	if len(moved) > 0 {
-		tb.Errorf("issue_facts of %s is not what the facts computation gives: a whole write of its %d rows under build %q moves %d stored rows: %s",
-			project, len(rows), build, len(moved), strings.Join(moved, ", "))
-	}
-	return moved
 }
 
 func countRows(t *testing.T, ctx context.Context, pool *store.Pool, query string, args ...any) int {

@@ -36,13 +36,14 @@ var repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
 
 var actor = model.Actor{Kind: "system", ID: "legionbench"}
 
+// Spec is one load: the moment the history ends, the seed of every draw, the scale, the run rate
+// and the daemon INFRA's setting names.
 type Spec struct {
-	Now       time.Time
-	Seed      uint64
-	Scale     float64
-	TenTimes  bool
-	StateURL  string
-	FirstRead bool
+	Now      time.Time
+	Seed     uint64
+	Scale    float64
+	TenTimes bool
+	StateURL string
 }
 
 func (s Spec) scaled(count float64, floor int) int {
@@ -52,12 +53,9 @@ func (s Spec) scaled(count float64, floor int) int {
 type Counts map[string]int64
 
 var countedTables = []string{
-	"projects", "issues", "events", "handoffs", "legion_observations", "legion_settings",
+	"projects", "issues", "events", "handoffs", "legion_current", "legion_settings",
 	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "session_titles", "issue_sessions",
-	"issue_facts", "issue_facts_computed", "delivery_changes_pending",
 }
-
-var consumerTables = []string{"issue_facts", "issue_filings", "issue_facts_cursor", "issue_facts_computed", "delivery_changes_pending"}
 
 func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, error) {
 	switch {
@@ -70,15 +68,6 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	}
 	spec.Now = spec.Now.UTC()
 	pool := database.Pool
-	if spec.FirstRead {
-		held, err := existingTables(ctx, pool, []string{"issue_facts", "issue_facts_computed"})
-		if err != nil {
-			return nil, err
-		}
-		if len(held) != 2 {
-			return nil, fmt.Errorf("a FirstRead load is for the server's first whole read of the Legion facts, and this database holds only %v of issue_facts and issue_facts_computed", held)
-		}
-	}
 	if err := checkEmpty(ctx, pool); err != nil {
 		return nil, err
 	}
@@ -90,7 +79,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err != nil {
 		return nil, err
 	}
-	step("INFRA's issues, events, handoffs and observations")
+	step("INFRA's issues, events, handoffs and daemon state")
 	if err := writeDelivery(ctx, pool, spec, history); err != nil {
 		return nil, err
 	}
@@ -98,7 +87,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err := settleNumbers(ctx, pool, []string{Project}); err != nil {
 		return nil, err
 	}
-	if err := resetConsumers(ctx, pool); err != nil {
+	if err := keywordFillCaughtUp(ctx, pool); err != nil {
 		return nil, err
 	}
 	if err := analyzeLoaded(ctx, pool); err != nil {
@@ -108,10 +97,6 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	counts, err := count(ctx, pool)
 	if err != nil {
 		return nil, err
-	}
-	if spec.FirstRead && (counts["issue_facts"] != 0 || counts["issue_facts_computed"] != 0) {
-		return nil, fmt.Errorf("a FirstRead load leaves issue_facts empty and no build in issue_facts_computed, and the load ends with %d and %d rows",
-			counts["issue_facts"], counts["issue_facts_computed"])
 	}
 	return counts, nil
 }
@@ -145,19 +130,6 @@ func checkEmpty(ctx context.Context, pool *store.Pool) error {
 		return fmt.Errorf("the database holds %d projects, %d issues, %d pull requests and %d runs: load into a database the server migrated and nothing wrote", projects, issues, pullRequests, runs)
 	}
 	return nil
-}
-
-func resetConsumers(ctx context.Context, pool *store.Pool) error {
-	held, err := existingTables(ctx, pool, consumerTables)
-	if err != nil {
-		return err
-	}
-	if len(held) > 0 {
-		if _, err := pool.Exec(ctx, `truncate `+strings.Join(held, ", ")); err != nil {
-			return fmt.Errorf("reset the Legion facts consumer (%s): %w", strings.Join(held, ", "), err)
-		}
-	}
-	return keywordFillCaughtUp(ctx, pool)
 }
 
 func keywordFillCaughtUp(ctx context.Context, pool *store.Pool) error {
@@ -233,6 +205,8 @@ func (c Counts) Lines() []string {
 	return lines
 }
 
+// ServerBuild is the build the server at url says it is (/healthz's commit), which each arm's
+// summary names.
 func ServerBuild(ctx context.Context, url string) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil)
 	if err != nil {

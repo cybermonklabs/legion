@@ -4,25 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 const legionProject = 0
-
-const legionBuild = "dispatch-seed"
 
 const legionDaemonSessionPrefix = "legion-daemon:"
 
@@ -35,7 +29,6 @@ const legionBatchIssues = 100
 const (
 	legionRoleStretch  = 8
 	legionRetitleEvery = 5
-	legionLateEvery    = 41
 )
 
 var legionRoles = legionclaim.Roles
@@ -54,8 +47,6 @@ var legionPhaseCycle = []string{
 	legion.PhaseReviewing, legion.PhaseAwaitingPerson, legion.PhaseImplementing, legion.PhaseTesting,
 	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseMerging,
 }
-
-var legionWaitingReasons = []any{nil, legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
 
 type legionPlan struct {
 	first   int
@@ -78,8 +69,8 @@ type legionTree struct {
 }
 
 type legionFiling struct {
-	filer              int
-	role, class, phase string
+	filer int
+	role  string
 }
 
 func newLegionPlan(s sizes) *legionPlan {
@@ -124,13 +115,11 @@ func newLegionPlan(s sizes) *legionPlan {
 	}
 	for w, issue := range l.issues {
 		if root := l.trees[issue.tree].root; root != w {
-			l.filings[l.first+w] = legionFiling{filer: root, role: roleArchitect, class: metrics.ClassInTreeAtDesign, phase: legion.PhasePlanning}
+			l.filings[l.first+w] = legionFiling{filer: root, role: roleArchitect}
 		}
 	}
 	for stray := range s.LegionStrayFilings {
-		l.filings[l.first-1-stray] = legionFiling{
-			filer: l.open[stray%len(l.open)], role: roleTester, class: metrics.ClassOutOfTree, phase: legion.PhaseTesting,
-		}
+		l.filings[l.first-1-stray] = legionFiling{filer: l.open[stray%len(l.open)], role: roleTester}
 	}
 	return l
 }
@@ -269,37 +258,22 @@ func (r *seedRun) writeLegion(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("the setting of %s: %w", project, err)
 	}
-	if err := r.writeLegionObservations(ctx, project); err != nil {
+	if err := r.writeLegionCurrent(ctx, project); err != nil {
 		return err
 	}
-	tuples, err := r.writeLegionWorkflow(ctx, project)
-	if err != nil {
-		return err
-	}
-	if err := r.writeLegionFacts(ctx, project, tuples); err != nil {
-		return err
-	}
-	if err := r.writeLegionFilings(ctx, project); err != nil {
-		return err
-	}
-	drained, err := deliverylog.DrainPending(ctx, r.database.Pool)
-	if err != nil {
-		return fmt.Errorf("drain the changes the stored rows logged: %w", err)
-	}
-	fmt.Fprintf(r.out, "  delivery changes drained %d\n", drained)
-	return nil
+	return r.writeLegionWorkflow(ctx, project)
 }
 
-var legionObservationColumns = []string{"project", "issue_key", "field", "value", "observed_at"}
+var legionCurrentColumns = []string{"project", "issue_key", "field", "value", "observed_at", "changed_at"}
 
-func (r *seedRun) writeLegionObservations(ctx context.Context, project string) error {
-	if err := r.inBatches(ctx, "legion observations", len(r.legion.issues), legionBatchIssues,
+func (r *seedRun) writeLegionCurrent(ctx context.Context, project string) error {
+	if err := r.inBatches(ctx, "legion current", len(r.legion.issues), legionBatchIssues,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var rows [][]any
 			for w := from; w < to; w++ {
 				rows = append(rows, r.legionObservationRows(project, w)...)
 			}
-			return copyLegionObservations(ctx, tx, rows)
+			return copyLegionCurrent(ctx, tx, rows)
 		}); err != nil {
 		return err
 	}
@@ -308,17 +282,30 @@ func (r *seedRun) writeLegionObservations(ctx context.Context, project string) e
 		return err
 	}
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return copyLegionObservations(ctx, tx, rows)
+		return copyLegionCurrent(ctx, tx, rows)
 	})
 }
 
-func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
-	batch := &pgx.Batch{}
-	legion.QueueLockObservations(batch)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return err
+func copyLegionCurrent(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+	type point struct{ issue, field string }
+	newest := make(map[point]int, len(rows))
+	var order []point
+	for at, row := range rows {
+		key := point{row[1].(string), row[2].(string)}
+		held, seen := newest[key]
+		if !seen {
+			order = append(order, key)
+		}
+		if !seen || row[4].(time.Time).After(rows[held][4].(time.Time)) {
+			newest[key] = at
+		}
 	}
-	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
+	current := make([][]any, 0, len(order))
+	for _, key := range order {
+		row := rows[newest[key]]
+		current = append(current, []any{row[0], row[1], row[2], row[3], row[4], row[4]})
+	}
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_current"}, legionCurrentColumns, pgx.CopyFromRows(current))
 	return err
 }
 
@@ -381,9 +368,6 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 		}
 		rows = append(rows, []any{project, key, field, value, at})
 	}
-	for j := legionLateEvery - 1; j < len(rows); j += legionLateEvery {
-		rows[j-1], rows[j] = rows[j], rows[j-1]
-	}
 	return rows
 }
 
@@ -443,10 +427,6 @@ func (r *seedRun) legionProjectObservationRows(project string) ([][]any, error) 
 		rows = append(rows, []any{project, legion.AdmissionKey, legion.FieldAdmission, string(value), at})
 	}
 	return rows, nil
-}
-
-type legionTupleCounts struct {
-	plan, run int64
 }
 
 type legionRun struct {
@@ -545,13 +525,12 @@ type workflowWrite struct {
 	relations  [][3]string
 }
 
-func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]legionTupleCounts, error) {
+func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) error {
 	writer, err := json.Marshal(model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project})
 	if err != nil {
-		return nil, fmt.Errorf("encode the daemon's actor: %w", err)
+		return fmt.Errorf("encode the daemon's actor: %w", err)
 	}
-	counts := make([]legionTupleCounts, len(r.legion.issues))
-	err = r.inBatches(ctx, "legion workflow nodes", len(r.legion.issues), legionBatchIssues,
+	return r.inBatches(ctx, "legion workflow nodes", len(r.legion.issues), legionBatchIssues,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var nodes, tuples [][]any
 			for w := from; w < to; w++ {
@@ -562,11 +541,6 @@ func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]le
 				for _, node := range issueNodes {
 					nodes = append(nodes, node.row)
 					tuples = append(tuples, node.tuples...)
-					if node.row[0] == workflowstore.KindPlan {
-						counts[w].plan += int64(len(node.tuples))
-					} else {
-						counts[w].run += int64(len(node.tuples))
-					}
 				}
 			}
 			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"workflow_nodes"}, workflowNodeColumns, pgx.CopyFromRows(nodes)); err != nil {
@@ -575,7 +549,6 @@ func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]le
 			_, err := tx.CopyFrom(ctx, pgx.Identifier{"workflow_tuples"}, workflowTupleColumns, pgx.CopyFromRows(tuples))
 			return err
 		})
-	return counts, err
 }
 
 func (r *seedRun) legionNodes(project string, writer []byte, w int) ([]workflowNode, error) {
@@ -656,120 +629,4 @@ func (r *seedRun) legionNodes(project string, writer []byte, w int) ([]workflowN
 		nodes = append(nodes, node)
 	}
 	return nodes, nil
-}
-
-var legionFactsColumns = []string{
-	"project_key", "issue_key", "opened_at", "closed_at", "hours_by_phase", "work_hours", "review_rounds",
-	"root_key", "tree_depth", "slot_hours", "waiting_reason", "work_first_at", "work_last_at", "updated_at",
-	"backlog_or_icebox_hours", "queued_hours", "started_at", "merged_at", "bars", "idle_by_role",
-	"slot_wait_hours", "sent_back", "implementing_after_first_review", "testing_after_first_review",
-	"children", "repo", "as_of", "growth", "written_build", "plan_tuples", "run_tuples",
-}
-
-func (r *seedRun) writeLegionFacts(ctx context.Context, project string, tuples []legionTupleCounts) error {
-	l := r.legion
-	if err := r.inBatches(ctx, "legion facts rows", len(l.issues), batchRows,
-		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			rows := make([][]any, 0, to-from)
-			for w := from; w < to; w++ {
-				row, err := r.legionFactsRow(project, w, tuples[w])
-				if err != nil {
-					return err
-				}
-				rows = append(rows, row)
-			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_facts"}, legionFactsColumns, pgx.CopyFromRows(rows))
-			return err
-		}); err != nil {
-		return err
-	}
-	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			insert into issue_facts_computed (project_key, computed_at, computed_rows, computed_build) values ($1, $2, $3, $4)
-		`, project, legionNow, len(l.issues), legionBuild)
-		return err
-	})
-}
-
-func (r *seedRun) legionFactsRow(project string, w int, tuples legionTupleCounts) ([]any, error) {
-	l := r.legion
-	index := l.first + w
-	issue := r.plan.issues[index]
-	worked := l.issues[w]
-	tree := l.trees[worked.tree]
-	start, end := r.legionLife(w)
-	hours := end.Sub(start).Hours()
-	share := func(part float64) float64 { return math.Round(hours*part*1000) / 1000 }
-	byPhase, err := json.Marshal(map[string]float64{
-		legion.PhasePlanning: share(0.1), legion.PhaseImplementing: share(0.3),
-		legion.PhaseTesting: share(0.1), legion.PhaseReviewing: share(0.1),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode the phase hours of %s: %w", issue.Key, err)
-	}
-	var closedAt, reason any
-	if worked.open {
-		reason = legionWaitingReasons[w%len(legionWaitingReasons)]
-	} else {
-		closedAt = end
-	}
-	depth, children := int32(1), int32(0)
-	if tree.root == w {
-		depth, children = 0, int32(tree.size-1)
-	}
-	rounds := int32(1 + w%3)
-	return []any{
-		project, issue.Key, issue.CreatedAt, closedAt, string(byPhase), share(0.6), rounds,
-		r.plan.issues[l.first+tree.root].Key, depth, share(0.4), reason, start, end, legionNow,
-		0.0, share(0.05), start.Add(time.Hour), nil, "{}", "{}",
-		share(0.02), rounds > 1, 0.0, 0.0,
-		children, r.resolvedRepo(index), end, "{}", legionBuild, tuples.plan, tuples.run,
-	}, nil
-}
-
-func (r *seedRun) resolvedRepo(index int) string {
-	project := r.plan.projects[r.plan.issues[index].Project]
-	for at := index; at >= 0; at = r.plan.issues[at].Parent {
-		if r.plan.issues[at].OwnRepo {
-			return project.OwnRepo
-		}
-	}
-	return project.Repo
-}
-
-var legionFilingColumns = []string{
-	"issue_key", "project_key", "filed_at", "filer_role", "filer_issue", "filer_phase", "class", "root_key", "written_build",
-}
-
-func (r *seedRun) writeLegionFilings(ctx context.Context, project string) error {
-	l := r.legion
-	filed := slices.Sorted(maps.Keys(l.filings))
-	rows := make([][]any, 0, len(filed))
-	for _, index := range filed {
-		filing := l.filings[index]
-		at, written := r.firstIssueEventAt(index)
-		if !written {
-			return fmt.Errorf("issue %s holds no event to record its filing", r.plan.issues[index].Key)
-		}
-		root := r.plan.issues[index].Key
-		if w, worked := l.worked(index); worked {
-			root = r.plan.issues[l.first+l.trees[l.issues[w].tree].root].Key
-		}
-		rows = append(rows, []any{
-			r.plan.issues[index].Key, project, at, filing.role, r.plan.issues[l.first+filing.filer].Key,
-			filing.phase, filing.class, root, legionBuild,
-		})
-	}
-	return r.inBatches(ctx, "legion filings", len(rows), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_filings"}, legionFilingColumns, pgx.CopyFromRows(rows[from:to]))
-		return err
-	})
-}
-
-func (r *seedRun) firstIssueEventAt(index int) (time.Time, bool) {
-	budget := r.eventBudgets()[0]
-	if share(index, budget.over, budget.count) == 0 {
-		return time.Time{}, false
-	}
-	return timeAt(index*budget.count/budget.over, r.sizes.Events), true
 }

@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"math"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -24,11 +23,6 @@ type groupsTimeline struct {
 	SessionGroups   []sessionGroupBody        `json:"session_groups"`
 	SessionTitles   map[string]string         `json:"session_titles"`
 	SessionPRCounts map[string]int            `json:"session_pr_counts"`
-	Measures        struct {
-		Measures struct {
-			ReworkShare float64 `json:"rework_share"`
-		} `json:"measures"`
-	} `json:"measures"`
 }
 
 const groupsWindow = "from=2024-03-01T00:00:00Z&to=2024-03-02T00:00:00Z"
@@ -127,9 +121,6 @@ func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 	if got := deliveryPRIDsOf(filtered); !reflect.DeepEqual(got, []string{"acme/widgets#1", "acme/widgets#2"}) {
 		t.Errorf("parent_agent=%s prs = %v, want #1 and #2", value, got)
 	}
-	if share := filtered.Measures.Measures.ReworkShare; math.Abs(share-0.5) > 1e-9 {
-		t.Errorf("rework_share under parent_agent=%s = %v, want 0.5 (#2 of #1 and #2)", value, share)
-	}
 }
 
 func TestDeletingAGroupRestoresItsSessionsOwnValues(t *testing.T) {
@@ -161,29 +152,6 @@ func TestALaterSessionTakingAGroupsNameStandsApart(t *testing.T) {
 	}
 	if got, want := body.FacetCounts["parent_agent"], map[string]int{value: 1, "Planner (s5)": 1}; !reflect.DeepEqual(got, want) {
 		t.Errorf("facet_counts.parent_agent = %v, want %v", got, want)
-	}
-}
-
-func TestGroupedMeasuresMatchTheTimelines(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedGroupsTimeline(t, database, []string{"s1", "s2", "s3"}, map[int]bool{2: true}, map[string]string{"s1": "One", "s2": "Two", "s3": "Three"})
-	group := createSessionGroup(t, handler, "Planners", "s1", "s2")
-	query := groupsWindow + "&parent_agent=group:" + group.ID
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?"+query, nil, "alice")
-	var timeline struct {
-		Measures deliveryMeasuresResponse `json:"measures"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &timeline); err != nil {
-		t.Fatalf("decode timeline: %v", err)
-	}
-	got, want := timeline.Measures, getDeliveryMeasures(t, handler, query)
-	got.ComputedAt, want.ComputedAt = time.Time{}, time.Time{}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("timeline measures = %+v, want the measures route's %+v", got, want)
-	}
-	if math.Abs(want.Measures.ReworkShare-0.5) > 1e-9 {
-		t.Errorf("measures rework_share = %v, want 0.5 over the group's two pull requests", want.Measures.ReworkShare)
 	}
 }
 

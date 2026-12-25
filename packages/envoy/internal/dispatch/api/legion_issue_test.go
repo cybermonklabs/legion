@@ -780,7 +780,7 @@ var notStringIssues = []issueMemberRow{
 func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 	t.Parallel()
 	window := DeliveryLiveWindow{Preset: new(7)}
-	issue, project, query, at := "INFRA-7", "INFRA", "", "2026-11-23T00:00:00Z"
+	issue, project, query := "INFRA-7", "INFRA", ""
 	named := issueMember(issue)
 	type refusedView struct {
 		what string
@@ -791,7 +791,6 @@ func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 		{"a legion_issue view with an empty issue", DeliveryLiveView{Kind: issueLegionKind, Issue: issueMember("")}},
 		{"a legion_issue view with a project", DeliveryLiveView{Kind: issueLegionKind, Issue: named, Project: &project}},
 		{"a legion_issue view with a window", DeliveryLiveView{Kind: issueLegionKind, Issue: named, Window: &window}},
-		{"a legion_issue view with an at", DeliveryLiveView{Kind: issueLegionKind, Issue: named, At: &at}},
 		{"a legion_issue view with a query", DeliveryLiveView{Kind: issueLegionKind, Issue: named, Query: &query}},
 	}
 	for _, member := range notStringIssues {
@@ -806,12 +805,12 @@ func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a view of no kind Dispatch serves is told the five kinds", func(t *testing.T) {
+	t.Run("a view of no kind Dispatch serves is told the three kinds", func(t *testing.T) {
 		_, refusal := parseDeliveryLiveView(DeliveryLiveView{Kind: "forecast"})
 		if refusal == nil || refusal.Code != "INVALID_FRAME" {
 			t.Fatalf("a forecast view: refusal = %+v, want INVALID_FRAME", refusal)
 		}
-		for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures, deliveryLivePipeline, legionBoardView, issueLegionKind} {
+		for _, kind := range []string{deliveryLiveTimeline, legionBoardView, issueLegionKind} {
 			if !strings.Contains(refusal.Message, kind) {
 				t.Errorf("the refusal of a forecast view says %q, which does not name the kind %s", refusal.Message, kind)
 			}
@@ -826,13 +825,11 @@ func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 			t.Fatalf("the spec = %+v, want kind legion_issue, issue INFRA-7 and project INFRA", spec)
 		}
 	})
-	t.Run("a timeline, measures, pipeline or legion view with an issue of any type is that view without one", func(t *testing.T) {
+	t.Run("a timeline or legion view with an issue of any type is that view without one", func(t *testing.T) {
 		facets := "search=widgets&status=open"
 		members := append([]issueMemberRow{{"a string", named}}, notStringIssues...)
 		for _, view := range []DeliveryLiveView{
 			{Kind: deliveryLiveTimeline, Window: &window, Query: &facets},
-			{Kind: deliveryLiveMeasures, Window: &window, Query: &facets},
-			{Kind: deliveryLivePipeline, At: &at},
 			{Kind: legionBoardView, Project: &project},
 		} {
 			want, refusal := parseDeliveryLiveView(view)

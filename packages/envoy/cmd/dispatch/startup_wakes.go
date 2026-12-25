@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -42,10 +41,6 @@ func (state *startupState) configureWakes() {
 	}
 	eventsWake := listenerHub.Wake(api.EventsChannel)
 	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
-	factsEventsWake := listenerHub.Wake(api.EventsChannel)
-	factsStateWake := listenerHub.Wake(legion.StateChannel)
-	factsChangesWake := listenerHub.Wake(delivery.ChangesChannel)
-	factsWorkflow := legionfacts.ListenForWorkflow(listenerHub)
 	schemaWake := schemanodes.RegisterWake(listenerHub)
 	if natsClient != nil && appCtx.GitHub() != nil {
 		settingsWake = listenerHub.Wake(delivery.SettingsChannel)
@@ -102,10 +97,6 @@ func (state *startupState) configureWakes() {
 		blockIndexTest:         blockIndexTestWake,
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,
-		factsEvents:            factsEventsWake,
-		factsState:             factsStateWake,
-		factsChanges:           factsChangesWake,
-		factsWorkflow:          factsWorkflow,
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
 		mergeWindow:            mergeWindowWakes,

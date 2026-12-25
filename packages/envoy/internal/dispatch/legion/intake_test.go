@@ -422,6 +422,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	database := storetest.Open(t)
+	keepWrites(t, database)
 	urls := []string{testnats.URL(t)}
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
 	publisher, err := bus.Connect(urls)
@@ -1269,12 +1270,36 @@ func currentValues(t *testing.T, database *store.Store, project string) map[stri
 	return values
 }
 
-// history is one field's values in legion_observations, oldest first, each as its JSON text.
+func keepWrites(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		create table legion_current_writes (
+			id bigserial primary key,
+			project text not null,
+			issue_key text not null,
+			field text not null,
+			value jsonb not null,
+			observed_at timestamptz not null
+		);
+		create function legion_current_writes() returns trigger language plpgsql as $$
+		begin
+			insert into legion_current_writes (project, issue_key, field, value, observed_at)
+			values (new.project, new.issue_key, new.field, new.value, new.observed_at);
+			return null;
+		end;
+		$$;
+		create trigger legion_current_writes after insert or update on legion_current
+			for each row execute function legion_current_writes();
+	`); err != nil {
+		t.Fatalf("keep the writes of legion_current: %v", err)
+	}
+}
+
 func history(t *testing.T, database *store.Store, project, issue, field string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select value::text from legion_observations
-		where project = $1 and issue_key = $2 and field = $3 order by observed_at
+		select value::text from legion_current_writes
+		where project = $1 and issue_key = $2 and field = $3 order by observed_at, id
 	`, project, issue, field)
 	if err != nil {
 		t.Fatalf("read the history of %s/%s: %v", issue, field, err)
@@ -1497,7 +1522,9 @@ func TestAnEventLeavesEveryFieldItDoesNotNameAsItWas(t *testing.T) {
 // TestEachAppliedBatchRecordsAReadAtItsNewestEvent: each message the intake applies records one
 // legion_reads row of kind `events`, at the message's `at` (the time its events committed, which
 // they share), with the bytes it carried and no reason. Its observations are observed at that
-// `at` where it is past the field's newest row (recordEvents), as it is for the slot here.
+// `at` where it is past the field's newest row (recordEvents), as it is for the slot here, and a
+// field a message moves takes that `at` as its changed_at, while a field the starting read found
+// and no message moved keeps the starting read's own time (upsertCurrent).
 func TestEachAppliedBatchRecordsAReadAtItsNewestEvent(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -1531,7 +1558,81 @@ func TestEachAppliedBatchRecordsAReadAtItsNewestEvent(t *testing.T) {
 	if !observedAt.Equal(first) {
 		t.Errorf("the slot released at %s is observed at %s, want the message's at", first.Format(time.RFC3339Nano), observedAt.Format(time.RFC3339Nano))
 	}
+	changed := func(field string) *time.Time {
+		t.Helper()
+		var at *time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-1' and field = $1
+		`, field).Scan(&at); err != nil {
+			t.Fatalf("read the %s's changed_at: %v", field, err)
+		}
+		return at
+	}
+	for field, want := range map[string]time.Time{FieldSlot: first, FieldPhase: second} {
+		if at := changed(field); at == nil || !at.Equal(want) {
+			t.Errorf("the %s's changed_at is %v, want %s, the `at` of the message that moved it last", field, at, want.Format(time.RFC3339Nano))
+		}
+	}
+	if at, start := changed(FieldTree), readRecords(t, rig.database, "INFRA")[0].readAt; at == nil || !at.Equal(start) {
+		t.Errorf("the tree's changed_at is %v, want the starting read's own time %s: it found the tree there and no message moved it", at, start.Format(time.RFC3339Nano))
+	}
 	requireLastSeq(t, rig.database, "INFRA", 13)
+}
+
+// TestAMovedFieldTakesItsMessagesAtWhereItsRowIsLater: a state event whose `at` is not past the
+// field's row (a whole read stamped it with Dispatch's clock, ahead of the daemon's) lands 1 µs
+// after that row, so the row stays the field's newest, and its changed_at is still the message's
+// `at`, the daemon's commit time of the change.
+func TestAMovedFieldTakesItsMessagesAtWhereItsRowIsLater(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	seedLegionProject(t, rig.database, "INFRA", "http://legion.invalid")
+	held := time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into legion_current (project, issue_key, field, value, observed_at)
+		values ('INFRA', 'INFRA-1', 'phase', '"planning"', $1)
+	`, held); err != nil {
+		t.Fatalf("seed the phase a whole read found: %v", err)
+	}
+	at := held.Add(-time.Hour)
+	tx, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := recordEvents(t.Context(), tx, "INFRA", at, []Observation{{IssueKey: "INFRA-1", Field: FieldPhase, Value: json.RawMessage(`"testing"`)}}); err != nil {
+		t.Fatalf("record the move: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var observedAt, changedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select observed_at, changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-1' and field = 'phase'
+	`).Scan(&observedAt, &changedAt); err != nil {
+		t.Fatalf("read the phase's row: %v", err)
+	}
+	if want := held.Add(time.Microsecond); !observedAt.Equal(want) {
+		t.Errorf("the phase is observed at %s, want %s, 1 µs after the row it moves", observedAt.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+	}
+	if !changedAt.Equal(at) {
+		t.Errorf("the phase's changed_at is %s, want the message's at %s", changedAt.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+	var history []string
+	rows, err := rig.database.Pool.Query(t.Context(), `
+		select value::text || '@' || to_char(observed_at at time zone 'UTC', 'HH24:MI:SS.US') || ' changed '
+			|| coalesce(to_char(changed_at at time zone 'UTC', 'HH24:MI:SS.US'), 'null')
+		from legion_observations where project = 'INFRA' and issue_key = 'INFRA-1' and field = 'phase' order by id
+	`)
+	if err != nil {
+		t.Fatalf("read the phase's history: %v", err)
+	}
+	if history, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatalf("read the phase's history: %v", err)
+	}
+	if want := []string{`"testing"@03:00:00.000001 changed 02:00:00.000000`}; !slices.Equal(history, want) {
+		t.Errorf("the phase's history is %v, want %v", history, want)
+	}
 }
 
 // TestEachAppliedBatchWakesTheProjectsBoard: each batch the intake applies is announced on
@@ -1634,9 +1735,8 @@ func TestAGapTheStreamNoLongerHoldsMakesOneWholeRead(t *testing.T) {
 // state all the same, so each row it writes, a `null` for a field it no longer carries included,
 // lands after the field's newest row, and legion_current (what ReadCurrent answers) holds the
 // read's values rather than the older events'. Every row the read writes is at one moment, 1 µs
-// after the project's newest row, though some of its fields have older newest rows than others:
-// that one moment is how the metrics tell an issue a read dropped from a slot released (metrics'
-// slotSpans). The read's own legion_reads row keeps the read's time.
+// after the project's newest row, though some of its fields have older newest rows than others.
+// The read's own legion_reads row keeps the read's time.
 func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -2573,8 +2673,6 @@ func readStateEventsGolden(t *testing.T) []goldenStep {
 	return steps
 }
 
-// observedRow is one legion_observations row: its issue and field, its value as jsonb writes it,
-// and when it was observed.
 type observedRow struct {
 	issue, field, value string
 	at                  time.Time
@@ -2584,12 +2682,11 @@ func (r observedRow) String() string {
 	return fmt.Sprintf("%s/%s=%s@%s", r.issue, r.field, r.value, r.at.UTC().Format(time.RFC3339Nano))
 }
 
-// observedRows is project's legion_observations, by issue, field and time.
 func observedRows(t *testing.T, database *store.Store, project string) []observedRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select issue_key, field, value::text, observed_at from legion_observations
-		where project = $1 order by issue_key, field, observed_at
+		select issue_key, field, value::text, observed_at from legion_current_writes
+		where project = $1 order by issue_key, field, observed_at, id
 	`, project)
 	if err != nil {
 		t.Fatalf("read the observations of %s: %v", project, err)

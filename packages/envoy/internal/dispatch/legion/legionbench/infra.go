@@ -327,7 +327,7 @@ func writeInfra(ctx context.Context, pool *store.Pool, spec Spec) (infraHistory,
 	if err := copyHandoffs(ctx, pool, history); err != nil {
 		return infraHistory{}, err
 	}
-	if err := copyObservations(ctx, pool, history); err != nil {
+	if err := copyCurrent(ctx, pool, history); err != nil {
 		return infraHistory{}, err
 	}
 	if _, err := legion.PutSettings(ctx, pool, Project, spec.StateURL, actor); err != nil {
@@ -453,9 +453,20 @@ func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) e
 	return copyRows(ctx, pool, "handoffs", []string{"issue_key", "phase", "version", "body", "author", "created_at"}, pgx.CopyFromRows(rows))
 }
 
-func copyObservations(ctx context.Context, pool *store.Pool, history infraHistory) error {
+func copyCurrent(ctx context.Context, pool *store.Pool, history infraHistory) error {
+	type point struct{ issue, field string }
+	newest := map[point]int{}
 	var rows [][]any
 	observe := func(issue, field, value string, at time.Time) {
+		key := point{issue, field}
+		if held, seen := newest[key]; seen {
+			if !at.After(rows[held][4].(time.Time)) {
+				return
+			}
+			rows[held] = []any{Project, issue, field, value, at}
+			return
+		}
+		newest[key] = len(rows)
 		rows = append(rows, []any{Project, issue, field, value, at})
 	}
 	for _, issue := range history.issues {
@@ -477,6 +488,5 @@ func copyObservations(ctx context.Context, pool *store.Pool, history infraHistor
 			observe(issue.key, legion.FieldSlot, "null", *issue.closed)
 		}
 	}
-	slices.SortStableFunc(rows, func(a, b []any) int { return a[4].(time.Time).Compare(b[4].(time.Time)) })
-	return copyRows(ctx, pool, "legion_observations", []string{"project", "issue_key", "field", "value", "observed_at"}, pgx.CopyFromRows(rows))
+	return copyRows(ctx, pool, "legion_current", []string{"project", "issue_key", "field", "value", "observed_at"}, pgx.CopyFromRows(rows))
 }

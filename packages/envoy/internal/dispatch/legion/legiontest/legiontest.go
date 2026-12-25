@@ -1,18 +1,18 @@
 // Package legiontest seeds one project's Legion history into a Dispatch database and answers
-// what it wrote. The per-issue facts (dispatch://INFRA-2915) are counted over hundreds of issues
-// at once, and a check of them can count nothing until a history that size exists. It is an
-// ordinary package rather than a _test.go file, as store/storetest is, so every package whose
-// tests need such a history can import it (Go cannot share test-only code across packages), and
-// a command can write the same history through Write, as cybermonklabs/legion#3976's loader of
-// its eval checks does.
+// what it wrote: hundreds of issues in trees of a root and its children, with the events, handoffs
+// and Legion state a running Legion leaves behind. It is an ordinary package rather than a
+// _test.go file, as store/storetest is, so every package whose tests need such a history can
+// import it (Go cannot share test-only code across packages), and a command can write the same
+// history through Write.
 //
 // Write stores the rows a running Legion leaves behind: the project and its issues, an event of
-// each role's session, the handoffs, and the observations of the phase, the slot, each role's
-// claim and the waits the daemon recorded. It writes them with plain Exec, as every other Legion
-// test seeder does, and it batches each table into one statement. A history of 200 issues is
-// some thousands of rows, and a statement per row takes minutes against a real Postgres. Its
-// events bypass events.Broker.Append, so a page that was open when they were written may not see
-// them until it reloads; a reader of the tables, which every check of them is, sees them all.
+// each role's session, the handoffs, and the Legion state the intake keeps of the phase, the slot,
+// each role's claim and the waits the daemon recorded (legion_current, writeCurrent). It writes
+// them with plain Exec, as every other Legion test seeder does, and it batches each table into one
+// statement. A history of 200 issues is some thousands of rows, and a statement per row takes
+// minutes against a real Postgres. Its events bypass events.Broker.Append, so a page that was open
+// when they were written may not see them until it reloads; a reader of the tables, which every
+// check of them is, sees them all.
 //
 // Fixture answers every key the history holds and which set each key belongs to, so a caller
 // asserts against the names Write wrote and never reads the database back to learn them. Seed
@@ -23,7 +23,6 @@ package legiontest
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,18 +67,13 @@ const (
 	defaultProject = "LEGION"
 
 	// DefaultTrees is how many trees a Spec that asks for no number writes. Each tree holds
-	// issuesPerTree issues and five of them carry Legion phase work, so the default answers
-	// facts for 210 issues, above the 200 the facts' own checks count.
+	// issuesPerTree issues and five of them carry Legion phase work, so the default writes 210
+	// issues with phase work.
 	DefaultTrees = 42
 
 	// issuesPerTree is the root and the five children one tree writes. Every one of them but
 	// the follow-up a person filed carries Legion phase work.
 	issuesPerTree = 6
-
-	// FinishedPerTree is how many issues of one tree finish with Legion phase work, which are the
-	// issues a Legion measure counts: the root and three of its children, since one child never
-	// closes and the follow-up a person filed carries no phase work.
-	FinishedPerTree = 4
 
 	// treeSpan is how long before the history's end the first tree opens. Each later tree opens
 	// one hour (Spec.Spacing) before the tree before it, so the trees overlap as a project's trees
@@ -102,10 +96,9 @@ const person = `{"kind":"user","id":"alice"}`
 // field takes its default: the package's own project, DefaultTrees, and this moment.
 //
 // The other fields are off where zero, and a Spec that sets none of them writes the history every
-// golden file of this change was recorded over, row for row. They shape the history a check of
-// the eval registry's Legion measures reads (dispatch://INFRA-2916, k6 and k17), which needs a
-// window before the project's first observation and one after it, finished issues that sat
-// parked, merged pull requests and filings of every class.
+// golden file of this change was recorded over, row for row. They shape the history: a window
+// before the project's first observation and one after it, finished issues that sat parked,
+// merged pull requests and filings of every class.
 type Spec struct {
 	Project string
 	Trees   int
@@ -137,13 +130,12 @@ type Spec struct {
 	// implementing again for the reviewed one.
 	InBacklogOrIcebox bool
 	// Merged gives each issue the merger closes (each root and its implemented and reviewed
-	// children) a merged pull request naming it, merged an hour before its close, so the facts
-	// read its merge (metrics' Issue.MergedAt) and store it.
+	// children) a merged pull request naming it, merged an hour before its close.
 	Merged bool
-	// Filings has each tree's Legion sessions file one issue of each class metric 4 counts besides
-	// the architect's own at design (metrics.ClassInTreeAtDesign): the implemented child's
-	// implementer one into the tree after its first implementer event (in_tree_later), the
-	// reviewed child's reviewer one with no parent (out_of_tree), and the project's controller one
+	// Filings has each tree's Legion sessions file one issue of each class of filing besides the
+	// architect's own at design: the implemented child's implementer one into the tree after its
+	// first implementer event (in_tree_later), the reviewed child's reviewer one with no parent
+	// (out_of_tree), and the project's controller one
 	// (by_the_controller). A person closes each an hour after it is filed, and no Legion role works
 	// it. They are numbered after every tree's issues, so the trees keep their numbers.
 	Filings bool
@@ -157,7 +149,7 @@ type Spec struct {
 	// after every other issue of the history, whose issues ran a plan of the steps
 	// plannedSteps: each issue Legion works in it carries the plan of its one run, written as the
 	// daemon writes it (workflowstore.PutPlan) at the hour its work starts. Before observations
-	// the facts order an issue's phases by its plan, so the tree's events give hours that the
+	// an issue's phases follow its plan, so the tree's events give hours that the
 	// default steps' order would put in another phase: the implemented child's `implement`
 	// handoff starts reviewing, not testing, and its tester's first event and `test` handoff
 	// start nothing, so its three hours from that handoff to the `test` handoff are reviewing
@@ -177,8 +169,8 @@ type Spec struct {
 	// issue's plan defines: each issue Legion works in it carries the plan of its one run, as under
 	// PlannedTree. Its implemented child also carries a run of the checker's step, written as the
 	// daemon writes it (workflowstore.PutStep), from its `implement` handoff at hour 12 to hour 13,
-	// where the run fails and returns the task to the implementer's step. Before observations the
-	// facts read that run: the handoff starts nothing, since the checker's step comes next, the run
+	// where the run fails and returns the task to the implementer's step. Before observations
+	// that run decides: the handoff starts nothing, since the checker's step comes next, the run
 	// stands the child at that step for an hour, on the checker's bar, and its return sends the
 	// child back to implementing, so its tester's first event and `test` handoff start nothing and
 	// it implements to its close at hour 24. Off by default so the golden files keep their
@@ -207,17 +199,16 @@ type Fixture struct {
 	Keys []string
 	// Roots is each tree's root, in the same order.
 	Roots []string
-	// PhaseWork is the keys that carry Legion phase work, which is the set
-	// metrics.ProjectFactsClosed answers an entry for.
+	// PhaseWork is the keys that carry Legion phase work: a Legion role's session wrote on them,
+	// or a handoff names them.
 	PhaseWork []string
 	// Open is the keys of the issues that never closed, whose hours run to the moment of the
 	// computation.
 	Open []string
-	// NoMeasuredWork is the keys whose work took no measured time, whose facts therefore hold an
-	// entry with no phase hours at all.
+	// NoMeasuredWork is the keys whose work took no measured time: their work starts and ends
+	// together.
 	NoMeasuredWork []string
-	// NoPhaseWork is the keys no Legion role ever worked, which get no facts entry: that is what
-	// makes "has an entry" mean "Legion worked it".
+	// NoPhaseWork is the keys no Legion role ever worked.
 	NoPhaseWork []string
 	// Planned is the keys of the issues of Spec.PlannedTree's tree that ran its plan, which are
 	// the ones of that tree that carry Legion phase work.
@@ -225,12 +216,8 @@ type Fixture struct {
 	// Checked is the keys of the issues of Spec.CheckedTree's tree that ran its plan, which are
 	// the ones of that tree that carry Legion phase work.
 	Checked []string
-	// SlotHours is how long each issue that held an admission slot of its own held it, from the
-	// slot observations Write wrote as a history of taking one and giving it up.
-	SlotHours map[string]float64
 	// From and To are the two ends of the window the history falls in. To is the Spec's own Now.
-	From, To     time.Time
-	Observations int
+	From, To time.Time
 }
 
 // Summary is one line naming the history and its counts, which Seed logs and a command prints.
@@ -281,10 +268,9 @@ func build(spec Spec) *seeding {
 		titles:    map[string]string{},
 		phaseWork: map[string]bool{},
 		fixture: Fixture{
-			Project:   spec.Project,
-			SlotHours: map[string]float64{},
-			From:      spec.Now.Add(-(treeSpan + time.Duration(spec.Trees)*spec.spacing())),
-			To:        spec.Now,
+			Project: spec.Project,
+			From:    spec.Now.Add(-(treeSpan + time.Duration(spec.Trees)*spec.spacing())),
+			To:      spec.Now,
 		},
 	}
 	for index := range spec.Trees {
@@ -300,237 +286,7 @@ func build(spec Spec) *seeding {
 	if spec.CheckedTree {
 		run.tree(index, checkedPlan)
 	}
-	run.readObservations()
 	return run
-}
-
-// The trees of SeedOneTree's history, by their index in Fixture.Roots, which is the order Write
-// writes them in (Seed's tree): oneTreeFirst is the first, whose root is the one tree's root, and
-// oneTreeSeen a later tree the sampler saw. Spec.Trees is oneTreeTrees, the oldest
-// oneTreeUnobserved of which the sampler never saw, so oneTreeUnseen is the first index of a tree
-// it never saw; Spec.PlannedTree's and Spec.CheckedTree's trees, oneTreePlanned and
-// oneTreeChecked, come after them, and it never saw those either.
-const (
-	oneTreeTrees      = 7
-	oneTreeUnobserved = 3
-	oneTreeFirst      = 0
-	oneTreeSeen       = 1
-	oneTreeUnseen     = oneTreeTrees - oneTreeUnobserved
-	oneTreePlanned    = oneTreeTrees
-	oneTreeChecked    = oneTreeTrees + 1
-)
-
-// SeedOneTree writes the history the checks of main's pass and main's four reads of events run
-// over (legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
-// TestEachFactsReadAnswersMainsRows): Seed's nine trees with every shape a Spec turns on, joined
-// into one tree of at least 54 issues, so that a pass after an event on any issue of it computes
-// every issue of it, and each read that pass sends answers all of them at once.
-//
-// The nine trees are Spec.Trees' seven, the oldest three of which the sampler never saw
-// (Spec.Unobserved), then Spec.PlannedTree's and Spec.CheckedTree's, which it never saw either,
-// with Spec.Filings, Queued, InBacklogOrIcebox, Merged, AwaitingChildren and DeploymentStep on and
-// the history ending at now. Plain SQL then joins them as a person joins a project's trees by
-// moving one under another: each later tree's root takes the first tree's root as its parent
-// (issues.parent_key), and the root of each later tree the sampler saw also carries a `tree`
-// observation naming the first root (legion.FieldTree), observed when the root was created, which
-// the tree rule reads before the parent link (legion.TreeAbove). Each of the nine trees holds its
-// root, its five children and the issue Spec.Filings files into it, so the one tree holds 63 issues;
-// the two issues Spec.Filings files of each tree outside any tree stay outside it.
-//
-// It uses only what this package's Spec, Seed and plain SQL already had at cybermonklabs/legion's
-// 6fe28d84, so the checks can record main's answers over the same history in a copy of that
-// commit. It answers Seed's Fixture, whose Roots are the nine trees' roots in tree order: the
-// first is the one tree's root, and every later one now hangs under it.
-func SeedOneTree(t testing.TB, pool *store.Pool, now time.Time) Fixture {
-	t.Helper()
-	fixture := Seed(t, pool, Spec{
-		Now: now, Trees: oneTreeTrees, Unobserved: oneTreeUnobserved,
-		Queued: true, InBacklogOrIcebox: true, Merged: true, Filings: true, AwaitingChildren: true,
-		DeploymentStep: true, PlannedTree: true, CheckedTree: true,
-	})
-	if err := joinTrees(t.Context(), pool, fixture); err != nil {
-		t.Fatalf("join the trees of %s into one: %v", fixture.Project, err)
-	}
-	t.Logf("joined the %d trees of %s under %s", len(fixture.Roots), fixture.Project, fixture.Roots[0])
-	return fixture
-}
-
-// joinTrees hangs every later tree of fixture under its first tree's root (SeedOneTree): the
-// parent link of each later root, and the `tree` observation of each later root the sampler saw,
-// which is a root that holds an observation already. The observation goes in as every insert into
-// legion_observations does, under the observations' lock (write).
-func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
-	root, later := fixture.Roots[0], fixture.Roots[1:]
-	if _, err := pool.Exec(ctx, `update issues set parent_key = $1 where key = any($2)`, root, later); err != nil {
-		return fmt.Errorf("move the later roots under %s: %w", root, err)
-	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		legion.QueueLockObservations(batch)
-		store.QueueExec(batch, "write the tree of the later roots the sampler saw", `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
-			select project_key, key, $1, to_jsonb($2::text), created_at
-			from issues
-			where key = any($3)
-				and exists (select from legion_observations seen where seen.issue_key = issues.key)`,
-			legion.FieldTree, root, later)
-		return tx.SendBatch(ctx, batch).Close()
-	})
-}
-
-// OneTreeCases is what WriteOneTreeCases wrote over SeedOneTree's history: the issue an event
-// drives a check's narrow pass by, and every issue a case wrote an event on.
-type OneTreeCases struct {
-	// Child is the first tree's open child, which no case writes on. A check writes an event on it
-	// to drive a narrow pass, which computes every issue of the one tree (legionfacts'
-	// treeScopeKeys).
-	Child string
-	// Keys is every issue a case wrote an event on, sorted.
-	Keys []string
-}
-
-// WriteOneTreeCases writes the events of the cases writeOneTreeCases names over SeedOneTree's
-// history fixture, as rows the history's own events are not: each is a row one of the four reads
-// of events that main's pass sends answers, or a row it must not answer, of a shape the history
-// does not hold. Each goes in at its issue's next seq, with the fields Write gives an event of its
-// kind (eventPayload), through insertEvents, in one transaction that also moves each issue's
-// last_seq to its last event's seq. It uses only what this package and plain SQL had at
-// cybermonklabs/legion's 6fe28d84, as SeedOneTree does, and it answers what it wrote.
-func WriteOneTreeCases(t testing.TB, pool *store.Pool, fixture Fixture) OneTreeCases {
-	t.Helper()
-	cases, err := writeOneTreeCases(t.Context(), pool, fixture)
-	if err != nil {
-		t.Fatalf("write the cases of the one tree of %s: %v", fixture.Project, err)
-	}
-	t.Logf("wrote the cases of the one tree of %s on %v", fixture.Project, cases.Keys)
-	return cases
-}
-
-// writeOneTreeCases is WriteOneTreeCases with the failure answered. Each case is dated in hours of
-// its tree's history, as Seed's tree dates its events, from the moment its root was created.
-func writeOneTreeCases(ctx context.Context, pool *store.Pool, fixture Fixture) (OneTreeCases, error) {
-	if len(fixture.Roots) != oneTreeChecked+1 {
-		return OneTreeCases{}, fmt.Errorf("the history holds %d trees, and SeedOneTree's holds %d", len(fixture.Roots), oneTreeChecked+1)
-	}
-	// The seqs and the titles the events take are read back from the issues, so each case's event
-	// takes its issue's next seq and carries the title Write wrote it with.
-	s := &seeding{spec: Spec{Project: fixture.Project}, seq: map[string]int32{}, titles: map[string]string{}}
-	opened := map[string]time.Time{}
-	rows, err := pool.Query(ctx, `select key, title, last_seq, created_at from issues where project_key = $1`, fixture.Project)
-	if err != nil {
-		return OneTreeCases{}, fmt.Errorf("read the issues of %s: %w", fixture.Project, err)
-	}
-	for rows.Next() {
-		var key, title string
-		var last int32
-		var created time.Time
-		if err := rows.Scan(&key, &title, &last, &created); err != nil {
-			rows.Close()
-			return OneTreeCases{}, fmt.Errorf("read an issue of %s: %w", fixture.Project, err)
-		}
-		s.seq[key], s.titles[key], opened[key] = last, title, created
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return OneTreeCases{}, fmt.Errorf("read the issues of %s: %w", fixture.Project, err)
-	}
-	// tree is the root and the five children of the tree at index, in the order Seed's tree writes
-	// them (root, implemented, reviewed, open, instant, untouched), and the moment hours into its
-	// history.
-	tree := func(index int) ([]string, func(hours float64) time.Time) {
-		root := fixture.Roots[index]
-		first := slices.Index(fixture.Keys, root)
-		return fixture.Keys[first : first+issuesPerTree], func(hours float64) time.Time {
-			return opened[root].Add(time.Duration(hours * float64(time.Hour)))
-		}
-	}
-	const implemented, reviewed, open = 1, 2, 3
-	first, _ := tree(oneTreeFirst)
-	cases := OneTreeCases{Child: first[open]}
-
-	// again is the issue on which its implementer's session wrote a later event, its second
-	// comment: a session already on the issue. It is the implemented child of a later tree the
-	// sampler saw.
-	issues, at := tree(oneTreeSeen)
-	again := issues[implemented]
-	s.event(again, "comment.created", SessionActor("implementer", again), `{}`, at(8))
-
-	// renamed is the session renamed after it wrote: the tester of the implemented child of the
-	// first tree of Fixture.Roots the sampler never saw, renamedFrom, on which it wrote at hour 14,
-	// writes on that tree's open child, renamedTo, at hour 38 under a title naming renamedTo, after
-	// every event it wrote on renamedFrom. Its newest title names renamedTo
-	// (delivery.ResolveSessionTitles), so its events on renamedFrom are that issue's phase work no
-	// longer, and its event on renamedTo is renamedTo's.
-	issues, at = tree(oneTreeUnseen)
-	renamedFrom, renamedTo := issues[implemented], issues[open]
-	renamed := sessionID("tester", renamedFrom)
-	s.event(renamedTo, "comment.created", titledSession(renamed, "Legion tester · "+renamedTo), `{}`, at(38))
-
-	// handedBack is the issue of an ask its reviewer's session opened after its first ask was
-	// answered, a person answered, and the reviewer then handed back and resolved before its
-	// handoff at hour 33: two turns of the ask on a person, the second opened by a hand-back and
-	// closed by a resolution, both a Legion session's. It is the reviewed child of the second tree
-	// of Fixture.Roots the sampler never saw.
-	issues, at = tree(oneTreeUnseen + 1)
-	handedBack := issues[reviewed]
-	ask := fmt.Sprintf(`{"id":%q}`, uuid.NewSHA1(askNamespace, []byte(handedBack+"/handed back")).String())
-	reviewer := SessionActor("reviewer", handedBack)
-	s.event(handedBack, "ask.opened", reviewer, ask, at(31.25))
-	s.event(handedBack, "ask.answered", person, ask, at(31.5))
-	s.event(handedBack, "ask.handed_back", reviewer, ask, at(32))
-	s.event(handedBack, "ask.resolved", reviewer, ask, at(32.5))
-
-	// pullRequestClosed is the issue that took an `issue.pull_request_closed` event with a status,
-	// as prclose records a close of its pull request while it sat in `backlog`, two hours into the
-	// six it sat there: the open child of the third tree of Fixture.Roots the sampler never saw.
-	// earlier is the issue on which its implementer's session wrote an event half an hour older
-	// than the first one it wrote there, written after every other event of the pair: the
-	// implemented child of the same tree.
-	issues, at = tree(oneTreeUnseen + 2)
-	pullRequestClosed := issues[open]
-	s.event(pullRequestClosed, "issue.pull_request_closed", `{"kind":"system","id":"pull-request-close"}`,
-		fmt.Sprintf(`{"repo":"acme/%s","number":1,"url":"https://github.com/acme/%s/pull/1","rule":"backlog","status":"backlog","since":%q}`,
-			strings.ToLower(fixture.Project), strings.ToLower(fixture.Project), at(20).UTC().Format(time.RFC3339)), at(22))
-	earlier := issues[implemented]
-	s.event(earlier, "comment.created", SessionActor("implementer", earlier), `{}`, at(3.5))
-
-	// claimed is the issue that took an `issue.claimed` and an `issue.released` event from its
-	// reviewer's session, each with the status it stood at, from its first review event to its
-	// handoff: Spec.PlannedTree's reviewed child.
-	issues, at = tree(oneTreePlanned)
-	claimed := issues[reviewed]
-	claimer := SessionActor("reviewer", claimed)
-	s.event(claimed, "issue.claimed", claimer, `{"status":"needs_review","reason":"claimed"}`, at(26.25))
-	s.event(claimed, "issue.released", claimer, `{"status":"needs_review","reason":"released"}`, at(33))
-
-	// daemon is the issue that took an event of the project's daemon session, daemonSession
-	// (legion.DaemonSession), which carries no title and moved it to `in_progress` half an hour
-	// after its implementer's first event: Spec.CheckedTree's open child.
-	issues, at = tree(oneTreeChecked)
-	daemon, daemonSession := issues[open], ciphertoken.LegionDaemonSessionPrefix+fixture.Project
-	s.event(daemon, "issue.updated", fmt.Sprintf(`{"kind":"session","id":%q}`, daemonSession),
-		`{"status":"in_progress"}`, at(12.5))
-
-	cases.Keys = slices.Compact(slices.Sorted(slices.Values(s.rows.eventIssues)))
-	lastSeqs := make([]int32, len(cases.Keys))
-	for index, key := range cases.Keys {
-		lastSeqs[index] = s.seq[key]
-	}
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := insertEvents(ctx, tx, s.rows.eventRows); err != nil {
-			return fmt.Errorf("write the events: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			update issues set last_seq = seeded.last_seq
-			from unnest($1::text[], $2::int[]) as seeded(key, last_seq)
-			where issues.key = seeded.key`, cases.Keys, lastSeqs); err != nil {
-			return fmt.Errorf("move the issues' last_seq: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return OneTreeCases{}, err
-	}
-	return cases, nil
 }
 
 // seeding is one run of Write: the spec it was given, what it has written so far, the next event
@@ -605,7 +361,7 @@ type rows struct {
 }
 
 // eventRows is the events one insert writes (insertEvents), each held as a column of it: the
-// history Write writes, or the cases WriteOneTreeCases writes over SeedOneTree's history.
+// history Write writes.
 type eventRows struct {
 	eventIssues   []string
 	eventSeqs     []int32
@@ -1015,8 +771,8 @@ func (s *seeding) roleEvent(issue, role, kind, payload string, at time.Time) {
 // with its slot where it holds one of its own, and it never waits in the line for one (only an
 // observed root waits, under Spec.Queued). The architect releases each child an hour after it
 // filed it, and the child waits in `todo` until its first worker event. That wait is in no fact:
-// the work time starts at the first worker event, and before observations no hour is queue time
-// (metrics' queuedSpans).
+// the work time starts at the first worker event, and before observations no hour is queue
+// time.
 //
 // The child's hand-over falls strictly between its filing and its first worker event so that a
 // move of work onto the child gains it hours, as the verification's k21 drives one
@@ -1026,9 +782,9 @@ func (s *seeding) roleEvent(issue, role, kind, payload string, at time.Time) {
 // of the workflow, and it gains the hours from the hand-over to its first worker event. A
 // hand-over at that event would leave the move nothing to gain.
 //
-// The write is there because before a project's first observation the metrics read where an
+// The write is there because before a project's first observation a reader tells where an
 // issue was out of the workflow from its statuses alone, from a `triage` status write to the next
-// status write (R6; metrics' outOfWorkflowByStatus, 9f994275a7), and the work time leaves those
+// status write (R6), and the work time leaves those
 // hours out. Every issue here is filed in `triage`, and its workers' `in_progress` rides on
 // comments, which write no status, so without it an issue the sampler never saw would be out of
 // the workflow from its filing to its close and its work time would read 0.
@@ -1075,7 +831,7 @@ func (s *seeding) handoff(issue, phase, role string, at time.Time) {
 	s.carriesPhaseWork(issue)
 }
 
-// carriesPhaseWork records the issue as one metrics.ProjectFactsClosed answers an entry for, once
+// carriesPhaseWork records the issue as one with Legion phase work (Fixture.PhaseWork), once
 // however many role events and handoffs it carries.
 func (s *seeding) carriesPhaseWork(issue string) {
 	if s.phaseWork[issue] {
@@ -1161,25 +917,6 @@ func (s *seeding) observe(issue, field, value string, at time.Time) {
 	s.rows.observeAt = append(s.rows.observeAt, at)
 }
 
-func (s *seeding) readObservations() {
-	r := &s.rows
-	s.fixture.Observations = len(r.observeAt)
-	taken := map[string]time.Time{}
-	for row, at := range r.observeAt {
-		issue, value := r.observeIssues[row], r.observeValues[row]
-		if r.observeFields[row] == legion.FieldSlot {
-			since, holds := taken[issue]
-			switch {
-			case value == "null" && holds:
-				s.fixture.SlotHours[issue] += at.Sub(since).Hours()
-				delete(taken, issue)
-			case value != "null" && !holds:
-				taken[issue] = at
-			}
-		}
-	}
-}
-
 // phases writes the phases the sampler recorded of one issue, in the order it recorded them. It,
 // slot, claim and waiting write nothing of a tree the sampler never saw (Spec.Unobserved).
 func (s *seeding) phases(issue string, at func(float64) time.Time, marks []phaseMark) {
@@ -1243,12 +980,14 @@ func (s *seeding) waiting(issue, kind string, since, answered time.Time) {
 }
 
 // write stores everything the trees built, one statement per table. Each statement takes its
-// table's columns as arrays and unnests them rather than sending a statement per row.
-// Spec.PlannedTree's and Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one
-// transaction of their own, since a plan and a run are each a node with its tuples and only
-// workflowstore.PutPlan and PutStep write one. The project's row is kept where it exists
-// already; one it makes names alice, the history's person, as its default assignee, the column
-// every project fills (store migration 20261111210103). Each issue's last_seq is the seq of
+// table's columns as arrays and unnests them, so a history of thousands of rows costs seven round
+// trips (the project's row, five tables and one read of whether the database has a keyword fill)
+// rather than thousands. Spec.PlannedTree's and
+// Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one transaction of their own, since a
+// plan and a run are each a node with its tuples and only workflowstore.PutPlan and PutStep write
+// one. The project's row is kept where it exists already; one it makes names alice, the
+// history's person, as its default assignee, the column every project fills (store migration
+// 20261111210103). Each issue's last_seq is the seq of
 // the last event written of it, 0 for one with none: an event the server writes takes the issue's
 // last_seq + 1, and events_issue_key_seq_key holds one event to each, so an issue left at 0 beside
 // events 1..n would refuse the next write the API makes to it.
@@ -1340,29 +1079,54 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 			return fmt.Errorf("write the plans and runs of %s: %w", s.spec.Project, err)
 		}
 	}
-	// The observations go in as every insert into legion_observations does: under the observations'
-	// lock (legion.QueueLockObservations), held to its own transaction's commit, since a history
-	// loaded into a serving database lands beside the Legion state intake's writes, and the Legion
-	// facts consumer pages the table by id.
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		legion.QueueLockObservations(batch)
-		store.QueueExec(batch, "write the observations of "+s.spec.Project, `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
-			select $1, issue, field, value::jsonb, at
-			from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[])
-				as seeded(issue, field, value, at)`,
-			s.spec.Project, s.rows.observeIssues, s.rows.observeFields, s.rows.observeValues,
-			s.rows.observeAt)
-		return tx.SendBatch(ctx, batch).Close()
-	})
+	return s.writeCurrent(ctx, pool)
+}
+
+func (s *seeding) writeCurrent(ctx context.Context, pool *store.Pool) error {
+	if _, err := pool.Exec(ctx, `
+		with seeded as (
+			select issue, field, value::jsonb as value, at, n
+			from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[]) with ordinality
+				as seeded(issue, field, value, at, n)
+		), ordered as (
+			select seeded.issue, seeded.field, seeded.value, seeded.at,
+				coalesce(lag(seeded.value) over (partition by seeded.issue, seeded.field order by seeded.at, seeded.n),
+					held.value) as before,
+				row_number() over (partition by seeded.issue, seeded.field order by seeded.at desc, seeded.n desc) as place
+			from seeded
+			left join legion_current held
+				on held.project = $1 and held.issue_key = seeded.issue and held.field = seeded.field
+		), moved as (
+			select issue, field, max(at) as at
+			from ordered
+			where before is not null and before is distinct from value
+			group by issue, field
+		)
+		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
+		select $1, ordered.issue, ordered.field, ordered.value, ordered.at, moved.at
+		from ordered
+		left join moved on moved.issue = ordered.issue and moved.field = ordered.field
+		where ordered.place = 1
+		on conflict (project, issue_key, field) do update
+		set value = excluded.value, observed_at = excluded.observed_at,
+			changed_at = coalesce(excluded.changed_at, kept.changed_at)
+		where excluded.observed_at > kept.observed_at`,
+		s.spec.Project, s.rows.observeIssues, s.rows.observeFields, s.rows.observeValues, s.rows.observeAt); err != nil {
+		return fmt.Errorf("write the Legion state of %s: %w", s.spec.Project, err)
+	}
+	return nil
+}
+
+type eventWriter interface {
+	legion.Execer
+	store.Queryer
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
 // them. It is the one insert into events this package holds, which the code-rule analyzer
-// eventinsert counts (eventinsert.Writers): Write's history and WriteOneTreeCases' cases both go in
-// through it. Each event carries the seq its caller gave it, and the caller keeps the issue's
-// last_seq at the seq of its last event.
+// eventinsert counts (eventinsert.Writers): Write's history goes in through it. Each event carries
+// the seq its caller gave it, and the caller keeps the issue's last_seq at the seq of its last
+// event.
 //
 // Its keyword-fill read takes writer's transaction id before the insert draws any event id,
 // as events.Broker.Append does, so the horizon can date the writer.

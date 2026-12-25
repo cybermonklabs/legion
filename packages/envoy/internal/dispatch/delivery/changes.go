@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,54 +21,33 @@ type Change struct {
 	TNew    *time.Time
 }
 
+// The kinds of delivery change (Change.Kind), each the kind a table's trigger logs, so a reader of
+// the log compares with these rather than spell one again. The delivery intake's five are written
+// into delivery_changes by their triggers (delivery_change_log, migration 0100).
 const (
 	ChangeKindPullRequest  = "pull_request"
 	ChangeKindRun          = "run"
 	ChangeKindRunJob       = "run_job"
 	ChangeKindSessionGroup = "session_group"
 	ChangeKindSettings     = "settings"
-	ChangeKindIssueFacts   = "issue_facts"
-	ChangeKindIssueFilings = "issue_filings"
 )
 
-var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
-
-var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
+// ChangeKinds are the kinds this build writes to the delivery change log.
+var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings}
 
 const ChangeRetention = 24 * time.Hour
 
+// ChangesChannel is the Postgres notification channel a delivery change announces itself on: the
+// trigger that writes each delivery_changes row (migration 0100, delivery_change_log) sends it,
+// and Postgres delivers it at the write's commit. The Delivery page's live hub listens on it, and
+// this package owns the row, so the name is declared here alone, as SettingsChannel is beside the
+// settings row.
 const ChangesChannel = "delivery_changes"
 
 const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
 func queueLockChanges(batch *pgx.Batch) {
 	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
-}
-
-const drainBatch = 250
-
-func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
-	var total int64
-	for {
-		moved, more, err := DrainPendingBatch(ctx, pool)
-		total += moved
-		if err != nil || !more {
-			return total, err
-		}
-	}
-}
-
-func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, error) {
-	moved, err := drainOneBatch(ctx, pool)
-	return moved, err == nil && moved == drainBatch, err
-}
-
-func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
-	var moved int64
-	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
-		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
-	}
-	return moved, nil
 }
 
 func ChangesSince(ctx context.Context, q store.Queryer, seq int64, limit int) ([]Change, error) {

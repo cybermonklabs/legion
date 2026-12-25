@@ -110,9 +110,7 @@ type IssueRuns struct {
 // runs happened (compareRuns), and the count of the tuples of the issue's runs. An issue Legion
 // never ran answers none. It reads the `part_of` tuples into those issues through
 // workflow_tuples_inbound, whose predicate the literal to_kind implies, and joins each to its node
-// row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
-// the runs of the steps of the roles the issues' plans define, and the Legion facts consumer keeps the
-// count (legionfacts' run_tuples).
+// row, so it costs their own runs and nothing else.
 // The rollup does not read MadeAt; acceptance uses IssueSteps instead.
 func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueRuns, error) {
 	return readSteps(ctx, q, keys, true)
@@ -653,16 +651,14 @@ func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
 // whose key the SQL expression issue gives (issueTuplesOf). Nothing updates or deletes a tuple,
 // and every write that moves a plan appends one (putNode), so the count rises with each commit of
 // such a write and with nothing else, whichever order two writes commit in, as IssueRunsRevision
-// says of a run's. IssuesPlans reads it beside the plans, and the Legion facts consumer compares a
-// stored row's count with it (legionfacts' workflowMoved), so the two count by this one term.
+// says of a run's. IssuesPlans reads it beside the plans.
 func PlanTuplesOf(issue string) string {
 	return issueTuplesOf(KindPlan, issue)
 }
 
 // RunTuplesOf is the SQL term that counts the tuples of the runs of one issue, the issue whose key
 // the SQL expression issue gives (issueTuplesOf): the revision of its runs (IssueRunsRevision).
-// IssuesSteps counts the same tuples beside the runs, run by run, and the Legion facts consumer
-// compares a stored row's count with it (legionfacts' workflowMoved).
+// IssuesSteps counts the same tuples beside the runs, run by run.
 func RunTuplesOf(issue string) string {
 	return issueTuplesOf(KindStep, issue)
 }

@@ -155,7 +155,9 @@ func (r *rulesRig) observe(key, field string, value any) {
 	}
 	raw, err := json.Marshal(value)
 	must(r.t, err)
-	r.exec(`insert into legion_observations (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)`, project, key, field, raw, r.now)
+	r.exec(`insert into legion_current (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)
+		on conflict (project, issue_key, field) do update set value = excluded.value, observed_at = excluded.observed_at`,
+		project, key, field, raw, r.now)
 }
 
 func (r *rulesRig) admission(key string, admission legion.Admission) {

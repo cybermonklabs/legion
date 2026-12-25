@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -68,7 +67,7 @@ func liveRun(id int64, n int, prs ...delivery.DeliveryPRView) delivery.DeliveryR
 	}
 }
 
-func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []delivery.DeliveryWaitingPRView, runs []delivery.DeliveryRunView) deliveryTimelineWithMeasures {
+func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []delivery.DeliveryWaitingPRView, runs []delivery.DeliveryRunView) delivery.DeliveryTimelineResponse {
 	rows := make([]deliveryRow, len(prs))
 	issueTitles := map[string]string{}
 	components := map[string]delivery.DeliveryComponentView{}
@@ -89,40 +88,11 @@ func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []deliv
 	}
 	window := delivery.DeliveryWindowView{From: liveFrom, To: to}
 	freshness := delivery.DeliveryFreshnessView{LastEventAt: &to, LastReconcileAt: &to}
-	return deliveryTimelineWithMeasures{
-		DeliveryTimelineResponse: delivery.DeliveryTimelineResponse{
-			Window: window, PRs: prs, Waiting: waiting, Runs: runs,
-			FacetCounts: deliveryFacetCounts(rows, deliverySelection{}), ColorCounts: deliveryColorCounts(rows),
-			Components: components, IssueTitles: issueTitles, Freshness: freshness,
-			SessionGroups: []delivery.SessionGroup{}, SessionTitles: sessionTitles, SessionPRCounts: sessionPRCounts,
-		},
-		Measures: liveMeasuresOf(window, to, len(runs)),
-	}
-}
-
-func liveMeasuresOf(window delivery.DeliveryWindowView, computedAt time.Time, deploys int) deliveryMeasuresResponse {
-	return deliveryMeasuresResponse{
-		Window: window, ComputedAt: computedAt,
-		Measures:    measures.Result{DeployFrequency: measures.DeployFrequency{SuccessfulDeploys: deploys}, Daily: []measures.DailyPoint{}},
-		FlagsSource: deliveryFlagsSourceNone, UnownedP0: []delivery.UnownedIssue{}, Targets: measures.DefaultTargets,
-		Status:    measures.Status{UnownedP0: true},
-		Freshness: delivery.DeliveryFreshnessView{LastEventAt: &computedAt},
-	}
-}
-
-func livePipelineOf(computedAt time.Time, n int) deliveryPipelineResponse {
-	empty := measures.Timing{Days: []measures.Day{}}
-	return deliveryPipelineResponse{
-		Days:       []string{"2026-09-25", "2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30", "2026-10-01"},
-		ComputedAt: computedAt,
-		PRChecks:   deliveryPipelinePRChecks{Run: empty, SlowestJobs: []measures.JobTiming{}, FailingJobs: []measures.FailingJob{}},
-		ProductionApply: measures.DeployJobTiming{Job: "deploy / production", Timing: measures.Timing{
-			Days: []measures.Day{}, Total: measures.Cell{N: n, Success: n},
-		}},
-		MergeToProduction: measures.LeadTimeTiming{Days: []measures.LeadTimeDay{}},
-		OpenedToMerge:     measures.LeadTimeTiming{Days: []measures.LeadTimeDay{}},
-		Targets:           measures.DefaultTargets,
-		Freshness:         delivery.DeliveryFreshnessView{LastEventAt: &computedAt},
+	return delivery.DeliveryTimelineResponse{
+		Window: window, PRs: prs, Waiting: waiting, Runs: runs,
+		FacetCounts: deliveryFacetCounts(rows, deliverySelection{}), ColorCounts: deliveryColorCounts(rows),
+		Components: components, IssueTitles: issueTitles, Freshness: freshness,
+		SessionGroups: []delivery.SessionGroup{}, SessionTitles: sessionTitles, SessionPRCounts: sessionPRCounts,
 	}
 }
 
@@ -516,14 +486,6 @@ func TestAnUnchangedBodyDiffsToNothing(t *testing.T) {
 	if _, ok := diffDeliveryBody(held, held.revs); ok {
 		t.Fatal("a body diffed against its own revisions sent a delta")
 	}
-	measuresBody := mustEncodeLive(t, deliveryLiveMeasures, body.Measures)
-	if _, ok := liveDiff(t, measuresBody, mustEncodeLive(t, deliveryLiveMeasures, body.Measures)); ok {
-		t.Fatal("unchanged measures sent a delta")
-	}
-	pipeline := mustEncodeLive(t, deliveryLivePipeline, livePipelineOf(to, 3))
-	if _, ok := liveDiff(t, pipeline, mustEncodeLive(t, deliveryLivePipeline, livePipelineOf(to, 3))); ok {
-		t.Fatal("an unchanged pipeline sent a delta")
-	}
 }
 
 func TestOneMergeSendsOnlyTheCountsItMoved(t *testing.T) {
@@ -673,8 +635,8 @@ func TestADeployFlipsEveryWaitingPullRequestItShipped(t *testing.T) {
 		t.Errorf("items.runs.upsert = %v, want the deploy alone", got)
 	}
 	set, items, mapNames, counts := liveSections(delta)
-	if !slices.Equal(set, []string{"measures", "waiting"}) {
-		t.Errorf("set = %v, want waiting whole and the measures the deploy moved", set)
+	if !slices.Equal(set, []string{"waiting"}) {
+		t.Errorf("set = %v, want waiting whole", set)
 	}
 	if !slices.Equal(items, []string{"prs", "runs"}) || len(mapNames) != 0 || !slices.Equal(counts, []string{"facet_counts"}) {
 		t.Errorf("items %v, maps %v, counts %v; want prs and runs, no map, the facet counts", items, mapNames, counts)
@@ -694,13 +656,6 @@ func TestAWindowThatMovedAloneSendsNothing(t *testing.T) {
 	if delta, ok := diffDeliveryBody(moved, held.revs); ok {
 		t.Fatalf("a window that moved alone sent %+v", delta)
 	}
-	window := delivery.DeliveryWindowView{From: liveFrom, To: heldTo}
-	heldMeasures := mustEncodeLive(t, deliveryLiveMeasures, liveMeasuresOf(window, heldTo, 1))
-	window.To = nextTo
-	if delta, ok := diffDeliveryBody(mustEncodeLive(t, deliveryLiveMeasures, liveMeasuresOf(window, nextTo, 1)), heldMeasures.revs); ok {
-		t.Fatalf("a measures window that moved alone sent %+v", delta)
-	}
-
 	retitled := slices.Clone(prs)
 	retitled[1].Title = "feat: renamed"
 	next := mustEncodeLive(t, deliveryLiveTimeline, liveTimelineOf(nextTo, retitled, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
@@ -724,93 +679,17 @@ func TestAWindowThatMovedAloneSendsNothing(t *testing.T) {
 	}
 }
 
-func TestComputedAtAndFreshnessAloneAreNoChange(t *testing.T) {
+func TestFreshnessAloneIsNoChange(t *testing.T) {
 	t.Parallel()
 	heldAt := liveFrom.Add(48 * time.Hour)
 	nextAt := heldAt.Add(5 * time.Minute)
-	window := delivery.DeliveryWindowView{From: liveFrom, To: heldAt}
 	failure := "rate limited"
 
 	timeline := liveTimelineOf(heldAt, []delivery.DeliveryPRView{livePR(1)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
 	held := mustEncodeLive(t, deliveryLiveTimeline, timeline)
 	timeline.Freshness = delivery.DeliveryFreshnessView{LastEventAt: &nextAt, LastError: &failure, UnfetchableCount: 3}
-	timeline.Measures.ComputedAt = nextAt
-	timeline.Measures.Freshness = timeline.Freshness
 	if delta, ok := diffDeliveryBody(mustEncodeLive(t, deliveryLiveTimeline, timeline), held.revs); ok {
-		t.Errorf("timeline: freshness and computed_at alone sent %+v", delta)
-	}
-
-	measuresBody := liveMeasuresOf(window, heldAt, 1)
-	heldMeasures := mustEncodeLive(t, deliveryLiveMeasures, measuresBody)
-	measuresBody.ComputedAt, measuresBody.Freshness = nextAt, delivery.DeliveryFreshnessView{LastError: &failure}
-	if delta, ok := diffDeliveryBody(mustEncodeLive(t, deliveryLiveMeasures, measuresBody), heldMeasures.revs); ok {
-		t.Errorf("measures: freshness and computed_at alone sent %+v", delta)
-	}
-
-	pipeline := livePipelineOf(heldAt, 3)
-	heldPipeline := mustEncodeLive(t, deliveryLivePipeline, pipeline)
-	pipeline.ComputedAt, pipeline.Freshness = nextAt, delivery.DeliveryFreshnessView{LastError: &failure}
-	if delta, ok := diffDeliveryBody(mustEncodeLive(t, deliveryLivePipeline, pipeline), heldPipeline.revs); ok {
-		t.Errorf("pipeline: freshness and computed_at alone sent %+v", delta)
-	}
-}
-
-func TestAChangedMeasureSendsTheMeasuresWhole(t *testing.T) {
-	t.Parallel()
-	at := liveFrom.Add(48 * time.Hour)
-	window := delivery.DeliveryWindowView{From: liveFrom, To: at}
-	held := mustEncodeLive(t, deliveryLiveMeasures, liveMeasuresOf(window, at, 1))
-	nextBody := liveMeasuresOf(window, at.Add(time.Minute), 2)
-	next := mustEncodeLive(t, deliveryLiveMeasures, nextBody)
-	delta, ok := liveDiff(t, held, next)
-	if !ok {
-		t.Fatal("a changed measure sent no delta")
-	}
-	if set, items, mapNames, counts := liveSections(delta); !slices.Equal(set, []string{"measures"}) || len(items)+len(mapNames)+len(counts) != 0 {
-		t.Errorf("set %v, items %v, maps %v, counts %v; want the measures alone", set, items, mapNames, counts)
-	}
-	var sent measures.Result
-	if err := json.Unmarshal(delta.Set["measures"], &sent); err != nil || !reflect.DeepEqual(sent, nextBody.Measures) {
-		t.Errorf("set.measures = %s (%v), want the new measures whole", delta.Set["measures"], err)
-	}
-
-	nextBody = liveMeasuresOf(window, at, 1)
-	nextBody.UnownedP0 = []delivery.UnownedIssue{{Key: "ACME-7", Title: "Outage"}}
-	nextBody.Status.UnownedP0 = false
-	if delta, ok := liveDiff(t, held, mustEncodeLive(t, deliveryLiveMeasures, nextBody)); !ok {
-		t.Error("an unowned P0 sent no delta")
-	} else if set, _, _, _ := liveSections(delta); !slices.Equal(set, []string{"status", "unowned_p0"}) {
-		t.Errorf("set = %v, want status and unowned_p0", set)
-	}
-
-	prs := []delivery.DeliveryPRView{livePR(1)}
-	timeline := liveTimelineOf(at, prs, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
-	heldTimeline := mustEncodeLive(t, deliveryLiveTimeline, timeline)
-	timeline.Measures = liveMeasuresOf(timeline.Window, at.Add(time.Minute), 3)
-	delta, ok = liveDiff(t, heldTimeline, mustEncodeLive(t, deliveryLiveTimeline, timeline))
-	if !ok {
-		t.Fatal("the timeline's changed measures sent no delta")
-	}
-	var sentWhole deliveryMeasuresResponse
-	if err := json.Unmarshal(delta.Set["measures"], &sentWhole); err != nil || !reflect.DeepEqual(sentWhole.Measures, timeline.Measures.Measures) || !sentWhole.ComputedAt.Equal(timeline.Measures.ComputedAt) {
-		t.Errorf("set.measures = %s (%v), want the timeline's new measures whole", delta.Set["measures"], err)
-	}
-}
-
-func TestAPipelineCardThatMovedIsTheOnlyField(t *testing.T) {
-	t.Parallel()
-	at := liveFrom.Add(12 * time.Hour)
-	held := mustEncodeLive(t, deliveryLivePipeline, livePipelineOf(at, 3))
-	next := mustEncodeLive(t, deliveryLivePipeline, livePipelineOf(at.Add(time.Minute), 4))
-	delta, ok := liveDiff(t, held, next)
-	if !ok {
-		t.Fatal("a production deploy's timing moved and sent no delta")
-	}
-	if set, items, mapNames, counts := liveSections(delta); !slices.Equal(set, []string{"production_apply"}) || len(items)+len(mapNames)+len(counts) != 0 {
-		t.Errorf("set %v, items %v, maps %v, counts %v; want production_apply alone", set, items, mapNames, counts)
-	}
-	if got := slices.Sorted(maps.Keys(delta.Revs.Fields)); !slices.Equal(got, []string{"production_apply"}) {
-		t.Errorf("revs.fields = %v, want production_apply alone", got)
+		t.Errorf("timeline: freshness alone sent %+v", delta)
 	}
 }
 
@@ -890,7 +769,6 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		[]delivery.DeliveryWaitingPRView{{MergedAt: liveFrom.Add(-3 * time.Hour), DeployedAt: &deployedAt}},
 		[]delivery.DeliveryRunView{liveRun(41, 0), liveRun(42, 46, shipped)})
 	nextBody.Window.From = liveFrom.Add(90 * time.Minute)
-	nextBody.Measures.Window = nextBody.Window
 	next := mustEncodeLive(t, deliveryLiveTimeline, nextBody)
 
 	delta, ok := liveDiff(t, held, next)

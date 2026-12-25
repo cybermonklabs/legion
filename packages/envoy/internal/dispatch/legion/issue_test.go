@@ -137,39 +137,57 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	seedLegionProject(t, database, "OTHER", "http://127.0.0.1:1")
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	hour := func(n int) time.Time { return at.Add(time.Duration(n) * time.Hour) }
-	observe := func(project, issue, field, value string, when time.Time) {
+	history := func(issue, value string, observed time.Time) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ($1, $2, $3, $4::jsonb, $5)
-		`, project, issue, field, value, when); err != nil {
+			values ('INFRA', $1, $2, $3::jsonb, $4)
+		`, issue, FieldPhase, value, observed); err != nil {
+			t.Fatalf("record %s's phase history %s: %v", issue, value, err)
+		}
+	}
+	history("INFRA-1", `"awaiting_person"`, hour(1))
+	history("INFRA-2", `"planning"`, hour(1))
+	history("INFRA-2", `"implementing"`, hour(2))
+	history("INFRA-3", `"planning"`, hour(1))
+	history("INFRA-3", `null`, hour(2))
+	history("INFRA-3", `"planning"`, hour(3))
+	history("INFRA-4", `"planning"`, hour(1))
+	history("INFRA-4", `"planning"`, hour(2))
+	history("INFRA-5", `"reviewing"`, hour(1))
+	history("INFRA-5", `null`, hour(2))
+	observe := func(project, issue, field, value string, observed time.Time, changed *time.Time) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into legion_current (project, issue_key, field, value, observed_at, changed_at)
+			values ($1, $2, $3, $4::jsonb, $5, $6)
+			on conflict (project, issue_key, field) do update
+			set value = excluded.value, observed_at = excluded.observed_at, changed_at = excluded.changed_at
+		`, project, issue, field, value, observed, changed); err != nil {
 			t.Fatalf("record %s's %s %s: %v", issue, field, value, err)
 		}
 	}
+	moved := func(n int) *time.Time {
+		moment := hour(n)
+		return &moment
+	}
 	wait := `{"kind":"ask","ask":"6f1c0f8e-3d4b-4a8e-9f51-2b7c1d9e0a11","since":"2026-11-20T08:30:00Z"}`
-	observe("INFRA", "INFRA-1", FieldPhase, `"awaiting_person"`, hour(1))
-	observe("INFRA", "INFRA-1", FieldSlot, `0`, hour(1))
-	observe("INFRA", "INFRA-1", FieldWaitingOn, wait, hour(1))
-	observe("INFRA", "INFRA-1", FieldTree, `"INFRA-1"`, hour(1))
-	observe("INFRA", "INFRA-1", ClaimFieldPrefix+"implementer", `"idle"`, hour(1))
-	observe("INFRA", "INFRA-1", ClaimFieldPrefix+"reviewer", `"working"`, hour(1))
-	observe("INFRA", "INFRA-1", ClaimFieldPrefix+"reviewer", `null`, hour(2))
-	observe("INFRA", "INFRA-2", FieldPhase, `"planning"`, hour(1))
-	observe("INFRA", "INFRA-2", FieldPhase, `"implementing"`, hour(2))
-	observe("INFRA", "INFRA-2", ClaimFieldPrefix+"tester", `"working"`, hour(2))
-	observe("INFRA", "INFRA-3", FieldPhase, `"planning"`, hour(1))
-	observe("INFRA", "INFRA-3", FieldPhase, `null`, hour(2))
-	observe("INFRA", "INFRA-3", FieldPhase, `"planning"`, hour(3))
-	observe("INFRA", "INFRA-4", FieldPhase, `"planning"`, hour(1))
-	observe("INFRA", "INFRA-4", FieldPhase, `"planning"`, hour(2))
-	observe("INFRA", "INFRA-5", FieldPhase, `"reviewing"`, hour(1))
-	observe("INFRA", "INFRA-5", FieldPhase, `null`, hour(2))
+	observe("INFRA", "INFRA-1", FieldPhase, `"awaiting_person"`, hour(1), nil)
+	observe("INFRA", "INFRA-1", FieldSlot, `0`, hour(1), nil)
+	observe("INFRA", "INFRA-1", FieldWaitingOn, wait, hour(1), nil)
+	observe("INFRA", "INFRA-1", FieldTree, `"INFRA-1"`, hour(1), nil)
+	observe("INFRA", "INFRA-1", ClaimFieldPrefix+"implementer", `"idle"`, hour(1), nil)
+	observe("INFRA", "INFRA-1", ClaimFieldPrefix+"reviewer", `null`, hour(2), moved(2))
+	observe("INFRA", "INFRA-2", FieldPhase, `"implementing"`, hour(2), moved(2))
+	observe("INFRA", "INFRA-2", ClaimFieldPrefix+"tester", `"working"`, hour(2), nil)
+	observe("INFRA", "INFRA-3", FieldPhase, `"planning"`, hour(3), moved(3))
+	observe("INFRA", "INFRA-4", FieldPhase, `"planning"`, hour(2), moved(1))
+	observe("INFRA", "INFRA-5", FieldPhase, `null`, hour(2), moved(2))
 	observe("INFRA", AdmissionKey, FieldAdmission,
-		`{"cap": 2, "waiting": ["INFRA-3", "INFRA-1"], "blocked": [{"issue": "INFRA-1", "blockedBy": ["INFRA-9", "INFRA-7"]}]}`, hour(1))
-	observe("INFRA", AdmissionKey, FieldSettings, `{"admission_cap": 2}`, hour(1))
-	observe("OTHER", "OTHER-1", FieldPhase, `"testing"`, hour(1))
-	observe("OTHER", AdmissionKey, FieldAdmission, `{"waiting": ["OTHER-1"]}`, hour(1))
-	observe("OTHER", AdmissionKey, FieldAdmission, `null`, hour(2))
+		`{"cap": 2, "waiting": ["INFRA-3", "INFRA-1"], "blocked": [{"issue": "INFRA-1", "blockedBy": ["INFRA-9", "INFRA-7"]}]}`, hour(1), nil)
+	observe("INFRA", AdmissionKey, FieldSettings, `{"admission_cap": 2}`, hour(1), nil)
+	observe("OTHER", "OTHER-1", FieldPhase, `"testing"`, hour(1), nil)
+	observe("OTHER", AdmissionKey, FieldAdmission, `null`, hour(2), moved(2))
 
 	read := func(project, key string) IssueCurrent {
 		t.Helper()

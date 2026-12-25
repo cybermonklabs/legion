@@ -13,43 +13,24 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func factsStartBound(raw string) (string, time.Time, error) {
-	passes := lines(raw, "dispatch: Legion facts pass started", "")
-	if len(passes) == 0 {
-		return "", time.Time{}, nil
-	}
-	started := field(passes[0], "started")
-	at, err := time.Parse(time.RFC3339Nano, started)
-	if err != nil {
-		return started, time.Time{}, fmt.Errorf("read the first Legion facts pass's started field %q: %w", started, err)
-	}
-	if at.IsZero() {
-		return started, time.Time{}, fmt.Errorf("the first Legion facts pass's started field is zero")
-	}
-	return started, at.Add(time.Millisecond), nil
-}
-
-func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts.ProcessIdentity, error) {
+func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 	ticks := time.NewTicker(time.Second)
 	defer ticks.Stop()
-	var identity legionfacts.ProcessIdentity
 	for {
 		probes := map[string]any{}
 		ready := true
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL+"/healthz", nil)
 		if err != nil {
-			return identity, err
+			return err
 		}
 		response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
 		if err != nil {
-			return identity, err
+			return err
 		}
 		var health struct {
 			Commit    *string `json:"commit"`
@@ -59,54 +40,9 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		_, _ = io.Copy(io.Discard, response.Body)
 		response.Body.Close()
 		if decoded != nil {
-			return identity, decoded
-		}
-		build := ""
-		if health.Commit != nil {
-			build = *health.Commit
-		}
-		if identity.ID == "" {
-			live, err := processes.Live(ctx, h.DB.Pool)
-			if err != nil {
-				return identity, err
-			}
-			matches := 0
-			for _, one := range live {
-				if one.Commit == build {
-					identity = legionfacts.ProcessIdentity{ID: one.ID, Commit: one.Commit, StartedAt: one.StartedAt}
-					matches++
-				}
-			}
-			if matches != 1 || identity.StartedAt.IsZero() {
-				return identity, fmt.Errorf("identify the observed server: health commit %q matches %d live registry rows with no unique actual start", build, matches)
-			}
-		} else if identity.Commit != build {
-			return identity, fmt.Errorf("the observed server's health commit changed from %q to %q", identity.Commit, build)
+			return decoded
 		}
 		probes["health_commit"], probes["decisions_step_owed"] = health.Commit, health.Decisions
-		if identity.FactsLoopStartUpperBound.IsZero() && p.Logs != nil {
-			raw, bound, err := factsStartBound(p.Logs())
-			identity.FactsPassStartedRaw, identity.FactsLoopStartUpperBound = raw, bound
-			if err != nil {
-				probes["legion_facts_process"], probes["legion_facts_quiet"] = identity, false
-				probes["legion_facts_error"] = err.Error()
-				return identity, errors.Join(err, h.record(label+"-completion-probes", probes))
-			}
-		}
-		if identity.FactsLoopStartUpperBound.IsZero() {
-			probes["legion_facts_process"], probes["legion_facts"] = identity, nil
-			probes["legion_facts_owed"], probes["legion_facts_quiet"] = []string{"facts_loop_start_missing"}, false
-			ready = false
-		} else {
-			facts, err := legionfacts.Owed(ctx, h.DB.Pool, identity, time.Now().UTC())
-			probes["legion_facts"] = facts
-			probes["legion_facts_owed"], probes["legion_facts_quiet"] = facts.Debt, err == nil && len(facts.Debt) == 0
-			if err != nil {
-				probes["legion_facts_error"] = err.Error()
-				return identity, errors.Join(err, h.record(label+"-completion-probes", probes))
-			}
-			ready = ready && len(facts.Debt) == 0
-		}
 		for _, probe := range []struct {
 			name string
 			read func(context.Context) (bool, error)
@@ -122,7 +58,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		} {
 			done, err := probe.read(ctx)
 			if err != nil {
-				return identity, err
+				return err
 			}
 			probes[probe.name] = done
 			ready = ready && done
@@ -138,7 +74,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			and not exists(select from search_items_queue) and not exists(select from search_coverage_deltas),
 			exists(select from search_coverage_filled),
 			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &coverage, &tree); err != nil {
-			return identity, err
+			return err
 		}
 		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["coverage_filled"], probes["current_display_tree_done"] = cursors, queues, coverage, tree
 		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
@@ -153,21 +89,21 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			and not exists(select from ask_block_state where owed_at is not null),
 			not exists(select from doc_settlements_pending)`, refs.BlockIndexMarkingRule).Scan(
 			&documentsEmpty, &blockGrammarEmpty, &refsGrammarEmpty, &itemBlocksEmpty, &settlementsEmpty); err != nil {
-			return identity, err
+			return err
 		}
 		probes["block_index_documents_empty"], probes["block_grammar_owed_empty"], probes["refs_grammar_owed_empty"] = documentsEmpty, blockGrammarEmpty, refsGrammarEmpty
 		probes["item_block_index_owed_empty"], probes["doc_settlements_pending_empty"] = itemBlocksEmpty, settlementsEmpty
 		ready = ready && documentsEmpty && blockGrammarEmpty && refsGrammarEmpty && itemBlocksEmpty && settlementsEmpty
 		documents, err := refs.DocumentsOwedWindows(ctx, h.DB.Pool, "", 1)
 		if err != nil {
-			return identity, err
+			return err
 		}
 		probes["document_windows_empty"] = len(documents) == 0
 		ready = ready && len(documents) == 0
 		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, h.DB.Pool, kind, "", 1)
 			if err != nil {
-				return identity, err
+				return err
 			}
 			probes[string(kind)+"_windows_empty"] = len(items) == 0
 			ready = ready && len(items) == 0
@@ -175,14 +111,14 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		probes["at"] = time.Now().UTC()
 		ready = ready && response.StatusCode == http.StatusOK && health.Decisions != nil && *health.Decisions == 0
 		if err := h.record(label+"-completion-probes", probes); err != nil {
-			return identity, err
+			return err
 		}
 		if ready {
-			return identity, nil
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return identity, fmt.Errorf("background fills still owe work: %v: %w", probes, ctx.Err())
+			return fmt.Errorf("background fills still owe work: %v: %w", probes, ctx.Err())
 		case <-ticks.C:
 		}
 	}
@@ -243,7 +179,7 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 		return err
 	}
 	defer func() { err = errors.Join(err, warm.Stop()) }()
-	if _, err = h.Warm(ctx, warm, "seed-warm"); err != nil {
+	if err = h.Warm(ctx, warm, "seed-warm"); err != nil {
 		return err
 	}
 	if err = h.inventory(ctx, warm); err != nil {
@@ -281,7 +217,7 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 		return err
 	}
 	defer func() { err = errors.Join(err, base.Stop()) }()
-	if _, err = h.Warm(ctx, base, "seed-main"); err != nil {
+	if err = h.Warm(ctx, base, "seed-main"); err != nil {
 		return err
 	}
 	if err = base.Stop(); err != nil {
@@ -302,8 +238,7 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 		return err
 	}
 	defer func() { err = errors.Join(err, head.Stop()) }()
-	headIdentity, err := h.Warm(ctx, head, "seed-high-control")
-	if err != nil {
+	if err = h.Warm(ctx, head, "seed-high-control"); err != nil {
 		return err
 	}
 	if err = h.inventory(ctx, head); err != nil {
@@ -322,26 +257,12 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	if err = h.record("seed-high-control", map[string]any{"before": before, "after": after, "freeze_lines": 0}); err != nil {
 		return err
 	}
-	at := time.Now().UTC()
-	facts, err := legionfacts.Owed(ctx, h.DB.Pool, headIdentity, at)
-	if err != nil {
-		return err
-	}
-	if err = h.record("seed-pre-low-facts", map[string]any{
-		"health_commit": headIdentity.Commit, "legion_facts": facts,
-		"legion_facts_owed": facts.Debt, "legion_facts_quiet": len(facts.Debt) == 0, "at": at,
-	}); err != nil {
-		return err
-	}
-	if len(facts.Debt) > 0 {
-		return failed("seed_pre_low_facts", "Legion facts still owe work after the high control stopped: %v", facts.Debt)
-	}
 	low, err := h.start(ctx, "seed-low", 1, time.Hour)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, low.Stop()) }()
-	if _, err = h.Warm(ctx, low, "seed-low"); err != nil {
+	if err = h.Warm(ctx, low, "seed-low"); err != nil {
 		return err
 	}
 	if err = h.inventory(ctx, low); err != nil {

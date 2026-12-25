@@ -34,7 +34,6 @@ go_test(
         "commits_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",
-        "plans_signal_test.go",
         "plans_test.go",
         "pull_request_acceptance_test.go",
         "pull_request_attestations_test.go",

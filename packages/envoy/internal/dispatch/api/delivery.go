@@ -43,8 +43,8 @@ const (
 
 var deliveryPrioritySelection = regexp.MustCompile(`^[pP]?([0-3])$`)
 
-func parseDeliveryWindow(query url.Values) (from, to time.Time, err error) {
-	if to, err = parseOptionalRFC3339(query, "to", time.Now().UTC()); err != nil {
+func parseDeliveryWindow(query url.Values, now time.Time) (from, to time.Time, err error) {
+	if to, err = parseOptionalRFC3339(query, "to", now); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
 	if from, err = parseOptionalRFC3339(query, "from", to.Add(-defaultDeliveryWindow)); err != nil {
@@ -126,7 +126,7 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	from, to, err := parseDeliveryWindow(query)
+	from, to, err := parseDeliveryWindow(query, s.clock().Now().UTC())
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
@@ -135,15 +135,15 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, true)
+	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to, s.clock().Now().UTC()))
+	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to))
 }
 
-func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) deliveryTimelineWithMeasures {
+func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to time.Time) delivery.DeliveryTimelineResponse {
 	derived := pop.derive(settings)
 
 	prViews := make([]delivery.DeliveryPRView, 0, len(derived.rows))
@@ -183,51 +183,34 @@ func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPop
 		return cmp.Or(a.HeadAt.Compare(b.HeadAt), cmp.Compare(a.ID, b.ID))
 	})
 
-	return deliveryTimelineWithMeasures{
-		DeliveryTimelineResponse: delivery.DeliveryTimelineResponse{
-			Window:          delivery.DeliveryWindowView{From: from, To: to},
-			PRs:             prViews,
-			Waiting:         waitingViews,
-			Runs:            runViews,
-			FacetCounts:     deliveryFacetCounts(derived.rows, derived.selection),
-			ColorCounts:     deliveryColorCounts(derived.rows),
-			Components:      derived.components,
-			IssueTitles:     derived.issueTitles,
-			Freshness:       derived.freshness,
-			SessionGroups:   pop.groups,
-			SessionTitles:   derived.sessionTitles,
-			SessionPRCounts: derived.sessionPRCounts,
-		},
-		Measures: deliveryMeasuresOver(settings, pop, derived, from, to, now),
+	return delivery.DeliveryTimelineResponse{
+		Window:          delivery.DeliveryWindowView{From: from, To: to},
+		PRs:             prViews,
+		Waiting:         waitingViews,
+		Runs:            runViews,
+		FacetCounts:     deliveryFacetCounts(derived.rows, derived.selection),
+		ColorCounts:     deliveryColorCounts(derived.rows),
+		Components:      derived.components,
+		IssueTitles:     derived.issueTitles,
+		Freshness:       derived.freshness,
+		SessionGroups:   pop.groups,
+		SessionTitles:   derived.sessionTitles,
+		SessionPRCounts: derived.sessionPRCounts,
 	}
-}
-
-type deliveryTimelineWithMeasures struct {
-	delivery.DeliveryTimelineResponse
-	Measures deliveryMeasuresResponse `json:"measures"`
 }
 
 type deliveryPopulation struct {
 	query         url.Values
 	prs           []delivery.DeliveryPullRequest
-	withWaiting   bool
 	waiting       []delivery.DeliveryPullRequest
 	applyRuns     []delivery.DeliveryRun
 	jobsByRun     map[int64][]delivery.DeliveryRunJob
-	windowRuns    []delivery.DeliveryRun
-	windowJobs    map[int64][]delivery.DeliveryRunJob
-	windowShipped map[int64]int
 	deployedRepos map[string]bool
-	unownedP0     []delivery.UnownedIssue
 	groups        []delivery.SessionGroup
 	titles        map[string]string
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
-}
-
-func (p deliveryPopulation) labeled() bool {
-	return p.withWaiting || parseDeliverySelection(p.query, nil).selects()
 }
 
 type deliveryDerived struct {
@@ -247,19 +230,13 @@ type deliveryWaitingRow struct {
 	view delivery.DeliveryWaitingPRView
 }
 
-func (s *server) readDeliveryPopulation(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
-	return s.readDeliveryRows(ctx, settings, from, to, query, withWaiting, true)
-}
-
-func (s *server) readDeliveryRows(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
+func (s *server) readDeliveryPopulation(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values) (deliveryPopulation, error) {
 	pool := s.deps.Store.Pool
-	pop := deliveryPopulation{query: query, withWaiting: withWaiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
-
-	var deploys delivery.Deploys
+	pop := deliveryPopulation{query: query, jobsByRun: map[int64][]delivery.DeliveryRunJob{}}
 	independent := []func(ctx context.Context) error{
 		func(ctx context.Context) error {
-			merged, window, err := delivery.ReadWindowRows(ctx, pool, settings, from, to, withWaiting, withMeasures)
-			pop.prs, pop.applyRuns, pop.jobsByRun, deploys = merged.PullRequests, merged.ApplyRuns, merged.ApplyJobs, window
+			merged, err := delivery.ReadWindowRows(ctx, pool, settings, from, to, true)
+			pop.prs, pop.applyRuns, pop.jobsByRun = merged.PullRequests, merged.ApplyRuns, merged.ApplyJobs
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -274,36 +251,16 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			pop.groups, err = delivery.ListSessionGroups(ctx, pool)
 			return err
 		},
-	}
-	if withMeasures {
-		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "")
-			return err
-		})
-	}
-	if withWaiting {
-		independent = append(independent, func(ctx context.Context) (err error) {
+		func(ctx context.Context) (err error) {
 			pop.waiting, err = delivery.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, from)
 			return err
-		})
+		},
 	}
 	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
 	}
-	if withMeasures {
-		pop.windowRuns, pop.windowJobs = deploys.Started.Runs, deploys.Started.Jobs
-		shipped := deploys.ShippedBy(pop.prs)
-		pop.windowShipped = make(map[int64]int, len(shipped))
-		for runID, prs := range shipped {
-			pop.windowShipped[runID] = len(prs)
-		}
-	}
 	s.productionApplies(ctx, pop.applyRuns, pop.jobsByRun, settings.Production())
-	s.productionApplies(ctx, pop.windowRuns, pop.windowJobs, settings.Production())
 
-	if !pop.labeled() {
-		return pop, nil
-	}
 	sessionIDs := []string{}
 	issueKeys := []string{}
 	for _, pr := range pop.prs {
@@ -453,10 +410,6 @@ func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from 
 		narrowed.prs = append(narrowed.prs, pr)
 	}
 	narrowed.applyRuns, narrowed.jobsByRun = runsWhere(p.applyRuns, p.jobsByRun, func(run delivery.DeliveryRun) bool { return !run.Created().Before(from) })
-	narrowed.windowRuns, narrowed.windowJobs = runsWhere(p.windowRuns, p.windowJobs, func(run delivery.DeliveryRun) bool { return !run.StartedAt.Before(from) })
-	if !p.withWaiting {
-		return narrowed
-	}
 	waitsAt := func(pr delivery.DeliveryPullRequest) bool {
 		return pr.Deploy == nil || !pr.Deploy.DeployedAt.Before(from)
 	}
@@ -501,9 +454,6 @@ func nextExpiry(pop deliveryPopulation, n time.Duration, now time.Time) time.Tim
 	}
 	for _, run := range pop.applyRuns {
 		consider(run.Created())
-		consider(run.StartedAt)
-	}
-	for _, run := range pop.windowRuns {
 		consider(run.StartedAt)
 	}
 	for _, waiting := range pop.waiting {

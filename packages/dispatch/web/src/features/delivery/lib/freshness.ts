@@ -1,8 +1,8 @@
 import { ageText } from "@legion/contracts/elapsed-text";
 import type { LiveSocketState } from "../../../api/live-socket";
-import type { DeliveryTimelineWithMeasures } from "../../../api/types";
+import type { DeliveryTimelineResponse } from "../../../api/types";
 
-export type DeliveryFreshness = DeliveryTimelineWithMeasures["freshness"];
+export type DeliveryFreshness = DeliveryTimelineResponse["freshness"];
 
 export const RECONCILE_INTERVAL_SECONDS = 5 * 60;
 

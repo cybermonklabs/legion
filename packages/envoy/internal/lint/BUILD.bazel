@@ -12,7 +12,6 @@ go_library(
         "//packages/envoy/internal/lint/appendonly",
         "//packages/envoy/internal/lint/approvalreaders",
         "//packages/envoy/internal/lint/askedofexpr",
-        "//packages/envoy/internal/lint/boardreadpath",
         "//packages/envoy/internal/lint/changekindarms",
         "//packages/envoy/internal/lint/changekinds",
         "//packages/envoy/internal/lint/changelocktakers",

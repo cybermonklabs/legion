@@ -4,11 +4,8 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -53,111 +50,7 @@ func setParent(t *testing.T, ctx context.Context, pool *store.Pool, key, parent 
 	}
 }
 
-func seedChainPastTheCap(t *testing.T, ctx context.Context, pool *store.Pool, project string) (atCap, pastCap string) {
-	t.Helper()
-	p0 := 0
-	key := func(n int) string { return project + "-" + strconv.Itoa(n) }
-	last := refs.IssueDepthCap + 2
-	seeds := []issueSeed{{key: key(1), priority: &p0}}
-	for n := 2; n <= last; n++ {
-		status := "done"
-		if n >= last-1 {
-			status = "todo"
-		}
-		seeds = append(seeds, issueSeed{key: key(n), status: status})
-	}
-	seedIssues(t, ctx, pool, project, seeds)
-	for n := 2; n <= last; n++ {
-		setParent(t, ctx, pool, key(n), key(n-1))
-	}
-	return key(last - 1), key(last)
-}
-
 func keysOf(set map[string]struct{}) []string { return slices.Sorted(maps.Keys(set)) }
-
-func TestOpenP0KeysListsOpenP0sOnly(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	p0, p1 := 0, 1
-	seedIssues(t, ctx, pool, "LIVEP", []issueSeed{
-		{key: "LIVEP-1", priority: &p0, status: "todo"},
-		{key: "LIVEP-2", priority: &p0, status: "done"},
-		{key: "LIVEP-3", priority: &p1, status: "todo"},
-		{key: "LIVEP-4", priority: &p0, status: "in_progress"},
-		{key: "LIVEP-5", status: "todo"},
-		{key: "LIVEP-6", priority: &p0, status: "backlog"},
-		{key: "LIVEP-7", priority: &p1, status: "done"},
-	})
-	seedIssues(t, ctx, pool, "LIVEQ", []issueSeed{{key: "LIVEQ-1", priority: &p0, status: "triage"}})
-	seedIssues(t, ctx, pool, "LIVEI", []issueSeed{
-		{key: "LIVEI-1", priority: &p0},
-		{key: "LIVEI-2", parent: "LIVEI-1"},
-		{key: "LIVEI-3", parent: "LIVEI-2"},
-		{key: "LIVEI-4", parent: "LIVEI-3", status: "in_progress"},
-		{key: "LIVEI-5", priority: &p1, parent: "LIVEI-1"},
-		{key: "LIVEI-6", parent: "LIVEI-5"},
-		{key: "LIVEI-7", priority: &p0, status: "done"},
-		{key: "LIVEI-8", parent: "LIVEI-7"},
-		{key: "LIVEI-9", parent: "LIVEI-7", status: "done"},
-	})
-	seedIssues(t, ctx, pool, "LIVEJ", []issueSeed{{key: "LIVEJ-1", parent: "LIVEI-1"}})
-	claim, route := `{"kind":"session","id":"ses_claimer"}`, "role:dora"
-	seedUnownedIssueProject(t, ctx, pool, "LIVER", []unownedSeed{
-		{key: "LIVER-1", number: 1, title: "a P0", status: "todo", priority: &p0},
-		{key: "LIVER-2", number: 2, title: "claimed under it", status: "in_progress", parent: "LIVER-1", claimedBy: &claim},
-		{key: "LIVER-3", number: 3, title: "routed under it", status: "todo", parent: "LIVER-1", route: &route},
-	})
-	atCap, pastCap := seedChainPastTheCap(t, ctx, pool, "LIVEK")
-
-	open, err := OpenP0Keys(ctx, pool)
-	if err != nil {
-		t.Fatalf("OpenP0Keys: %v", err)
-	}
-	var ours []string
-	for _, key := range keysOf(open) {
-		if strings.HasPrefix(key, "LIVEP-") || strings.HasPrefix(key, "LIVEQ-") {
-			ours = append(ours, key)
-		}
-	}
-	if want := []string{"LIVEP-1", "LIVEP-4", "LIVEP-6", "LIVEQ-1"}; !slices.Equal(ours, want) {
-		t.Fatalf("OpenP0Keys over the seeded projects = %v, want %v", ours, want)
-	}
-	for _, row := range []struct {
-		key string
-		p0  bool
-		why string
-	}{
-		{"LIVEJ-1", true, "an open child with no priority under a P0 parent in another project"},
-		{"LIVEI-2", true, "an open child with no priority under an open P0"},
-		{"LIVEI-4", true, "an open issue three levels under a P0, none between with a priority"},
-		{"LIVEI-5", false, "a child with its own P1 under a P0 parent"},
-		{"LIVEI-6", false, "under a parent with its own P1 under a P0, so it takes P1, the nearest"},
-		{"LIVEI-8", true, "an open child with no priority under a done P0 parent"},
-		{"LIVEI-9", false, "a done child that takes P0"},
-		{"LIVER-2", true, "a claimed child that takes P0"},
-		{"LIVER-3", true, "a routed child that takes P0"},
-		{atCap, true, "an open issue refs.IssueDepthCap links under its chain's one P0"},
-		{pastCap, false, "an open issue one link past refs.IssueDepthCap under its chain's one P0"},
-	} {
-		if _, held := open[row.key]; held != row.p0 {
-			t.Errorf("OpenP0Keys holds %s: %t, want %t (%s)", row.key, held, row.p0, row.why)
-		}
-	}
-	seedIssues(t, ctx, pool, "LIVEP", []issueSeed{{key: "LIVEP-1", priority: &p0, status: "done"}})
-	seedIssues(t, ctx, pool, "LIVEQ", nil)
-	open, err = OpenP0Keys(ctx, pool)
-	if err != nil {
-		t.Fatalf("OpenP0Keys again: %v", err)
-	}
-	for key := range open {
-		if strings.HasPrefix(key, "LIVEP-") || strings.HasPrefix(key, "LIVEQ-") {
-			t.Fatalf("OpenP0Keys lists %s, which is done or gone", key)
-		}
-	}
-	if open == nil {
-		t.Fatal("OpenP0Keys returned a nil set")
-	}
-}
 
 func TestIssueAncestorsReturnsEveryAncestor(t *testing.T) {
 	t.Parallel()

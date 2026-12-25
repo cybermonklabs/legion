@@ -1047,7 +1047,7 @@ func (m *readRuleModel) failedReadUnheld() bool {
 
 func (m *readRuleModel) checkValues(index int) {
 	rows, err := m.rig.database.Pool.Query(context.Background(), `
-		select id, value::text from legion_observations
+		select id, value::text from legion_current_writes
 		where project = 'INFRA' and issue_key = 'INFRA-1' and field = $1 and id > $2 order by id
 	`, FieldPhase, m.valuesRead)
 	if err != nil {

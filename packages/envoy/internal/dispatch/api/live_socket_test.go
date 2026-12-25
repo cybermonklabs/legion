@@ -1033,7 +1033,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	subs := make([]string, answers)
 	for n := range answers {
 		subs[n] = "d" + strconv.Itoa(n)
-		client.send(t, deliverySubscribe(subs[n], livePipelineView(nil)))
+		client.send(t, deliverySubscribe(subs[n], presetView(deliveryLiveTimeline, 7, "")))
 	}
 	recomputes.awaitQueued(t, "the hub answers every delivery view", socket, answers)
 	if socket.overflowed() {

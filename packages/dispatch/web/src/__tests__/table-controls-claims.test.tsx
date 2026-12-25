@@ -5,7 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { api } from "../api/client";
-import type { Agent, DeliveryPR, DeliveryTimelineWithMeasures } from "../api/types";
+import type { Agent, DeliveryPR, DeliveryTimelineResponse } from "../api/types";
 import { AgentsPage } from "../features/agents/AgentsPage";
 import { DeliveryPage } from "../features/delivery/DeliveryPage";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
@@ -187,7 +187,7 @@ const waiting: DeliveryPR = {
   url: "https://github.com/acme/widgets/pull/2",
 };
 
-const timeline: DeliveryTimelineWithMeasures = {
+const timeline: DeliveryTimelineResponse = {
   color_counts: {
     author: { octocat: 2 },
     component: {},
@@ -209,62 +209,6 @@ const timeline: DeliveryTimelineWithMeasures = {
   },
   freshness,
   issue_titles: { "ACME-1": "Ship the widgets" },
-  measures: {
-    window: deliveryWindow,
-    computed_at: deliveryWindow.to,
-    measures: {
-      deploy_frequency: {
-        successful_deploys: 0,
-        deploys_with_prs: 0,
-        per_day: 0,
-        with_prs_per_day: 0,
-      },
-      lead_time: {
-        merge_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-        first_commit_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-        opened_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-        opened_to_merge: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      },
-      change_failure_rate: {
-        per_pr: { confirmed: 0, pending: 0, rejected: 0, reverts: 0, total: 0, rate: 0 },
-        per_deploy: {
-          confirmed: 0,
-          confirmed_or_pending: 0,
-          pending: 0,
-          rate: 0,
-          rejected: 0,
-          reverts: 0,
-          total: 0,
-          upper_bound_rate: 0,
-        },
-      },
-      time_to_restore: { median_minutes: null },
-      rework_share: 0,
-      deploy_run_success: { concluded: 0, reached_production: 0, cancelled: 0, rate: null },
-      daily: [],
-    },
-    flags_source: "none",
-    unowned_p0: [],
-    targets: {
-      deploys_per_day: 20,
-      change_failure_rate: 0.05,
-      merge_to_production_minutes: 45,
-      opened_to_merge_median_minutes: 60,
-      deploy_run_success_rate: 0.9,
-      unowned_p0: 0,
-    },
-    status: {
-      deploys_per_day: false,
-      change_failure_rate: null,
-      change_failure_rate_upper_bound: null,
-      merge_to_production_median: null,
-      merge_to_production: null,
-      opened_to_merge: null,
-      deploy_run_success: null,
-      unowned_p0: true,
-    },
-    freshness,
-  },
   prs: [shipped, waiting],
   runs: [],
   session_groups: [],

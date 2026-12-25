@@ -94,7 +94,6 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
             .locator("header")
             .filter({ has: page.getByText(/^Generated /) })
             .last(),
-          page.getByText(/, as of /),
           railInboxLink(page),
           topBarInboxBadge(page),
         ],

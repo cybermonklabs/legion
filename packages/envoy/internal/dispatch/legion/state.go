@@ -189,7 +189,7 @@ type Worker struct {
 	Claim Claim `json:"claim"`
 }
 
-// The fields a read observes, one row of legion_observations each where the value moved.
+// The fields a read observes, one row of legion_current each.
 const (
 	FieldPhase     = "phase"
 	FieldSlot      = "slot"
@@ -218,11 +218,11 @@ const (
 )
 
 // The phases the daemon reports, which is what a FieldPhase observation holds
-// (packages/daemon/internal/phase). A reader of the board or of the metrics names them from here,
-// so the two never spell one of them differently. A daemon below API contract 86 serves
-// `awaiting_merge` and one at 86 or later never does (packages/daemon/internal/api/version.go, 86),
-// so the board and the metrics read PhaseAwaitingMerge in what the sampler observed of such an
-// earlier daemon. PhaseStep is the phase of a step whose role the issue's plan defines, of any type
+// (packages/daemon/internal/phase). A reader of the board names them from here, so no two readers
+// spell one of them differently. A daemon below API contract 86 serves `awaiting_merge` and one
+// at 86 or later never does (packages/daemon/internal/api/version.go, 86), so the board reads
+// PhaseAwaitingMerge in what the sampler observed of such an
+// earlier daemon. PhaseStep is the phase of a step whose role the deployment defines, of any type
 // its settings name, whose role the daemon reports as the issue's `stepRole`. PhaseAwaitingChildren
 // is a parent that an open Dispatch child of it holds (dispatch://INFRA-3320, R11): no worker of it
 // works, and it keeps no slot. PhaseVerifying is a merged issue whose close waits for the checks of
@@ -260,11 +260,11 @@ func JSONString(raw []byte) string {
 
 // AdmissionKey is the issue key every project-level observation is written under — the admission
 // block and the settings: the empty string, which no issue key can be
-// (legion_observations.issue_key is free text with no foreign key, so the rows cost no issue).
+// (legion_current.issue_key is free text with no foreign key, so the rows cost no issue).
 const AdmissionKey = ""
 
 // Observation is one field of one issue as a read found it, the value JSON-encoded as
-// legion_observations holds it.
+// legion_current holds it.
 type Observation struct {
 	IssueKey string
 	Field    string
@@ -278,14 +278,13 @@ type Observation struct {
 //
 // Phase, the step role, slot and the wait are observed on every issue, `null` where the issue
 // carries none, so a slot released, a wait answered or a step's role left is a change like any
-// other; a first `null` writes no row (store.go's insert). A claim is observed for each role the read names — the architect and each
-// worker — and a tree only for an issue the daemon named one for. A field this list does not
-// carry is one the read no longer holds — an issue gone from the daemon's state, a role's claim
-// gone from an issue, a tree the daemon stopped naming — and the store writes it `null` where its
-// newest row holds a value (recordObservations), so the newest rows are this read's and nothing
-// older. The issue's status and its pull request are not observed, since neither the board nor
-// the metrics reads either: the metrics read an issue's status from Dispatch's own events
-// (metrics' readStatusMarks).
+// other; a first `null` writes no row (recordObservations). A claim is observed for each role the
+// read names — the architect and each worker — and a tree only for an issue the daemon named one
+// for. A field this list does not carry is one the read no longer holds — an issue gone from the
+// daemon's state, a role's claim gone from an issue, a tree the daemon stopped naming — and the
+// store writes it `null` where its row holds a value (recordObservations), so the rows are this
+// read's and nothing older. The issue's status and its pull request are not observed, since the
+// board reads neither: Dispatch's own events hold an issue's status.
 //
 // Each value is its field's one conversion (phaseValue and the rest below), which a state event
 // passes through too (state_message.go), so a read and an event never encode one value differently.
@@ -323,7 +322,7 @@ func (s State) Observations() []Observation {
 }
 
 // The one conversion of each observed field, from the field as a state document carries it to the
-// value legion_observations holds: a whole read's (Observations) and a state event's
+// value legion_current holds: a whole read's (Observations) and a state event's
 // (state_message.go's stateEvent.observe, through changeObservation) alike, each of which decodes
 // the daemon's value into the field's own type here first.
 

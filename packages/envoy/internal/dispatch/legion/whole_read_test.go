@@ -165,6 +165,7 @@ const settingsObserved = `/settings={"dispatch_url": "http://dispatch.internal.e
 func configured(t *testing.T, daemonURL string) (*store.Store, Settings) {
 	t.Helper()
 	database := storetest.Open(t)
+	keepWrites(t, database)
 	seedLegionProject(t, database, "INFRA", daemonURL)
 	return database, Settings{Project: "INFRA", StateURL: daemonURL}
 }
@@ -220,7 +221,7 @@ func readDaemon(t *testing.T, database *store.Store, setting Settings) {
 func observations(t *testing.T, database *store.Store, project string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select issue_key, field, value::text from legion_observations where project = $1 order by observed_at, field
+		select issue_key, field, value::text from legion_current_writes where project = $1 order by observed_at, field, id
 	`, project)
 	if err != nil {
 		t.Fatalf("read the observations: %v", err)
@@ -390,10 +391,8 @@ func TestANULInAStringDoesNotLoseTheRead(t *testing.T) {
 		var value string
 		if err := database.Pool.QueryRow(t.Context(), `
 			select value #>> $2::text[]
-			from legion_observations
+			from legion_current
 			where project = 'INFRA' and issue_key = 'INFRA-1' and field = $1
-			order by observed_at desc
-			limit 1
 		`, field, append([]string{}, path...)).Scan(&value); err != nil {
 			t.Fatalf("read the newest %s: %v", field, err)
 		}
@@ -509,6 +508,15 @@ func TestAReadWhoseObservationsAreRefusedLeavesNoReadSayingItSucceeded(t *testin
 	}
 }
 
+// TestTheNewestReadsAnswerTheNewestGoodReadAndKeepAnIssueItDropped: ReadCurrent answers the newest
+// good read. Its Newest, the board's cards, holds no field that read no longer carries, and the
+// project's own admission block and settings under AdmissionKey; its Reported, by which the board
+// places an issue in a tree, keeps an issue that left the daemon's state after Dispatch observed a
+// phase of it, with no tree, since its `tree` left with it, and names no issue for the admission
+// block. legion_current holds each field once, `null` rows included, with changed_at the moment of
+// the read that first held the field's value: the second read's where it moved the value or first
+// carried the field, and the first read's where the second read carried the same value, which it
+// writes no row of.
 func TestTheNewestReadsAnswerTheNewestGoodReadAndKeepAnIssueItDropped(t *testing.T) {
 	t.Parallel()
 	daemon := newFakeDaemon(t, `{"daemon":{"project":"INFRA","stateSeq":1,"stateId":"`+rigStateID+`"},
@@ -553,18 +561,24 @@ func TestTheNewestReadsAnswerTheNewestGoodReadAndKeepAnIssueItDropped(t *testing
 		}
 		return listed
 	}
-	current := rowsOf(`
-		select issue_key || '/' || field || '=' || value::text || '@' || observed_at::text
-		from legion_current where project = 'INFRA' order by issue_key, field`)
-	history := rowsOf(`
-		select issue_key || '/' || field || '=' || value::text || '@' || observed_at::text
-		from (
-			select distinct on (issue_key, field) issue_key, field, value, observed_at
-			from legion_observations where project = 'INFRA'
-			order by issue_key, field, observed_at desc
-		) newest order by issue_key, field`)
-	if !slices.Equal(current, history) {
-		t.Errorf("legion_current holds %v, want the newest row of each field of the history, %v", current, history)
+	moved := rowsOf(`
+		select issue_key || '/' || field || '=' || value::text
+		from legion_current where project = 'INFRA' and changed_at = observed_at
+			and changed_at = (select max(observed_at) from legion_current where project = 'INFRA')
+		order by issue_key, field`)
+	if want := []string{`/admission={"cap": 2}`, `INFRA-1/claim.implementer=null`, `INFRA-1/phase="reviewing"`, `INFRA-2/phase=null`, `INFRA-2/tree=null`}; !slices.Equal(moved, want) {
+		t.Errorf("the rows whose changed_at is their write's moment are %v, want %v: the second read moved those values or first carried them", moved, want)
+	}
+	found := rowsOf(`
+		select issue_key || '/' || field || '=' || value::text
+		from legion_current where project = 'INFRA' and changed_at = observed_at
+			and changed_at < (select max(observed_at) from legion_current where project = 'INFRA')
+		order by issue_key, field`)
+	if want := []string{settingsObserved, `INFRA-1/tree="INFRA-1"`}; !slices.Equal(found, want) {
+		t.Errorf("the rows that took their value at the first read are %v, want %v: the second read carried the same values, so it wrote no row of them", found, want)
+	}
+	if all := rowsOf(`select field from legion_current where project = 'INFRA'`); len(all) != len(moved)+len(found) {
+		t.Errorf("legion_current holds %d rows of INFRA, want %d: every row took its value at the second read or kept the first read's", len(all), len(moved)+len(found))
 	}
 }
 

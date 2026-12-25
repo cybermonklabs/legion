@@ -14,7 +14,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { deliveryTimelineQuery } from "../../api/queries";
-import type { Agent, DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
+import type { Agent, DeliverySessionGroup, DeliveryTimelineResponse } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { namesValues } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -93,7 +93,7 @@ function seedTimeline(queryClient: QueryClient, groups: readonly DeliverySession
   });
   queryClient.setQueryData(timeline.queryKey, {
     session_groups: [...groups],
-  } as unknown as DeliveryTimelineWithMeasures);
+  } as unknown as DeliveryTimelineResponse);
   return timeline.queryKey;
 }
 

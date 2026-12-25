@@ -14,32 +14,15 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var legionTables = []string{
-	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
-	"issue_facts", "issue_facts_computed", "issue_filings", "issue_sessions", "session_titles",
+	"legion_settings", "legion_current", "workflow_nodes", "workflow_tuples", "issue_sessions", "session_titles",
 }
 
-// TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
-// shape: every table of it holds rows; the issues that carry
-// Legion phase work (legion.PhaseWorkKeys, over the whole log) are the worked issues, each with
-// its stored row; the open rows are the sizes' count, stand under the page trees' roots alone and
-// close as their issues do, and every row names its tree's root as its `tree` names it;
-// legion_current holds the newest observation of every field, as its trigger keeps it; the
-// observations are claim states of the daemon's seven, about 94% of them, beside phases, slots,
-// trees and waits, some stored out of time order; the admission blocks read as the daemon's and
-// build waiting lines that move and lines that stand; every titled session carries a Legion title
-// of the project, one session at least two, the daemon's session none; each issue a session filed
-// has one `issue.created`, the create route's payload, and its stored filing; the runs and the
-// plans read back through the workflow store, with the tuple counts the rows keep; and the
-// admission page the facts consumer reads (metrics.ReadIssues over the open rows and the filings
-// a pass computes with them) is the page the sizes lay out, by arithmetic, over most of the
-// project's observations.
 // If this test fails because it is brittle, delete it.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
@@ -78,6 +61,14 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}
 		return counted
 	}
+	var observed [][]any
+	for w := range l.issues {
+		observed = append(observed, run.legionObservationRows(project, w)...)
+	}
+	projectRows, err := run.legionProjectObservationRows(project)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	t.Run("every Legion table holds rows", func(t *testing.T) {
 		counts, err := rowCountsOf(database)
@@ -92,7 +83,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}
 	})
 
-	t.Run("the worked issues are the issues with phase work, each with its stored row", func(t *testing.T) {
+	t.Run("the worked issues are the issues with phase work", func(t *testing.T) {
 		phaseWork, err := legion.PhaseWorkKeys(ctx, database.Pool)
 		if err != nil {
 			t.Fatal(err)
@@ -101,66 +92,98 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		if got := slices.Sorted(maps.Keys(phaseWork)); !slices.Equal(got, want) {
 			t.Errorf("%d issues carry Legion phase work and Legion worked %d: %v against %v", len(got), len(want), got, want)
 		}
-		if got := keyStrings(`select issue_key from issue_facts where project_key = $1 order by issue_key`, project); !slices.Equal(got, want) {
-			t.Errorf("issue_facts holds rows of %v, not of the %d worked issues %v", got, len(want), want)
-		}
-		if computed := count(`select computed_rows from issue_facts_computed where project_key = $1`, project); computed != len(worked) {
-			t.Errorf("the project's whole-read record counts %d rows, not %d", computed, len(worked))
-		}
 	})
 
-	t.Run("the open rows stand under the page trees' roots and every row under its tree's root", func(t *testing.T) {
-		if open := count(`select count(*) from issue_facts where project_key = $1 and closed_at is null`, project); open != s.LegionOpenRows {
-			t.Errorf("%d stored rows are open, not the sizes' %d", open, s.LegionOpenRows)
-		}
-		if roots := count(`select count(distinct root_key) from issue_facts where project_key = $1 and closed_at is null`, project); roots != s.legionPageTrees() {
-			t.Errorf("the open rows stand in %d trees, not the %d page trees", roots, s.legionPageTrees())
-		}
-		if moved := count(`select count(*) from issue_facts f join issues i on i.key = f.issue_key
-			where f.closed_at is distinct from i.closed_at`); moved != 0 {
-			t.Errorf("%d stored rows close otherwise than their issues", moved)
+	t.Run("the open issues are the sizes' count and every issue names its tree's root", func(t *testing.T) {
+		if open := count(`select count(*) from issues where key = any($1) and closed_at is null`, worked); open != s.LegionOpenRows {
+			t.Errorf("%d worked issues are open, not the sizes' %d", open, s.LegionOpenRows)
 		}
 		current, err := legion.ReadCurrent(ctx, database.Pool, project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := database.Pool.Query(ctx, `select issue_key, root_key from issue_facts where project_key = $1`, project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var key, root string
-		if _, err := pgx.ForEachRow(rows, []any{&key, &root}, func() error {
+		for w, key := range worked {
+			root := run.plan.issues[l.first+l.trees[l.issues[w].tree].root].Key
 			if reported := current.Reported[key]; reported != root {
-				t.Errorf("%s's row stands under %s and its `tree` names %q", key, root, reported)
+				t.Errorf("%s stands under %s and its `tree` names %q", key, root, reported)
 			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
 		}
 	})
 
 	t.Run("legion_current holds the newest observation of every field", func(t *testing.T) {
-		if differ := count(`
-			select count(*) from (
-				select distinct on (project, issue_key, field) project, issue_key, field, value, observed_at
-				from legion_observations order by project, issue_key, field, observed_at desc) newest
-			full join legion_current current using (project, issue_key, field)
-			where current.value is distinct from newest.value or current.observed_at is distinct from newest.observed_at`); differ != 0 {
-			t.Errorf("legion_current differs from the newest observation of %d fields", differ)
+		type point struct{ issue, field string }
+		type value struct {
+			value string
+			at    time.Time
+		}
+		want := map[point]value{}
+		for _, row := range slices.Concat(observed, projectRows) {
+			key := point{row[1].(string), row[2].(string)}
+			if held, seen := want[key]; !seen || row[4].(time.Time).After(held.at) {
+				want[key] = value{row[3].(string), row[4].(time.Time)}
+			}
+		}
+		rows, err := database.Pool.Query(ctx, `select issue_key, field, value::text, observed_at, changed_at
+			from legion_current where project = $1`, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[point]value{}
+		var issue, field, held string
+		var at time.Time
+		var changed *time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&issue, &field, &held, &at, &changed}, func() error {
+			if changed == nil || !changed.Equal(at) {
+				t.Errorf("%s's %s was observed at %s and changed at %v; want the one moment", issue, field, at, changed)
+			}
+			var canonical any
+			if err := json.Unmarshal([]byte(held), &canonical); err != nil {
+				t.Errorf("%s's %s holds %s, which is no JSON value: %v", issue, field, held, err)
+			}
+			got[point{issue, field}] = value{held, at.UTC()}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Errorf("legion_current holds %d fields of %s, and the history observes %d", len(got), project, len(want))
+		}
+		for key, newest := range want {
+			stored, held := got[key]
+			var a, b any
+			_ = json.Unmarshal([]byte(stored.value), &a)
+			_ = json.Unmarshal([]byte(newest.value), &b)
+			aText, _ := json.Marshal(a)
+			bText, _ := json.Marshal(b)
+			if !held || !stored.at.Equal(newest.at) || !bytes.Equal(aText, bText) {
+				t.Errorf("%s's %s holds %+v, not its newest observation %+v", key.issue, key.field, stored, newest)
+			}
 		}
 	})
 
-	t.Run("the observations are the daemon's fields, some stored out of time order", func(t *testing.T) {
-		var claims, total, phases, slots, trees, waits int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) filter (where field like 'claim.%'), count(*),
-			       count(*) filter (where field = $2), count(*) filter (where field = $3),
-			       count(*) filter (where field = $4), count(*) filter (where field = $5)
-			from legion_observations where project = $1 and issue_key <> ''
-		`, project, legion.FieldPhase, legion.FieldSlot, legion.FieldTree, legion.FieldWaitingOn).
-			Scan(&claims, &total, &phases, &slots, &trees, &waits); err != nil {
-			t.Fatal(err)
+	t.Run("the observations are the daemon's fields", func(t *testing.T) {
+		var claims, phases, slots, trees, waits int
+		states := map[string]bool{}
+		for _, row := range observed {
+			switch field := row[2].(string); {
+			case len(field) > len(legion.ClaimFieldPrefix) && field[:len(legion.ClaimFieldPrefix)] == legion.ClaimFieldPrefix:
+				claims++
+				var state string
+				if err := json.Unmarshal([]byte(row[3].(string)), &state); err != nil {
+					t.Fatalf("a claim observation holds %s: %v", row[3], err)
+				}
+				states[state] = true
+			case field == legion.FieldPhase:
+				phases++
+			case field == legion.FieldSlot:
+				slots++
+			case field == legion.FieldTree:
+				trees++
+			case field == legion.FieldWaitingOn:
+				waits++
+			}
 		}
+		total := len(observed)
 		if want := s.legionObservations() - s.LegionAdmissionBlocks - legionSettingsObservations; total != want {
 			t.Errorf("the worked issues hold %d observations, not the sizes' %d", total, want)
 		}
@@ -170,21 +193,18 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		if phases == 0 || slots == 0 || trees != len(worked) || waits == 0 {
 			t.Errorf("the issues hold %d phases, %d slots, %d trees and %d waits; want each, and one tree an issue", phases, slots, trees, waits)
 		}
-		if states := keyStrings(`select distinct value #>> '{}' from legion_observations
-			where project = $1 and field like 'claim.%' order by 1`, project); !slices.Equal(states, slices.Sorted(slices.Values(legionClaimStates))) {
-			t.Errorf("the claims take the states %v, not the daemon's %v", states, legionClaimStates)
-		}
-		if late := count(`select count(*) from (
-				select observed_at < lag(observed_at) over (partition by issue_key order by id) as late
-				from legion_observations where project = $1 and issue_key <> '') o
-			where late`, project); late == 0 {
-			t.Error("no observation was stored after one observed later than it, so ids and times run in one order")
+		if got := slices.Sorted(maps.Keys(states)); !slices.Equal(got, slices.Sorted(slices.Values(legionClaimStates))) {
+			t.Errorf("the claims take the states %v, not the daemon's %v", got, legionClaimStates)
 		}
 	})
 
 	t.Run("the admission blocks build waiting lines that move and lines that stand", func(t *testing.T) {
-		blocks := keyStrings(`select value::text from legion_observations
-			where project = $1 and issue_key = $2 and field = $3 order by observed_at`, project, legion.AdmissionKey, legion.FieldAdmission)
+		var blocks []string
+		for _, row := range projectRows {
+			if row[1] == legion.AdmissionKey && row[2] == legion.FieldAdmission {
+				blocks = append(blocks, row[3].(string))
+			}
+		}
 		if len(blocks) != s.LegionAdmissionBlocks {
 			t.Errorf("the project holds %d admission blocks, not the sizes' %d", len(blocks), s.LegionAdmissionBlocks)
 		}
@@ -207,6 +227,11 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}
 		if moved == 0 || stood == 0 {
 			t.Errorf("of the admission blocks after the first, %d moved the waiting line and %d left it; want both", moved, stood)
+		}
+		stored := keyStrings(`select value::text from legion_current where project = $1 and issue_key = $2 and field = $3`,
+			project, legion.AdmissionKey, legion.FieldAdmission)
+		if len(stored) != 1 || legion.AdmissionOf([]byte(stored[0])) == nil {
+			t.Errorf("legion_current holds %v as the project's admission block; want the daemon's newest", stored)
 		}
 	})
 
@@ -246,44 +271,30 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			t.Errorf("the daemon's session %s wrote no untitled event", daemon)
 		}
 
-		type filing struct {
-			at          time.Time
-			role, filer string
-		}
-		filings := map[string]filing{}
-		rows, err = database.Pool.Query(ctx, `select issue_key, filed_at, filer_role, filer_issue from issue_filings where project_key = $1`, project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var key string
-		var stored filing
-		if _, err := pgx.ForEachRow(rows, []any{&key, &stored.at, &stored.role, &stored.filer}, func() error {
-			filings[key] = stored
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+		filings := map[string]legionFiling{}
+		for index, filing := range l.filings {
+			filings[run.plan.issues[index].Key] = filing
 		}
 		rows, err = database.Pool.Query(ctx, `
-			select issue_key, seq, created_at, actor->'origin'->>'session_title', payload::text from events
+			select issue_key, seq, actor->'origin'->>'session_title', payload::text from events
 			where type = 'issue.created' and actor->>'kind' = 'session' order by id`)
 		if err != nil {
 			t.Fatal(err)
 		}
 		created := map[string]bool{}
+		var key, payload string
 		var seq int
-		var at time.Time
-		var payload string
-		if _, err := pgx.ForEachRow(rows, []any{&key, &seq, &at, &title, &payload}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&key, &seq, &title, &payload}, func() error {
 			if created[key] {
 				t.Errorf("%s has more than one issue.created by a session", key)
 			}
 			created[key] = true
-			stored, held := filings[key]
+			filing, held := filings[key]
 			switch {
 			case !held:
-				t.Errorf("%s's issue.created by a session has no stored filing", key)
-			case !stored.at.Equal(at) || title != legionTitle(stored.role, stored.filer):
-				t.Errorf("%s was filed at %s by %q, and its filing names %s by the %s of %s", key, at, title, stored.at, stored.role, stored.filer)
+				t.Errorf("%s's issue.created by a session is of no issue the history files", key)
+			case title != legionTitle(filing.role, worked[filing.filer]):
+				t.Errorf("%s was filed by %q, and the history files it by the %s of %s", key, title, filing.role, worked[filing.filer])
 			}
 			decoder := json.NewDecoder(bytes.NewReader([]byte(payload)))
 			decoder.DisallowUnknownFields()
@@ -297,8 +308,8 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if len(created) != len(filings) || len(created) != len(l.filings) {
-			t.Errorf("%d issues have an issue.created by a session and %d a stored filing; the history files %d", len(created), len(filings), len(l.filings))
+		if len(created) != len(l.filings) {
+			t.Errorf("%d issues have an issue.created by a session; the history files %d", len(created), len(l.filings))
 		}
 	})
 
@@ -311,24 +322,11 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored := map[string]legionTupleCounts{}
-		rows, err := database.Pool.Query(ctx, `select issue_key, plan_tuples, run_tuples from issue_facts where project_key = $1`, project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var key string
-		var counts legionTupleCounts
-		if _, err := pgx.ForEachRow(rows, []any{&key, &counts.plan, &counts.run}, func() error {
-			stored[key] = counts
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
 		outside := 0
 		for w, key := range worked {
 			held := runs[key]
-			if len(held.Steps) != runsPerLegionIssue || held.Tuples != stored[key].run || held.Tuples == 0 {
-				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(held.Steps), held.Tuples, stored[key].run, runsPerLegionIssue)
+			if len(held.Steps) != runsPerLegionIssue || held.Tuples == 0 {
+				t.Errorf("%s holds %d runs of %d tuples; want %d runs", key, len(held.Steps), held.Tuples, runsPerLegionIssue)
 			}
 			for _, step := range held.Steps {
 				if step.Role == "checker" && step.StartedAt != nil {
@@ -339,8 +337,8 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			switch {
 			case planned != l.planned(w):
 				t.Errorf("%s holds a plan %t, and the history plans it %t", key, planned, l.planned(w))
-			case planned && (len(plan.Versions) != planVersionsPerNode || plan.Tuples != stored[key].plan):
-				t.Errorf("%s's plan holds %d versions of %d tuples, and its row counts %d; want %d versions", key, len(plan.Versions), plan.Tuples, stored[key].plan, planVersionsPerNode)
+			case planned && (len(plan.Versions) != planVersionsPerNode || plan.Tuples == 0):
+				t.Errorf("%s's plan holds %d versions of %d tuples; want %d versions", key, len(plan.Versions), plan.Tuples, planVersionsPerNode)
 			}
 		}
 		if outside == 0 {
@@ -349,56 +347,38 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	})
 
 	t.Run("the admission page is the page the sizes lay out", func(t *testing.T) {
-		open := keyStrings(`select issue_key from issue_facts where project_key = $1 and closed_at is null order by issue_key`, project)
-		filed := keyStrings(`select issue_key from issue_filings
-			where project_key = $1 and (issue_key = any($2) or filer_issue = any($2)) order by issue_key`, project, open)
-		population, err := metrics.ReadIssues(ctx, database.Pool, project, open, filed, legionNow, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var scope []string
-		var got admissionPageCounts
-		for _, key := range population.Keys {
-			marks := 0
-			for _, field := range population.Issues[key].Observed {
-				marks += len(field)
-			}
-			if marks > 0 {
-				scope = append(scope, key)
-				got.Observations += marks
-			}
-		}
-		got.Issues = len(scope)
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) filter (where from_kind = $2), count(*) filter (where from_kind = $3) from workflow_tuples
-			where to_kind = $4 and to_id = any($1) and kind = $5 and asserted
-		`, scope, workflowstore.KindStep, workflowstore.KindPlan, workflowstore.KindIssue, workflowstore.RelationPartOf).
-			Scan(&got.Runs, &got.PlanNodes); err != nil {
-			t.Fatal(err)
-		}
 		var page []string
+		var got admissionPageCounts
 		for w, issue := range l.issues {
 			if issue.page {
 				page = append(page, worked[w])
+				got.Observations += len(run.legionObservationRows(project, w))
 			}
 		}
-		slices.Sort(scope)
-		slices.Sort(page)
-		if !slices.Equal(scope, page) {
-			t.Errorf("the facts read widened the %d open rows to %v, not to the page trees %v", len(open), scope, page)
+		got.Issues = len(page)
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) filter (where from_kind = $2), count(*) filter (where from_kind = $3) from workflow_tuples
+			where to_kind = $4 and to_id = any($1) and kind = $5 and asserted
+		`, page, workflowstore.KindStep, workflowstore.KindPlan, workflowstore.KindIssue, workflowstore.RelationPartOf).
+			Scan(&got.Runs, &got.PlanNodes); err != nil {
+			t.Fatal(err)
+		}
+		open := keyStrings(`select key from issues where key = any($1) and closed_at is null order by key`, worked)
+		if outside := slices.DeleteFunc(slices.Clone(open), func(key string) bool { return slices.Contains(page, key) }); len(outside) > 0 {
+			t.Errorf("the open issues %v stand outside the page trees", outside)
 		}
 		if want := s.admissionPage(); got != want || l.page() != want {
 			t.Errorf("the admission page holds %+v, the sizes' arithmetic gives %+v and the history's trees %+v", got, want, l.page())
 		}
-		total := count(`select count(*) from legion_observations where project = $1`, project)
+		total := len(observed) + len(projectRows)
 		if total != s.legionObservations() {
-			t.Errorf("the project holds %d observations, not the sizes' %d", total, s.legionObservations())
+			t.Errorf("the history observes %d values of the project, not the sizes' %d", total, s.legionObservations())
 		}
 		share := float64(got.Observations) / float64(total)
 		if share < 0.9 {
 			t.Errorf("the admission page holds %.3f of the project's observations, not most of them", share)
 		}
-		t.Logf("the admission page of %d open rows and %d filings: %d issues, %d of the project's %d observations (%.3f), %d runs, %d plan nodes",
-			len(open), len(filed), got.Issues, got.Observations, total, share, got.Runs, got.PlanNodes)
+		t.Logf("the admission page of %d open issues: %d issues, %d of the project's %d observations (%.3f), %d runs, %d plan nodes",
+			len(open), got.Issues, got.Observations, total, share, got.Runs, got.PlanNodes)
 	})
 }

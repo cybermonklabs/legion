@@ -382,11 +382,10 @@ func TestAnAgentViewNamesItsKindAndItsSessionAlone(t *testing.T) {
 	source := agentstream.NewMemory()
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
 	client := rig.dialBuild(t, "dev", asUser("alice"))
-	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", plannerSessionID
+	preset, query, session := 7, "repo=acme/widgets", plannerSessionID
 	for _, frame := range []LiveSubscribe{
 		liveSubscribe("a", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveAgentView, Window: &DeliveryLiveWindow{Preset: &preset}}, SessionID: &session}, ""),
 		liveSubscribe("b", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveAgentView, Query: &query}, SessionID: &session}, ""),
-		liveSubscribe("c", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveAgentView, At: &at}, SessionID: &session}, ""),
 	} {
 		client.send(t, frame)
 		client.refusal(t, frame.Sub, "INVALID_FRAME")

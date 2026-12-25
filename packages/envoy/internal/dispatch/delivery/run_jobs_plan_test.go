@@ -18,6 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func listEveryRunJobForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
+	return runJobsByRun(ctx, q, runIDs, `select `+JobColumns+` from delivery_run_jobs where repo = $1 and run_id = any($2)`, repo, runIDs)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 	t.Parallel()

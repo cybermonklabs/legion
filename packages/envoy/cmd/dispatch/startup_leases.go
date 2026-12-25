@@ -58,7 +58,6 @@ func (startup *startupState) reserveLeases() {
 	leases.textTreeFill = reserve("text tree fill")
 	leases.checkStates = reserve("check states")
 	leases.bootRepairs = reserve("boot repairs")
-	leases.legionFacts = reserve("Legion facts")
 	var err error
 	if leases.intake, err = delivery.ReserveIntakeLeases(leaseCallers); err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)

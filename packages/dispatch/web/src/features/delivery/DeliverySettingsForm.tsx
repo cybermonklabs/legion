@@ -358,8 +358,7 @@ function DeliverySettingsFields({
             </label>
           ))}
           <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-pipeline-jobs-hint`}>
-            Leave empty if the pipeline has no such step. With no roll-up job the failing-jobs count
-            leaves nothing out.
+            Leave empty if the pipeline has no such step.
           </p>
           <label className={settingsFieldLabel} htmlFor={`${id}-pr-checks-workflow`}>
             PR checks workflow

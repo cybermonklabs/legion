@@ -12,10 +12,8 @@ An issue is embedded whole, through its own `embeddings` row, and a document, an
 So the seed gives a vector to every other issue in plan order and, for every other document, ask, comment and message in plan order, to its first window by id, which it reads back after writing the windows (`refs.WriteDocumentWindows`, `refs.WriteItemWindows`); an owner with no window gets none.
 That is about 285,000 vectors at `--scale 1`, the count the rule before windows gave (a vector for half the rows of each kind), and every window arm of meaning search has rows to read.
 
-The largest project also holds Legion history: observations, plans, runs, titled session events, stored facts and filings.
-At `--scale 1`, its admission page covers 2,240 issues, 940,800 observations, 26,880 runs and 1,494 plan nodes.
-The initial `issue_facts` values are stand-ins, not facts computed by the consumer.
-Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass.
+The largest project also holds Legion history: the newest value of each field the daemon observed of each worked issue and of the project's admission block (`legion_current`), plans, runs and titled session events.
+At `--scale 1`, its admission page, every issue of the trees that hold an open issue, covers 2,240 issues, 26,880 runs and 1,494 plan nodes.
 
 ```sh
 cd packages/envoy

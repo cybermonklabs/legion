@@ -164,8 +164,8 @@ func whereTheAnswerMoved(first, again []byte) string {
 
 // TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
 // name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
-// those rows out, and the other four GET rows marked OfINFRA979 name NoETag
-// (TestTheFourINFRA979ReadsOfR3CarryNoETag).
+// those rows out, and the other two GET rows marked OfINFRA979 name NoETag
+// (TestTheTwoINFRA979ReadsOfR3CarryNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -195,19 +195,20 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	}
 }
 
-// TestTheFourINFRA979ReadsOfR3CarryNoETag reads the four /api/v2 GET rows marked OfINFRA979 that
-// name NoETag, which the route tour leaves out with the rest of those rows: the delivery timeline,
-// measures and pipeline and the Legion board. Each answer holds computed_at (the timeline's
-// measures.computed_at), the moment its handler computed it, so it moves with the clock: no two
-// reads send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and
-// its hash on every read. The test holds that two reads of each a while apart both answer 200 with
-// no ETag, and that their computed_at differs, each the server clock's moment at its read.
-func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
+// TestTheTwoINFRA979ReadsOfR3CarryNoETag reads the two /api/v2 GET rows marked OfINFRA979 that
+// name NoETag, which the route tour leaves out with the rest of those rows: the delivery timeline
+// and the Legion board. Each answer holds a moment of the server's clock at its read (the
+// timeline's window.to, where the request names no to, and the board's computed_at), so it moves
+// with the clock: no two reads send the same bytes, and a tag of them would answer no 304 and cost
+// the layer its hold and its hash on every read. The test holds that each row names NoETag, that
+// two reads of it a while apart both answer 200 with no ETag, and that the moment differs, which is
+// the reason the row names, each the server clock's moment at its read.
+func TestTheTwoINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	t.Parallel()
 	const readsApart = time.Second
 	fake := clocktest.New(fakeClockEpoch)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
-	seedMeasuresSettings(t, database)
+	seedHubSettings(t, database)
 	seedLegionProjects(t, handler, "NOETAG")
 	nameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.internal:13370")
 	routes := served.routes()
@@ -215,9 +216,7 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 		pattern, target string
 		computedAt      []string
 	}{
-		{"/api/v2/delivery/timeline", "/api/v2/delivery/timeline", []string{"measures", "computed_at"}},
-		{"/api/v2/delivery/measures", "/api/v2/delivery/measures", []string{"computed_at"}},
-		{"/api/v2/delivery/pipeline", "/api/v2/delivery/pipeline", []string{"computed_at"}},
+		{"/api/v2/delivery/timeline", "/api/v2/delivery/timeline", []string{"window", "to"}},
 		{"/api/v2/projects/{key}/legion/board", "/api/v2/projects/NOETAG/legion/board", []string{"computed_at"}},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {

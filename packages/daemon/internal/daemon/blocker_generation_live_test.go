@@ -134,11 +134,7 @@ func TestBlockerMergeUsesForeignGenerationObservationBeforeFirstStepLive(t *test
 	r.wantHeld(t, dependent, blocker)
 
 	observedAt := r.dispatchTime(t)
-	if _, err := r.dispatchDB.Exec(ctx, `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, 'generation', '2'::jsonb, $3)`, project, blocker, observedAt); err != nil {
-		t.Fatal(err)
-	}
+	observeGeneration(t, ctx, r.dispatchDB, project, blocker, "2", observedAt)
 	r.tick(t)
 	records := record.NewStoreWithBlockerMerges(r.cfg.Project, 2*r.cfg.ControllerWakeInterval, r.clock.Now)
 	read, err := store.ReadOnly(ctx, r.st.Pool(), "read foreign blocker evidence", func(ctx context.Context, tx pgx.Tx) (*record.BlockerMerge, error) {
@@ -189,11 +185,7 @@ func TestBlockerMergeHoldsAfterAForeignDaemonRollsBackLive(t *testing.T) {
 	r.putPlan(t, blocker)
 	r.bindMerge(t, blocker, number)
 	r.github.merge(number, r.dispatchTime(t))
-	if _, err := r.dispatchDB.Exec(ctx, `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, 'generation', '1'::jsonb, $3)`, project, blocker, r.dispatchTime(t)); err != nil {
-		t.Fatal(err)
-	}
+	observeGeneration(t, ctx, r.dispatchDB, project, blocker, "1", r.dispatchTime(t))
 
 	earlier := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet || req.URL.Path != "/legion/v1/state" {
@@ -431,6 +423,23 @@ func TestBlockerMergeCacheRejectsPreviousLocalGeneration(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func observeGeneration(t *testing.T, ctx context.Context, db *pgx.Conn, project, issue, generation string, at time.Time) {
+	t.Helper()
+	if _, err := db.Exec(ctx, `
+		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
+		values ($1, $2, 'generation', $3::jsonb, $4, $4)
+		on conflict (project, issue_key, field) do update
+		set value = excluded.value, observed_at = excluded.observed_at, changed_at = excluded.changed_at
+		where excluded.observed_at > kept.observed_at`, project, issue, generation, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+		values ($1, $2, 'generation', $3::jsonb, $4, $4)`, project, issue, generation, at); err != nil {
 		t.Fatal(err)
 	}
 }

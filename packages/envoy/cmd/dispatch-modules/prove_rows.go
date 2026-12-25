@@ -79,7 +79,7 @@ func (pl *proofPlanner) namedRows() []namedRow {
 	libPkg, apiPkg, modelPkg := pl.moduleTarget("lib", dispatch("retry")), pl.moduleTarget("api", dispatch("api")), pl.moduleTarget("model", dispatch("model"))
 	idInner, idOuter := pl.nestTargets(dispatch("api/apicode"), dispatch("api"), "platform", "api")
 	pfInner, pfOuter := pl.nestTargets(dispatch("pmdoc/schemanodes"), dispatch("pmdoc"), "graph", "lib")
-	graphBelow := pl.belowTarget(dispatch("legion/metrics"), "legion", "graph")
+	graphBelow := pl.belowTarget(dispatch("legion/statetoken"), "legion", "graph")
 	issuesBelow := pl.belowTarget(dispatch("pmdoc/heavybodies"), "lib", "issues")
 	pfShort, pfLong := pl.prefixTargets(dispatch("access"), dispatch("accesslog"), "projects", "platform")
 	libShort, libLong := pl.prefixTargets(dispatch("text"), dispatch("texttrees"), "lib", "documents")

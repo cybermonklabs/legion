@@ -27,12 +27,11 @@ import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import type {
   DeliveryLiveView,
-  DeliveryMeasuresResponse,
   DeliveryPR,
   DeliveryRun,
   DeliverySessionGroup,
   DeliverySettings,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   LiveServerFrame,
   LiveSubscribe,
 } from "../../api/types";
@@ -56,7 +55,7 @@ const emptyCounts = {
   deployed: {},
 };
 
-const emptyFreshness: DeliveryTimelineWithMeasures["freshness"] = {
+const emptyFreshness: DeliveryTimelineResponse["freshness"] = {
   last_error: null,
   last_event_at: null,
   last_reconcile_at: null,
@@ -67,70 +66,12 @@ const NOT_CONFIGURED = "DELIVERY_NOT_CONFIGURED";
 const notConfiguredMessage =
   "delivery is not configured; set delivery_settings through PUT /api/v1/settings/delivery";
 
-const emptyMeasures: DeliveryMeasuresResponse = {
-  window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
-  computed_at: "2024-06-02T00:00:00Z",
-  measures: {
-    deploy_frequency: {
-      successful_deploys: 0,
-      deploys_with_prs: 0,
-      per_day: 0,
-      with_prs_per_day: 0,
-    },
-    lead_time: {
-      merge_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      first_commit_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      opened_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      opened_to_merge: { median_minutes: null, p90_minutes: null, max_minutes: null },
-    },
-    change_failure_rate: {
-      per_pr: { confirmed: 0, pending: 0, rejected: 0, reverts: 0, total: 0, rate: 0 },
-      per_deploy: {
-        confirmed: 0,
-        pending: 0,
-        rejected: 0,
-        reverts: 0,
-        total: 0,
-        rate: 0,
-        confirmed_or_pending: 0,
-        upper_bound_rate: 0,
-      },
-    },
-    time_to_restore: { median_minutes: null },
-    rework_share: 0,
-    deploy_run_success: { concluded: 0, reached_production: 0, cancelled: 0, rate: null },
-    daily: [],
-  },
-  flags_source: "none",
-  unowned_p0: [],
-  targets: {
-    deploys_per_day: 20,
-    change_failure_rate: 0.05,
-    merge_to_production_minutes: 45,
-    opened_to_merge_median_minutes: 60,
-    deploy_run_success_rate: 0.9,
-    unowned_p0: 0,
-  },
-  status: {
-    deploys_per_day: false,
-    change_failure_rate: null,
-    change_failure_rate_upper_bound: null,
-    merge_to_production_median: null,
-    merge_to_production: null,
-    opened_to_merge: null,
-    deploy_run_success: null,
-    unowned_p0: true,
-  },
-  freshness: emptyFreshness,
-};
-
-const emptyTimeline: DeliveryTimelineWithMeasures = {
+const emptyTimeline: DeliveryTimelineResponse = {
   color_counts: { repo: {}, author: {}, priority: {}, component: {}, parent_agent: {} },
   components: {},
   facet_counts: emptyCounts,
   freshness: emptyFreshness,
   issue_titles: {},
-  measures: emptyMeasures,
   prs: [],
   runs: [],
   session_groups: [],
@@ -261,7 +202,7 @@ function serve(socket: FakeLiveSocket, frame: LiveServerFrame): void {
   act(() => socket.receive(frame));
 }
 
-async function answered(body: DeliveryTimelineWithMeasures): Promise<FakeLiveSocket> {
+async function answered(body: DeliveryTimelineResponse): Promise<FakeLiveSocket> {
   const socket = await openSocket();
   const { sub } = await subscription(socket, "timeline");
   serve(socket, snapshotFrame(sub, body));
@@ -497,7 +438,7 @@ const listedPR: DeliveryPR = {
 
 test("the filter panel offers each value with its count, subscribes a pick and keeps the view in the URL", async () => {
   const user = userEvent.setup();
-  const timeline: DeliveryTimelineWithMeasures = {
+  const timeline: DeliveryTimelineResponse = {
     ...emptyTimeline,
     components: { "ACME/api": { parent: null, title: "Public API" } },
     facet_counts: {
@@ -696,29 +637,6 @@ test("the deploy drill-down writes job durations in minutes and hours beside the
     getDeliveryRun.mockRestore();
   }
 });
-
-for (const [what, url] of [
-  ["no brush", DELIVERY_URL],
-  [
-    "a brush",
-    `${DELIVERY_URL}&ws=${encodeURIComponent("2024-06-01T06:00:00.000Z")}&we=${encodeURIComponent("2024-06-01T12:00:00.000Z")}`,
-  ],
-] as const) {
-  test(`with ${what} the page draws none of the measures the timeline carries and subscribes no measures view`, async () => {
-    renderPage(url);
-    const socket = await answered({
-      ...emptyTimeline,
-      measures: {
-        ...emptyMeasures,
-        unowned_p0: [{ key: "ACME-103", title: "Production deploy gate flakes" }],
-      },
-    });
-    expect(await screen.findByText("No PRs in the current filter/window.")).toBeDefined();
-    expect(screen.queryByRole("link", { name: "ACME-103" })).toBeNull();
-    expect(screen.queryByLabelText("KPI targets")).toBeNull();
-    expect(socket.subscribes().map((frame) => frame.view.kind)).toEqual(["timeline"]);
-  });
-}
 
 test("the drill-down is a dialog: focus moves into it, Escape closes it and focus returns to the row", async () => {
   const user = userEvent.setup();
@@ -1225,7 +1143,7 @@ const NINE_FACETS = [
   "Deployed",
 ];
 
-const everyFacet: DeliveryTimelineWithMeasures = {
+const everyFacet: DeliveryTimelineResponse = {
   ...emptyTimeline,
   components: { "ACME/api": { parent: null, title: "Public API" } },
   facet_counts: {
@@ -1626,7 +1544,7 @@ function ownColourNames(user: UserEvent): Promise<string[]> {
   );
 }
 
-const colouredByAgent: DeliveryTimelineWithMeasures = {
+const colouredByAgent: DeliveryTimelineResponse = {
   ...everyFacet,
   color_counts: { ...emptyTimeline.color_counts, parent_agent: { "group:g1": 3, Reviewer: 2 } },
   session_groups: [RELEASE_CREW],
@@ -1755,7 +1673,7 @@ test("while a new window's read is out the session-groups editor draws no count 
 
 test("while a new facet's or search's read is out in the same window the session-groups editor keeps each session's count", async () => {
   const user = userEvent.setup();
-  const crewWindow: DeliveryTimelineWithMeasures = {
+  const crewWindow: DeliveryTimelineResponse = {
     ...everyFacet,
     session_groups: [RELEASE_CREW],
     ...RELEASE_CREW_SESSIONS,

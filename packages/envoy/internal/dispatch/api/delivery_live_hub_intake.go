@@ -3,11 +3,9 @@ package api
 import (
 	"encoding/json"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -39,7 +37,7 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 			if held {
 				feed.cancel()
 			}
-			feed, held, open = taken.feed, true, true
+			feed, held, open = taken, true, true
 			h.applyFeed(g, taken)
 		case <-g.wakeChanges:
 			h.catchUp(g)
@@ -65,26 +63,15 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 	}
 }
 
-type hubEventFeed struct {
-	feed relaySubscription
-	p0   map[string]struct{}
-}
-
 func (h *deliveryHub) seedEvents(g *hubGeneration) {
 	h.running.Go(func() {
 		polls := h.server.pollClock()
 		for attempt := 1; ; attempt++ {
 			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
-			var p0 map[string]struct{}
-			if err == nil {
-				if p0, err = delivery.OpenP0Keys(g.readContext(), h.server.deps.Store.Pool); err != nil {
-					feed.cancel()
-				}
-			}
 			if err == nil {
 				h.note(deliveryHubNote{what: "feed ready", eventID: feed.head})
 				select {
-				case g.feeds <- hubEventFeed{feed: feed, p0: p0}:
+				case g.feeds <- feed:
 				case <-g.ctx.Done():
 					feed.cancel()
 				}
@@ -101,13 +88,12 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 	})
 }
 
-func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
+func (h *deliveryHub) applyFeed(g *hubGeneration, feed relaySubscription) {
 	now := h.clock.Now()
 	h.mu.Lock()
-	g.p0, g.p0Heard = taken.p0, nil
 	h.dirtyAllLocked(g, now, deliveryMarkFeed)
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "events seeded", eventID: taken.feed.head})
+	h.note(deliveryHubNote{what: "events seeded", eventID: feed.head})
 }
 
 func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
@@ -135,9 +121,6 @@ func (h *deliveryHub) catchUp(g *hubGeneration) {
 
 func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
-	if _, err := delivery.DrainPending(ctx, pool); err != nil {
-		return err
-	}
 	for {
 		h.mu.Lock()
 		cursor := g.change
@@ -191,29 +174,17 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		var issue issueEventP0
+		var issue struct {
+			Key string `json:"key"`
+		}
 		payload, _ := event.Payload.(json.RawMessage)
 		key := issueKey
 		if err := json.Unmarshal(payload, &issue); err == nil && issue.Key != "" {
 			key = issue.Key
 		}
-		_, before := g.p0[key]
-		after, decided := issue.openP0()
-		if !decided {
-			after = before
-		}
-		if after {
-			g.p0[key] = struct{}{}
-		} else {
-			delete(g.p0, key)
-		}
-		if decided && g.p0Heard != nil {
-			g.p0Heard[key] = after
-		}
-		h.dirtyIssueLocked(g, key, before || after, now)
+		h.dirtyIssueLocked(g, key, now)
 	case "issue.claimed", "issue.released":
-		_, p0 := g.p0[issueKey]
-		h.dirtyIssueLocked(g, issueKey, p0, now)
+		h.dirtyIssueLocked(g, issueKey, now)
 	case "architecture.synced":
 		h.dirtyAllLocked(g, now, deliveryMarkEvent)
 	}
@@ -237,61 +208,23 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 }
 
-type issueEventP0 struct {
-	Key              string          `json:"key"`
-	Status           string          `json:"status"`
-	Priority         *int            `json:"priority"`
-	ResolvedPriority json.RawMessage `json:"resolved_priority"`
-}
-
-func (issue issueEventP0) openP0() (p0, decided bool) {
-	switch {
-	case issue.Status == "done":
-		return false, true
-	case issue.ResolvedPriority != nil:
-		var resolved *int
-		if err := json.Unmarshal(issue.ResolvedPriority, &resolved); err != nil {
-			return false, false
-		}
-		return isPriorityZero(resolved), true
-	case issue.Priority != nil:
-		return *issue.Priority == 0, true
-	default:
-		return false, false
-	}
-}
-
-func (g *hubGeneration) installP0Locked(open map[string]struct{}) {
-	if g.p0Heard == nil {
-		return
-	}
-	for key, p0 := range g.p0Heard {
-		if p0 {
-			open[key] = struct{}{}
-		} else {
-			delete(open, key)
-		}
-	}
-	g.p0 = open
-}
-
-func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {
+func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, now time.Time) {
 	for _, view := range g.views {
-		if view.showsIssue(key, p0) {
+		if view.showsIssue(key) {
 			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 		}
 		if view.reading {
 			if view.heardIssues == nil {
-				view.heardIssues = map[string]bool{}
+				view.heardIssues = map[string]struct{}{}
 			}
-			view.heardIssues[key] = view.heardIssues[key] || p0
+			view.heardIssues[key] = struct{}{}
 		}
 	}
 }
 
 func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
-	for key, p0 := range view.heardIssues {
-		if view.showsIssue(key, p0) {
+	for key := range view.heardIssues {
+		if view.showsIssue(key) {
 			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 			break
 		}
@@ -305,10 +238,10 @@ func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, n
 	view.reading, view.heardIssues, view.heardSessions = false, nil, nil
 }
 
-func (view *deliveryView) showsIssue(key string, p0 bool) bool {
+func (view *deliveryView) showsIssue(key string) bool {
 	_, named := view.issues[key]
 	_, ancestor := view.ancestors[key]
-	return named || ancestor || (p0 && view.spec.classes().unownedP0)
+	return named || ancestor
 }
 
 func (view *deliveryView) showsSessionRetitled(session, title string) bool {
@@ -357,61 +290,30 @@ func (view *deliveryView) countMark(mark string) {
 
 func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
 	switch change.Kind {
-	case delivery.ChangeKindIssueFacts:
-		return view.spec.kind == legionBoardView && view.spec.project == change.Repo
-	case delivery.ChangeKindIssueFilings:
-		return false
-	default:
+	case delivery.ChangeKindPullRequest, delivery.ChangeKindRun, delivery.ChangeKindRunJob,
+		delivery.ChangeKindSessionGroup, delivery.ChangeKindSettings:
 		return view.spec.classes().reads == viewReadsDelivery && view.touchedByDeliveryRow(change, now)
+	default:
+		return false
 	}
 }
 
 func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.Time) bool {
-	var times []time.Time
-	for _, t := range []*time.Time{change.TOld, change.TNew} {
-		if t != nil {
-			times = append(times, *t)
-		}
-	}
-	from, to := view.window(now)
-	some := func(in func(time.Time) bool) bool { return slices.ContainsFunc(times, in) }
-	atOrAfterFrom := func(t time.Time) bool { return !t.Before(from) }
 	switch change.Kind {
 	case delivery.ChangeKindSessionGroup, delivery.ChangeKindSettings:
 		return true
 	case delivery.ChangeKindPullRequest:
-		switch view.spec.kind {
-		case deliveryLiveTimeline, deliveryLiveMeasures:
-			return len(times) == 0 || some(func(t time.Time) bool { return t.Before(to) })
-		default:
-			return some(atOrAfterFrom)
-		}
+		_, to := view.window(now)
+		before := func(t *time.Time) bool { return t != nil && t.Before(to) }
+		return (change.TOld == nil && change.TNew == nil) || before(change.TOld) || before(change.TNew)
 	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
-		switch change.RunKind {
-		case string(delivery.DeliveryRunKindPRChecks):
-			return view.spec.kind == deliveryLivePipeline && (len(times) == 0 || some(atOrAfterFrom))
-		case string(delivery.DeliveryRunKindDeploy):
-			switch view.spec.kind {
-			case deliveryLiveTimeline, deliveryLiveMeasures:
-				return true
-			default:
-				return len(times) == 0 || some(atOrAfterFrom)
-			}
-		}
+		return change.RunKind != string(delivery.DeliveryRunKindPRChecks)
 	}
 	return true
 }
 
 func (view *deliveryView) window(now time.Time) (from, to time.Time) {
 	switch {
-	case view.spec.kind == deliveryLivePipeline:
-		at := now
-		if view.spec.at != nil {
-			at = *view.spec.at
-		} else if !view.at.IsZero() {
-			at = view.at
-		}
-		return measures.WindowStart(at), time.Time{}
 	case view.spec.preset > 0:
 		if view.from.IsZero() {
 			return now.Add(-view.spec.days()), now

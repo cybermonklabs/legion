@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"fmt"
-	"reflect"
 	"testing"
 	"time"
 
@@ -60,16 +59,4 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 		t.Fatalf("acme/widgets#502 is %q, want deployed", status)
 	}
 
-	from, to := merged, merged.Add(24*time.Hour)
-	deploys, err := ReadDeploys(ctx, pool, settings, from, to)
-	if err != nil {
-		t.Fatalf("ReadDeploys: %v", err)
-	}
-	window, err := ListPullRequestsInWindow(ctx, pool, from, to)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := shippedIDs(deploys.ShippedBy(window)), map[int64][]string{900: {"acme/widgets#501"}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the deploys ship %v, want %v: run 900 ships the pull request attributed to its deploy, and no run ships the route's", got, want)
-	}
 }

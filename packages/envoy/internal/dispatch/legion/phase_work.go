@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,30 +96,4 @@ func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) (
 		return nil, nil, fmt.Errorf("read the sessions that wrote on the issues: %w", err)
 	}
 	return written, slices.Sorted(maps.Keys(sessions)), nil
-}
-
-type SessionEvent struct {
-	Issue   string
-	Session string
-	FirstAt time.Time
-}
-
-func FirstSessionEvents(ctx context.Context, pool *store.Pool, issues []string) ([]SessionEvent, error) {
-	rows, err := pool.Query(ctx, `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`, issues)
-	if err != nil {
-		return nil, fmt.Errorf("read the Legion session events: %w", err)
-	}
-	defer rows.Close()
-	var events []SessionEvent
-	for rows.Next() {
-		var one SessionEvent
-		if err := rows.Scan(&one.Issue, &one.Session, &one.FirstAt); err != nil {
-			return nil, fmt.Errorf("scan a session event: %w", err)
-		}
-		events = append(events, one)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the Legion session events: %w", err)
-	}
-	return events, nil
 }

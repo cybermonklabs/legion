@@ -24,7 +24,7 @@ interface LiveSocket {
   readonly opened: Promise<void>;
 }
 
-const deliveryGet = /\/api\/v1\/delivery\/(timeline|measures|pipeline)(?:\?|$)/;
+const deliveryGet = /\/api\/v1\/delivery\/timeline(?:\?|$)/;
 
 function screenshotPath(testInfo: TestInfo, name: string): string {
   const directory = process.env.DISPATCH_DELIVERY_LIVE_SCREENSHOT_DIR;

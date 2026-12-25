@@ -1,6 +1,5 @@
-// legion_board_tree_test.go holds the tests of the tree walk the board and the metrics share, of
-// the Legion phase work that walk climbs through, and of the Delivery feed a failed Legion read
-// leaves running.
+// legion_board_tree_test.go holds the tests of the board's tree walk, of the Legion phase work
+// that walk climbs through, and of the Delivery feed a failed Legion read leaves running.
 package api
 
 import (
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -20,7 +18,7 @@ import (
 // dispatch://INFRA-1077's spec, "The top issue of a tree": the daemon reports an issue that is in
 // its state or that Dispatch observed a phase of. The top issue was observed `planning` and then
 // left the daemon's state, which writes its phase `null`; its child is still `implementing`, and
-// neither carries a worker event or a handoff. The top issue carries no card, and both readers put
+// neither carries a worker event or a handoff. The top issue carries no card, and the board puts
 // the child in its tree rather than making the child a root of its own.
 func TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree(t *testing.T) {
 	t.Parallel()
@@ -47,21 +45,12 @@ func TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree(t *testing.T) {
 	if tree := legionCard(t, board, "INFRA-7").Tree; tree != "INFRA-6" {
 		t.Errorf("the board puts INFRA-7 in tree %q, want INFRA-6: Dispatch observed a phase of its parent", tree)
 	}
-	population, err := metrics.ReadProject(t.Context(), database.Pool, "INFRA", now)
-	if err != nil {
-		t.Fatalf("read the metrics population: %v", err)
-	}
-	if root := population.TreeRoot("INFRA-7"); root != "INFRA-6" {
-		t.Errorf("the metrics put INFRA-7 in tree %q, want INFRA-6: Dispatch observed a phase of its parent", root)
-	}
 }
 
-// TestTheBoardAndTheMetricsPutAnIssueInTheSameTree: the board and the four metrics read one
-// tree-root rule (legion.TreeRoot), so no issue is a child on the board and a root in a report.
-// The chain here is 40 deep, longer than the depth cap the board's own walk once stopped at, and
-// it hangs under a tracking issue that carries no Legion work, which the metrics' population
-// holds and the daemon never reported.
-func TestTheBoardAndTheMetricsPutAnIssueInTheSameTree(t *testing.T) {
+// TestTheBoardPutsADeepIssueInItsTree: the board reads one tree-root rule (legion.TreeRoot). The
+// chain here is 40 deep, longer than the depth cap the board's own walk once stopped at, and it
+// hangs under a tracking issue that carries no Legion work, which the daemon never reported.
+func TestTheBoardPutsADeepIssueInItsTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
@@ -78,24 +67,17 @@ func TestTheBoardAndTheMetricsPutAnIssueInTheSameTree(t *testing.T) {
 	seedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
 
 	board := legionBoardOf(t, handler, "INFRA")
-	population, err := metrics.ReadProject(t.Context(), database.Pool, "INFRA", now)
-	if err != nil {
-		t.Fatalf("read the metrics population: %v", err)
-	}
 	cards := 0
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
 			cards++
-			if root := population.TreeRoot(card.Key); root != card.Tree {
-				t.Errorf("%s is in tree %q on the board and %q in the metrics", card.Key, card.Tree, root)
+			if card.Tree != "INFRA-901" {
+				t.Errorf("%s is in tree %q on the board, want INFRA-901 under the tracking issue", card.Key, card.Tree)
 			}
 		}
 	}
 	if cards != 40 {
 		t.Fatalf("the board shows %d cards, want the 40 issues the daemon reported", cards)
-	}
-	if root := population.TreeRoot("INFRA-940"); root != "INFRA-901" {
-		t.Errorf("the deepest issue's tree root is %s, want INFRA-901 under the tracking issue", root)
 	}
 }
 
@@ -105,8 +87,8 @@ func seedLegionHandoff(t *testing.T, database *store.Store, issue, phase string,
 		values ($1, $2, 1, '{}', '{"kind":"session","id":"s-handoff"}'::jsonb, $3)`, issue, phase, at)
 }
 
-// TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork: the board and the metrics read one rule for
-// what a Legion issue is (dispatch://INFRA-1077's spec, "The top issue of a tree") — the daemon
+// TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork: the board reads one rule for what a Legion
+// issue is (dispatch://INFRA-1077's spec, "The top issue of a tree") — the daemon
 // reports it, or it carries Legion phase work — so a chain climbs through an issue the daemon
 // never reported that carries a handoff, and through one that carries an event of a session
 // titled `Legion <role> · <its key>`. Such an issue is an input to the walk and nothing else: it
@@ -141,10 +123,6 @@ func TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork(t *testing.T) {
 	seedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
 
 	board := legionBoardOf(t, handler, "INFRA")
-	population, err := metrics.ReadProject(t.Context(), database.Pool, "INFRA", now)
-	if err != nil {
-		t.Fatalf("read the metrics population: %v", err)
-	}
 	cards := map[string]legionBoardCard{}
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
@@ -161,30 +139,17 @@ func TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork(t *testing.T) {
 		if tree := cards[card].Tree; tree != root {
 			t.Errorf("the board puts %s in tree %q, want %q, its ancestor above an issue with only phase work", card, tree, root)
 		}
-		if got := population.TreeRoot(card); got != root {
-			t.Errorf("the metrics put %s in tree %q, want %q", card, got, root)
-		}
-	}
-	for _, middle := range [][2]string{{"INFRA-801", "INFRA-800"}, {"INFRA-811", "INFRA-810"}} {
-		if got := population.TreeRoot(middle[0]); got != middle[1] {
-			t.Errorf("the metrics put the middle issue %s in tree %q, want %q", middle[0], got, middle[1])
-		}
-	}
-	for key, card := range cards {
-		if root := population.TreeRoot(key); root != card.Tree {
-			t.Errorf("%s is in tree %q on the board and %q in the metrics", key, card.Tree, root)
-		}
 	}
 }
 
-// TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue: the walk stops below the first
-// issue above it that is neither reported by the daemon nor carrying Legion phase work
-// (dispatch://INFRA-1077's spec, "The top issue of a tree"), rather than passing over it to the
-// Legion issue above. One chain, bottom to top: a closed issue; a bottom the daemon reports; a
-// middle in neither half of the rule, which an event of a session titled for another issue does
-// not put in either; and a top the daemon reports.
-// Both readers answer the bottom its own root, and the top roots nothing below the gap.
-func TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue(t *testing.T) {
+// TestTheBoardStopsBelowAnIssueThatIsNoLegionIssue: the walk stops below the first issue above it
+// that is neither reported by the daemon nor carrying Legion phase work (dispatch://INFRA-1077's
+// spec, "The top issue of a tree"), rather than passing over it to the Legion issue above. One
+// chain, bottom to top: a closed issue; a bottom the daemon reports; a middle in neither half of
+// the rule, which an event of a session titled for another issue does not put in either; and a top
+// the daemon reports. The board answers the bottom its own root, and the top roots nothing below
+// the gap.
+func TestTheBoardStopsBelowAnIssueThatIsNoLegionIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
@@ -213,16 +178,6 @@ func TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue(t *testing.T) 
 	seedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
 
 	board := legionBoardOf(t, handler, "INFRA")
-	population, err := metrics.ReadProject(t.Context(), database.Pool, "INFRA", now)
-	if err != nil {
-		t.Fatalf("read the metrics population: %v", err)
-	}
-	if root := population.TreeRoot("INFRA-842"); root != "INFRA-842" {
-		t.Errorf("the metrics put INFRA-842 in tree %q, want INFRA-842: the issue above it is no Legion issue", root)
-	}
-	if root := population.TreeRoot("INFRA-840"); root != "INFRA-840" {
-		t.Errorf("the metrics put INFRA-840 in tree %q, want itself", root)
-	}
 	cards := map[string]legionBoardCard{}
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
@@ -230,14 +185,11 @@ func TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue(t *testing.T) 
 		}
 	}
 	if tree := cards["INFRA-842"].Tree; tree != "INFRA-842" {
-		t.Errorf("the board puts INFRA-842 in tree %q, want INFRA-842, as the metrics do", tree)
+		t.Errorf("the board puts INFRA-842 in tree %q, want INFRA-842", tree)
 	}
 	for key, card := range cards {
 		if key != "INFRA-840" && card.Tree == "INFRA-840" {
 			t.Errorf("the board roots %s at INFRA-840, which is above an issue that is no Legion issue", key)
-		}
-		if root := population.TreeRoot(key); root != card.Tree {
-			t.Errorf("%s is in tree %q on the board and %q in the metrics", key, card.Tree, root)
 		}
 	}
 }
@@ -295,68 +247,14 @@ func TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn(t *testing
 	}
 }
 
-// TestTheMetricsClimbThroughPhaseWorkWhereNothingClosed: the phase-work half of what makes an
-// issue Legion's is a fact of the project (legion.PhaseWorkKeys, which the facts' read makes
-// project-wide), so a chain in which nothing has closed still climbs through an issue whose only
-// Legion work is a handoff and a role session's event, and the card issue stands in its
-// ancestor's tree in the facts' read as on the board.
-func TestTheMetricsClimbThroughPhaseWorkWhereNothingClosed(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
-	now := time.Now().UTC()
-	hourAgo := now.Add(-time.Hour)
-	for _, issue := range []struct {
-		number   int
-		title    string
-		rank     string
-		parent   string
-		reported bool
-	}{
-		{830, "The reported ancestor", "a", "", true},
-		{831, "The issue with only phase work", "b", "INFRA-830", false},
-		{832, "The card issue", "c", "INFRA-831", true},
-	} {
-		key := seedLegionIssue(t, database, "INFRA", issue.number, issue.title, issue.rank, nil, issue.parent)
-		if issue.reported {
-			seedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, hourAgo)
-		}
-	}
-	seedLegionHandoff(t, database, "INFRA-831", "implement", hourAgo)
-	seedLegionRoleEvent(t, database, "INFRA-831", "s-831", "reviewer", "INFRA-831", hourAgo)
-	seedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
-
-	board := legionBoardOf(t, handler, "INFRA")
-	population, err := metrics.ReadProject(t.Context(), database.Pool, "INFRA", now)
-	if err != nil {
-		t.Fatalf("read the metrics population: %v", err)
-	}
-	if root := population.TreeRoot("INFRA-832"); root != "INFRA-830" {
-		t.Errorf("the metrics put INFRA-832 in tree %q, want INFRA-830: no issue of this chain has closed", root)
-	}
-	if root := population.TreeRoot("INFRA-831"); root != "INFRA-830" {
-		t.Errorf("the metrics put INFRA-831 in tree %q, want INFRA-830", root)
-	}
-	for _, column := range board.Columns {
-		for _, card := range column.Cards {
-			if root := population.TreeRoot(card.Key); root != card.Tree {
-				t.Errorf("%s is in tree %q on the board and %q in the metrics", card.Key, card.Tree, root)
-			}
-		}
-	}
-}
-
-// TestTheBoardReadsPhaseWorkAsTheOneReadDoesAfterARename: the issues that carry Legion phase work
-// are one rule over one read of the same rows (legion.PhaseWorkKeys for the metrics,
-// legion.PhaseWorkOf for the board), which takes each session's newest title the one way Dispatch
-// resolves a title (delivery.ResolveSessionTitles). A session renamed after it wrote is where a
-// rule built from each event's own title answers differently: it kept the issue the session wrote
-// on under the title it wrote under, while the newest title no longer names it at all. The board
-// reads the phase work of that issue alone, and the rename is an event written on another issue,
-// so its read must still take the session's title from everything the session wrote, and put the
-// issue below in the same tree as the metrics do.
-func TestTheBoardReadsPhaseWorkAsTheOneReadDoesAfterARename(t *testing.T) {
+// TestTheBoardReadsPhaseWorkAfterARename: the issues that carry Legion phase work are one rule
+// (legion.PhaseWorkOf), which takes each session's newest title the one way Dispatch resolves a
+// title (delivery.ResolveSessionTitles). A session renamed after it wrote is where a rule built
+// from each event's own title answers differently: it kept the issue the session wrote on under
+// the title it wrote under, while the newest title no longer names it at all. The board reads the
+// phase work of that issue alone, and the rename is an event written on another issue, so its read
+// must still take the session's title from everything the session wrote.
+func TestTheBoardReadsPhaseWorkAfterARename(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
@@ -386,15 +284,8 @@ func TestTheBoardReadsPhaseWorkAsTheOneReadDoesAfterARename(t *testing.T) {
 	seedLegionRoleEvent(t, database, "INFRA-861", "s-860", "implementer", "INFRA-861", hourAgo)
 	seedLegionRoleEvent(t, database, "INFRA-862", "s-860", "implementer", "INFRA-862", now.Add(-30*time.Minute))
 
-	population, err := metrics.ReadProject(t.Context(), database.Pool, "INFRA", now)
-	if err != nil {
-		t.Fatalf("read the metrics population: %v", err)
-	}
-	if root := population.TreeRoot("INFRA-862"); root != "INFRA-862" {
-		t.Errorf("the metrics put INFRA-862 in tree %q, want INFRA-862: no session titled for INFRA-861 wrote on it", root)
-	}
 	if tree := legionCard(t, legionBoardOf(t, handler, "INFRA"), "INFRA-862").Tree; tree != "INFRA-862" {
-		t.Errorf("the board puts INFRA-862 in tree %q, want INFRA-862, as the metrics do", tree)
+		t.Errorf("the board puts INFRA-862 in tree %q, want INFRA-862: no session titled for INFRA-861 wrote on it", tree)
 	}
 }
 

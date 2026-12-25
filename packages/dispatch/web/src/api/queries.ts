@@ -27,7 +27,7 @@ import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
@@ -535,7 +535,7 @@ const GITHUB = {
 } as const;
 
 interface DeliveryLiveBodies {
-  readonly timeline: DeliveryTimelineWithMeasures;
+  readonly timeline: DeliveryTimelineResponse;
   readonly legion_issue: LegionIssueResponse;
 }
 

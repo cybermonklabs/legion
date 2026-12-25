@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -53,8 +51,13 @@ func seedLegionIssue(t *testing.T, database *store.Store, project string, number
 
 func seedLegionObservation(t *testing.T, database *store.Store, project, issue, field, value string, at time.Time) {
 	t.Helper()
-	legionExec(t, database, `insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)`, project, issue, field, value, at)
+	legionExec(t, database, `insert into legion_current (project, issue_key, field, value, observed_at, changed_at)
+		values ($1, $2, $3, $4::jsonb, $5, $5)
+		on conflict (project, issue_key, field) do update
+		   set value = excluded.value, observed_at = excluded.observed_at,
+		       changed_at = case when legion_current.value is distinct from excluded.value
+		                         then excluded.observed_at else legion_current.changed_at end
+		 where excluded.observed_at > legion_current.observed_at`, project, issue, field, value, at)
 }
 
 func seedLegionRead(t *testing.T, database *store.Store, project string, at time.Time, failure string) {
@@ -698,14 +701,6 @@ func TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries(t *testing.T)
 	if tree := legionCard(t, board, "INFRA-3").Tree; tree != "INFRA-1" {
 		t.Errorf("the board puts INFRA-3 in tree %q, want INFRA-1: the middle issue left the daemon's state and is still Legion's", tree)
 	}
-	now := time.Now().UTC()
-	population, err := metrics.ReadProject(t.Context(), database.Pool, "INFRA", now)
-	if err != nil {
-		t.Fatalf("read the metrics population: %v", err)
-	}
-	if root := population.TreeRoot("INFRA-3"); root != "INFRA-1" {
-		t.Errorf("the metrics put INFRA-3 in tree %q, want INFRA-1, as the board does", root)
-	}
 }
 
 // TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot: a board answer takes its cards and
@@ -957,14 +952,11 @@ func TestEachProjectsLegionBoardIsItsOwn(t *testing.T) {
 	}
 }
 
-// TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics is the spec's A4, "A test with two
-// projects, each with a fake daemon, answers each project its own board and metrics", read
-// through a whole read of each of the two daemons. Two facts here cross from LINUX to INFRA, and
-// neither is INFRA's: a LINUX worker files an issue into INFRA, which is a LINUX session's filing,
-// and the LINUX daemon's state names an INFRA issue in review, which is LINUX's record and nothing
-// INFRA's daemon reported. So each board shows its own daemon's read, and each project's metrics
-// count its own issue, its own sessions' filings and its own daemon's observations.
-func TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics(t *testing.T) {
+// TestEachProjectsDaemonAnswersItsOwnLegionBoard is the spec's A4, "A test with two projects,
+// each with a fake daemon, answers each project its own board", read through a whole read of
+// each of the two daemons. The LINUX daemon's state names an INFRA issue in review, which is
+// LINUX's record and nothing INFRA's daemon reported, so each board shows its own daemon's read.
+func TestEachProjectsDaemonAnswersItsOwnLegionBoard(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA", "LINUX")
@@ -1002,46 +994,6 @@ func TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics(t *testing.T) {
 	}
 	if roles := legionCard(t, linuxBoard, "LINUX-1").Roles; !slices.Equal(roles, []string{"tester"}) {
 		t.Errorf("LINUX-1's roles on LINUX's board are %v, want LINUX's tester alone", roles)
-	}
-
-	closeLegionIssue(t, database, "INFRA-1", time.Now().UTC())
-	closeLegionIssue(t, database, "LINUX-1", time.Now().UTC())
-	now := time.Now().UTC()
-	for _, one := range []struct {
-		project string
-		issue   string
-		filed   []string
-	}{
-		{"INFRA", "INFRA-1", nil},
-		{"LINUX", "LINUX-1", []string{"INFRA-2 by implementer of LINUX-1, " + metrics.ClassOutOfTree}},
-	} {
-		population, err := metrics.ReadProject(t.Context(), database.Pool, one.project, now)
-		if err != nil {
-			t.Fatalf("read %s's metrics population: %v", one.project, err)
-		}
-		facts := map[string]metrics.IssueFacts{}
-		for key, closed := range metrics.ProjectFactsClosed(population, nil) {
-			facts[key] = closed.FactsAt(population.To)
-		}
-		var finished []string
-		for _, key := range slices.Sorted(maps.Keys(facts)) {
-			if facts[key].ClosedAt != nil {
-				finished = append(finished, key)
-			}
-		}
-		if !slices.Equal(finished, []string{one.issue}) {
-			t.Fatalf("%s's facts finished %v, want its own %s alone", one.project, finished, one.issue)
-		}
-		if rounds := facts[one.issue].ReviewRounds; rounds != 0 {
-			t.Errorf("%s's %s has %d review rounds, want none: %s's daemon never reported it in review", one.project, one.issue, rounds, one.project)
-		}
-		var filed []string
-		for _, row := range metrics.ProjectFilings(population) {
-			filed = append(filed, fmt.Sprintf("%s by %s of %s, %s", row.Key, row.Filer, row.FilerIssue, row.Class))
-		}
-		if !slices.Equal(filed, one.filed) {
-			t.Errorf("%s's report holds the filings %v, want %v: a filing belongs to the project of the session that filed it", one.project, filed, one.filed)
-		}
 	}
 }
 

@@ -2,11 +2,8 @@
  *  mid-gesture; the title says it: the server narrows */
 import { CONTROL } from "../web/src/components/control-names";
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
-import { mintAgentToken } from "./api";
 import {
-  FIXTURE_WINDOW as MEASURES_WINDOW,
   seedDeliveryFixture,
-  seedMeasuresFixture,
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
@@ -597,23 +594,6 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
   } finally {
     await context.close();
   }
-});
-
-const MEASURES_QUERY = `from=${encodeURIComponent(MEASURES_WINDOW.from)}&to=${encodeURIComponent(MEASURES_WINDOW.to)}`;
-
-test("the measures API gives an agent the window's measures", async ({ browser }) => {
-  await seedMeasuresFixture();
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  const token = await mintAgentToken("measures-e2e", "alice");
-  const response = await page.request.get(`/api/v1/delivery/measures?${MEASURES_QUERY}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  expect(response.status()).toBe(200);
-  const body = await response.json();
-  expect(body.measures.deploy_frequency.successful_deploys).toBe(5);
-  expect(body.status.unowned_p0).toBe(false);
-  await context.close();
 });
 
 // SLOW(>=2s): loading the Delivery page at 1280 px and walking every Tab stop on it.

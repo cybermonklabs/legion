@@ -55,12 +55,17 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
         WHERE project = ${projectLiteral}
           AND (issue_key = ${sqlLiteral(key)} OR (issue_key = '' AND field = 'admission'))
      ), written AS (
-       INSERT INTO legion_observations (project, issue_key, field, value, observed_at)
+       -- Only a field whose value moved is written: its first row leaves changed_at null, and a
+       -- row this updates always takes a new value, so its changed_at is the write's moment.
+       INSERT INTO legion_current (project, issue_key, field, value, observed_at)
        SELECT ${projectLiteral}, coalesce(found.issue_key, newest.issue_key),
               coalesce(found.field, newest.field), coalesce(found.value, 'null'::jsonb), now()
          FROM found
          FULL JOIN newest ON newest.issue_key = found.issue_key AND newest.field = found.field
         WHERE coalesce(newest.value, 'null'::jsonb) IS DISTINCT FROM coalesce(found.value, 'null'::jsonb)
+       ON CONFLICT (project, issue_key, field) DO UPDATE
+         SET value = excluded.value, observed_at = excluded.observed_at,
+             changed_at = excluded.observed_at
        RETURNING 1
      )
      INSERT INTO legion_reads (project, read_at, ok, error, bytes)

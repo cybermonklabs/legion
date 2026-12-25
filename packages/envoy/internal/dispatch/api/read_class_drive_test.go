@@ -381,16 +381,6 @@ var getWriteDrives = map[string]rowDrive{
 		target: "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",
 		stored: "select count(*) from delivery_run_warnings where run_id = $timelineRun",
 	},
-	"GET /api/v1/delivery/measures": {
-		target:    "/api/v1/delivery/measures?from=$measuresFrom&to=$measuresTo",
-		stored:    "select count(*) from delivery_run_warnings where run_id = $measuresRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline"},
-	},
-	"GET /api/v1/delivery/pipeline": {
-		target:    "/api/v1/delivery/pipeline?at=$pipelineAt",
-		stored:    "select count(*) from delivery_run_warnings where run_id = $pipelineRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline", "GET /api/v1/delivery/measures"},
-	},
 	"GET /api/v1/going/requests/{id}/stream": {
 		target: "/api/v1/going/requests/$going/stream",
 		stored: "select count(*) from going_events where request_id = '$going'::uuid",

@@ -189,7 +189,7 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "the text of the document a definition cites, read to name the block it cites: the document's own words, an accepted suggestion's among them since the accept, and each block's count of comments and asks, never a comment's body",
   definition:
     "one of the reader's own definitions: the words they selected in an ask or a document, what the record says they mean, and the asking session's answer to its side question, which Dispatch keeps with the definition and writes as no message (`answerDefinitionFrame`)",
-  delivery: "the delivery dashboard's prefix: runs, jobs and measures",
+  delivery: "the delivery dashboard's prefix: runs and jobs",
   "delivery run": "one deploy run with its jobs",
   "delivery timeline": "the delivery timeline's pull requests and runs",
   "delivery-settings": "the delivery timeline's configuration",

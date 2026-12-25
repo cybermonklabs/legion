@@ -171,39 +171,3 @@ func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 	}
 	check("after a pull request was written again unchanged")
 }
-
-func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	started := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
-	from, to := started.Add(-time.Hour), started.Add(time.Hour)
-	ids := []int64{903, 901, 902}
-	for _, id := range ids {
-		if err := UpsertRun(ctx, pool, changeTestRun(id, DeliveryRunKindDeploy, from, started)); err != nil {
-			t.Fatalf("UpsertRun %d: %v", id, err)
-		}
-	}
-	want := []int64{901, 902, 903}
-	pools := plannedPools(t, pool)
-	check := func(when string) {
-		t.Helper()
-		for i, planned := range pools {
-			runs, err := listRunsStartedIn(ctx, planned, "acme/widgets", DeliveryRunKindDeploy, "", "", from, to)
-			if err != nil {
-				t.Fatalf("listRunsStartedIn: %v", err)
-			}
-			got := make([]int64, len(runs))
-			for j, run := range runs {
-				got[j] = run.RunID
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("%s, listRunsStartedIn under a %s = %v, want %v", when, storetest.Plans[i], got, want)
-			}
-		}
-	}
-	check("as written")
-	if err := UpsertRun(ctx, pool, changeTestRun(901, DeliveryRunKindDeploy, from, started)); err != nil {
-		t.Fatalf("UpsertRun 901 again: %v", err)
-	}
-	check("after a run was written again unchanged")
-}

@@ -28,7 +28,7 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 			model.ScopePerson+" scope, which watching an agent's conversation requires")
 		return nil, &refusal
 	}
-	if view.Window != nil || view.Query != nil || view.At != nil {
+	if view.Window != nil || view.Query != nil {
 		refusal := liveRefusal(sub, "INVALID_FRAME", "an agent view names its kind and its session_id and nothing else")
 		return nil, &refusal
 	}

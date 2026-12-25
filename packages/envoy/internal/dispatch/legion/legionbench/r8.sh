@@ -9,7 +9,6 @@ source_dir=${R8_SOURCE:-$(cd "$here/../../../../../.." && pwd)}
 work=$R8_WORK
 port=${R8_PGPORT:-55432}
 now=${R8_NOW:-$(date -u +%Y-%m-%dT00:00:00Z)}
-head_facts=${R8_HEAD_FACTS:-1}
 profile=${R8_PROFILE:-0}
 R8_MAIN=$(git -C "$source_dir" rev-parse "$R8_MAIN^{commit}")
 R8_HEAD=$(git -C "$source_dir" rev-parse "$R8_HEAD^{commit}")
@@ -58,7 +57,7 @@ case "$profile" in
     ;;
 esac
 status=0
-mark "r8.sh: source $source_dir at $(git -C "$source_dir" rev-parse HEAD), main $R8_MAIN, head $R8_HEAD, scale ${R8_SCALE:-1}, now $now, head facts $head_facts, profile $profile, node ${NODE_NAME:-unknown}"
+mark "r8.sh: source $source_dir at $(git -C "$source_dir" rev-parse HEAD), main $R8_MAIN, head $R8_HEAD, scale ${R8_SCALE:-1}, now $now, profile $profile, node ${NODE_NAME:-unknown}"
 echo "RESULT r8 main=$R8_MAIN head=$R8_HEAD node=${NODE_NAME:-unknown} scale=${R8_SCALE:-1} rate=${R8_RATE:-0.26} duration=${R8_DURATION:-10m} cards=1000 ten_times=1 profile=$profile"
 
 pids=()
@@ -76,11 +75,9 @@ trap cleanup EXIT
   -c max_wal_size=8GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c pg_textsearch.compress_segments=off" start
 admin_url="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 psql "$admin_url" -Atc 'select version()'
-pg_log=$work/pglog/postgres.json
 
 cd "$source_dir/packages/envoy"
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
-go test -c -tags farm -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
 nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' go.mod)
 if [ -z "$nats_version" ]; then
   echo "FAIL r8 packages/envoy/go.mod requires no github.com/nats-io/nats-server/v2, so no NATS server is built"
@@ -200,7 +197,7 @@ arm() {
 }
 
 arm_steps() {
-  local name=$1 commit=$2 tree=$3 facts=$4
+  local name=$1 commit=$2 tree=$3
   local bin=$work/bin/server-$name db=r8_$name
   local url="postgres://postgres@127.0.0.1:$port/$db?sslmode=disable"
   (cd "$tree/packages/envoy" && go build -ldflags "-X main.buildCommit=$commit" -o "$bin" ./cmd/dispatch) || {
@@ -232,10 +229,6 @@ arm_steps() {
   sed 's/^/RESULT r8 arm='"$name"' /' "$work/standin-$name.log"
   start_nats "$name" || return 1
   start_server "$bin" "$url" "$work/server-$name.log" "nats://127.0.0.1:$nats_port" || return 1
-  local facts_flags=()
-  if [ "$facts" = 1 ]; then
-    facts_flags=(-facts -pg-log "$pg_log")
-  fi
   local rc=0 drive_log=$work/drive-$name.log profiler=""
   : >"$drive_log"
   if [ "$profile" = 1 ]; then
@@ -245,7 +238,7 @@ arm_steps() {
   fi
   "$work/bin/legionbench" drive -arm "$name" -url "http://127.0.0.1:$server_port" -token-file "$work/token" \
     -database "$url" -probe-dir "$head_tree/packages/dispatch" -server-log "$work/server-$name.log" \
-    -out "$work/out" -rate "${R8_RATE:-0.26}" -duration "${R8_DURATION:-10m}" "${facts_flags[@]}" | tee "$drive_log" ||
+    -out "$work/out" -rate "${R8_RATE:-0.26}" -duration "${R8_DURATION:-10m}" | tee "$drive_log" ||
     rc=${PIPESTATUS[0]}
   if [ -n "$profiler" ]; then
     if ! grep -q "^RESULT r8 arm=$name board cards=" "$drive_log"; then
@@ -257,16 +250,12 @@ arm_steps() {
       mark "arm $name: the profile of its server's CPU over the window was not taken"
     fi
   fi
-  if [ "$facts" = 1 ] && [ -s "$work/out/facts-read.json" ]; then
-    LEGIONBENCH_DATABASE_URL="$url" LEGIONBENCH_FACTS_READ="$work/out/facts-read.json" \
-      "$work/bin/legionbench.test" -test.run '^TestFarmBoardFactsRead$' -test.v -test.count=1 || rc=1
-  fi
   return "$rc"
 }
 
-arm main "$R8_MAIN" "$main_tree" 0 || status=1
+arm main "$R8_MAIN" "$main_tree" || status=1
 psql "$admin_url" -Atc 'drop database if exists r8_main' || true
-arm head "$R8_HEAD" "$head_tree" "$head_facts" || status=1
+arm head "$R8_HEAD" "$head_tree" || status=1
 if [ -s "$work/out/main-summary.json" ] && [ -s "$work/out/head-summary.json" ]; then
   "$work/bin/legionbench" compare -main "$work/out/main-summary.json" -head "$work/out/head-summary.json" || status=1
 else
