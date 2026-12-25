@@ -387,9 +387,14 @@ const (
 
 func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) {
 	t.Helper()
+	settled := rig.nothingInFlight(t)
 	for _, reader := range rig.readers {
 		rig.last[reader] = rig.applyAfterRead(t, step, reader)
-		rig.requireClientHolds(t, step, reader, rig.fullRead(t, reader))
+		full := rig.fullRead(t, reader)
+		rig.requireClientHolds(t, step, reader, full)
+		if settled {
+			rig.requireListAgrees(t, step, reader, full)
+		}
 	}
 	rig.catchUpAnswers(t)
 	for _, reader := range rig.readers {
@@ -412,6 +417,54 @@ func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) 
 			t.Errorf("I2 fails at %q for %s: the third after read, from a cursor the second answered once the catch-up pass had caught up, "+
 				"names changed %s and removed %v; want nothing", step, reader, describeItems(third.changed), third.removed)
 		}
+	}
+}
+
+// nothingInFlight is whether the rig's database holds nothing in flight: no pending delivery intent
+// or attempt, whose settle a writer still owes, and no event the outbox owes, one it has not
+// published that is no pending subscription command.
+func (rig *writersRig) nothingInFlight(t *testing.T) bool {
+	t.Helper()
+	var inFlight bool
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select exists (select from delivery_intents where state = 'pending')
+		    or exists (select from comment_deliveries where state = 'pending')
+		    or exists (select from message_deliveries where state = 'pending')
+		    or exists (select from events where published_at is null and (payload->>'pending') is distinct from 'true')
+	`).Scan(&inFlight); err != nil {
+		t.Fatalf("read what is in flight: %v", err)
+	}
+	return !inFlight
+}
+
+// requireListAgrees holds List's list of reader, a read with max_chars, which hands out no cursor
+// and reads the list the current state decides, to full, a full read's list as of its proven
+// horizon (ListAsOf), from full's since: I3, the same items, each rendered the same.
+func (rig *writersRig) requireListAgrees(t *testing.T, step string, reader answersReader, full answersRead) {
+	t.Helper()
+	query := url.Values{"max_chars": {fmt.Sprint(sessionAnswersMaxChars)}, "since": {full.since.Format(time.RFC3339Nano)}}
+	if reader.commandOutcomes {
+		query.Set("command_outcomes", "true")
+	}
+	response := rig.answersRead(t, reader.session, "?"+query.Encode())
+	if response.Code != http.StatusOK {
+		t.Fatalf("List's read of %s: status=%d body=%s", reader, response.Code, response.Body.String())
+	}
+	body := decodeBody[struct {
+		Items  []json.RawMessage `json:"items"`
+		Cursor string            `json:"cursor"`
+	}](t, response)
+	if body.Cursor != "" {
+		t.Fatalf("List's read of %s carries the cursor %q; a read with max_chars hands out none", reader, body.Cursor)
+	}
+	listed := itemsByRef(t, "List's read of "+reader.String(), body.Items)
+	same := len(listed) == len(full.items)
+	for ref, item := range full.items {
+		same = same && bytes.Equal(listed[ref], item)
+	}
+	if !same {
+		t.Errorf("I3 fails at %q for %s: with nothing in flight, List's list from %s is %s; the full read's list at its horizon is %s",
+			step, reader, full.since, describeItems(listed), describeItems(full.items))
 	}
 }
 
@@ -1988,7 +2041,7 @@ func otherWriterRows() []answersWriterRow {
 // relay's settlements, a Retry, the session's error, reply, acceptance and withdrawal, a
 // successor's reply, the delivery sweep, the outbox's lookup path, adoption and abandoned-mention
 // settlement, the kept role copy's expiry and the catch-up pass - driven through its real route or
-// pass, keeps two invariants after each step, for every session the step addresses, as a client
+// pass, keeps three invariants after each step, for every session the step addresses, as a client
 // reads them: one that takes a full read once and then only after reads, each from the cursor of
 // the one before. I1: the client's list after an after read is its list before it with the changed
 // items put in and the removed ones taken out, a delete of a key it does not hold being no change;
@@ -2002,9 +2055,12 @@ func otherWriterRows() []answersWriterRow {
 // removed, and the third names nothing. An older build's event whose copy reached the session's
 // subject while it owes others holds every cursor's Unsettled until it is published, so until
 // then each after read may name its item again in the same way; once it is published the reads go
-// quiet as above. A row that stands in for an older build's data (an unmarked event, an attempt
-// with no intent) takes a fresh full read after that setup, since the setup is no writer of this
-// build, and so does a row that changes its readers.
+// quiet as above. I3: after a step that leaves nothing in flight (nothingInFlight), the list List
+// reads as the current state decides it, a read with max_chars, holds the items of the full read's
+// list as of its horizon (ListAsOf), from the same since, each rendered the same. A row that stands
+// in for an older build's data (an unmarked event, an attempt with no intent) takes a fresh full
+// read after that setup, since the setup is no writer of this build, and so does a row that changes
+// its readers.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
 	rows := slices.Concat(relaySettlementRows(), attemptChangeRows(), otherWriterRows())

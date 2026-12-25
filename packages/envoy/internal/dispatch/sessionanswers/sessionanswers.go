@@ -5,19 +5,19 @@
 // event_recipients that the write records at its commit, and those that the outbox's lookup path
 // records for an event an older build wrote once a copy reached the session, or that the catch-up
 // pass records for an event an older build wrote or published; and the delivery intents that a
-// mention's or a message's own write commits to the session, while their attempts have no
-// receipt. The read finds the session's
-// rows in the window through the partial index event_recipients_session, keyed by the addressee and
-// the event's time, so it reads no row of another session and no row before the window (query). An
-// after read (Changes) answers what changed in that list since an earlier read's position,
-// rendering the items that changed as List renders them.
+// mention's or a message's own write commits to the session, while their attempts are pending. The
+// read finds the session's rows in the window through the partial index event_recipients_session,
+// keyed by the addressee and the event's time, so it reads no row of another session and no row
+// before the window (query). List reads the list the current state decides; a read that hands out a
+// cursor reads it as of its position (ListAsOf), and an after read (Changes) answers what changed in
+// that list since an earlier read's position, rendering the items that changed as List renders
+// them.
 package sessionanswers
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/url"
 	"time"
 
@@ -59,12 +59,12 @@ const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is tr
 // since each records a copy that reached the session: the lookup path writes a session's row once
 // its copy reached the session (outbox.recordBatch), and the catch-up pass one for each session
 // subject an older build's outbox recorded as reached. Such rows never leave the list, so the arm
-// reads them whatever the position; an answer or a decline does leave it, so at the present the arm
-// reads one only of an event at or below the position's event id bound (List). At a cut ($3,
-// atCut) the events shadow holds the event by the cut: a row written at the commit counts then,
-// and any other row only where the event was published by the cut, whenever the row was written.
-// The arm bounds event_at by the cut too, since the planner does not carry the shadow's bound on
-// created_at onto it.
+// reads them whatever the position; an answer or a decline does leave it, so as of a position, an
+// event id bound that is not empty, the arm reads one only of an event at or below it (ListAsOf). At
+// a cut ($3, atCut) the events shadow holds the event by the cut: a row written at the commit counts
+// then, and any other row only where the event was published by the cut, whenever the row was
+// written. The arm bounds event_at by the cut too, since the planner does not carry the shadow's
+// bound on created_at onto it.
 func recipientsArm(atCut bool, bound string) string {
 	arm := `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
@@ -72,12 +72,15 @@ func recipientsArm(atCut bool, bound string) string {
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
 		  and r.addressee = $1 and r.event_at >= $2`
-	if !atCut {
-		return arm + `
-		  and ` + answerBound("e", bound)
-	}
-	return arm + ` and r.event_at <= $3::timestamptz
+	if atCut {
+		return arm + ` and r.event_at <= $3::timestamptz
 		  and (r.at_commit or e.published_at <= $3::timestamptz)`
+	}
+	if bound == "" {
+		return arm
+	}
+	return arm + `
+		  and ` + answerBound("e", bound)
 }
 
 // answerBound is the SQL predicate, on the event that the alias event names, that holds of an
@@ -102,24 +105,31 @@ const personWords = `e.actor->>'kind' = 'user'
 // message.delivery), an event that names the post: once the attempt is taken, the arm of its
 // attempt lists the post, and once it failed, neither does, since its delivery mode decided that it
 // does not reach the session. The test is of the attempt, never of the intent, which can settle
-// with no event after another writer's receipt (api's settleRelayIntent). At the present an
-// intent counts where its post's event is at or below the position's event id bound (ownWrite) and
-// its attempt has no receipt at or below it (attempt.receipts), whatever the attempt's state is
-// now. At a cut ($3, atCut) an intent counts where it was created by the cut and its attempt had no
-// receipt by the cut: the attempt's shadow holds the empty string as the state of an attempt that
-// no receipt, and no reply that answered it, dates at the cut (asof's commentDeliveriesShadow and
-// messageDeliveriesShadow). The shadow's state is read by its primary key in a subquery of its own
-// and compared outside it: with the comparison inside, as an exists, the planner reads the whole of
-// the partial index of pending attempts whose predicate the comparison names
-// (comment_deliveries_pending, message_deliveries_pending) for each intent.
+// with no event after another writer's receipt (api's settleRelayIntent). As of a position, an event
+// id bound that is not empty, an intent counts where its post's event is at or below it (ownWrite)
+// and its attempt has no receipt at or below it (attempt.receipts), whatever the attempt's state is
+// now. With no bound an intent counts where its attempt is pending now. At a cut ($3, atCut) an
+// intent counts where it was created by the cut and its attempt had no receipt by the cut: the
+// attempt's shadow holds the empty string as the state of an attempt that no receipt, and no reply
+// that answered it, dates at the cut (asof's commentDeliveriesShadow and messageDeliveriesShadow).
+// The attempt's state is read by its primary key in a subquery of its own and compared outside it:
+// with the comparison inside, as an exists, the planner reads the whole of the partial index of
+// pending attempts whose predicate the comparison names (comment_deliveries_pending,
+// message_deliveries_pending) for each intent.
 func pendingIntents(postKind string, attempt attemptKind, atCut bool, filter, bound string) string {
 	createdByTheCut, own := "", ownWrite(bound)
-	pending := `
-		  and not exists (select from ` + attempt.receipts("pending_receipt", "i.post_id::text", "i.target", "i.attempt::text", bound) + `)`
-	if atCut {
+	var pending string
+	switch {
+	case atCut:
 		createdByTheCut, own = ` and i.created_at <= $3::timestamptz`, ownWrite("")
 		pending = `
-		  and (` + attempt.stateAtCut + `) = ''`
+		  and (` + attempt.state + `) = ''`
+	case bound == "":
+		pending = `
+		  and (` + attempt.state + `) = '` + model.DeliveryStatePending + `'`
+	default:
+		pending = `
+		  and not exists (select from ` + attempt.receipts("pending_receipt", "i.post_id::text", "i.target", "i.attempt::text", bound) + `)`
 	}
 	return `select i.post_id::text
 		from delivery_intents i
@@ -152,25 +162,25 @@ func ownWrite(bound string) string {
 // type of their receipt event; posts, the table of the posts, and attempts, that of their
 // attempts, whose column post holds the post's id; keyedByTarget, whether an attempt's key holds
 // its target, as a mention's (comment_id, target, attempt) does and a message's (message_id,
-// attempt) does not; and stateAtCut, the select of the state of the attempt that an intent i names
-// at a cut, from the attempt's shadow by its primary key.
+// attempt) does not; and state, the select of the state of the attempt that an intent i names by
+// its primary key, from its table at the present and from its shadow at a cut.
 type attemptKind struct {
 	receipt, posts, attempts, post string
 	keyedByTarget                  bool
-	stateAtCut                     string
+	state                          string
 }
 
 var (
 	mentionAttempts = attemptKind{
 		receipt: "comment.delivery", posts: "comments", attempts: "comment_deliveries", post: "comment_id", keyedByTarget: true,
-		stateAtCut: `select mention_attempt.state from comment_deliveries mention_attempt
+		state: `select mention_attempt.state from comment_deliveries mention_attempt
 			where mention_attempt.comment_id = i.post_id and mention_attempt.target = i.target
 			  and mention_attempt.attempt = i.attempt`,
 	}
 	// A broadcast copy is a message of its own, which its intent names as the post.
 	messageAttempts = attemptKind{
 		receipt: "message.delivery", posts: "messages", attempts: "message_deliveries", post: "message_id",
-		stateAtCut: `select message_attempt.state from message_deliveries message_attempt
+		state: `select message_attempt.state from message_deliveries message_attempt
 			where message_attempt.message_id = i.post_id and message_attempt.attempt = i.attempt`,
 	}
 )
@@ -290,7 +300,9 @@ var noDirectCommand = `
 			offset 0)`
 
 // query reads, in one statement, every item a person wrote that Dispatch addressed to the session
-// $1 since $2, of those the viewer $3 may read (access.VisibilityArgument). Its three sources:
+// $1 since $2, of those the viewer $3 may read (access.VisibilityArgument), as the current state
+// decides it: each attempt and each ask by its state now, at no position in the log (itemSources).
+// Its three sources:
 //
 //   - S1 (reached_by_destination, recipientsArm): events a person wrote of a type that carries a
 //     person's words to a session - ask.answered, comment.created, message.created,
@@ -384,13 +396,24 @@ var noDirectCommand = `
 // rather than one more probe of message_deliveries. It is false on every other row: a message
 // with no target, which reached the session only through its issue's route, its claim or its
 // author route, and every answer, comment and decline.
-var query = currentQuery(false)
-var commandQuery = currentQuery(true)
+var query = presentQuery(false, "", sourceFilter{})
+var commandQuery = presentQuery(true, "", sourceFilter{})
 
-func currentQuery(commandOutcomes bool) string {
+// asOfQuery is query as of the position whose event id is $4 (itemSources), which ListAsOf reads at
+// the position it hands out, $5 being the posts that receipts after it name (movedPostsQuery).
+var asOfQuery = presentQuery(false, "$4", asOfFilter)
+var commandAsOfQuery = presentQuery(true, "$4", asOfFilter)
+
+// asOfFilter holds asOfQuery's moved attempts to the posts $5 (movedAttempts), and narrows nothing
+// else.
+var asOfFilter = sourceFilter{movedPosts: "$5::text[]"}
+
+// presentQuery is query, with failed commands where commandOutcomes, as of the event id bound where
+// bound is not empty, its sources narrowed by filter.
+func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(false, "$4") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, sourceFilter{}, "$4") + itemRows("$3", false, "$4") + itemOrder
+	with reached_by_destination as (` + recipientsArm(false, bound) + `
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", false, bound) + itemOrder
 }
 
 // cutQuery is query at the cut $3, of what the viewer $4 may read. The events shadow supplies the
@@ -421,30 +444,36 @@ const presentAnswerEvents = `events e
 var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$3::timestamptz`) + `
 		where e.type = 'ask.answered'`
 
-// itemSources lists the items of each source of query and cutQuery, answerEvents being the from
-// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents), atCut
-// whether the sources read at the cut $3, and each delivery and intent arm narrowed by filter
+// itemSources lists the items of each source of query, asOfQuery and cutQuery, answerEvents being
+// the from item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents),
+// atCut whether the sources read at the cut $3, and each delivery and intent arm narrowed by filter
 // (sourceFilter). Only readers that can mark commands include failed receipts.
 //
-// At the present the list is the list as of the position whose event id is bound, from events at
-// or below it alone, whatever happened after it: each source that leaves the list is read as the
-// events at or below bound decide it. A post's own intent counts while its attempt had no receipt
-// by then (pendingIntents). An attempt the listener took counts where it was taken for the session
-// as of bound, whatever its state is now. A change of an attempt commits its receipt beside it, so
-// the arm reads the attempts that receipts after bound name (moved_attempts, movedAttempts): a post
-// none of whose attempts such a receipt names counts where an attempt of it is taken now, read as
-// before through comment_deliveries_session or message_deliveries_session_taken, and a post one of
+// At the present with no bound the list is the one the current state decides (query): an attempt
+// the listener took counts where it is taken for the session now, read through
+// comment_deliveries_session or message_deliveries_session_taken, a post's own intent while its
+// attempt is pending now (pendingIntents), an answer where the ask's node holds one now (itemRows),
+// and a decline and a failed receipt in the window. No arm reads an attempt's receipts or the
+// events after a position: Postgres prices a generic plan's read of events above an id it does not
+// know at a third of the log, so with such an arm it plans the statement afresh on every run.
+//
+// Where bound is not empty the list is the list as of the position whose event id is bound, from
+// events at or below it alone, whatever happened after it: each source that leaves the list is read
+// as the events at or below bound decide it. A post's own intent counts while its attempt had no
+// receipt by then (pendingIntents). An attempt the listener took counts where it was taken for the
+// session as of bound, whatever its state is now. A change of an attempt commits its receipt beside
+// it, so the arm reads the attempts that receipts after bound name (moved_attempts, movedAttempts):
+// a post none of whose attempts such a receipt names counts where an attempt of it is taken now,
+// read through comment_deliveries_session or message_deliveries_session_taken, and a post one of
 // whose attempts one names counts by each attempt's own state at bound (attemptKind.takenAtBound).
 // An answer counts where the ask's latest answer or resolution by then is an answer (answer_ids),
 // read through events_ask_payload_id, whose time answer_at the after read's reach holds to the
 // window; a decline, and a failed receipt, where its event is at or below bound. Rows of
-// event_recipients never leave the list and count whatever the position (recipientsArm). List
-// passes no bound (noBound), which takes the list as every event now decides it: no receipt
-// follows it.
+// event_recipients never leave the list and count whatever the position (recipientsArm).
 func itemSources(answerEvents string, commandOutcomes, atCut bool, filter sourceFilter, bound string) string {
 	failedReceipts := `select null::text as id where false`
 	if commandOutcomes {
-		failedReceipts = failedReceiptIDs(filter.failedMessages, atCut, bound)
+		failedReceipts = failedReceiptIDs(filter.failedMessages, bound)
 	}
 	mentionsTaken := `
 		select cd.comment_id::text as id
@@ -459,7 +488,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		select distinct id, null::text as answer_at from reached_by_destination where type = 'ask.answered'
 	)`
 	moved := ""
-	if !atCut {
+	if !atCut && bound != "" {
 		mentionsTaken += `
 		  and not exists (select from moved_attempts moved where moved.type = 'comment.delivery' and moved.post = cd.comment_id::text)
 		union
@@ -524,23 +553,23 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 // session $1 wrote (message.delivery) names, of which itemRows lists those whose accepted attempt
 // had failed with an outcome or stopped. Where messages is empty, as every full read's is, it reads
 // the session's failed receipts created since an hour before the window's start $2 through
-// events_session_failed_message_deliveries, keyed by the session and the time, and at the present
-// those at or below the event id bound. Where messages, a text[] expression, names the messages an
-// after read touched, it reads each one's receipts at or below bound through
+// events_session_failed_message_deliveries, keyed by the session and the time, and those at or
+// below the event id bound where bound is not empty. Where messages, a text[] expression, names the
+// messages an after read touched, it reads each one's receipts at or below bound through
 // events_delivery_receipts, so its cost follows the touched messages whatever start its caller
 // passes: from the reach's start, -infinity (unbounded), a read of the session's index would take
 // every failed receipt the session ever wrote. The offset keeps that read a lookup of each
 // message's receipts: with the tests of the session and the state inside it, its where clause
 // implies the predicate of events_session_failed_message_deliveries, which the planner can read by
 // the session alone instead.
-func failedReceiptIDs(messages string, atCut bool, bound string) string {
+func failedReceiptIDs(messages, bound string) string {
 	if messages == "" {
 		ids := `select distinct e.payload->>'message_id' as id
 		from events e
 		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
 		  and e.created_at >= $2 - interval '1 hour'
 		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
-		if !atCut {
+		if bound != "" {
 			ids += ` and e.id <= ` + bound
 		}
 		return ids
@@ -560,35 +589,28 @@ func failedReceiptIDs(messages string, atCut bool, bound string) string {
 // its where clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message
 // arm's message_deliveries md, and mentionIntents and messageIntents to the pending intents i of the
 // mention arm and of the message arm; movedPosts, a text[] expression of the posts whose attempts
-// moved after the position the arms read (movedAttempts); and failedMessages, a text[] expression of
-// the messages whose failed receipts the arms read (failedReceiptIDs). The zero value narrows
-// nothing, which every statement of List takes; an after read narrows each to the items it touched
+// moved after the position the arms read (movedAttempts), which a read as of a position needs; and
+// failedMessages, a text[] expression of the messages whose failed receipts the arms read
+// (failedReceiptIDs). query and cutQuery take the zero value, which narrows nothing, asOfQuery
+// names only the moved posts (asOfFilter), and an after read narrows each to the items it touched
 // (touchedFilter).
 type sourceFilter struct {
 	mentions, deliveries, movedPosts, failedMessages, mentionIntents, messageIntents string
 }
 
-// movedAttempts is the CTE moved_attempts: each delivery attempt that a receipt after the event id
-// bound names, by the receipt's type, post, target and attempt as its payload carries them. Where
-// posts is empty, as a full read's is, it reads the events after bound along events_pkey: the read
-// takes its position at a horizon api proved after the request began (sinceHorizon), so they are
-// the events committed while it ran. Where posts names the posts an after read touched, it reads
-// each one's receipts after bound through events_delivery_receipts, from the post and bound on, so
-// its cost follows the touched posts whatever the log holds above bound, as it does while an open
-// event writer holds the after read's horizon below the events its snapshot sees. The bound is a
-// comparison of the index's whole key, which events_pkey cannot answer, and the offset keeps the
-// read one lookup for each post: as a join, the planner reads the whole index where it holds few
-// receipts, or the events above bound along events_pkey where it prices them few.
+// movedAttempts is the CTE moved_attempts: each delivery attempt of a post the text[] expression
+// posts names that a receipt after the event id bound names, by the receipt's type, post, target and
+// attempt as its payload carries them. A full read as of a position passes the posts that receipts
+// after it name (movedPostsQuery), and an after read the posts it touched. It reads each post's
+// receipts after bound through events_delivery_receipts, from the post and bound on, so its cost
+// follows the posts whatever the log holds above bound, as it does while an open event writer holds
+// an after read's horizon below the events its snapshot sees, and a cached generic plan prices the
+// posts as an array's few, not as the events above a position it does not know, which it prices at
+// a third of the log. The bound is a comparison of the index's whole key, which events_pkey cannot
+// answer, and the offset keeps the read one lookup for each post: as a join, the planner reads the
+// whole index where it holds few receipts, or the events above bound along events_pkey where it
+// prices them few.
 func movedAttempts(posts, bound string) string {
-	if posts == "" {
-		return `receipts_after as materialized (
-		select after_bound.type, after_bound.payload from events after_bound where after_bound.id > ` + bound + `
-	), moved_attempts as (
-		select distinct r.type, ` + receiptPost("r") + ` as post, r.payload->>'target' as target, r.payload->>'attempt' as attempt
-		from receipts_after r
-		where r.type in ('comment.delivery', 'message.delivery') and ` + receiptPost("r") + ` is not null
-	), `
-	}
 	return `moved_attempts as (
 		select distinct r.type, moved_post.id as post, r.payload->>'target' as target, r.payload->>'attempt' as attempt
 		from unnest(` + posts + `) moved_post(id)
@@ -600,6 +622,24 @@ func movedAttempts(posts, bound string) string {
 		) r
 	), `
 }
+
+// movedPostsQuery reads the posts that receipts after the event id $1 name, as they carry them
+// (receiptPost), along events_pkey from $1 to the newest event the snapshot sees: at a full read's
+// position, the horizon api proved after the request began (sinceHorizon), they are the few events
+// committed while the read ran. ListAsOf runs it under its generic plan (listAsOfPlan), and both
+// ends bound the range so that plan prices it as a small share of the log and reads events_pkey:
+// bounded below alone, it would price a third of the log. The receipt tests sit outside the scan,
+// whose offset keeps them there: inside it they name the predicate of events_delivery_receipts,
+// which the planner then picks for the id range, though id is not its first key.
+var movedPostsQuery = `
+	select coalesce(array_agg(distinct receipt.post), '{}')
+	from (
+		select after_bound.type, ` + receiptPost("after_bound") + ` as post
+		from events after_bound
+		where after_bound.id > $1 and after_bound.id <= (select max(newest.id) from events newest)
+		offset 0
+	) receipt
+	where receipt.type in ('comment.delivery', 'message.delivery') and receipt.post is not null`
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
 // by message ID before treating it as a direct Send; a broadcast thread is not a direct Send.
@@ -663,11 +703,12 @@ func readableMessage(viewer string, atCut bool) string {
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
 // the answer that the ask's newest state event at the cut carries. A message that only a failed
 // receipt names is listed where the session's accepted attempt of the command had failed with an
-// outcome or stopped: at the present as of the position's event id bound (failedCommandAt), at a
-// cut as the attempt's shadow holds it, and either way with its outcome as the attempt holds it.
+// outcome or stopped: as of the position's event id bound where bound is not empty
+// (failedCommandAt), else as the attempt, or at a cut its shadow, holds it now, and either way with
+// its outcome as the attempt holds it.
 func itemRows(viewer string, atCut bool, bound string) string {
 	failedCommand := `accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)`
-	if !atCut {
+	if bound != "" {
 		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome_at", bound)
 	}
 	return `
@@ -830,14 +871,11 @@ const Window = 72 * time.Hour
 // words, for any other session. The follower route delivers an ask's answer, decline and replies
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
-// At the present List reads the list as every event now decides it (noBound); a read that hands
-// out a cursor reads it as of its position instead (ListAsOf).
+// List reads the list the current state decides (query); a read that hands out a cursor reads it as
+// of its position instead (ListAsOf).
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
-	return list(ctx, pool, viewer, session, since, noBound, commandOutcomes)
+	return list(ctx, pool, viewer, session, since, nil, commandOutcomes)
 }
-
-// noBound is the position bound of a list read as every event now decides it: above every id.
-const noBound int64 = math.MaxInt64
 
 // ListAsOf is a full read that hands out a cursor: the position at horizon, an event id at or below
 // which every event is final that api proved after the request began (sinceHorizon), and the list
@@ -846,7 +884,8 @@ const noBound int64 = math.MaxInt64
 // source the position bounds (itemSources), whether or not the snapshot sees it, and the next after
 // read names it from its event. floor is the earliest start an after read renders (PositionAt).
 // The position carries no window: the next after read reaches the list as of it whatever since
-// gave this list (Changes).
+// gave this list (Changes). The posts that receipts after the position name (movedAfter) and the
+// list are read in the same snapshot, under their generic plans (listAsOfPlan).
 func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, horizon int64, since, floor time.Time, commandOutcomes bool) (Position, []model.SessionAnswer, error) {
 	var position Position
 	var items []model.SessionAnswer
@@ -855,7 +894,14 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 		if position, err = PositionAt(ctx, tx, viewer, horizon, floor); err != nil {
 			return err
 		}
-		items, err = list(ctx, tx, viewer, session, since, position.ID, commandOutcomes)
+		if _, err = tx.Exec(ctx, listAsOfPlan); err != nil {
+			return fmt.Errorf("read session %q answers: %w", session, err)
+		}
+		moved, err := movedAfter(ctx, tx, position.ID)
+		if err != nil {
+			return err
+		}
+		items, err = list(ctx, tx, viewer, session, since, &asOfPosition{id: position.ID, moved: moved}, commandOutcomes)
 		return err
 	})
 	if err != nil {
@@ -864,14 +910,40 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 	return position, items, nil
 }
 
+// listAsOfPlan holds the rest of ListAsOf's transaction, movedAfter and the list, to their generic
+// plans (plan_cache_mode force_generic_plan), which a connection then plans once. The list's plan
+// reads the moved posts as an array, whatever the log holds above the position, and over a session
+// of tens of thousands of deliveries ran in 81 ms against 111 ms for the plan made for the values.
+// Under Postgres's default mode the plans for the values stay cheaper while the array is empty, as
+// it is at the horizon, so it would plan the list afresh on every run, about 16 ms.
+const listAsOfPlan = `set local plan_cache_mode = force_generic_plan`
+
+// asOfPosition is the position a list is read as of (asOfQuery): its event id, and the posts that
+// receipts after it name (movedAfter).
+type asOfPosition struct {
+	id    int64
+	moved []string
+}
+
+// movedAfter reads the posts that receipts after the event id bound name (movedPostsQuery).
+func movedAfter(ctx context.Context, db queryRower, bound int64) ([]string, error) {
+	var moved []string
+	if err := db.QueryRow(ctx, movedPostsQuery, bound).Scan(&moved); err != nil {
+		return nil, fmt.Errorf("read the posts moved after event %d: %w", bound, err)
+	}
+	return moved, nil
+}
+
 // rowsQuerier is what list reads through: a pool, or ListAsOf's transaction.
 type rowsQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session string, since time.Time, bound int64, commandOutcomes bool) ([]model.SessionAnswer, error) {
+// list reads the list at a cut as of the cut (cutQuery), else as of the position asOf (asOfQuery),
+// or as the current state decides it where asOf is nil (query).
+func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session string, since time.Time, asOf *asOfPosition, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	seen := access.VisibilityArgument(viewer)
-	statement, arguments := query, []any{session, since, seen, bound}
+	statement, arguments := query, []any{session, since, seen}
 	if commandOutcomes {
 		statement = commandQuery
 	}
@@ -881,6 +953,11 @@ func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session stri
 			statement = commandCutQuery
 		}
 		arguments = []any{session, since, cut.Time(), seen}
+	} else if asOf != nil {
+		statement, arguments = asOfQuery, append(arguments, asOf.id, asOf.moved)
+		if commandOutcomes {
+			statement = commandAsOfQuery
+		}
 	}
 	rows, err := db.Query(ctx, statement, arguments...)
 	if err != nil {

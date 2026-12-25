@@ -129,9 +129,13 @@ func fromMicroseconds(us int64) time.Time {
 //     passed, marked or not: an older outbox can publish a marked event to a session its commit-time
 //     rows do not name. Both published arms stop at the later of that window's start and Window
 //     before the cursor's event, since an after read re-reads no older row. The cursored arm also
-//     bounds published_at from below through events_person_words_published; with no cursor, the
-//     oldest candidate is read through events_person_words_with_declines. Marks are not evidence
-//     that catch-up cannot add a row, and maintenance removes old marks altogether.
+//     bounds published_at from below through events_person_words_published, from the cursor on;
+//     with no cursor, the oldest candidate is read through events_person_words_with_declines.
+//     The cursor is read with a limit of one row, which its table never exceeds (its key is the
+//     constant true): the planner prices a table it has not analyzed, as a database's new one is,
+//     at 1,810 rows, and then reads every person's event of the window rather than those past the
+//     cursor. Marks are not evidence that catch-up cannot add a row, and maintenance removes old
+//     marks altogether.
 var positionQuery = `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
 	from (select 1) one
@@ -150,7 +154,7 @@ var positionQuery = `
 	) u
 	cross join lateral (
 		select min(e.created_at) as uncaught
-		from event_recipients_catch_up k
+		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
 		join events e on (e.published_at, e.id) > (k.published_at, k.event_id)
 		where ` + personWords + `
 		  and e.published_at is not null and e.id <= $1
@@ -258,7 +262,9 @@ const cursorCheckQuery = `
 // not change are named too, which the render then names as the list renders them. The session's
 // delivery intents need no read of their own: a post's own intent changes the list only at the
 // post's event and at its attempt's receipt, both of which name the post, and a Retry's or an
-// adoption's intent lists nothing (pendingIntents).
+// adoption's intent lists nothing (pendingIntents). A touched thread's comments are read by an
+// array of the thread ids, which Postgres reads through comments_ask_id_text whatever it estimates
+// of named: as a semi join it can hash every comment.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
@@ -313,7 +319,7 @@ var touchedQuery = `
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
 	select 'comment', c.id::text from comments c
-	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
+	where c.ask_id::text = any(array(select id from named where kind = 'thread' and id is not null))`
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
 // $3 the touched asks, $4 the touched comments, $5 the touched messages, each kind through the
@@ -322,13 +328,15 @@ var touchedQuery = `
 // event is one of query's S1 for the session as of the position $9: a row of event_recipients
 // addresses the session $1 as a session, of a person's words, from the window's start $2, of an
 // answer's or a decline's event only at or below $9 (recipientsArm, answerBound), read by
-// event_recipients_key, whose md5(addressee) the test names. The test sits in the select list, and
-// touchedSources materializes these rows before it reads it, so none of it reaches the scan, whose
-// where clause then implies the predicate of no partial index of events that it could AND in and
-// read whole: a where clause that held the person's actor implies those of
-// events_person_words_destinations and events_person_words_with_declines, which hold the session's
-// whole window, and one that held the asks' types to ask.answered and ask.resolved implies that of
-// events_issue_ask_turns, which holds every ask turn of every issue.
+// event_recipients_key, whose md5(addressee) the test names. The offset keeps that read a probe of
+// each touched event's rows: without it Postgres can read the session's rows from $2 once, hashed
+// by event, which from the reach's start, -infinity, is every row the session holds. The test sits
+// in the select list, and touchedSources materializes these rows before it reads it, so none of it
+// reaches the scan, whose where clause then implies the predicate of no partial index of events
+// that it could AND in and read whole: a where clause that held the person's actor implies those
+// of events_person_words_destinations and events_person_words_with_declines, which hold the
+// session's whole window, and one that held the asks' types to ask.answered and ask.resolved
+// implies that of events_issue_ask_turns, which holds every ask turn of every issue.
 var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
 		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
 		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$5")
@@ -340,7 +348,8 @@ func touchedEventsOf(types, ids string) string {
 		       exists (select from event_recipients r
 		               where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindSession + `'
 		                 and md5(r.addressee) = md5($1) and r.addressee = $1
-		                 and r.person_words and r.event_at >= $2) and ` + answerBound("e", "$9") + ` as reached
+		                 and r.person_words and r.event_at >= $2
+		               offset 0) and ` + answerBound("e", "$9") + ` as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }

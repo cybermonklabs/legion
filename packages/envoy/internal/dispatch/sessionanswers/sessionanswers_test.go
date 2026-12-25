@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -587,9 +590,9 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 // message_deliveries_session_taken (20261114081435) over the window's range, the session's entries
 // created since an hour before the window's start, never a read of every delivery the session ever
 // received: through message_deliveries_session (0051), or through the window's own index by the
-// session alone. It is explained twice: as the custom plan a statement's first runs get, and as
-// the generic plan Postgres caches for it afterwards, which knows neither the session nor the
-// window's start.
+// session alone. It is explained twice for each read, as the current state decides it (query) and
+// as of a position (asOfQuery): as the custom plan a statement's first runs get, and as the generic
+// plan Postgres caches for it afterwards, which knows neither the session nor the window's start.
 func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenFilled(t, messageDeliveriesTemplate)
@@ -622,8 +625,10 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 
 	since := time.Now().Add(-72 * time.Hour)
 	const session = "session-1"
-	requireMessageDeliveryPlan(t, explain(query, session, since, serverVisibility, noBound), "custom plan")
-	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, serverVisibility, noBound), "capable custom plan")
+	requireMessageDeliveryPlan(t, explain(query, session, since, serverVisibility), "custom plan", false)
+	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, serverVisibility), "capable custom plan", false)
+	requireMessageDeliveryPlan(t, explain(asOfQuery, session, since, serverVisibility, int64(math.MaxInt64), []string{}), "custom plan as of a position", true)
+	requireMessageDeliveryPlan(t, explain(commandAsOfQuery, session, since, serverVisibility, int64(math.MaxInt64), []string{}), "capable custom plan as of a position", true)
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
@@ -635,32 +640,40 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"where d.session_id = $1 and d.state in",
 		"where d.message_id = m.id and d.session_id = $1 and d.state in",
 	).Replace(query)
-	broad := explain(control, session, since, serverVisibility, noBound)
+	broad := explain(control, session, since, serverVisibility)
 	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
-		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
-	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, jsonb, bigint) as "+query); err != nil {
-		t.Fatalf("prepare the read: %v", err)
-	}
+		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command", false) })
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', '`+serverVisibility+`', 9223372036854775807)`),
-		"generic plan")
-	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, jsonb, bigint) as "+commandQuery); err != nil {
-		t.Fatalf("prepare the capable read: %v", err)
+	for _, read := range []struct {
+		name, statement, parameters, arguments string
+		asOf                                   bool
+	}{
+		{"generic plan", query, "text, timestamptz, jsonb", "", false},
+		{"capable generic plan", commandQuery, "text, timestamptz, jsonb", "", false},
+		{"generic plan as of a position", asOfQuery, "text, timestamptz, jsonb, bigint, text[]", ", 9223372036854775807, '{}'", true},
+		{"capable generic plan as of a position", commandAsOfQuery, "text, timestamptz, jsonb, bigint, text[]", ", 9223372036854775807, '{}'", true},
+	} {
+		name := strings.ReplaceAll(read.name, " ", "_")
+		if _, err := tx.Exec(ctx, "prepare "+name+" ("+read.parameters+") as "+read.statement); err != nil {
+			t.Fatalf("prepare the %s: %v", read.name, err)
+		}
+		requireMessageDeliveryPlan(t, explain(`execute `+name+`('session-1', now() - interval '72 hours', '`+serverVisibility+`'`+read.arguments+`)`),
+			read.name, read.asOf)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', '`+serverVisibility+`', 9223372036854775807)`),
-		"capable generic plan")
 }
 
 // requireMessageDeliveryPlan permits only the source's one index-only scan of the window, the two
-// command probes keyed by message ID and the one probe by message ID of the attempts of a post
-// another attempt of which moved after the position (attemptKind.takenAtBound), not a window scan
-// for each command, and requires the intent arms to read each intent's receipts by its post
-// (isReceiptLookup) rather than its attempt.
-func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string) {
+// command probes keyed by message ID, and, as of a position (asOf), the one probe by message ID of
+// the attempts of a post another attempt of which moved after the position
+// (attemptKind.takenAtBound), or else the one read of each message intent's attempt by its key
+// (attemptKind.state), not a window scan for each command. As of a position it requires the intent
+// arms to read each intent's receipts by its post (isReceiptLookup) rather than its attempt, and
+// else no read of receipts at all.
+func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string, asOf bool) {
 	t.Helper()
-	var windows, probes, unmoved int
+	var windows, probes, unmoved, attempts int
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != "message_deliveries" {
 			continue
@@ -671,6 +684,9 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 			windows++
 		case strings.HasPrefix(node.Alias, "unmoved") && strings.Contains(node.IndexCond, "(message_id = "):
 			unmoved++
+		case strings.HasPrefix(node.Alias, "message_attempt") && strings.Contains(node.IndexCond, "(message_id = ") &&
+			strings.Contains(node.IndexCond, "(attempt = "):
+			attempts++
 		case node.Alias != "md" && strings.Contains(node.IndexCond, "(message_id = "):
 			probes++
 		default:
@@ -678,13 +694,109 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 				subject, node, node.Alias, node.IndexCond, plan)
 		}
 	}
-	if windows != 1 || probes != 2 || unmoved != 1 {
-		t.Errorf("%s: %d window scans, %d command probes and %d probes of a moved post's attempts by message ID; want 1, 2 and 1:\n%s",
-			subject, windows, probes, unmoved, plan)
+	wantUnmoved, wantAttempts := 0, 1
+	if asOf {
+		wantUnmoved, wantAttempts = 1, 0
 	}
-	if !slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup) {
-		t.Errorf("%s reads the intents' receipts by no read of %s that names the post and bounds the id:\n%s",
-			subject, receiptsIndex, plan)
+	if windows != 1 || probes != 2 || unmoved != wantUnmoved || attempts != wantAttempts {
+		t.Errorf("%s: %d window scans, %d command probes, %d probes of a moved post's attempts by message ID and %d reads of an intent's attempt by its key; want 1, 2, %d and %d:\n%s",
+			subject, windows, probes, unmoved, attempts, wantUnmoved, wantAttempts, plan)
+	}
+	if lookup := slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup); lookup != asOf {
+		t.Errorf("%s reads the intents' receipts by a read of %s that names the post and bounds the id: %t, want %t:\n%s",
+			subject, receiptsIndex, lookup, asOf, plan)
+	}
+}
+
+// List reads the list as the current state decides it, so its statement reads each relation by a
+// range of an index - by the session and its window, or by a post's or an attempt's key - and
+// nothing by a position in the log: under the generic plan a prepared statement settles on and
+// under the plan made for its values, both run, with sequential scans off, the statement List sends
+// (listStatement), with command outcomes and without, reads at no position (readsAtNoPosition).
+// Postgres prices a generic plan's read of the events above a position it does not know at a third
+// of the log, so a statement with such a read is planned afresh on every run. The control, the read
+// as of a position at the newest event (asOfQuery), must fail the check.
+func TestListReadsTheCurrentStateByIndexRanges(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	sent := &listStatement{}
+	traced := storetest.TracedStore(t, f.database, sent)
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	since := time.Now().Add(-Window)
+	type read struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}
+	var reads []read
+	for _, commandOutcomes := range []bool{false, true} {
+		sent.sql, sent.arguments = "", nil
+		if _, err := List(ctx, traced.Pool, *model.ServerViewer, answersReader, since, commandOutcomes); err != nil {
+			t.Fatalf("list the reader's answers: %v", err)
+		}
+		if sent.sql == "" {
+			t.Fatal("List sent no answers read")
+		}
+		arguments := slices.Clone(sent.arguments)
+		for at, argument := range arguments {
+			if text, ok := argument.([]byte); ok {
+				arguments[at] = string(text)
+			}
+		}
+		reads = append(reads, read{fmt.Sprintf("List's read with command outcomes %t", commandOutcomes), sent.sql, arguments, false})
+	}
+	reads = append(reads, read{"the read as of the newest event", asOfQuery, []any{answersReader, since, serverVisibility, f.newest(t), []string{}}, true})
+	for number, read := range reads {
+		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("list_arms_%d", number), read.name, read.statement, read.arguments) {
+			subject := fmt.Sprintf("%s under %s", read.name, plan.name)
+			if read.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a read by a position in the log from a read of the current state",
+					plan.plan, func(t testing.TB) { readsAtNoPosition(t, plan.plan, subject) })
+				continue
+			}
+			readsAtNoPosition(t, plan.plan, subject)
+		}
+	}
+}
+
+// listStatement records the answers read List sends, its text and its arguments, from the trace
+// of each statement its connection starts (pgx.QueryTracer).
+type listStatement struct {
+	sql       string
+	arguments []any
+}
+
+func (s *listStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "reached_by_destination") {
+		s.sql, s.arguments = data.SQL, data.Args
+	}
+	return ctx
+}
+
+func (*listStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// readsAtNoPosition holds plan, a plan of List's statement, to reading the current state alone:
+// each relation of rangedRelations under an index condition (readsByIndexRanges), and no receipt
+// through receiptsIndex, no event after a position (isReceiptsAfterScan) and no state event of an
+// ask (answer_ids' state_event, as of a position). Each failure names subject and prints the plan
+// through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+func readsAtNoPosition(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	readsByIndexRanges(t, plan, subject)
+	for _, node := range explaintest.Nodes(t, plan) {
+		switch {
+		case node.Index == receiptsIndex:
+			t.Errorf("%s reads receipts by %s on `%s`, want no read of an attempt's receipts:\n%s", subject, node, node.IndexCond, plan)
+		case isReceiptsAfterScan(node):
+			t.Errorf("%s reads the events after a position by %s on `%s`, want no read of the log by a position:\n%s", subject, node, node.IndexCond, plan)
+		case node.Alias == "state_event":
+			t.Errorf("%s reads an ask's state events by %s on `%s`, want the ask's answer from its row:\n%s", subject, node, node.IndexCond, plan)
+		}
 	}
 }
 
@@ -838,7 +950,11 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 	}, repliedAt)
 	f.send()
 
-	asOfTheCursor, err := list(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, time.Time{}, cursor.ID, true)
+	moved, err := movedAfter(t.Context(), f.database.Pool, cursor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asOfTheCursor, err := list(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, time.Time{}, &asOfPosition{id: cursor.ID, moved: moved}, true)
 	if err != nil {
 		t.Fatalf("read the list as of the cursor: %v", err)
 	}
