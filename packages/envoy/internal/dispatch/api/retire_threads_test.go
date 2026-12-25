@@ -144,14 +144,16 @@ func TestAThreadInARetiredDocumentReopensAndWritesTheDocumentNothing(t *testing.
 func TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing(t *testing.T) {
 	t.Parallel()
 	f := newRetiredThreads(t, false)
-	const edited = "Which census, the corpus one?"
 	for _, thread := range f.threads {
-		if !f.taken(t, thread, "the edit of its root", http.StatusOK,
-			dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/comments/"+thread.root.ID, map[string]any{"body": edited}, "alice")) {
-			continue
-		}
-		if _, body := f.commentRow(t, thread.root.ID); body != edited {
-			t.Errorf("after the edit the root of the thread in the retired %s reads %q, want %q", thread.what, body, edited)
+		for _, version := range []string{"v1", "v2"} {
+			edited := "Which census, the corpus one? (" + version + ")"
+			if !f.taken(t, thread, "the "+version+" edit of its root", http.StatusOK,
+				dispatchRequest(t, f.handler, http.MethodPatch, "/api/"+version+"/comments/"+thread.root.ID, map[string]any{"body": edited}, "alice")) {
+				continue
+			}
+			if _, body := f.commentRow(t, thread.root.ID); body != edited {
+				t.Errorf("after the %s edit the root of the thread in the retired %s reads %q, want %q", version, thread.what, body, edited)
+			}
 		}
 	}
 }

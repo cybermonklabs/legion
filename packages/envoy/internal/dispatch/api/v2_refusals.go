@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -72,6 +73,12 @@ func retiredWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 func documentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return documentRefusals(retiredWriteRefusals(more...)...)
+}
+
+func withoutDecisionsDocument(refusals []apicode.Refusal) []apicode.Refusal {
+	return slices.DeleteFunc(refusals, func(refusal apicode.Refusal) bool {
+		return refusal.Condition == apicode.RetiredDecisionsDocumentWritten
+	})
 }
 
 var (

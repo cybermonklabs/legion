@@ -154,6 +154,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a quote the document does not hold", Change: refusalDocumentAnchor("quote", "words the tour never wrote"), Code: apicode.TargetNotFound},
 		{Name: "a quote the document holds in several places", Change: refusalDocumentAnchor("quote", "a"), Code: apicode.TargetAmbiguous},
 		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
+		{Name: "a quote in a retired document", Change: refusalQuoteInRetiredProjectDocument, Code: apicode.DocumentRetired},
 	},
 	"POST /api/v2/artifacts/{id}/asks": {
 		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
@@ -611,6 +612,15 @@ func refusalOnRetiredDecisions(t *testing.T, tour *routeTour, request tourReques
 	request.Path = maps.Clone(request.Path)
 	request.Path["id"] = decisions
 	return request
+}
+
+func refusalQuoteInRetiredProjectDocument(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	document := tour.document(t)
+	retireTestDocument(t, tour.database, document)
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = document
+	return refusalDocumentAnchor("quote", "passage")(t, tour, request)
 }
 
 func refusalUploadOverRetired(file bool) func(*testing.T, *routeTour, tourRequest) tourRequest {

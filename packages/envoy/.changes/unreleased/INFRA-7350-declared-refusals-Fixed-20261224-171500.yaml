@@ -12,7 +12,7 @@ body: |-
   - `DECISIONS_ARE_NODES` on a rename or an issue upload named `decisions.md`;
   - `INVALID_UTF8` on the three uploads, and `NUL_CHARACTER` on the issue and project uploads;
   - `ENVOY_UNAVAILABLE` on `GET /api/v2/messages/{id}` and its corrections;
-  - `DOCUMENT_RETIRED`, and `DECISIONS_ARE_NODES` for a retired decisions document, on each route that writes a document's text.
+  - `DOCUMENT_RETIRED` on each route that refuses a write to a retired document, and `DECISIONS_ARE_NODES` for a retired decisions document on those of them that can write an issue's document.
 time: 2026-12-24T17:15:00Z
 custom:
     Issue: INFRA-7350
