@@ -1152,8 +1152,6 @@ interface ReadAnswer {
   readonly status: number;
 }
 
-/**
- *  polls `answers` up to `sent`. */
 async function watchReads(
   page: Page,
   path: string
@@ -3001,8 +2999,6 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
   }
 });
 
-//
-
 const noEarlierPageOfB =
   webDistOf("b") === webDistOf("a")
     ? "UNKNOWN: the earlier-page precondition does not hold: Dispatch B serves this tree's page " +
@@ -3034,17 +3030,21 @@ function watchCapability(context: BrowserContext): string[] {
 }
 
 async function expectEarlierPage(page: Page, named: readonly string[]): Promise<void> {
-  const entry = entryChunkOf(webDistOf("b"));
-  const loaded = await page
-    .locator('head > script[type="module"][src^="/assets/"]')
-    .getAttribute("src");
-  skipFor(
-    loaded !== entry
-      ? `UNKNOWN: the earlier-page precondition does not hold: the page runs ${loaded}, not build B's entry chunk ${entry}`
-      : named.length > 0
-        ? `UNKNOWN: the earlier-page precondition does not hold: the page named the document-delete capability: ${named.join(", ")}`
-        : undefined
-  );
+  expect(
+    await page.locator('head > script[type="module"][src^="/assets/"]').getAttribute("src"),
+    "the earlier-page precondition: the page runs build B's entry chunk"
+  ).toBe(entryChunkOf(webDistOf("b")));
+  expect(
+    named,
+    "the earlier-page precondition: what the page sent that named the document-delete capability"
+  ).toEqual([]);
+}
+
+async function expectWritableEarlierPage(): Promise<void> {
+  expect(
+    await pageWritable("b", "a"),
+    `the earlier-page precondition: ${builds.a}'s server admits ${builds.b}'s page writable`
+  ).toBe(true);
 }
 
 async function openWritable(context: BrowserContext, document: SavedEditDocument): Promise<Page> {
@@ -3314,11 +3314,7 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
 }) => {
   test.setTimeout(120_000);
   skipFor(noEarlierPageOfB);
-  skipFor(
-    (await pageWritable("b", "a"))
-      ? undefined
-      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it writes nothing`
-  );
+  await expectWritableEarlierPage();
   const [document] = await savedEditDocuments("A document never deleted", ["Count zero notes"]);
   if (document === undefined) throw new Error("one document");
   const context = await splitContext(browser, "b", "a");
@@ -3562,11 +3558,7 @@ async function onlineAndFocused(page: Page): Promise<void> {
 async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<void> {
   test.setTimeout(300_000);
   skipFor(noEarlierPageOfB);
-  skipFor(
-    (await pageWritable("b", "a"))
-      ? undefined
-      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
-  );
+  await expectWritableEarlierPage();
   const [document] = await savedEditDocuments(
     "An earlier page typing through a delete",
     ["Typed notes"],
