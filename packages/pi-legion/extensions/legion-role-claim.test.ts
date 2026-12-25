@@ -16,6 +16,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import type legionEntryDefault from "./legion";
@@ -277,18 +278,20 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   const agentStart = handlers.get("agent_start")?.[0];
   if (agentStart === undefined) throw new Error("Legion's agent_start handler was not registered");
   await agentStart({}, context);
-  await roleClaimed.promise;
+  await settled("the role claim's refreshed listener registration", roleClaimed.promise);
 
   expect(intervals).toHaveLength(4);
   expect(registrations).toHaveLength(2);
   intervals[3]?.();
-  await heartbeatRegistration.promise;
+  await settled("the heartbeat's listener registration", heartbeatRegistration.promise);
   expect(registrations).toHaveLength(3);
   expect(registrations[2]).toMatchObject({
     session_id: sessionID,
     topics: [legacyAgentSubject(sessionID)],
   });
-  expect(await heartbeatOutage.promise).toContain("retrying once in");
+  expect(await settled("the failed heartbeat's warning", heartbeatOutage.promise)).toContain(
+    "retrying once in"
+  );
   const heartbeatRetries = retries.slice(bootTimers);
   expect(heartbeatRetries).toHaveLength(1);
   expect(heartbeatRetries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);

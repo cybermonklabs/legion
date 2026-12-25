@@ -5,7 +5,7 @@ import (
 	"container/heap"
 	"time"
 
-	envoyclock "github.com/sjawhar/envoy/internal/clock"
+	envoyclock "github.com/sjawhar/envoy/clock"
 )
 
 type expiryKind uint8
@@ -122,7 +122,7 @@ func (r *SessionRegistry) expireDue() {
 			}
 			r.setExpiryLocked(id, expireLastSeen, r.retireLocked(id, cs, now))
 			r.cache.Remove(id)
-			r.lapsedLocked(id)
+			r.lapsedLocked(Change{SessionID: id, Previous: &cs.entry})
 		case expireLastSeen:
 			if seen, ok := r.lastSeen[id]; ok {
 				if seen.expiresAt.After(now) {

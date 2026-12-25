@@ -1264,7 +1264,11 @@ test("IssuePage cancels an unsubscribe confirmation without calling the mutation
   }
 });
 
-const prTitleOnPullRequest = { check_suite_id: 10, event: "pull_request", name: "PR Title" };
+const prTitleOnPullRequest = {
+  check_suite_id: 10,
+  event: "pull_request",
+  path: ".github/workflows/pr-title.yml",
+};
 
 for (const fixture of [
   {
@@ -1296,7 +1300,7 @@ for (const fixture of [
     workflowRuns: [
       prTitleOnPullRequest,
       { ...prTitleOnPullRequest, check_suite_id: 11 },
-      { check_suite_id: 12, event: "pull_request", name: "CI" },
+      { check_suite_id: 12, event: "pull_request", path: ".github/workflows/ci.yml" },
     ],
   },
   {
@@ -1596,7 +1600,9 @@ test("IssuePage lists a pull request stored as kind url under Pull requests with
     if (path === "repos/owner/repository/actions/runs?head_sha=abcdef&per_page=100&page=1") {
       return new Response(
         JSON.stringify({
-          workflow_runs: [{ check_suite_id: 11, event: "pull_request", id: 31, name: "CI" }],
+          workflow_runs: [
+            { check_suite_id: 11, event: "pull_request", id: 31, path: ".github/workflows/ci.yml" },
+          ],
         }),
         { headers: { "Content-Type": "application/json" } }
       );

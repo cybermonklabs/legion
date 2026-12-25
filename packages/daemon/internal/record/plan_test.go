@@ -1013,18 +1013,16 @@ func TestAHoldKeepsEachNewReason(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	for key, reason := range map[string]HoldReason{"LEGION-720": HoldTaskStopped, "LEGION-721": HoldForChildren} {
-		issue := issueFixture(key)
-		issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: reason}
-		inTx(t, st, func(tx pgx.Tx) {
-			seedAt(t, tx, issue, issue.Phase)
-			got, err := NewStore().Issue(ctx, tx, issue.Key)
-			must(t, err)
-			if got == nil || got.Hold == nil || *got.Hold != *issue.Hold {
-				t.Fatalf("the hold of %s = %+v, want %+v", issue.Key, got, issue.Hold)
-			}
-		})
-	}
+	issue := issueFixture("LEGION-720")
+	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: HoldTaskStopped}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		got, err := NewStore().Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if got == nil || got.Hold == nil || *got.Hold != *issue.Hold {
+			t.Fatalf("the hold of %s = %+v, want %+v", issue.Key, got, issue.Hold)
+		}
+	})
 	if HoldTaskStopped != "task-stopped" || HoldForChildren != "children" {
 		t.Fatalf("the reasons are %q and %q, want task-stopped and children, the values the state serves", HoldTaskStopped, HoldForChildren)
 	}

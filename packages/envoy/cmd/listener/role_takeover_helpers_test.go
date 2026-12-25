@@ -17,9 +17,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
@@ -474,9 +474,9 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 		if silent.Load() {
 			return
 		}
-		replies := []string{relayReplyReceived, relayReplyDone}
+		replies := []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
-			replies = []string{relayReplyDone}
+			replies = []string{bus.RelayReplyDone}
 		} else {
 			heard.add(heardFrame{eventID: eventIDOf(msg.Data), text: string(msg.Data), issuedAt: issuedAtOf(msg.Data)})
 		}

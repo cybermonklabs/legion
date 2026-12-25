@@ -15,6 +15,7 @@ const REVIEW_EVENTS = [
   "carried_approved",
   "plan_review_approved",
   "changes_requested",
+  "parent_approved",
 ];
 const events = captured("events.json");
 
@@ -90,6 +91,12 @@ test("written review payloads match the producer", () => {
       contract.WrittenArtifactReviewEventPayloadSchema.parse(payload),
       scenario
     ).toEqual(payload);
+    if (scenario === "parent_approved") {
+      expect(payload.kind).toBe("parent_owner");
+      expect(payload.parent_issue_key).toBe("BRK-1");
+    } else {
+      expect(payload, scenario).not.toHaveProperty("parent_issue_key");
+    }
   }
 });
 

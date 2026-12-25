@@ -1,6 +1,15 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -73,6 +82,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
+import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
@@ -128,7 +138,7 @@ export interface AskBodyProps {
   palette?: AskPalette;
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
   renderText: AskTextRenderer;
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   kindWords: boolean;
   thread?: ReactNode;
 }
@@ -204,9 +214,6 @@ export function AskBody({
     words,
   } = form;
   const inBlock = frame === "block";
-  // The kept answer's note stays drawn while its own Retry is out, that Retry held
-  // (`KeptWriteNotice`'s `retrying`), so the Retry keeps the focus while the answer is out again.
-  // A Retry pressed elsewhere, as in Pending changes, carries no press of this card.
   const retriedNote = useRef<typeof mutation.kept>(undefined);
   useLayoutEffect(() => {
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
@@ -276,6 +283,34 @@ export function AskBody({
     root,
   });
   const { draft, original } = rewriting;
+  const boxSlot = useContext(BlockInstructionsSlot);
+  const instructionsBox =
+    rewriting.instructions === undefined ? null : (
+      <RewriteInstructionsBox
+        onClose={rewriting.instructions.close}
+        onSend={rewriting.instructions.send}
+        onTextChange={rewriting.instructions.setText}
+        returnFocus={() => root?.querySelector<HTMLElement>("[data-ask-menu-button]")?.focus()}
+        running={rewriting.instructions.running}
+        selectAll={rewriting.instructions.selectAll}
+        text={rewriting.instructions.text}
+      />
+    );
+  const shownRewrite = rewriting.badge.rewrite;
+  const ruleLine =
+    isApproval ||
+    rewriting.running ||
+    shownRewrite?.instructions === undefined ||
+    shownRewrite.reason === undefined ||
+    (shownRewrite.state !== "failed" && shownRewrite.state !== "rewritten") ? null : (
+      <p
+        aria-hidden="true"
+        className={`min-w-0 basis-full text-xs xl:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
+        data-ask-rewrite-rule=""
+      >
+        {shownRewrite.reason}
+      </p>
+    );
   const ownWording = draft ?? original?.body;
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
@@ -381,19 +416,6 @@ export function AskBody({
       </div>
     );
   };
-  /** The body's half of the ask's one answer area (`inbox/AskAnswerArea.tsx`, which the reply box
-   *  under an answered ask mounts too): the draft and the field's paste, drop and keys are the
-   *  area's, and the box and these submits are the body's, because Answer, Save answer and Ask
-   *  back all post through `useAskAnswerForm` rather than as a comment of the box's own, and the
-   *  box is the ask's one row of the writing list. While the body refuses, the box is held:
-   *  `readOnly` in place of `disabled`, so it keeps the focus, and it takes no paste, drop or
-   *  Ctrl+Enter. The Inbox's Enter puts the caret in the box by its `data-ask-answer`
-   *  (`askAnswer`), as its 1 to 9 find an option by `data-ask-option` (`Inbox.tsx`). The box
-   *  grows with its text up to half the window
-   *  (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and Answer
-   *  stays on the screen. Below `xl` with a coarse pointer, under the touch floor, it is two of
-   *  its lines tall at least, the area's `rows` as the reply box draws them, which `growingField`
-   *  gives it. */
   const answerArea = (
     <AnswerBox
       quote={{
@@ -593,8 +615,6 @@ export function AskBody({
       {...marks?.authorText}
     >
       {(displayedAsk.options ?? []).length === 0 ? null : (
-        // Mark the group and its controls as held without removing the options from the
-        // tab order. AskChoiceRow refuses changes while held.
         <fieldset aria-disabled={refusing || undefined} className="min-w-0 space-y-2">
           <legend className="sr-only" {...marks?.pageChrome}>
             {ASK_FORM_WORDS.options}
@@ -708,6 +728,9 @@ export function AskBody({
         owner={askOwner}
         place="card"
       >
+        {}
+        {ruleLine}
+        {boxSlot === null ? instructionsBox : null}
         {inBlock ? (
           ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
@@ -737,6 +760,7 @@ export function AskBody({
           </div>
         )}
       </AskHeader>
+      {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
           <AskApprovalLink ask={displayedAsk} marks={marks} />

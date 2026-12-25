@@ -61,4 +61,39 @@ func TestTheBinaryAnswersABoundTokenLiveToItsIntrospectorsAlone(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("the batch route answers each position under the same binding", func(t *testing.T) {
+		refusals := map[string]any{"account": "kubernetes:" + apiAccount, "bound": "kubernetes:" + listenerAccount, "session": heldSession}
+		awaitLogCaughtUp(t, broker)
+		before := len(recordsWith(broker.Log(), boundElsewhereMessage, refusals))
+		for _, caller := range []struct {
+			account, bearer string
+			boundLive       bool
+		}{{apiAccount, otherDispatch, false}, {listenerAccount, ownDispatch, true}} {
+			status, body := live.postJSON(t, batchIntrospectPath, map[string]any{"tokens": []string{bound, unbound, bound}}, caller.bearer)
+			results, _ := body["results"].([]any)
+			if status != http.StatusOK || len(results) != 3 {
+				t.Fatalf("batch introspection by %s = %d %v, want 200 and three results", caller.account, status, body)
+			}
+			answer := func(i int) map[string]any {
+				item, _ := results[i].(map[string]any)
+				got, _ := item["answer"].(map[string]any)
+				return got
+			}
+			for _, at := range []int{0, 2} {
+				if got := answer(at); caller.boundLive != (got["active"] == true && got["session"] == heldSession) ||
+					!caller.boundLive && !reflect.DeepEqual(got, map[string]any{"active": false}) {
+					t.Errorf("batch position %d, %s's token, read by %s = %v, want live %t: BROKER_EXCHANGE_INTROSPECTORS binds that row to %s alone", at, podAccount, caller.account, got, caller.boundLive, listenerAccount)
+				}
+			}
+			if got := answer(1); got["active"] != true || got["session"] != readerSession {
+				t.Errorf("batch position of %s's token read by %s = %v, want live under the session %s: the setting binds that row to no account", readerAccount, caller.account, got, readerSession)
+			}
+		}
+		awaitLogCaughtUp(t, broker)
+		lines := recordsWith(broker.Log(), boundElsewhereMessage, refusals)
+		if len(lines) != before+1 || !carries(lines[len(lines)-1], map[string]any{"positions": 2}) {
+			t.Errorf("the batch calls logged %v as refusal lines after the %d before them, want one line counting two positions: apiAccount's call refused two of its three positions", lines[min(before, len(lines)):], before)
+		}
+	})
 }

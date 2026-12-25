@@ -25,11 +25,11 @@ func fixture(t *testing.T) (*Verifier, string, string) {
 	seen := map[string]bool{}
 	v := &Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
+		Lookup: func(_ context.Context, id string) (Enrollment, bool, error) {
 			if id == "enr-1" {
-				return tp, true, nil
+				return Enrollment{Thumbprint: tp, Kind: "session", Session: "ses-1"}, true, nil
 			}
-			return "", false, nil
+			return Enrollment{}, false, nil
 		},
 		Replay: func(_ context.Context, jti string, _ time.Time) (bool, error) {
 			if seen[jti] {
@@ -48,10 +48,13 @@ func fixture(t *testing.T) (*Verifier, string, string) {
 }
 
 func TestValidProofPasses(t *testing.T) {
-	v, compact, _ := fixture(t)
+	v, compact, tp := fixture(t)
 	sub, err := v.Verify(context.Background(), compact, "POST", "https://secrets.test/v1/requests", time.Now())
 	if err != nil || sub.EnrollmentID != "enr-1" || sub.LauncherID != "" {
 		t.Fatalf("expected Subject{EnrollmentID: enr-1}, got %+v %v", sub, err)
+	}
+	if sub.Enrollment.Thumbprint != tp || sub.Enrollment.Kind != "session" || sub.Enrollment.Session != "ses-1" {
+		t.Fatalf("the subject carries the enrollment %+v, want the row Lookup read: thumbprint %s, kind session, session ses-1", sub.Enrollment, tp)
 	}
 }
 
@@ -100,11 +103,11 @@ func TestUnsignedTypHeaderFails(t *testing.T) {
 	}
 	v := &Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
+		Lookup: func(_ context.Context, id string) (Enrollment, bool, error) {
 			if id == "enr-1" {
-				return tp, true, nil
+				return Enrollment{Thumbprint: tp}, true, nil
 			}
-			return "", false, nil
+			return Enrollment{}, false, nil
 		},
 		Replay: func(_ context.Context, _ string, _ time.Time) (bool, error) {
 			return true, nil
@@ -156,11 +159,11 @@ func TestForgedSignatureFails(t *testing.T) {
 	}
 	v := &Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
+		Lookup: func(_ context.Context, id string) (Enrollment, bool, error) {
 			if id == "enr-1" {
-				return tp, true, nil
+				return Enrollment{Thumbprint: tp}, true, nil
 			}
-			return "", false, nil
+			return Enrollment{}, false, nil
 		},
 		Replay: func(_ context.Context, _ string, _ time.Time) (bool, error) {
 			return true, nil
@@ -219,8 +222,8 @@ func TestForgedSignatureFails(t *testing.T) {
 	forged := base64.RawURLEncoding.EncodeToString(forgedProtected) + "." + parts[1] + "." + parts[2]
 
 	_, err = v.Verify(context.Background(), forged, "POST", "https://secrets.test/v1/requests", now)
-	if err == nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "signature") {
-		t.Fatalf("forged signature (embedded key not the actual signer) must be rejected with ErrInvalid mentioning signature, got %v", err)
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "signature does not verify") {
+		t.Fatalf("forged signature (embedded key not the actual signer) must be rejected with ErrInvalid saying the signature does not verify, got %v", err)
 	}
 }
 
@@ -275,8 +278,10 @@ func TestEidAndLidAreMutuallyExclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := &Verifier{
-		Skew:           time.Minute,
-		Lookup:         func(_ context.Context, _ string) (string, bool, error) { return tp, true, nil },
+		Skew: time.Minute,
+		Lookup: func(_ context.Context, _ string) (Enrollment, bool, error) {
+			return Enrollment{Thumbprint: tp}, true, nil
+		},
 		LookupLauncher: func(_ context.Context, _ string) (string, bool, error) { return tp, true, nil },
 		Replay:         func(_ context.Context, _ string, _ time.Time) (bool, error) { return true, nil },
 	}
@@ -308,9 +313,9 @@ func TestLauncherProofResolvesThroughLookupLauncher(t *testing.T) {
 	seen := map[string]bool{}
 	v := &Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, _ string) (string, bool, error) {
+		Lookup: func(_ context.Context, _ string) (Enrollment, bool, error) {
 			t.Fatal("Lookup must not be called for an lid proof")
-			return "", false, nil
+			return Enrollment{}, false, nil
 		},
 		LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
 			if id == "lid-1" {

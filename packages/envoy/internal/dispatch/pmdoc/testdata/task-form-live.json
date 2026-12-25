@@ -3,7 +3,7 @@
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "soft_breaks": "inline",
   "schema_defaults": {
-    "rule": "plan_task attests/size/skills/docs/issue/pull_request/workspace and check branches absent -> null; preserve every other attribute, text, mark and node",
+    "rule": "requirement kind/under/supports/about/base/removes and plan_task attests/size/skills/docs/issue/pull_request/workspace and check branches/statement/procedure/runner/selector/job/time_limit/base/removes and component name/kind/under/joins/base/removes and conclusion statement/difference/no_statement absent -> null; preserve every other attribute, text, mark and node",
     "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
     "raw_capture": "task-form-live-main.json: pinned-main captures without live-policy derivation"
   },
@@ -4608,6 +4608,14 @@
                       "program": null,
                       "ci_repo": null,
                       "branches": null,
+                      "statement": null,
+                      "procedure": null,
+                      "runner": null,
+                      "selector": null,
+                      "job": null,
+                      "time_limit": null,
+                      "base": null,
+                      "removes": null,
                       "blockId": "k1"
                     },
                     "content": [
@@ -4827,6 +4835,12 @@
                   {
                     "type": "requirement",
                     "attrs": {
+                      "kind": null,
+                      "under": null,
+                      "supports": null,
+                      "about": null,
+                      "base": null,
+                      "removes": null,
                       "blockId": "r1"
                     },
                     "content": [
