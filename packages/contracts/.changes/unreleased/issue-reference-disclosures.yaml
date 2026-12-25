@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Issue references can return the outgoing and incoming disclosure counts without rows.
+  A directional read returns one page in disclosure order and marks links that go both ways.
+custom:
+  Issue: INFRA-5939

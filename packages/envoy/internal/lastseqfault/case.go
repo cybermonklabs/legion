@@ -76,6 +76,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
@@ -223,7 +224,8 @@ type Case struct {
 	// stands; or before it (BeforeLanding), as two writes in flight together. Every case names
 	// one, and it fixes the case's trials (trialSets) and the report's guard prediction
 	// (guardPrediction).
-	Shape Shape
+	Shape              Shape
+	EveryCopyWriteWait time.Duration
 	// NoRead says why the case's second writer makes no read of a message get by subject before
 	// its write, the read the faulted-read control fails; "" where it makes one, which that
 	// control must then meet.
