@@ -172,6 +172,19 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	if _, err := mergeGo(ctx, scratch, "mod", "tidy"); err != nil {
 		return "", err
 	}
+	var keep []string
+	for _, f := range folded {
+		for _, req := range f.Require {
+			if slices.ContainsFunc(pairs, func(p renamePair) bool { return p.oldImport == req.Mod.Path }) {
+				keep = append(keep, "-require="+req.Mod.Path+"@"+req.Mod.Version)
+			}
+		}
+	}
+	if len(keep) > 0 {
+		if _, err := mergeGo(ctx, scratch, append([]string{"mod", "edit"}, keep...)...); err != nil {
+			return "", err
+		}
+	}
 	var moduleEdits []gitx.Edit
 	for _, name := range []string{"go.mod", "go.sum"} {
 		data, err := os.ReadFile(filepath.Join(scratch, name))
