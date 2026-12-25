@@ -818,7 +818,7 @@ const timelineVersion = 20261222030000
 
 func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", timelineVersion, err)
 	}
 	admin := store.Client(telemetrytest.Admin)
@@ -826,7 +826,7 @@ func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) 
 		"('VP', 'private', 10, 1, []), ('PB', 'public', 20, 1, [])"); err != nil {
 		t.Fatalf("store the earlier release's snapshot rows: %v", err)
 	}
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", treeFactsVersion, err)
 	}
 	store.GrantReaders(t)
