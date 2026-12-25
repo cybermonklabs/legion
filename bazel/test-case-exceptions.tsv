@@ -4820,27 +4820,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/ghbranch:ghbranch_test	go	["TestHeadReadsTheCommitABranchStandsAt"]	300	-
 //packages/daemon/internal/ghbranch:ghbranch_test	go	["TestHoldsAgreesWithGitsAncestryOverRandomHistories"]	300	-
 //packages/daemon/internal/ghbranch:ghbranch_test	go	["TestReadIsTheRepositoryAsGitHubNamesIt"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestDirNamesIsSorted"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestEmptyBundleEmptiesARootThatIsALinkWithoutFollowingOne"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestGhAnswersGitFromAnOwnersDirectory"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestGhReadsTheRenderedFilesWithoutWriting"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestHostsRoundTripsThroughTokenFromHosts"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestIsOwnerTakesALowercasedLoginAndNothingNarrower"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestParsePairsRefusesALineThatIsNoPair"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestRouteDirRoutesAMovedRepositoryToItsNewOwner"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestTokenFromHostsNamesTheMissingKey"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestTokenFromHostsReadsGhsPre240Shape"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestValidateRefusesABundleThatCannotNameItsDirectories"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBringsTheDirectoryToTheRender"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleCleansARootReachedThroughALink"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundlePrunesTheRepositoryDirectoriesAnOlderRunLeft"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleWritesThePairsTheWrappersRouteBy"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteOpensNoFileThatIsNoRegularFile"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteStallsOnNoPipeSwappedInWhileItRuns"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestAHelpReadThatTimesOutStopsWhatGhStarted"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestCaptureGhHelpWalk"]	300	-
@@ -8862,7 +8841,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToTheFirst"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPermanentEnrollmentRefusalWaitsForTheNextHello"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAPersistentLateRefusalIsChargedAndNotResentOnTheSpot"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPlanReviewRoleRelaunchesAtTheNewReviewHead"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun"]	300	-
@@ -8883,7 +8861,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptResultIsOrderedByItsTurnReport"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptResultOfAnEarlierLaunchSettlesNothingOnceTheRelaunchSendsTheTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFailure"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptedTurnsReportCountsOnceWhicheverSideOfItsResultItArrives"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptsNoTurnAnswerTakesBackTheTaskATurnConfirmedWhileItsResendWasInFlight"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPromptsResultEndsTheDoubtItsSendInFlightLeft"]	300	-
@@ -8923,7 +8900,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedClaimWriteFreesNoNameOfARelease"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedMarkOfADeliveredAskPublishesItNoMore"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestARefusedPromptIsChargedAndRetriedAtTheNextSweep"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing"]	300	-
@@ -9023,7 +8999,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalLeavesATaskItsConnectionSentBeforeItsHello"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalLeavesATaskThisConnectionReSent"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalOfAnUnconfirmedTaskKeepsItsWait"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalOfAnotherDeliveryLeavesAConfirmedTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalOfTheLostResendLeavesTheEarlierMark"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet"]	300	-
@@ -9285,8 +9260,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentThatRefusesEveryPromptRunsOutOfItsBudget"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAliveSweepSendsAWaitingDelivery"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask"]	300	-
@@ -9355,7 +9328,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOrdinaryUpdateCannotEraseACommittedRetirement"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnOutcomeThePolicyDoesNotKnowIsCharged"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOwedDeathDecisionLeavesNoUndoOfATurnCloseItNeverWrote"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnOwedRetirementKeepsTheNewRegisteredSession"]	300	-
@@ -26926,9 +26898,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-envoy:bun_test_stall	bun	["packages/pi-envoy/extensions/envoy.test.ts","against a real natsd and Envoy listener","a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once"]	120	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's message that the listener hands from the controller's dead session to the session replacing it reaches the new session's model"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a re-read that Dispatch refuses says that the records could not be read, and the next request reads them again"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start claim never answers"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start command never runs"]	300	-
@@ -28040,12 +28009,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_fixture","the tester's pane keeps the system prompt under HOME and the GitHub fixture agrees with its remote"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_fixture","the tester's working copy fetches and pushes through the host service, which logs its pushes"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_routes","gh pr ready --undo converts the open pull request to a draft, as piped gh v2.98.0 says"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","`run-names.ts fields <name>` prints the name's fields as JSON, a case that names none as null, and null for no run"]	185	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","controller-p0 is a scored scenario whose run names carry the model family"]	185	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","forward-only and forward-owner are scored scenarios whose run names carry the world"]	185	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","one helper names a scored run's scenario and refuses any other name"]	185	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","runFields reads each scenario's name, its case when it carries one, and a label with hyphens"]	185	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","runFields says a cased scenario's name names no case, and reads no unknown scenario"]	185	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a case.json of a case of B3 names the deployment's roles and its fact, and one of another set names no role"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a case.json of a case of split names the issues turned into tasks, the ends its turn filed and its fact, and one of another set names none of them"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a cell of owner-cases counts its split runs and its runs with no plan, a cell of owner-walk has neither, and no cell counts more runs than it scored"]	300	-
@@ -30100,16 +30063,6 @@ public_target	runner	case_id	cap_seconds	from
 //tools/moves/gosplit:gosplit_test	go	["TestSplitAndJoin"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestSplitAndJoinBlocks"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestSplitRefuses"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesEmptySide"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesOneStageEntry"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesSentinelBase"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesThreeStages"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestDetectTakesTheInnermostCheckout"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestGitAdapter"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestJJAdapter"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestJJMissingOriginTargetSaysToFetch"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestRunQuotesGitArgumentsAndStderr"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestWholeSplitRecoveryNext"]	300	-
 //tools/quality/internal/tools:tools_docker_test	go	["TestDockerCancellationRemovesOnlyItsOwnedContainer"]	180	-
 //tools/quality/internal/tools:tools_docker_test	go	["TestIntegrationDockerMountReadsARootHoldingAColon"]	180	-
 //tools/tagged-tests:tagged-tests_test	go	["TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns"]	60	["//tools/bazelci/cmd/tagged-tests:tagged-tests_test","go",["TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns"]]
