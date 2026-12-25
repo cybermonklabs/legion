@@ -42,12 +42,16 @@ func workspaceSaveStatus(ctx context.Context, client *vwsclient.Client, workspac
 	if !status.GetSaveEnabled() {
 		return "", fmt.Errorf("vwsd did not affirm that workspace saves are enabled")
 	}
-	switch state := status.GetSave().GetState(); state {
+	save := status.GetSave()
+	switch state := save.GetState(); state {
 	case vwsv1.SaveResult_LOCAL:
 		return shimwire.WorkspaceSaveLocal, nil
 	case vwsv1.SaveResult_STORED:
 		return shimwire.WorkspaceSaveStored, nil
 	case vwsv1.SaveResult_RECORDED:
+		if omitted := len(save.GetNotCaptured()); omitted != 0 {
+			return "", fmt.Errorf("the final workspace save omitted %d workspace paths", omitted)
+		}
 		return shimwire.WorkspaceSaveRecorded, nil
 	case vwsv1.SaveResult_SUPERSEDED:
 		return shimwire.WorkspaceSaveSuperseded, nil

@@ -24,6 +24,17 @@ func TestLauncherReadsFinalWorkspaceSaveFromTheRecordSocket(t *testing.T) {
 		{name: "disabled", enabled: proto.Bool(false), save: &vwsv1.SaveResult{State: vwsv1.SaveResult_RECORDED}},
 		{name: "local", enabled: proto.Bool(true), save: &vwsv1.SaveResult{State: vwsv1.SaveResult_LOCAL}, want: "local"},
 		{name: "recorded", enabled: proto.Bool(true), save: &vwsv1.SaveResult{State: vwsv1.SaveResult_RECORDED}, want: "recorded"},
+		{
+			name:    "recorded with a workspace path omitted",
+			enabled: proto.Bool(true),
+			save:    &vwsv1.SaveResult{State: vwsv1.SaveResult_RECORDED, NotCaptured: [][]byte{[]byte(".jj/op_heads/head")}},
+		},
+		{
+			name:    "recorded without optional scratch",
+			enabled: proto.Bool(true),
+			save:    &vwsv1.SaveResult{State: vwsv1.SaveResult_RECORDED, ScratchNotSaved: true},
+			want:    "recorded",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vwsd := vwstest.ServeRecord(t, func(*vwsv1.Request) *vwsv1.Envelope {
