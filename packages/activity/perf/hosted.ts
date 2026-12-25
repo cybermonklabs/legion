@@ -34,8 +34,8 @@ assert.equal(served.revision, revision, "The preview serves another revision.");
 
 // Runs before the page's own scripts. It stops at the first frame that shows a usable result.
 const recorder = `(() => {
-  const record = (kind) => {
-    if (!window.__activityPaint) window.__activityPaint = { ms: performance.now(), kind };
+  const record = (kind, ink) => {
+    if (!window.__activityPaint) window.__activityPaint = { ms: performance.now(), kind, ink };
   };
   const inked = (canvas) => {
     if (!canvas.width || !canvas.height) return false;
@@ -49,7 +49,12 @@ const recorder = `(() => {
     if (document.querySelector('[data-testid="timeline-empty"]')) return record("empty");
     const result = document.querySelector('[data-testid="timeline-result"]');
     const canvas = result?.querySelector(".minimap-plot canvas");
-    if (result && canvas && result.querySelector("button") && inked(canvas)) return record("result");
+    // A scope with no activity in the window draws an empty chart, so ink is reported, not awaited
+    // past the first second.
+    if (result && canvas && result.querySelector("button")) {
+      if (inked(canvas)) return record("result", true);
+      if (performance.now() > 1_000 && canvas.width && canvas.height) return record("result", false);
+    }
     requestAnimationFrame(check);
   };
   requestAnimationFrame(check);
@@ -93,8 +98,15 @@ try {
         const paint = JSON.parse(await browser("eval", "window.__activityPaint")) as {
           ms: number;
           kind: string;
+          ink?: boolean;
         };
-        const result = { size: `${width}x${height}`, phase, kind: paint.kind, ms: Math.round(paint.ms) };
+        const result = {
+          size: `${width}x${height}`,
+          phase,
+          kind: paint.kind,
+          ink: paint.ink ?? null,
+          ms: Math.round(paint.ms),
+        };
         results.push(result);
         console.log(JSON.stringify({ revision, query, ...result }));
       }
