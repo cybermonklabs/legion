@@ -146,6 +146,17 @@ test("reads the tree's first events for every member, and records and calls only
   expect(byId.get("parent")?.first).toEqual({ at: 2000, kind: "user", starter: null });
 });
 
+test("a live session takes the member read's batch, which counts its resets", async () => {
+  const store = source((read, params) => {
+    if (read === "sessions" && live(params, "session")) return [session("session", { batch: 1 })];
+    if (read === "members") return [member("session", "session", { batch: 3 })];
+    return [];
+  });
+  const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
+  expect(result.sessions[0]?.batch).toBe(3);
+  expect(result.spend?.members).toEqual([{ host: "box", id: "session", batch: 3 }]);
+});
+
 test("keeps a member that ended before the window only as the way to a member inside it", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "root")) return [session("root")];
