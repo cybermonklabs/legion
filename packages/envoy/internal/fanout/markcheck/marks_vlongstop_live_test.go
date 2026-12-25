@@ -612,6 +612,26 @@ func TestMarksVLongStop3(t *testing.T) {
 	h.restart(t, h.r.FanoutOptions(h.holder()))
 	h.awaitMarkheld(t, true)
 	h.awaitCollected(t)
+	owner := h.f.Owner(0)
+	var read scan.OwedRead
+	var answered bool
+	if owner != nil {
+		read, answered = owner.LastOwedRead()
+	}
+	checkpoint, found := checkpointRecord(t, h.r, 0)
+	status, err := h.r.Ops.Leader(bus.Stream).StreamStatus(testnats.Context(t), bus.Stream, "")
+	t.Logf("before mark repair: owner=%p owed=%+v answered=%t checkpoint=%+v found=%t notifications=%+v error=%v", owner, read, answered, checkpoint, found, status, err)
+	if found && err == nil {
+		for seq, through := checkpoint.SourceSeq, status.LastSequence; seq < through; {
+			seq++
+			message, err := h.r.Ops.Leader(bus.Stream).MessageAt(testnats.Context(t), bus.Stream, seq)
+			if err != nil {
+				t.Logf("before mark repair source: seq=%d error=%v", seq, err)
+				continue
+			}
+			t.Logf("before mark repair source: seq=%d subject=%q stored=%s kv-operation=%q marker=%q", message.Sequence, message.Subject, message.Time.Format(time.RFC3339Nano), message.Header["KV-Operation"], message.Header[native.HeaderMarker])
+		}
+	}
 	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
 	h.awaitMarkheld(t, false)
 	h.requireHeldPass(t, time.Now())
