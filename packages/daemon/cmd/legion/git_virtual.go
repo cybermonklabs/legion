@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -14,6 +16,8 @@ import (
 )
 
 const workerSystemGit = "/usr/bin/git"
+
+type virtualGitOpen func(dir, gitDir string, git vwsgit.Run) (vwsgit.Workspace, bool, error)
 
 func virtualGitCommand(ctx context.Context, real string, args, env []string, sub int) (string, []string, error) {
 	if real != workerSystemGit || sub < 0 {
@@ -24,23 +28,69 @@ func virtualGitCommand(ctx context.Context, real string, args, env []string, sub
 	}
 	bounded, cancel := context.WithTimeout(ctx, workspace.CommandTimeout)
 	defer cancel()
-	working, virtual, err := detectVirtualGit(bounded, real, args[:sub], env)
+	return routeVirtualGit(bounded, real, args, env, sub, workspace.OpenVirtualGit)
+}
+
+func routeVirtualGit(ctx context.Context, real string, args, env []string, sub int, open virtualGitOpen) (string, []string, error) {
+	working, virtual, err := detectVirtualGit(ctx, real, args[:sub], env, open)
 	if err != nil || !virtual {
 		return real, args, err
+	}
+	if usesVirtualGitIndex(args[sub:]) {
+		switch {
+		case alternateIndex(env):
+			args = withoutVirtualGitCaches(args, sub)
+		case noOptionalGitLocks(args[:sub], env):
+			err = vwsgit.CheckIndex(working.GitDir)
+			if err == nil || nativeGitIndex(err) {
+				return real, withoutVirtualGitCaches(args, sub), nil
+			}
+		default:
+			err = vwsgit.Prepare(ctx, working)
+			if nativeGitIndex(err) {
+				return real, withoutVirtualGitCaches(args, sub), nil
+			}
+		}
+		if err != nil {
+			return real, args, err
+		}
 	}
 	if bin, err := os.Stat(workspace.VirtualGitBinary); err == nil && bin.Mode().IsRegular() && bin.Mode().Perm()&0o111 != 0 {
 		real = workspace.VirtualGitBinary
 	}
-	if !usesVirtualGitIndex(args[sub:]) {
-		return real, args, nil
+	return real, args, nil
+}
+
+func nativeGitIndex(err error) bool {
+	return errors.Is(err, vwsgit.ErrMissingIndex) || errors.Is(err, vwsgit.ErrUnsupportedIndex)
+}
+
+func withoutVirtualGitCaches(args []string, sub int) []string {
+	return slices.Concat(args[:sub], []string{
+		"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+		"-c", "core.checkStat=default", "-c", "core.trustctime=true",
+	}, args[sub:])
+}
+
+func noOptionalGitLocks(globals, env []string) bool {
+	for i := 0; i < len(globals); i++ {
+		switch globals[i] {
+		case "--no-optional-locks":
+			return true
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file":
+			i++
+		}
 	}
-	if alternateIndex(env) {
-		// Git hooks and scripts can use a private staging index while another Git process owns
-		// the worktree index lock. The virtual caches belong to the worktree index alone.
-		args = slices.Concat([]string{"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}, args)
-		return real, args, nil
+	for _, entry := range slices.Backward(env) {
+		if value, ok := strings.CutPrefix(entry, "GIT_OPTIONAL_LOCKS="); ok {
+			switch strings.ToLower(value) {
+			case "", "0", "false", "no", "off":
+				return true
+			}
+			break
+		}
 	}
-	return real, args, vwsgit.Prepare(bounded, working)
+	return false
 }
 
 func usesVirtualGitIndex(args []string) bool {
@@ -65,20 +115,30 @@ func alternateIndex(env []string) bool {
 	return false
 }
 
-func detectVirtualGit(ctx context.Context, git string, globals, env []string) (vwsgit.Workspace, bool, error) {
-	probe := exec.CommandContext(ctx, git, slices.Concat(globals, []string{"rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir"})...)
+func detectVirtualGit(ctx context.Context, git string, globals, env []string, open virtualGitOpen) (vwsgit.Workspace, bool, error) {
+	probe := exec.CommandContext(ctx, git, slices.Concat(globals, []string{"rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"})...)
 	probe.Env = env
 	out, err := probe.Output()
 	if err != nil {
 		return vwsgit.Workspace{}, false, nil
 	}
-	dir, gitDir, ok := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
-	if !ok {
+	dirs := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(dirs) != 3 {
 		return vwsgit.Workspace{}, false, nil
 	}
-	working, virtual, err := workspace.OpenVirtualGit(dir, gitDir, nil)
+	working, virtual, err := open(dirs[0], dirs[1], nil)
 	if err != nil || !virtual {
 		return working, virtual, err
+	}
+	clone := filepath.Dir(filepath.Dir(working.GitDir))
+	if commonDir := dirs[2]; commonDir != clone {
+		resolved, err := filepath.EvalSymlinks(commonDir)
+		if err != nil {
+			return vwsgit.Workspace{}, false, fmt.Errorf("resolve Git common directory %q: %w", commonDir, err)
+		}
+		if resolved != clone {
+			return vwsgit.Workspace{}, false, fmt.Errorf("Git chose common directory %q for virtual workspace %q, whose clone uses %q", resolved, working.Dir, clone)
+		}
 	}
 	working.Git = func(ctx context.Context, args ...string) ([]byte, error) {
 		command := exec.CommandContext(ctx, git, args...)
@@ -108,7 +168,7 @@ func runVirtualGitMonitor(ctx context.Context, args []string, stdout, stderr io.
 	}
 	bounded, cancel := context.WithTimeout(ctx, workspace.CommandTimeout)
 	defer cancel()
-	working, virtual, err := detectVirtualGit(bounded, workerSystemGit, nil, os.Environ())
+	working, virtual, err := detectVirtualGit(bounded, workerSystemGit, nil, os.Environ(), workspace.OpenVirtualGit)
 	if err == nil && !virtual {
 		err = fmt.Errorf("Git's virtual file monitor is outside a provisioned virtual workspace")
 	}

@@ -42,8 +42,9 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 
 - The repository clone is on the issue volume at `/legion/repos/github.com/<owner>/<repo>`.
   The workspace's `.git` file names a linked worktree in that clone, with detached `HEAD` at the parent of jj's working copy commit.
-  Provisioning fetches commits and the trees it needs without downloading their file contents.
-  It fetches the defaults' heads and the issue branch's commits at depth one, then the issue's family of branches, its tasks' among them, with no tree (`issue-refs`), and then the commits behind the depth-one fetches with no tree (`commit-history`).
+  Provisioning fetches commit and tree objects.
+  The Git cache supplies file contents on demand.
+  Workspace initialization fetches the defaults' heads and the issue branch's commits at depth one, then the issue's family of branches, its tasks' among them, with no tree (`issue-refs`), and then the commits behind the depth-one fetches with no tree (`commit-history`).
   The launcher's read of unpushed work uses that history to decide whether `origin` already holds a commit.
 
 - It takes its refs as a checkout's clone does: the default branches GitHub's HEAD and the recorded default name, working against the recorded one where GitHub still has it and else against GitHub's HEAD's, and each remote-tracking ref of the issue's family that GitHub deleted is taken away (`--prune`).
@@ -142,6 +143,9 @@ The launcher serves Watchman for ordinary checkout pods.
 Git uses an index seeded from the commit tree and a directory cache for untracked files.
 The file monitor invalidates paths and subtrees reported by vwsd, and the worker's Git wrapper rebuilds the caches when jj replaces the index or when the cached mount identity changes.
 Git checks the content of dirty paths and retrieves blobs when a command needs their bytes.
+If a command disables optional Git locks or uses a version 4 index, Git checks the worktree with its ordinary stat and content checks.
+When the image provides a virtual Git executable, the wrapper uses it in the mounted worktree.
+Checkout pods use system Git.
 An unrestricted `git grep` reads the files it searches, and `git worktree add` with checkout downloads and writes the requested tree.
 
 ## The warm pool

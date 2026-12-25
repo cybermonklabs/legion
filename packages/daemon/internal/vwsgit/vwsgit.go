@@ -34,8 +34,8 @@ type Change struct {
 // Workspace identifies a linked worktree, its mounted base commit and the current guest.
 type Workspace struct {
 	Dir, GitDir, Base, BootID string
-	Git                      Run
-	Record                   Changes
+	Git                       Run
+	Record                    Changes
 }
 
 const (

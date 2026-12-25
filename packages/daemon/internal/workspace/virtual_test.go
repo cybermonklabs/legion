@@ -921,7 +921,21 @@ func TestVirtualProvisionKeepsItsDetachedGitWorktreeAndStaging(t *testing.T) {
 		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.GetWorkspacePath(), CommitId: mount.GetCommitId()}},
 	}}})
 	r.mu.Unlock()
+	gitDir := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "--absolute-git-dir"))
+	if err := os.Remove(filepath.Join(working.Dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(gitDir, "legion-vws-base")); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(gitDir, "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	r.provision()
+	if _, err := os.Lstat(lock); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the interrupted seed's lock was not cleared: %v", err)
+	}
 	if got := runSetup(t, working.Dir, "git", "-c", "core.fsmonitor=false", "diff", "--cached", "--name-only"); got != staged {
 		t.Fatalf("virtual provisioning retry changed the index from %q to %q", staged, got)
 	}

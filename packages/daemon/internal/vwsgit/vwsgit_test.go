@@ -36,7 +36,7 @@ func newFixture(t *testing.T, files map[string]string) *gitFixture {
 	f := &gitFixture{
 		t: t, git: git, record: filepath.Join(root, "record"),
 		env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "XDG_CONFIG_HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "LC_ALL=C"},
-		w: Workspace{Dir: dir, GitDir: filepath.Join(dir, ".git"), BootID: "fixture-boot"},
+		w:   Workspace{Dir: dir, GitDir: filepath.Join(dir, ".git"), BootID: "fixture-boot"},
 	}
 	f.w.Git = func(ctx context.Context, args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, f.git, args...)

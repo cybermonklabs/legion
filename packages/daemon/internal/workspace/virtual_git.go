@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient"
@@ -21,12 +23,9 @@ func provisionVirtualGit(ctx context.Context, run Runner, ws Workspace, vws *vws
 	body, err := readGitdir(pointer)
 	fresh := errors.Is(err, os.ErrNotExist)
 	if fresh {
-		entry := filepath.Join(ws.Clone, ".git", "worktrees", "vws-"+filepath.Base(ws.Dir))
-		if _, err := os.Lstat(entry); !errors.Is(err, os.ErrNotExist) {
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("Git worktree entry %s already exists without its virtual workspace pointer", entry)
+		entry, err := chooseVirtualGitDir(ws)
+		if err != nil {
+			return err
 		}
 		body = "gitdir: " + entry + "\n"
 		if err := createFile(pointer, body); err != nil {
@@ -39,10 +38,11 @@ func provisionVirtualGit(ctx context.Context, run Runner, ws Workspace, vws *vws
 	if err != nil {
 		return err
 	}
+	restoreLog := log
 	if fresh {
-		log = func(string) {}
+		restoreLog = func(string) {}
 	}
-	if err := restoreGitWorktree(ctx, run, ws, log); err != nil {
+	if err := restoreGitWorktree(ctx, run, ws, restoreLog); err != nil {
 		return err
 	}
 	entry, err = virtualGitBacklink(ws, entry)
@@ -52,10 +52,22 @@ func provisionVirtualGit(ctx context.Context, run Runner, ws Workspace, vws *vws
 	if err := lockGitWorktree(ws.Clone, ws.Dir); err != nil {
 		return err
 	}
-	if held, err := vwsgit.LoadBase(entry); err == nil && !mounted && held == base {
+	held, markerErr := vwsgit.LoadBase(entry)
+	switch {
+	case markerErr == nil && !mounted && held == base:
 		return nil
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	case errors.Is(markerErr, os.ErrNotExist):
+		lock, err := leftAtTop(entry, "index.lock")
+		if err != nil {
+			return err
+		}
+		if lock != "" {
+			if err := removeStaleLock(lock, time.Now(), log, "workspace-init is retrying before this virtual worktree has been published"); err != nil {
+				return err
+			}
+		}
+	case markerErr != nil:
+		return markerErr
 	}
 	if err := replaceCloneConfig(ctx, run, ws.Clone, [][2]string{{"extensions.worktreeConfig", "true"}}); err != nil {
 		return err
@@ -83,6 +95,34 @@ func provisionVirtualGit(ctx context.Context, run Runner, ws Workspace, vws *vws
 		return err
 	}
 	return vwsgit.Seed(ctx, working)
+}
+
+func chooseVirtualGitDir(ws Workspace) (string, error) {
+	own, _, err := gitWorktreeEntries(ws.Clone, ws.Dir)
+	if err != nil {
+		return "", err
+	}
+	switch len(own) {
+	case 1:
+		return own[0], nil
+	case 0:
+	default:
+		return "", fmt.Errorf("multiple Git worktree entries point to %s", ws.Dir)
+	}
+	base := filepath.Join(ws.Clone, ".git", "worktrees", "vws-"+filepath.Base(ws.Dir))
+	for suffix := 0; ; suffix++ {
+		entry := base
+		if suffix > 0 {
+			entry += "." + strconv.Itoa(suffix)
+		}
+		_, err := os.Lstat(entry)
+		if errors.Is(err, os.ErrNotExist) {
+			return entry, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
 }
 
 func ownVirtualGitDir(ws Workspace, pointer string) (string, error) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,12 @@ const (
 )
 
 var be = binary.BigEndian
+
+// ErrMissingIndex reports that the worktree has no index yet.
+var ErrMissingIndex = errors.New("Git index is missing")
+
+// ErrUnsupportedIndex reports a Git index format that only native Git can read.
+var ErrUnsupportedIndex = errors.New("unsupported Git index")
 
 type indexEntry struct {
 	path   string
@@ -42,8 +49,8 @@ func parseIndex(data []byte) (gitIndex, error) {
 		return index, fmt.Errorf("invalid Git index header")
 	}
 	version, count := be.Uint32(data[4:]), int(be.Uint32(data[8:]))
-	if version != 2 && version != 3 {
-		return index, fmt.Errorf("Git index version %d is unsupported", version)
+	if version < 2 || version > 4 {
+		return index, fmt.Errorf("unknown Git index version %d", version)
 	}
 	body := data[:len(data)-sha1.Size]
 	checksum := sha1.Sum(body)
@@ -52,6 +59,9 @@ func parseIndex(data []byte) (gitIndex, error) {
 	}
 	if count > (len(body)-indexHeaderSize)/64 || count < 0 {
 		return index, fmt.Errorf("invalid Git index entry count %d", count)
+	}
+	if version == 4 {
+		return index, fmt.Errorf("%w version %d", ErrUnsupportedIndex, version)
 	}
 	index.entries = make([]indexEntry, 0, count)
 	pos := indexHeaderSize
@@ -269,23 +279,44 @@ func (l *lockedIndex) close() {
 	}
 }
 
-func (l *lockedIndex) read() (gitIndex, error) {
-	var index gitIndex
-	info, err := os.Lstat(l.path)
+// CheckIndex checks the worktree index without taking an index lock or changing it.
+func CheckIndex(gitDir string) error {
+	_, _, err := readIndex(filepath.Join(gitDir, "index"))
 	if err != nil {
-		return index, err
+		return fmt.Errorf("read virtual Git index: %w", err)
+	}
+	return nil
+}
+
+func readIndex(path string) (gitIndex, os.FileMode, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return gitIndex{}, 0, indexFileError(err)
 	}
 	if !info.Mode().IsRegular() {
-		return index, fmt.Errorf("Git index %q is not a regular file", l.path)
+		return gitIndex{}, 0, fmt.Errorf("Git index %q is not a regular file", path)
 	}
-	data, err := os.ReadFile(l.path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return gitIndex{}, 0, indexFileError(err)
+	}
+	index, err := parseIndex(data)
+	return index, info.Mode().Perm(), err
+}
+
+func indexFileError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %v", ErrMissingIndex, err)
+	}
+	return err
+}
+
+func (l *lockedIndex) read() (gitIndex, error) {
+	index, mode, err := readIndex(l.path)
 	if err != nil {
 		return index, err
 	}
-	if err := l.file.Chmod(info.Mode().Perm()); err != nil {
-		return index, err
-	}
-	return parseIndex(data)
+	return index, l.file.Chmod(mode)
 }
 
 func (l *lockedIndex) commit(data []byte) error {
