@@ -177,6 +177,8 @@ go_analysis_test(
     size = "small",
     srcs = [
         "capabilitycensus_corpus_adapter_test.go",
+        "capabilitycensus_corpus_judgecarry_test.go",
+        "capabilitycensus_corpus_places_test.go",
         "capabilitycensus_corpus_tables_test.go",
         "capabilitycensus_corpus_test.go",
         "capabilitycensus_forwards_test.go",
