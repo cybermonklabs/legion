@@ -244,7 +244,7 @@ async function loadAllOlder(page: Page, maximum: number): Promise<void> {
             finish(() => pressed.resolve(count));
             return;
           }
-          if (button.disabled) {
+          if (button.getAttribute("aria-busy") === "true") {
             awaitingBusy = false;
             return;
           }
@@ -264,7 +264,7 @@ async function loadAllOlder(page: Page, maximum: number): Promise<void> {
         };
         const observer = new MutationObserver(step);
         observer.observe(document.body, {
-          attributeFilter: ["disabled"],
+          attributeFilter: ["aria-busy"],
           attributes: true,
           childList: true,
           subtree: true,
