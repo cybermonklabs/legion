@@ -294,6 +294,17 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		key := idleRigKey(c.issue, string(role))
 		rows := starts[key]
 		held, retried := rd.retried[token]
+		if !retried && moveStarting(c.state) {
+			resume := m.resumeTask(t, c.issue)
+			if len(rows) > 1 || (len(rows) == 1 && (rows[0].request.Task != resume || !rows[0].request.ResumeTask)) {
+				t.Errorf("%s, whose launch the %s release cut short, was given the starts %+v from the release to the boot's, want at most the one restart of its step on its phase's resume task %q: the boot relaunches it",
+					key, rd.name, rows, resume)
+			}
+			moveEventually(t, "the claim the boot relaunched given its task after the restart", func() bool {
+				return slices.ContainsFunc(r.agents.prompts(c.issue, string(role)), func(p idleRigMessage) bool { return !p.At.Before(rd.restarted) })
+			})
+			continue
+		}
 		if retried {
 			rows = append([]idleRigStart{held}, rows...)
 		}
@@ -406,6 +417,8 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			}
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
+			withheld := r.token(m.clean)
+			m.deliveryHeld.Store(&withheld)
 			wakes := m.restartOn(t, second, rd, true)
 			m.releaseRoleMessage(t)
 			m.checkStarts(t, second, rd, wakes)

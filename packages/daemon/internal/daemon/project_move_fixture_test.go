@@ -40,6 +40,7 @@ type projectMove struct {
 	legion                                                                 string
 	boundClock                                                             *clocktest.Fake
 	deliveryReady                                                          *atomic.Pointer[claim.Token]
+	deliveryHeld                                                           *atomic.Pointer[claim.Token]
 	push, answer, silent, clean, turn, stopped, old, unstarted, restarting idleRigIssue
 	retries                                                                map[string]chan idleRigCommand
 	retryStarts                                                            map[claim.Token]idleRigStart
@@ -72,7 +73,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	setupBegan := time.Now()
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
-	var deliveryReady atomic.Pointer[claim.Token]
+	var deliveryReady, deliveryHeld atomic.Pointer[claim.Token]
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
@@ -83,6 +84,9 @@ func newProjectMove(t *testing.T) *projectMove {
 			poll:       movePoll,
 			deliveryNow: func(token claim.Token) time.Time {
 				at := time.Now()
+				if held := deliveryHeld.Load(); held != nil && *held == token {
+					return time.Time{}
+				}
 				if ready := deliveryReady.Load(); ready != nil && *ready == token {
 					return at.Add(config.ClaimFirstTurnBound)
 				}
@@ -106,7 +110,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
 	t.Logf("initial fixture and boot: %s", time.Since(setupBegan))
-	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady,
+	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady, deliveryHeld: &deliveryHeld,
 		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), retries: map[string]chan idleRigCommand{},
@@ -396,6 +400,12 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
 		return err
 	}); err != nil {
 		t.Fatalf("raise the entry of %s's %s: %v", issue.key, issue.role, err)
+	}
+	agent := r.agents.role(issue.key, string(issue.role))
+	status, body := r.api.request(http.MethodPost, "/legion/v1/claims/task",
+		api.ClaimTaskRequest{ClaimToken: claim.Token(agent.Claim), SessionID: agent.Session, Secret: agent.Secret}, false)
+	if status != http.StatusOK {
+		t.Fatalf("%s's %s asking claims/task after its entry was raised = %d %s, want 200", issue.key, issue.role, status, body)
 	}
 	return task
 }
