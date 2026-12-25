@@ -28,6 +28,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
     title: `Change ${number}`,
     decision: null,
     draft: false,
+    behind: false,
     issueKeys: [issueKey],
     updatedAt: iso(40),
     url: `https://github.com/example/one/pull/${number}`,
@@ -58,12 +59,14 @@ test("each open pull request keeps its own hold record, else the link to its iss
         title: "Change 4",
         issueKeys: ["VLX-5011"],
         mergedAt: iso(50),
+        behind: false,
         url: "https://github.com/example/one/pull/4",
       },
     ];
     return {
       open: { ...pullsPage(open, options.limit), total: open.length, held: 1, unknown: 3 },
       merged: { ...pullsPage(merged, options.limit), total: merged.length },
+      behind: null,
       coverage: [],
     };
   };
@@ -197,6 +200,7 @@ const openRow = (
   title: `Change ${number}`,
   decision,
   draft,
+  behind: false,
   issueKeys: [issueKey],
   updatedAt: iso(40),
   url: `https://github.com/example/one/pull/${number}`,
@@ -241,6 +245,7 @@ async function reasonFixture() {
     return {
       open: { ...pullsPage(open, options.limit), total: open.length, held: 6, unknown: 0 },
       merged: { rows: [], next: null, total: 0 },
+      behind: null,
       coverage: [],
     };
   });
@@ -380,6 +385,7 @@ test("Done by issue gives each issue its merges, issues that reached done first,
     title: `Change ${number}`,
     issueKeys: [issueKey],
     mergedAt: iso(at),
+    behind: false,
     url: `https://github.com/example/one/pull/${number}`,
   });
   const merged = [
@@ -406,6 +412,7 @@ test("Done by issue gives each issue its merges, issues that reached done first,
     (_db, _read, options) => ({
       open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
       merged: { ...pullsPage(merged, options.limit), total: merged.length },
+      behind: null,
       coverage: [],
     })
   );
@@ -572,6 +579,7 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
       title: "Change 40",
       issueKeys: ["VLX-5011"],
       mergedAt: iso(50),
+      behind: false,
       url: "https://github.com/example/one/pull/40",
     },
   ];
@@ -589,6 +597,7 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
     (_db, _read, options) => ({
       open: { ...pullsPage(open, options.limit), total: open.length, held: 6, unknown: 0 },
       merged: { ...pullsPage(merged, options.limit), total: merged.length },
+      behind: null,
       coverage: [],
     })
   );

@@ -342,6 +342,17 @@ export async function overviewFixture(path = ":memory:") {
           cut();
         };
       },
+      /** S5: the kept rows of pull request `number` are behind, changed at `changedAt`. */
+      pullsRowsBehind: (number: number, changedAt: number) =>
+        changing(
+          db,
+          "pulls_behind",
+          "1",
+          "INSERT INTO pulls_behind (repo, number, changed_at) VALUES (?, ?, ?)",
+          repo,
+          number,
+          changedAt
+        ),
       /** S5: the Pulls stamp names this generation, but its prepared cut is gone, so the reader refuses. */
       pullsCutMissing: () => changing(db, "pulls_cut", "1", "DELETE FROM pulls_cut"),
       /** S5: complete only from `completeFrom`. */

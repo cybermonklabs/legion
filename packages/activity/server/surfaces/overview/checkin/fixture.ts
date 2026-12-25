@@ -107,6 +107,7 @@ export function sourceReader(dispatchRows: SourceRow[], reads: string[] = []) {
 export const noPulls: PullHoldsReader = () => ({
   open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
   merged: { rows: [], next: null, total: 0 },
+  behind: null,
   coverage: [],
 });
 

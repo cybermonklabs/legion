@@ -383,6 +383,39 @@ test("S5 behind on the same generation's tables: partial with the older data's t
     await recovers(f);
   }));
 
+test("S5 with rows the last read left behind: the Pulls figures and the Done and Not merged lines are partial and count them, the credit receipt says so, and the numbers stay", () =>
+  withFixture(async (f) => {
+    const changedAt = to - 45 * minute;
+    const creditRow = (checkin: Checkin) =>
+      checkin.coverage.find(({ source }) => source.includes("credit"));
+    // With nothing behind, the credit receipt says nothing of rows left behind.
+    const clean = creditRow((await read(f)).checkin);
+    expect(clean?.detail).not.toContain("Changed since");
+    const restore = f.flip.pullsRowsBehind(12, changedAt);
+    const behind = await read(f);
+    expect(behind.states).toEqual({
+      ...complete,
+      merged: "partial",
+      openPulls: "partial",
+      doneThrough: "partial",
+      notMergedThrough: "partial",
+    });
+    for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
+      const detail = behind.claims[figure].detail ?? "";
+      expect([figure, detail.includes("1 pull request")]).toEqual([figure, true]);
+      expect([figure, detail.includes("20:15")]).toEqual([figure, true]);
+    }
+    // The lists keep the rows of the last read, so every figure keeps its value.
+    expect(behind.values).toEqual(baseline);
+    const credit = creditRow(behind.checkin);
+    expect(credit?.state).toBe("partial");
+    expect(credit?.detail).toContain("Changed since their rows were read: 1 of 2");
+    // The receipt keeps the gap it already had beside the new one.
+    expect(credit?.detail).toContain(clean?.detail ?? expect.unreachable());
+    restore();
+    await recovers(f);
+  }));
+
 test("S5 still loading earlier days: the Pulls figures are partial and keep their numbers and holds", () =>
   withFixture(async (f) => {
     const restore = f.flip.pullsLoading(Date.parse("2026-12-23T00:00:00.000Z"));
