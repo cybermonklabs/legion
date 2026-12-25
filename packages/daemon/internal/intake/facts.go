@@ -773,14 +773,6 @@ type PullRequestMergeability struct {
 
 func (PullRequestMergeability) namedIssue() (string, bool) { return "", false }
 
-type PullRequestMergeStateUnread struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-}
-
-func (PullRequestMergeStateUnread) namedIssue() (string, bool) { return "", false }
-
 type PullRequestReviewRequests struct {
 	Repo    string
 	Number  int
@@ -820,27 +812,6 @@ type PullRequestClosed struct {
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
 
-type PullRequestDequeued struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-	Reason  string
-	Merge   *PullRequestMerged
-}
-
-func (PullRequestDequeued) namedIssue() (string, bool) { return "", false }
-
-const DequeuedByMerge = "MERGE"
-
-type PullRequestConflictSeen struct {
-	Repo    string
-	Number  int
-	EventID string
-	At      time.Time
-}
-
-func (PullRequestConflictSeen) namedIssue() (string, bool) { return "", false }
-
 type PullRequestUnwatched struct {
 	Repo   string
 	Number int
@@ -864,45 +835,6 @@ type PullRequestStreamRead struct {
 
 func (PullRequestStreamRead) namedIssue() (string, bool) { return "", false }
 
-type MergeQueueReadDone struct {
-	Issue  string
-	Repo   string
-	Number int
-	Head   string
-	Unread bool
-}
-
-func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
-
-type CloseChecksRead struct {
-	Issue                  string
-	Generation             uint64
-	ReadAt                 time.Time
-	Failure                string
-	Answer                 *record.CheckReadAnswer
-	VerificationArtifactID string
-}
-
-func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type MergeSnapshotRead struct {
-	Issue      string
-	Generation uint64
-	Merged     bool
-	Branch     string
-	Merge      record.Merge
-}
-
-func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type ForwardMergeComputed struct {
-	Issue  string
-	Read   record.ForwardMergeRead
-	Answer dispatch.ForwardMergeAnswer
-}
-
-func (f ForwardMergeComputed) namedIssue() (string, bool) { return f.Issue, true }
-
 type MergeRead struct {
 	Issue      string
 	Generation uint64
@@ -910,25 +842,6 @@ type MergeRead struct {
 }
 
 func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type MergeUnread struct {
-	Issue      string
-	Generation uint64
-	Cause      string
-}
-
-func (f MergeUnread) namedIssue() (string, bool) { return f.Issue, true }
-
-type ConflictConfirmDone struct {
-	Issue       string
-	Repo        string
-	Number      int
-	Head        string
-	FirstReadAt time.Time
-	Unread      bool
-}
-
-func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
 
 type PullRequestLinkReadDone struct {
 	Issue     string
@@ -1035,16 +948,6 @@ func (f Push) BaseRepository() string {
 	}
 	return f.Repo
 }
-
-type BasePush struct {
-	Repo   string
-	Branch string
-
-	Before string
-	After  string
-}
-
-func (BasePush) namedIssue() (string, bool) { return "", false }
 
 type HandoffComplete struct {
 	Issue string

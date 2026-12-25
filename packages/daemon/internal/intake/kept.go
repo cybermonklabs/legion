@@ -141,7 +141,6 @@ const (
 	keptSynchronize = "synchronize"
 	keptClosed      = "closed"
 	keptMerged      = "merged"
-	keptDequeued    = "dequeued"
 	keptReview      = "review"
 	keptChecks      = "checks"
 )
@@ -156,8 +155,6 @@ func keptKindOf(fact Fact) (kind, repo string, number int, ok bool) {
 		return keptClosed, f.Repo, f.Number, true
 	case PullRequestMerged:
 		return keptMerged, f.Repo, f.Number, true
-	case PullRequestDequeued:
-		return keptDequeued, f.Repo, f.Number, true
 	case PullRequestReview:
 		return keptReview, f.Repo, f.Number, true
 	case PullRequestChecks:
@@ -176,8 +173,6 @@ func decodeKept(kind string, raw []byte) (Fact, error) {
 		fact, err = decodeKeptAs[PullRequestClosed](raw)
 	case keptMerged:
 		fact, err = decodeKeptAs[PullRequestMerged](raw)
-	case keptDequeued:
-		fact, err = decodeKeptAs[PullRequestDequeued](raw)
 	case keptReview:
 		fact, err = decodeKeptAs[PullRequestReview](raw)
 	case keptChecks:

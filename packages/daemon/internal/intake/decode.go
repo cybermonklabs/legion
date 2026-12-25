@@ -1028,8 +1028,6 @@ func decodeStream(subject string, envelope envoyEnvelope, repositories []ghrepo.
 	repo := heard[0].String()
 	number, _ := strconv.Atoi(tokens[5])
 	switch streamType {
-	case "merge_conflict":
-		return decodeStreamConflict(repo, number, envelope)
 	case "read":
 		fact, err := decodeStreamRead(repo, number, envelope.Payload)
 		return fact, nil, err
@@ -1038,20 +1036,6 @@ func decodeStream(subject string, envelope envoyEnvelope, repositories []ghrepo.
 		return fact, nil, err
 	}
 	return nil, nil, nil
-}
-
-func decodeStreamConflict(repo string, number int, envelope envoyEnvelope) (Fact, []string, error) {
-	fact := PullRequestConflictSeen{Repo: repo, Number: number, EventID: envelope.SourceEventID}
-	var raw map[string]json.RawMessage
-	if json.Unmarshal([]byte(envelope.Payload), &raw) != nil || raw == nil {
-		return fact, []string{"time"}, nil
-	}
-	at, ok := rawTimestamp(raw, "time")
-	if !ok {
-		return fact, []string{"time"}, nil
-	}
-	fact.At = at
-	return fact, nil, nil
 }
 
 type streamRead struct {
@@ -1208,17 +1192,6 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		}
 		closedAt, _ := rawTimestamp(raw, "closed_at")
 		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt, ClosedAt: closedAt}, nil
-	case "dequeued":
-		if sha == "" {
-			return nil, nil
-		}
-		reason, _ := rawString(raw, "reason")
-		dequeued := PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha, Reason: reason}
-		if merged, _ := rawString(raw, "merged"); merged == "true" {
-			merge := mergedFact(repo, number, sha, base, raw)
-			dequeued.Merge = &merge
-		}
-		return dequeued, nil
 	case "review_requested", "review_request_removed":
 		if sha == "" {
 			return nil, nil
@@ -1296,7 +1269,7 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 			named, linked = links.headLinked(named, branch)
 		}
 		if !linked {
-			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
+			return nil, nil
 		}
 	}
 	if commitid.Zero(after) {
