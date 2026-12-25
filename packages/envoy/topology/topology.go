@@ -477,8 +477,10 @@ func owners(owed []string) []string {
 	return keys
 }
 
-// CarriesStreamID reports whether the row's store carries its identity in StreamIDMetadataKey,
-// which a reader records positions against: Stream, PresenceBucket's and PositionsBucket's.
+// CarriesStreamID reports whether the row's store carries its identity in StreamIDMetadataKey: a
+// reader's recorded position names it beside a sequence, and a recovery record
+// (RecoveryMetadataPrefix) names the one a recovered store had and the one it was given, since a
+// store that lost writes uses their sequences again.
 func (s Store) CarriesStreamID() bool {
 	switch s.Name() {
 	case Stream, "KV_" + PresenceBucket, "KV_" + PositionsBucket:
