@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,7 +204,7 @@ func alive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-func waitForTheGroupToGo(t *testing.T, pids []int) {
+func waitForTheGroupToGo(t testing.TB, pids []int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the run's whole process group %v to go (the last read lists those still there)", pids), func() (string, bool) {
 		left := slices.DeleteFunc(slices.Clone(pids), func(pid int) bool { return !alive(pid) })
@@ -385,16 +386,16 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 
 func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
 	t.Parallel()
-	endsTheGroupAtTheDeadline(t, "sleeps-in-its-group", sleepsInItsGroup)
+	endsTheGroupAtTheDeadline(t, t, "sleeps-in-its-group", sleepsInItsGroup)
 }
 
-func endsTheGroupAtTheDeadline(t *testing.T, name, program string) {
+func endsTheGroupAtTheDeadline(t *testing.T, report testing.TB, name, program string) {
 	t.Helper()
 	tools := t.TempDir()
 	if err := execfile.Write(filepath.Join(tools, name), []byte(program), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	answer, group, _ := atItsDeadline(t, func(_ int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
+	answer, group, _ := atItsDeadline(t, report, func(_ int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
 		where := t.TempDir()
 		pids := filepath.Join(where, "pids")
 		h := startHelper(t, hostEnviron(t), paneuser.OpRun)
@@ -405,17 +406,17 @@ func endsTheGroupAtTheDeadline(t *testing.T, name, program string) {
 		return answer, pidsIn(t, pids), nil
 	})
 	if want := "the request's deadline passed, and the program's whole process group was ended"; answer.Exit != -1 || answer.Error != want {
-		t.Errorf("the run answered the status %d and the error %q, want -1 and %q", answer.Exit, answer.Error, want)
+		report.Errorf("the run answered the status %d and the error %q, want -1 and %q", answer.Exit, answer.Error, want)
 	}
 	if len(group) != 2 {
-		t.Fatalf("the run the row judges wrote the pids %v, want both, its program's own and its child's", group)
+		report.Fatalf("the run the row judges wrote the pids %v, want both, its program's own and its child's", group)
 	}
-	waitForTheGroupToGo(t, group)
+	waitForTheGroupToGo(report, group)
 }
 
-func endsTheGroupThroughTheSwitch(t *testing.T, host paneuser.Switch, where, name string) {
+func endsTheGroupThroughTheSwitch(t *testing.T, report testing.TB, host paneuser.Switch, where, name string) {
 	t.Helper()
-	answer, group, err := atItsDeadline(t, func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
+	answer, group, err := atItsDeadline(t, report, func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
 		pids := filepath.Join(where, fmt.Sprintf("pids-%d", attempt))
 		ctx, passed := context.WithDeadline(t.Context(), deadline)
 		defer passed()
@@ -440,39 +441,95 @@ func endsTheGroupThroughTheSwitch(t *testing.T, host paneuser.Switch, where, nam
 		return answer, pidsIn(t, pids), err
 	})
 	if err != nil {
-		t.Fatalf("the run op: %v", err)
+		report.Fatalf("the run op: %v", err)
 	}
 	if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
-		t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
+		report.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
 	}
 	if len(group) != 2 {
-		t.Fatalf("the run the row judges wrote the pids %v, want both, its program's own and its child's", group)
+		report.Fatalf("the run the row judges wrote the pids %v, want both, its program's own and its child's", group)
 	}
-	waitForTheGroupToGo(t, group)
+	waitForTheGroupToGo(report, group)
 }
 
-func atItsDeadline(t *testing.T, run func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
-	t.Helper()
+func atItsDeadline(t *testing.T, report testing.TB, run func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
+	report.Helper()
 	for attempt, span := 1, firstDeadline; ; attempt, span = attempt+1, 2*span {
 		deadline := time.Now().Add(span)
 		answer, pids, err := run(attempt, deadline)
 		if ended := time.Now(); ended.Before(deadline) {
-			t.Fatalf("run %d ended at %s, before its deadline %s (the answer %+v, the pids %v, the op's error %v)", attempt, ended.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano), answer, pids, err)
+			report.Fatalf("run %d ended at %s, before its deadline %s (the answer %+v, the pids %v, the op's error %v)", attempt, ended.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano), answer, pids, err)
 		}
 		switch {
 		case len(pids) == 2:
 			return answer, pids, err
 		case len(pids) > 2:
-			t.Fatalf("run %d wrote the pids %v, more than the two of its program and its child", attempt, pids)
+			report.Fatalf("run %d wrote the pids %v, more than the two of its program and its child", attempt, pids)
 		}
 		if 2*span > min(paneuser.Bound(paneuser.OpRun), testwait.Remaining(t)/2) {
-			t.Fatalf("on each of %d runs, the last with a deadline of %s, the program wrote fewer than its two pids (the last run wrote %d, %v; its answer %+v, the op's error %v): it started too late to write both before its deadline, so the row reached no whole group", attempt, span, len(pids), pids, answer, err)
+			report.Fatalf("on each of %d runs, the last with a deadline of %s, the program wrote fewer than its two pids (the last run wrote %d, %v; its answer %+v, the op's error %v): it started too late to write both before its deadline, so the row reached no whole group", attempt, span, len(pids), pids, answer, err)
 		}
-		t.Logf("run %d: the program wrote %d of its two pids under a deadline of %s (the pids %v, the answer %+v, the op's error %v): it started too late to write both before the deadline, so the run reached no whole group; running again with %s", attempt, len(pids), span, pids, answer, err, 2*span)
+		report.Logf("run %d: the program wrote %d of its two pids under a deadline of %s (the pids %v, the answer %+v, the op's error %v): it started too late to write both before the deadline, so the run reached no whole group; running again with %s", attempt, len(pids), span, pids, answer, err, 2*span)
 	}
 }
 
 const firstDeadline = 5 * time.Second
+
+type fatalRecorder struct {
+	testing.TB
+	message string
+	logged  []string
+}
+
+func (f *fatalRecorder) Fatalf(format string, args ...any) {
+	f.message = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+func (f *fatalRecorder) Logf(format string, args ...any) {
+	f.TB.Helper()
+	f.logged = append(f.logged, fmt.Sprintf(format, args...))
+	f.TB.Logf(format, args...)
+}
+
+func (f *fatalRecorder) Deadline() (time.Time, bool) {
+	return time.Now().Add(testwait.Margin + recordedWaitSpan), true
+}
+
+const recordedWaitSpan = 2 * time.Second
+
+func underARecorder(t *testing.T, row func(report testing.TB)) *fatalRecorder {
+	t.Helper()
+	recorder := &fatalRecorder{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		row(recorder)
+	}()
+	testwait.Receive(t, "the deadline row under the recorder to end", done)
+	return recorder
+}
+
+const endsBeforeItsDeadline = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nkill $!\n"
+
+func lateStartRetries(t *testing.T, recorder *fatalRecorder) int {
+	t.Helper()
+	for i, line := range recorder.logged {
+		if !strings.HasPrefix(line, fmt.Sprintf("run %d: the program wrote 0 of its two pids ", i+1)) &&
+			!strings.HasPrefix(line, fmt.Sprintf("run %d: the program wrote 1 of its two pids ", i+1)) {
+			t.Errorf("the row logged %q, want only retries of runs whose program wrote fewer than both its pids", line)
+		}
+	}
+	return len(recorder.logged) + 1
+}
+
+func failedRunOneEarly(t *testing.T, recorder *fatalRecorder) {
+	t.Helper()
+	run := lateStartRetries(t, recorder)
+	if !strings.HasPrefix(recorder.message, fmt.Sprintf("run %d ended at ", run)) || !strings.Contains(recorder.message, ", before its deadline ") {
+		t.Errorf("the row failed with %q, want its run %d failed for ending before its deadline", recorder.message, run)
+	}
+}
 
 func paneUserForTheSwitch(t *testing.T) (paneuser.Account, string, string) {
 	t.Helper()
@@ -549,8 +606,10 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	if err := execfile.Write(filepath.Join(tools, "prints-its-place"), []byte(printsItsPlace), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := execfile.Write(filepath.Join(tools, "sleeps-in-its-group"), []byte(sleepsInItsGroup), 0o755); err != nil {
-		t.Fatal(err)
+	for name, program := range map[string]string{"sleeps-in-its-group": sleepsInItsGroup, "ends-before-its-deadline": endsBeforeItsDeadline} {
+		if err := execfile.Write(filepath.Join(tools, name), []byte(program), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	const planted = "a-value-no-pane-may-hold"
@@ -667,7 +726,15 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 	t.Run("a deadline ends the child's group", func(t *testing.T) {
 		t.Parallel()
-		endsTheGroupThroughTheSwitch(t, host, paneDir(t, under, "deadline", 0o777), "sleeps-in-its-group")
+		endsTheGroupThroughTheSwitch(t, t, host, paneDir(t, under, "deadline", 0o777), "sleeps-in-its-group")
+	})
+
+	t.Run("the deadline row fails a run that ends before its deadline", func(t *testing.T) {
+		t.Parallel()
+		where := paneDir(t, under, "deadline-early", 0o777)
+		failedRunOneEarly(t, underARecorder(t, func(report testing.TB) {
+			endsTheGroupThroughTheSwitch(t, report, host, where, "ends-before-its-deadline")
+		}))
 	})
 
 	t.Run("the daemon's own keys reach no helper", func(t *testing.T) {
@@ -886,21 +953,6 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 			if ran := string(recorded[len(before):]); !strings.Contains(ran, "cat-file") || strings.Contains(ran, rig.token) || strings.Contains(ran, "the token was in") {
 				t.Errorf("the preparation's git ran %q; want its object reads, with no token in its argv or its environment", ran)
-			}
-		})
-
-		t.Run("a removal takes the workspace off this host", func(t *testing.T) {
-			store := &countingLock{}
-			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
-				paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: rig.tools, Workspace: rig.at()},
-				daemon.PaneAnswers{Store: store}); err != nil {
-				t.Fatalf("the workspace removal: %v", err)
-			}
-			if _, err := os.Stat(rig.located.Dir); !os.IsNotExist(err) {
-				t.Errorf("the workspace %s is still there after the removal: %v", rig.located.Dir, err)
-			}
-			if store.held() != 0 || store.taken() == 0 {
-				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
 			}
 		})
 

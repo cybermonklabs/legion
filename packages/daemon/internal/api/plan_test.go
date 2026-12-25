@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -44,9 +46,9 @@ func taskBlock(id, steps string) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: id, Type: plan.TaskBlockType, Attributes: attributes, Text: "Do the change."}
 }
 
-func planHarness(t *testing.T) (*harness, *factRecorder, *statusRecorder) {
+func planHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, adjust...)
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	statuses.documents = map[string]string{planDoc: "LEGION-208", childDoc: "LEGION-209"}
 	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}, childDoc: {State: "none", LatestVersion: 3}}
@@ -553,7 +555,10 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 
 func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	t.Parallel()
-	h, facts, statuses := planHarness(t)
+	var logs logtest.Buffer
+	h, facts, statuses := planHarness(t, func(opts *Options) {
+		opts.Log = slog.New(slog.NewJSONHandler(&logs, redact.HandlerOptions(nil)))
+	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.givePlan(planDoc, 1, taskBlock("a", "Implementer!"))
 	statuses.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "note", Type: "callout", Attributes: map[string]string{}, Text: "No task here."})
@@ -568,16 +573,47 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "PLAN_UNREADABLE",
 		"Dispatch gave version 1 of "+planDoc+" without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. "+
 			"Nothing was recorded; give the plan again once Dispatch is upgraded")
-	statuses.planErr = errors.New("connection reset")
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+	assertReadFailure := func(cause string) {
+		t.Helper()
+		before := logs.Len()
+		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
+		for _, part := range []string{planDoc + " at version 1", cause} {
+			if !strings.Contains(refusal, part) {
+				t.Errorf("the refusal %q does not name %q", refusal, part)
+			}
+		}
+		logged := logs.String()[before:]
+		for _, part := range []string{cause, `"artifact":"` + planDoc + `"`, `"version":1`} {
+			if !strings.Contains(logged, part) {
+				t.Errorf("the log %q does not name %q", logged, part)
+			}
+		}
+		if strings.Contains(refusal, "fixture-password") || strings.Contains(logged, "fixture-password") {
+			t.Error("the Dispatch read failure exposed URL credentials")
+		}
+	}
+	statuses.planErr = fmt.Errorf("GET https://fixture-user:fixture-password@example.test/version: %w", context.DeadlineExceeded)
+	assertReadFailure("context deadline exceeded")
 	if _, statuses.planErr = servedVersion(t, "older-build-newer-content.json", http.StatusConflict, planDoc); statuses.planErr == nil {
 		t.Fatal("the real client read the older build's refusal as a version")
 	}
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+	assertReadFailure("DOC_NEWER_CONTENT")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("unreadable documents recorded %#v, want nothing", got)
+	}
+	statuses.planErr = nil
+	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
+	retried := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
+	if retried.Code != http.StatusOK {
+		t.Fatalf("registration after Dispatch recovered answered %d: %s", retried.Code, retried.Body)
+	}
+	var answer PlanRegisterResponse
+	decodeInto(t, retried, &answer)
+	if answer.Plan.Version != 1 || len(answer.Plan.Tasks) != 1 || answer.Plan.Tasks[0].ID != "a" {
+		t.Fatalf("registration after Dispatch recovered answered %+v, want version 1 with task a", answer)
+	}
+	if got := facts.recorded(); len(got) != 1 {
+		t.Fatalf("registration after Dispatch recovered recorded %d facts, want one", len(got))
 	}
 }
 
