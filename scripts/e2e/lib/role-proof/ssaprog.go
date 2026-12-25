@@ -9,7 +9,9 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -366,6 +368,15 @@ func (p *program) methodBody(t types.Type, m *types.Func, holder *typedPkg) meth
 		return target
 	}
 	if p.built {
+		var known []string
+		p.memoMu.RLock()
+		for k := range p.methods {
+			if k.name == m.Name() || types.Identical(k.t, t) {
+				known = append(known, fmt.Sprintf("%s %v %s", types.TypeString(k.t, nil), k.pkg, k.name))
+			}
+		}
+		p.memoMu.RUnlock()
+		fmt.Fprintf(os.Stderr, "DEBUG unresolved %s of %s (key pkg %v, interned %p, t %p, m.Pkg %p)\nDEBUG known: %q\nDEBUG stack:\n%s\n", m.Name(), t, key.pkg, key.t, t, m.Pkg(), known, debug.Stack())
 		defect("the method %s of %s was not resolved before the fixpoints ran", m.Name(), t)
 	}
 	if sel := p.prog.MethodSets.MethodSet(t).Lookup(m.Pkg(), m.Name()); sel != nil {
