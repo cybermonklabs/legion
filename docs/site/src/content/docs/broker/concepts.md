@@ -1726,7 +1726,9 @@ The broker evaluates every name
   airlock, echoing `github_app`; a read-only body gets each of that broker's read set — `actions`,
   `checks`, `contents`, `metadata`, `pull_requests` and `statuses` — at read where the profile
   holds it, and none it does not. `BROKER_GITHUB_APP_FIELD_SECRETS` names the stored secrets this
-  may hand over at all, and a body for any other is refused.
+  may hand over at all, and a body for any other is refused; a secret tagged
+  `proxy-narrowed=true` is refused even where the list names it, at the request and at each
+  release of a grant made from the field.
   Such a grant releases only through that field, with the same `read_only`, and no `--target`
   grant is released through it. With `BROKER_GITHUB_APP_FIELD=off`, for a requester the list does
   not name, and for a body it cannot serve, the field is refused `400 GITHUB_APP_FIELD_REMOVED` on
@@ -2773,21 +2775,26 @@ order, that binds the host and whose placeholder the request carries. A placehol
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
 `github-installations` name holds one placeholder per installation account granted. On GitHub
 hosts, a request carrying one of those placeholders can use another installation of **the same
-bound App**, never a different App or a stored token. The proxy reads the account from the
-repository header (`Cipher-Repository`, removed before forwarding), REST path, GraphQL document
-and its used variables, or search qualifiers. It reads GraphQL bodies once, up to 1 MiB. It
-resolves numeric repository IDs and repository-scoped GraphQL node IDs using only the bound App's
-granted installation tokens. A successful ID lookup is cached for the token that read it, for
-up to one hour. A legacy repository node ID can name its repository; legacy issue and pull
-request IDs do not contain one.
+bound App**, never a different App or a stored token. The proxy binds a REST call to an
+account by its path, its repository header (`Cipher-Repository`, removed before forwarding) or
+its search qualifiers, and by no GraphQL that its body holds; an Event Streams create by its
+body's `resource_url`, as the Event Streams paragraph below says; and a call to `/graphql` by
+its repository header and by its document and the variables that document uses. It reads a
+`/graphql` body once, up to 1 MiB. It resolves numeric repository IDs and repository-scoped
+GraphQL node IDs using only the bound App's granted installation tokens. A successful ID lookup
+is cached for the token that read it, for up to one hour. A legacy repository node ID can name
+its repository; legacy issue and pull request IDs do not contain one.
 
 The proxy refuses missing account context or more than eight repository IDs
 (`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the
 App's installations cannot read (`400 GITHUB_REPOSITORY_UNKNOWN`), and accounts with no slot in
-the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). A failed upstream lookup is not proof that a
-repository is unknown. Repository and permission limits still come from the authorized
-installation token and the profile's `allow` rows. The GitHub App operations API has its own
-caller bindings and repository restrictions; Airlock does not use it for repository requests.
+the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). Before it reads the account or looks up any ID, it
+refuses a request that its kind's or its profile's `allow` refuses (`403 REQUEST_NOT_ALLOWED`), so
+GitHub sees nothing of such a request, and it gets none of the codes above. A failed upstream
+lookup is not proof that a repository is unknown. Repository and permission limits still come
+from the authorized installation token and the profile's `allow` rows. The GitHub App operations
+API has its own caller bindings and repository restrictions; Airlock does not use it for
+repository requests.
 
 An Event Streams create (`POST /event-subscriptions`) records the repository of the pull
 request in `resource_url`, even when the request also supplies a repository hint.
@@ -2947,10 +2954,14 @@ swap, the escaped path and the raw query. So a grant's first `GET` of a URL send
 an answer to another grant stored, and a `304` replays a stored body only to the grant and the
 token that stored it. No GraphQL answer is stored
 ([GitHub conditional cache](/legion/broker/operate/#github-conditional-cache)). Each pod counts
-the calls it forwards to the GitHub API host in `broker_airlock_github_calls_total`, by the
+the calls it sends to the GitHub API host in `broker_airlock_github_calls_total`: each call it
+forwards, and each owner lookup it sends to forward one, which counts under the profile of that
+call. A lookup the owner cache answers sends nothing and counts nothing. The series counts by the
 installation whose token the call carried, as the value generation the proxy selected names it,
 by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` that GitHub
-answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour
+answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour. A
+lookup for a `GITHUB_READ` call is such a `GET`, so it can be a repeat, and a later `GET` of its
+URL by the grant is a repeat after it
 ([GitHub calls and repeats](/legion/broker/operate/#github-calls-and-repeats)). A label holds no
 credential, placeholder, grant id or URL.
 

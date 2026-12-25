@@ -242,7 +242,8 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) 
 
 // Verified is a caller Verify decided with the answer it decided on, which VerifyHeld hands a
 // holder that runs a step of its own before it admits the caller, to hold that step to the
-// answer's deadline (Recheck).
+// answer's deadline (Recheck), or a holder that reads the token's expiry from that answer
+// (Expires) in place of asking the broker again within the request.
 type Verified struct {
 	Caller Caller
 	kept   timedAnswer
@@ -250,10 +251,15 @@ type Verified struct {
 	askedAgain bool
 }
 
-// VerifyHeld is Verify for a holder that runs a step of its own between deciding the caller and
-// admitting it, such as Dispatch's record of the session the caller names
-// (api.recordSessionToken), which can wait on a lock: it answers the caller with the answer it was
-// decided on, so the holder checks that answer's deadline once more after its step (Recheck).
+// Expires is the token's expiry as the answer v was decided on names it, and the zero time where
+// that answer names none: the instant LiveUntil answers for that answer.
+func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
+
+// VerifyHeld is Verify for a holder that needs the answer it decided the caller on. One runs a
+// step of its own between deciding the caller and admitting it, such as Dispatch's record of the
+// session the caller names (api.recordSessionToken), which can wait on a lock, and checks that
+// answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
+// answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
 	token, kept, caller, err := v.live(ctx, r, true)
 	if err != nil {

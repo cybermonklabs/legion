@@ -2144,7 +2144,13 @@ commas or spaces; unset, it names none and the field is answered for no secret. 
 outside the airlock: it hands over the minted token, not a placeholder, whatever kind the secret
 is behind. The broker this field comes from refused a narrowed release of a name its airlock
 held, so a deployment names the Apps that broker handed over raw and no others. Each entry is an
-agent-secret name, and the start is refused for anything else.
+agent-secret name, and the start is refused for anything else. A secret tagged
+`proxy-narrowed=true` is never handed over through the field, even where
+`BROKER_GITHUB_APP_FIELD_SECRETS` names it: the request is refused `400 GITHUB_APP_FIELD_REMOVED`,
+and so is each release of a grant made from the field while the secret carries the tag. The tag
+is read at each policy load and changes the profile's digest, so each release of a grant made from
+the field before the secret was tagged is refused `403 GRANT_NOT_LIVE` instead. Neither release
+hands anything over.
 
 **Who it is answered for.** `BROKER_GITHUB_APP_FIELD_REQUESTERS` names them: registered services
 and people, separated by commas or spaces, such as
@@ -4272,30 +4278,34 @@ A changed answer that cannot be stored removes the old entry.
 
 ### GitHub calls and repeats
 
-`broker_airlock_github_calls_total` ([Metrics](#metrics)) counts each call that the airlock's proxy forwards to the GitHub API host and that GitHub answers.
+`broker_airlock_github_calls_total` ([Metrics](#metrics)) counts each call that the airlock's proxy sends to the GitHub API host and that GitHub answers: each call that it forwards, and each owner lookup that it sends to forward one.
+An owner lookup is the proxy's `GET /repositories/{id}` that finds whose repository a call of a GitHub App names by its id alone.
+A lookup counts under the installation whose token it carried and under the profile of the call that it was sent for, whatever GitHub answered it, a `404` among them.
+A lookup that the owner cache answers sends nothing to GitHub and counts nothing.
 A `304` that GitHub answers to the cache's validator counts as a call, though the caller gets the stored `200` and GitHub charges an authenticated `304` nothing against the primary rate limit.
 A call that GitHub does not answer, such as one whose dial failed, does not count.
 The proxy is the one producer of this series, and no log line is counted into it.
 
 Each sample has three labels:
 
-- `installation`: the id of the GitHub App installation whose token the proxy swapped in. The proxy reads it from the value generation that it selected for the call: the installation of the slot whose token it swapped in. On a name of the installations form, the account that the proxy binds the call to selects that slot: the account that the call names in its path, its `Cipher-Repository` header, its GraphQL document, a node id or a search qualifier, the repository a subscription's create names in `resource_url`, the account its Event Streams subscription was made under, or the name's only installation, as its call line's `account_source` says. A call that the proxy cannot bind to one account of the name is refused, and is not counted. A credential of no installation, such as a stored token or an App's JSON Web Token, has an empty `installation`. The proxy never reads an installation id from the call.
-- `profile`: the configured profile or secret name that the call was handled for.
+- `installation`: the id of the GitHub App installation whose token the proxy swapped in. The proxy reads it from the value generation that it selected for the call: the installation of the slot whose token it swapped in. On a name of the installations form, the account that the proxy binds the call to selects that slot: the account that the call names in its path, its `Cipher-Repository` header, its GraphQL document, a node id or a search qualifier, the repository a subscription's create names in `resource_url`, the account its Event Streams subscription was made under, or the name's only installation, as its call line's `account_source` says. A call that the proxy cannot bind to one account of the name is refused and is not counted, and the owner lookups sent for it are counted. An owner lookup's `installation` is that of the slot whose token the lookup carried, from the same value generation. A credential of no installation, such as a stored token or an App's JSON Web Token, has an empty `installation`. The proxy never reads an installation id from the call.
+- `profile`: the configured profile or secret name that the call was handled for, and for an owner lookup that of the call it was sent for.
 - `repeat`: `true` or `false`.
 
 A call is a repeat when it is a `GET` handled for the profile `GITHUB_READ`, to a path that is neither `/graphql` nor under it, and one of these is true:
 
 - GitHub answered it `304`, which revalidates a body the cache stored, in this hour or the one before.
-- A `GET` of the same grant to the exact same URL, with the escaped path and the raw query the same byte for byte, was sent from the same pod earlier in the same UTC hour.
+- GitHub answered, on the same pod and earlier in the same UTC hour, a `GET` of the same grant to the exact same URL, with the escaped path and the raw query the same byte for byte. The hour is the one in which GitHub's answer arrives, not the one in which the call was sent.
 
 So the first such `GET` of an hour has `repeat="false"` unless GitHub answers it `304`, and each later one has `repeat="true"`.
+An owner lookup sent for a call of `GITHUB_READ` is such a `GET`, of `/repositories/{id}`, so it follows the same rule: it is a repeat after the grant's `GET` of that URL earlier in the hour, under whichever installation either was sent, and a later `GET` of that URL by the grant is a repeat after it.
 Every other call has `repeat="false"`: a `POST`, a `HEAD`, a GraphQL call and a call of another profile among them.
 Such a call also does not make a later `GET` a repeat.
 A remint keeps the grant, so a `GET` after it can be a repeat, under the installation of the new token.
 A `GET` of another grant, on another pod or after the end of the hour is a first `GET`, unless GitHub answers it `304`.
 Each pod holds in memory only a SHA-256 hash of the grant and the URL of each such `GET` of the current hour, and discards the hashes at the end of that hour.
 No label holds a credential, a placeholder, a grant id or a URL.
-The series counts only the calls that the airlock forwards, so it is not the count of every request that an installation's callers make.
+The series counts only the calls that the airlock sends, the calls that it forwards and their owner lookups, so it is not the count of every request that an installation's callers make.
 
 ### The airlock's value cache
 
@@ -4526,7 +4536,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_airlock_value_entries` | gauge | | The grant entries whose real values the airlock's proxy holds on this pod now ([The airlock's value cache](#the-airlocks-value-cache)). An access token the proxy exchanged for an `azure-login` name is part of its grant's entry and does not count on its own. It falls by the count each `Cipher-Proxy-Values-Removed` header of this pod reports, and it is 0 on a pod that holds no grant's values. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_calls` | gauge | | The calls to a bound host that the airlock's proxy carries on this pod now ([The watch of carried calls](#the-watch-of-carried-calls)): each call while it runs, a WebSocket the proxy joined, a streamed answer and a long poll among them. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_grants` | gauge | | The grants that the calls this pod carries now depend on, one watch for each, which reads its grant once in each 13 seconds for all of its calls ([The watch of carried calls](#the-watch-of-carried-calls)). A call handled for another grant of its session depends on two grants and counts for each. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
-| `broker_airlock_github_calls_total` | counter | `installation`, `profile`, `repeat` | Each call that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a `304` among them ([GitHub calls and repeats](#github-calls-and-repeats)). `installation` is the id of the GitHub App installation whose token the proxy swapped in, from the value generation it selected, and empty for a credential of no installation. `profile` is the configured profile or secret name the call was handled for. `repeat` is `true` for a `GITHUB_READ` REST `GET` that GitHub answered `304`, or of a URL that a `GITHUB_READ` REST `GET` of the same grant, one GitHub answered, already sent from this pod in the same UTC hour, and `false` for every other call. No label holds a credential, a placeholder, a grant id or a URL. A broker with no airlock proxy port exports no such counter. |
+| `broker_airlock_github_calls_total` | counter | `installation`, `profile`, `repeat` | Each call that the airlock's proxy on this pod sent to the GitHub API host and that GitHub answered, a `304` among them: each call it forwarded, and each owner lookup (`GET /repositories/{id}`) it sent to forward one; a lookup the owner cache answered sent nothing and counts nothing ([GitHub calls and repeats](#github-calls-and-repeats)). `installation` is the id of the GitHub App installation whose token the call carried, from the value generation the proxy selected, and empty for a credential of no installation. `profile` is the configured profile or secret name the call was handled for, and for an owner lookup that of the call it was sent for. `repeat` is `true` for a `GITHUB_READ` REST `GET`, an owner lookup for a `GITHUB_READ` call among them, that GitHub answered `304`, or of a URL that GitHub already answered a `GITHUB_READ` REST `GET` of the same grant for on this pod in the same UTC hour, the hour each answer arrived in, and `false` for every other call. No label holds a credential, a placeholder, a grant id or a URL. A broker with no airlock proxy port exports no such counter. |
 | `broker_unusable_stored_session_names` | gauge | | Distinct invalid session names counted at startup, once per storage column. No sample before the count completes or if the read fails. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
