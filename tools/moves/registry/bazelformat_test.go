@@ -48,6 +48,8 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	const old, moved = "tools/formatfixture/internal/shape", "tools/formatfixture/shape"
 	const source = "package shape\n\n// N is the fixture package's one declaration.\nconst N = 1\n"
 	files := headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE"))
+	// PLANT reg-3: a bazel_dep on a module that the declared inputs lack.
+	files["MODULE.bazel"] += "\nbazel_dep(name = \"rules_perl\", version = \"0.4.1\")\n"
 	files[old+"/shape.go"] = source
 	files[old+"/BUILD.bazel"] = shapeBuild(old, "//tools/formatfixture:__subpackages__")
 	dir := testrepo.Init(t, files)
