@@ -13,28 +13,36 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control --source CHECKOUT [--kit DIR]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
-    '  counter-control: the counter'\''s own controls; takes no --expect'
+    '  counter-control: the counter'\''s own controls' \
+    '  relay-control:   --probe-pull NUMBER --probe-sha SHA for an open same-repository Legion pull request'
 }
 scenario='' source_root='' kit='' expect=''
+probe_pull='' probe_sha='' ci_delivery=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
-    --scenario | --source | --kit | --expect)
+    --scenario | --source | --kit | --expect | --probe-pull | --probe-sha)
       [ "$#" -ge 2 ] || { usage >&2; exit 2; }
       case "$1" in
         --scenario) scenario=$2 ;;
         --source) source_root=$2 ;;
         --kit) kit=$2 ;;
         --expect) expect=$2 ;;
+        --probe-pull) probe_pull=$2 ;;
+        --probe-sha) probe_sha=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
   esac
 done
-case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control:) ;;
+case "$scenario:$expect:$probe_pull:$probe_sha" in
+  two-merges:refused:: | counter-control:::) ;;
+  two-merges:two-merges::) ci_delivery=1 ;;
+  relay-control::[1-9]*:*)
+    [[ $probe_pull =~ ^[1-9][0-9]*$ && $probe_sha =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }
+    ci_delivery=1 ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -417,6 +425,28 @@ build_envoy_image() {
 
 
 
+rig_nats() {
+  env "${session_unsets[@]}" nats --no-context --server "nats://$nats_host:$port_nats" "$@"
+}
+
+provision_ci_streams() {
+  local stream consumer subject age
+  for stream in ENVOY_CI_COPIES ENVOY_CI_RECEIPTS; do
+    if [ "$stream" = ENVOY_CI_COPIES ]; then
+      consumer=dispatch-ci subject='envoy.ci.copies.>' age=12h
+    else
+      consumer=dispatch-ci-receipts subject='envoy.ci.receipts.>' age=72h
+    fi
+    rig_nats stream add "$stream" --subjects "$subject" --storage file --retention limits \
+      --discard new --replicas 1 --max-age "$age" --dupe-window "$age" --max-bytes 67108864 \
+      --deny-delete --defaults || return
+    rig_nats consumer add "$stream" "$consumer" --filter "$subject" --pull --ack explicit --deliver all \
+      --replay instant --wait 2m --max-deliver=-1 --max-pending 1000 --defaults || return
+  done
+  rig_nats stream add ENVOY_CI_EVENTS --subjects 'notifications.ci.>' --storage file --retention limits \
+    --discard old --replicas 1 --max-age 72h --dupe-window 2m --max-bytes 67108864 --defaults
+}
+
 start_envoy() {
   local monitor
   envoy_compose_file=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
@@ -456,6 +486,16 @@ services:
 EOF
   envoy_compose_started=1
   local up=0
+  if [ -n "$ci_delivery" ]; then
+    printf '%s\n' '      ENVOY_GITHUB_CI_COPIES: "on"' '      ENVOY_CI_LANE: "on"' >>"$work/envoy.compose.yml"
+    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose up -d --wait \
+      --wait-timeout "$rig_service_wait" nats >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
+    envoy_compose_answered=1
+    [ "$up" = 0 ] || fail "NATS did not come up; see logs/envoy-compose.log"
+    provision_ci_streams >>"$evidence/logs/envoy-compose.log" 2>&1 ||
+      fail "the CI streams or Dispatch durables did not provision; see logs/envoy-compose.log"
+  fi
+  envoy_compose_answered=
   ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
     ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
@@ -816,7 +856,7 @@ EOF
 }
 
 start_fixture_dispatch() {
-  if [ "$expect" != two-merges ]; then
+  if [ -z "$ci_delivery" ]; then
     start_scratch_dispatch "$kit/envoy-dispatch"
     return
   fi
@@ -837,10 +877,70 @@ start_fixture_dispatch() {
     start_scratch_dispatch "$kit/envoy-dispatch"
 }
 
+relay_control_applied() {
+  local ledger expected="$evidence/relay-expected.json"
+  ledger=$(docker exec -i "$rig_postgres_id" psql -X -qAt -v ON_ERROR_STOP=1 -U legion -d dispatch \
+    -v repo="$repo" -v head="$probe_sha" <<'SQL'
+select jsonb_build_object(
+  'suites', (select coalesce(jsonb_agg(jsonb_build_object('id', check_suite_id, 'delivery', delivery)), '[]')
+      from ci_check_suites where lower(repo) = lower(:'repo') and head_sha = :'head' and status = 'completed'),
+  'workflows', (select coalesce(jsonb_agg(jsonb_build_object(
+      'id', run_id, 'suite_id', check_suite_id, 'attempt', run_attempt, 'delivery', delivery)), '[]')
+      from ci_workflow_runs where lower(repo) = lower(:'repo') and head_sha = :'head' and status = 'completed'),
+  'receipt_position', (select coalesce(max(last_applied_seq), 0) from ci_event_positions
+      where durable = 'dispatch-ci-receipts'));
+SQL
+  ) || return
+  jq -e --slurpfile expected "$expected" '
+    . as $rows | $expected[0] as $want |
+    .receipt_position >= $want.receipts and
+    all($want.events[]; . as $e |
+      if .delivered == "check_suite" then
+        any($rows.suites[]; .id == $e.object_id and .delivery == $e.delivery)
+      else
+        any($rows.workflows[]; .id == $e.object_id and .suite_id == $e.suite_id and
+          .attempt == $e.attempt and .delivery == $e.delivery)
+      end)
+  ' <<<"$ledger" >/dev/null || return
+  printf '%s\n' "$ledger" >"$evidence/relay-applied.json"
+}
+
+relay_control_settled() {
+  docker logs "$listener_container" 2>&1 | jq -Rce \
+    --arg owner "${repo%/*}" --arg repo "${repo#*/}" --arg number "$probe_pull" --arg sha "$probe_sha" '
+      fromjson? | select(.msg == "checks settlement published" and
+        (.owner | ascii_downcase) == ($owner | ascii_downcase) and
+        (.repo | ascii_downcase) == ($repo | ascii_downcase) and .number == $number and .sha == $sha)
+    ' >"$evidence/relay-settlement.jsonl"
+}
+
+run_relay_control() {
+  local log="$evidence/relay.jsonl"
+  "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix legion/ \
+    --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" \
+    --log "$log" --probe-pull "$probe_pull" --probe-sha "$probe_sha"
+  jq -se --arg sha "$probe_sha" '
+    [.[] | select(.status == 200 and .sha == $sha and
+      (.delivered == "check_run" or .delivered == "check_suite" or .delivered == "workflow_run"))] |
+    {receipts: length, events: [.[] | select(.action == "completed" and
+      ((.delivered == "check_suite" and .app_id == 15368) or .delivered == "workflow_run"))]} |
+    select(any(.events[]; .delivered == "check_suite") and any(.events[]; .delivered == "workflow_run"))
+  ' "$log" >"$evidence/relay-expected.json" ||
+    fail "GitHub supplied no completed Actions suite or workflow run for $repo#$probe_pull at $probe_sha"
+  until_true 120 "Dispatch to apply the exact suite and workflow deliveries and their receipts" relay_control_applied
+  until_true 120 "Envoy to publish settlement for $repo#$probe_pull at $probe_sha" relay_control_settled
+  note "settlement and CI intake agree on $repo#$probe_pull at $probe_sha"
+}
+
+
 
 begin prerequisites
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
-case "$model_route" in gateway | key-file) ;; *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route'" ;; esac
+case "$scenario:$model_route" in
+  relay-control:*) model_route='' ;;
+  *:gateway | *:key-file) ;;
+  *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route'" ;;
+esac
 model_base_url=${LEGION_E2E_MODEL_BASE_URL:-}
 if [ -n "$model_base_url" ] && why=$(model_base_url_refusal "$model_base_url") && [ -n "$why" ]; then
   fail "LEGION_E2E_MODEL_BASE_URL $why"
@@ -857,8 +957,9 @@ review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
 [ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
-if [ "$expect" = two-merges ]; then
-  command -v openssl >/dev/null || fail "the positive run needs openssl for its disposable App key"
+if [ -n "$ci_delivery" ]; then
+  command -v openssl >/dev/null || fail "the CI delivery rig needs openssl for its disposable App key"
+  command -v nats >/dev/null || fail "the CI delivery rig needs the NATS CLI to provision its streams"
 fi
 
 
@@ -878,9 +979,11 @@ if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" 
   (cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
     fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
 fi
-read_app_logins
-realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
-require_proof_human
+if [ "$scenario" != relay-control ]; then
+  read_app_logins
+  realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
+  require_proof_human
+fi
 gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
 project=$(fresh_project_key)
 ptoken=${project,,}
@@ -919,7 +1022,7 @@ case "$model_route" in
       fail "the agents' model route through the key file could not be installed (above)"
     ;;
 esac
-note "the agents' model route ($model_route): keyed by $key_command"
+[ -z "$model_route" ] || note "the agents' model route ($model_route): keyed by $key_command"
 export XDG_STATE_HOME="$work/xdg"
 export TMUX_TMPDIR="$work/tmux"
 pass
@@ -943,6 +1046,18 @@ listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 start_fixture_dispatch
+if [ "$scenario" = relay-control ]; then
+  pass
+  begin relay-control
+  run_relay_control
+  pass
+  begin teardown
+  teardown || fail "what the run made was not all removed (above)"
+  pass
+  ok=1
+  echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
+  exit 0
+fi
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
