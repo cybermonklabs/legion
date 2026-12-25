@@ -425,11 +425,11 @@ func TestLoggedFaultKeepsOnlyFixedClassesAndDatabaseMetadata(t *testing.T) {
 			types:  []string{"*fmt.wrapError", "*pgconn.PgError"},
 		},
 		{
-			name: "the database's answer to the server's cancel of a request its client ended",
+			name: "a cancel's answer, which a logged fault carries with no request whose client ended it",
 			err: fmt.Errorf("load %s: %w", address, &pgconn.PgError{
 				Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request",
 			}),
-			fields: map[string]string{"sentinel": context.Canceled.Error(), "sqlstate": pgerrcode.QueryCanceled},
+			fields: map[string]string{"sqlstate": pgerrcode.QueryCanceled},
 			types:  []string{"*fmt.wrapError", "*pgconn.PgError"},
 		},
 		{

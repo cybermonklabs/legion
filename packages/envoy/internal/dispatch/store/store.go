@@ -150,29 +150,12 @@ func applySessionSettings(config *pgx.ConnConfig) {
 // PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
 // starts with jit off, and with standard_conforming_strings on and client_encoding UTF8, which pgx
 // needs to send a statement's arguments on the simple protocol (ExecSessionLockWait). Where the
-// client of a request ends it while one of the request's statements runs
-// (accesslog.ClientEnded), each connection cancels that statement and keeps the connection only
-// where CancelRequest answered nil, the cancel's own connection was closed from the far end within
-// AbortedStatementBound, which the server does once it has taken the cancel, and the statement
-// ended with a 57014 of a cancel request (accesslog.CancelRequested). The server's close is read
-// as the cancel socket's EOF; on a TLS connection, where crypto/tls stops its read at the server's
-// close_notify and sends its own, the socket is read to its end within the bound as pgx closes it,
-// and a reset there counts too, as what follows when that close_notify reaches a server socket
-// that is closing. The close shows the server's own only through a proxy that
-// relays it, as the deployment's database proxy does, holding a cancel's connection open up to the
-// 2.8 s a cancel took at its slowest; a proxy that closes its side before it forwards the cancel
-// would read as delivered. CancelRequest answers nil also when the bound cuts its read with the
-// cancel still in a proxy, so its answer alone shows nothing; a 57014 alone can be another
-// session's cancel (pg_cancel_backend), behind which the server's own can still land; and pgx's
-// CancelRequestContextWatcherHandler hands a connection back 100 ms after its cancel whether the
-// cancel landed or not. A late cancel can end the connection's next statement
-// (https://github.com/authzed/spicedb/issues/2434). Any other ended context closes the
-// connection, as pgx does. A connection not kept is closed at the acquire that would hand it out
-// (PrepareConn), before a caller's statement runs on it, rather than at its release (AfterRelease,
-// which pgxpool runs on a goroutine of its own for every release). The health pool, whose probes
-// are short reads under bounds of their own, the room-appends pool, which holds a room's session
-// lock that closing the connection frees, and the listen and lease pools, which hand their
-// connections out (Hijack) so that no acquire passes them again, keep pgx's close.
+// client of a request ends it while one of the request's statements runs (accesslog.ClientEnded),
+// each connection cancels that statement and keeps the connection by the rule of
+// AbortedStatementBound; any other ended context closes the connection, as pgx does. The health
+// pool, whose probes are short reads under bounds of their own, the room-appends pool, which holds
+// a room's session lock that closing the connection frees, and the listen and lease pools, which
+// hand their connections out (Hijack) so that no acquire passes them again, keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {

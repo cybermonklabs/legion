@@ -299,16 +299,17 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
-// The server's cancel of a request its client ended comes back as Postgres's 57014 "canceling
-// statement due to user request" (store's request-abort handler), so that answer reads as the
-// client's close as context.Canceled does; a statement's own statement_timeout, which Postgres
-// answers with the same code, does not.
-func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+// A 57014 reads as the client's close on a request its client ended, as context.Canceled does,
+// whether it is the answer to the server's cancel of the statement (store's request-abort
+// handler), the statement's own statement_timeout ending it while that cancel is on its way, or
+// a server's wording in another language; on a live request no 57014 does.
+func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
 	}
 	cancelAnswered := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})
 	timedOut := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
+	worded := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "Anweisung wird storniert auf Anfrage des Benutzers"})
 	for _, test := range []struct {
 		name   string
 		live   bool
@@ -320,7 +321,9 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 		{"the database's answer to the server's cancel of a request its client ended", false, cancelAnswered, true},
 		{"the same answer on a live request", true, cancelAnswered, false},
 		{"a statement's own timeout on a live request", true, timedOut, false},
-		{"a statement's own timeout on a request its client ended", false, timedOut, false},
+		{"a statement's own timeout on a request its client ended", false, timedOut, true},
+		{"a cancel's answer worded in another language on a request its client ended", false, worded, true},
+		{"a cancel's answer worded in another language on a live request", true, worded, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logged := &lockedBuffer{}
@@ -352,6 +355,58 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
 				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
 			}
+		})
+	}
+}
+
+// The store's request-abort handler marks a request's line closed by its client from pgx's
+// context-watcher goroutine once the client has ended the request mid-statement, so the line
+// reads 499 even when the statement then ends with its result and the handler writes 200. A
+// cancel the handler makes on a live request, a context Detached masks and one that never ends
+// mark nothing.
+func TestMarkClientEndedMarksOnlyARequestItsClientEnded(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		live   bool
+		of     func(r *http.Request) context.Context
+		closed bool
+	}{
+		{"a statement's context of a request its client ended", false, func(r *http.Request) context.Context { return r.Context() }, true},
+		{"a handler's own cancel on a live request", true, func(r *http.Request) context.Context {
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			return ctx
+		}, false},
+		{"a context Detached masks on a request its client ended", false, func(r *http.Request) context.Context { return Detached(r.Context()) }, false},
+		{"a context that never ends, of a request its client ended", false, func(r *http.Request) context.Context { return context.WithoutCancel(r.Context()) }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := &lockedBuffer{}
+			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			request, closeClient := context.WithCancel(context.Background())
+			defer closeClient()
+			if !test.live {
+				closeClient()
+			}
+			marked := false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				watcher := make(chan struct{})
+				go func() {
+					defer close(watcher)
+					MarkClientEnded(test.of(r))
+				}()
+				<-watcher
+				w.WriteHeader(http.StatusOK)
+				marked = MarkedClosedByClient(r.Context())
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(request))
+			want := "status=200 "
+			if test.closed {
+				want = "status=499 "
+			}
+			if marked != test.closed {
+				t.Errorf("MarkedClosedByClient after the mark = %v, want %v", marked, test.closed)
+			}
+			carries(t, line(t, logged), " "+want)
 		})
 	}
 }

@@ -165,7 +165,7 @@ type recorder struct {
 	browserTiming                                    bool
 	browserTimingID                                  string
 	request                                          context.Context
-	closedByClient                                   bool
+	closedByClient                                   atomic.Bool
 	cut                                              CutSource
 	timing                                           Timing
 	readShape                                        string
@@ -331,7 +331,7 @@ func (rec *recorder) startResponse(status int) {
 	if rec.observer != nil {
 		rec.streaming = streams(status, rec.Header())
 	}
-	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
+	if !rec.browserTiming || rec.closedByClient.Load() || rec.request.Err() != nil {
 		return
 	}
 	if status != http.StatusNotModified && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
@@ -694,7 +694,7 @@ func LogID(ctx context.Context) string {
 // handler's goroutine, once the handler has written its answer, as the mark is set there.
 func MarkedClosedByClient(ctx context.Context) bool {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	return rec != nil && rec.closedByClient
+	return rec != nil && rec.closedByClient.Load()
 }
 
 // ClientEnded reports whether ctx has itself ended canceled, carries a request's line, and that
@@ -708,6 +708,17 @@ func ClientEnded(ctx context.Context) bool {
 	}
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	return rec != nil && errors.Is(rec.request.Err(), context.Canceled)
+}
+
+// MarkClientEnded marks the line of ctx's request closed by its client when ClientEnded(ctx): the
+// client ended the request while a statement ran on ctx, so the line says StatusClientClosed
+// whatever that statement then answers, a result included, and whatever the handler then writes.
+// store's request-abort handler calls it, on pgx's context-watcher goroutine, when it takes over
+// such a statement; the mark is an atomic, so the line reads it from the handler's goroutine.
+func MarkClientEnded(ctx context.Context) {
+	if ClientEnded(ctx) {
+		ctx.Value(callerKey{}).(*recorder).closedByClient.Store(true)
+	}
 }
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
@@ -1045,7 +1056,7 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 			if !errors.Is(layer.request.Err(), context.Canceled) {
 				return nil
 			}
-			layer.closedByClient = true
+			layer.closedByClient.Store(true)
 			return layer
 		case Part:
 			return closedRecorder(layer.PartOf())
@@ -1061,9 +1072,10 @@ const closedByClientMessage = "dispatch: request closed by its client"
 
 // ClosedByClient reports whether err failed the request w answers because the request's own
 // client closed it before the answer (a page that navigated away, a closed tab, a search the bar
-// replaced): err is context.Canceled, or a 57014 of a cancel request (CancelRequested), which is
-// how the server's cancel of a statement whose request's client ended it comes back (store's
-// request-abort handler), and the client ended the request (MarkClosedByClient).
+// replaced): err is context.Canceled or a 57014 (query_canceled), and the client ended the request
+// (MarkClosedByClient). Whether a 57014 came from the server's cancel of the statement (store's
+// request-abort handler) or from the statement's own bound, which can end it while that cancel is
+// on its way, the request's own context decides, as store.ClientLeft's does.
 // When it did, the request's line says StatusClientClosed and one debug line stands in for the
 // warning or error line a failure writes, written to the logger the request's line goes to
 // (HandlerOn); for a Part, the line and the logger are its request's, and that request's handler
@@ -1077,7 +1089,7 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // err: its chain carries whatever the request wrapped it in, the caller's own identity among it,
 // and the request line already names the route and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) && !CancelRequested(err) {
+	if !errors.Is(err, context.Canceled) && !queryCanceled(err) {
 		return false
 	}
 	rec := markClosedByClient(w)
@@ -1088,12 +1100,9 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// CancelRequested reports whether err's chain holds Postgres's 57014 "canceling statement due to
-// user request", the answer to a cancel request, as against a statement_timeout's, which shares
-// the code. A server whose lc_messages words it in another language answers false.
-func CancelRequested(err error) bool {
+func queryCanceled(err error) bool {
 	pgErr, ok := errors.AsType[*pgconn.PgError](err)
-	return ok && pgErr.Code == pgerrcode.QueryCanceled && pgErr.Message == "canceling statement due to user request"
+	return ok && pgErr.Code == pgerrcode.QueryCanceled
 }
 
 // Member writes the line of one member of a read of several single reads (api's
@@ -1254,7 +1263,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
-	case rec.closedByClient:
+	case rec.closedByClient.Load():
 		status = StatusClientClosed
 	case status == 0:
 		status = http.StatusOK
@@ -1324,7 +1333,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, fieldWebBuild, Clip(build))
 	}
-	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
+	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient.Load() && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
 	}
 	if logID != "" {

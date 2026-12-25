@@ -28,7 +28,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -143,7 +142,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if next != backend {
 				t.Errorf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
 			}
-			if !accesslog.CancelRequested(err) {
+			if !cancelRequested(err) {
 				t.Errorf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
 			}
 		})
@@ -173,7 +172,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if next != backend {
 			t.Errorf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
 		}
-		if !accesslog.CancelRequested(err) {
+		if !cancelRequested(err) {
 			t.Errorf("the aborted transaction answered %v, want the 57014 of a cancel request", err)
 		}
 		if abortRowExists(t, watch, 3) {
@@ -229,7 +228,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			proxy.forward(t, held[backend])
 		}
 		for _, request := range sleepers {
-			if err := request.Answer(t, "a sleep its forwarded cancel ended"); !accesslog.CancelRequested(err) {
+			if err := request.Answer(t, "a sleep its forwarded cancel ended"); !cancelRequested(err) {
 				t.Fatalf("a sleep whose cancel the proxy forwarded answered %v, want the 57014 of a cancel request", err)
 			}
 		}
@@ -296,7 +295,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if _, err := watch.Exec(ctx, `select pg_cancel_backend($1)`, backend); err != nil {
 			t.Fatalf("cancel backend %d from another session: %v", backend, err)
 		}
-		if err := request.Answer(t, "the sleep another session cancelled"); !accesslog.CancelRequested(err) {
+		if err := request.Answer(t, "the sleep another session cancelled"); !cancelRequested(err) {
 			t.Fatalf("the sleep another session cancelled answered %v, want the 57014 of a cancel request", err)
 		}
 		next := backendRunning(t, pool.pool)
@@ -434,7 +433,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				if next != backend {
 					t.Errorf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
 				}
-				if !accesslog.CancelRequested(err) {
+				if !cancelRequested(err) {
 					t.Errorf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
 				}
 			})
@@ -497,7 +496,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if _, err := watch.Exec(ctx, `select pg_cancel_backend($1)`, backend); err != nil {
 				t.Fatalf("cancel backend %d from another session: %v", backend, err)
 			}
-			if err := request.Answer(t, "the sleep another session cancelled"); !accesslog.CancelRequested(err) {
+			if err := request.Answer(t, "the sleep another session cancelled"); !cancelRequested(err) {
 				t.Fatalf("the sleep another session cancelled answered %v, want the 57014 of a cancel request", err)
 			}
 			next := backendRunning(t, pool.pool)
