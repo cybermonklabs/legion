@@ -472,6 +472,7 @@ var (
 	// AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the
 	// issue the write is on.
 	AnchorDocumentMissing = Condition{"anchor document missing"}
+	AnchorBlockChanged    = Condition{"anchor block range no longer holds its quote"}
 	// SuggestionMarkGone is an accept or a reject of a suggestion whose mark is no longer in its
 	// document.
 	SuggestionMarkGone = Condition{"suggestion mark gone"}
