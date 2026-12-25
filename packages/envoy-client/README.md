@@ -2582,6 +2582,7 @@ cp "$TMPDIR/kind-at-cut-output/base/capture.json" packages/envoy-client/test/kin
 
 Each output directory holds `capture.json` and `server.log`.
 Install only the two `capture.json` files, without rewriting their data.
+The capture records both forms of the issue's document inventory, with and without `include_deleted=true`, so a historical read can check its selector without falling back to another capture.
 `recordings.ts` fails with the regeneration command when an input is missing.
 It never skips a regression or substitutes a hand-authored response.
 

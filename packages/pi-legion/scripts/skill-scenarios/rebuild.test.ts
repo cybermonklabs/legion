@@ -2741,13 +2741,18 @@ test.each(["absent", "marked"] as const)(
           return { status: 200, headers, body: JSON.stringify(artifacts) };
         }
         if (
-          state === "marked" &&
-          (url.pathname === `${owner}/artifacts/plan-md` || url.pathname === exactId)
+          url.pathname === `${owner}/artifacts/plan-md` ||
+          (state === "marked" && url.pathname === exactId)
         ) {
+          const marked = state === "marked";
           return {
-            status: 410,
+            status: marked ? 410 : 404,
             headers,
-            body: JSON.stringify({ code: "ARTIFACT_DELETED", error: "artifact is deleted" }),
+            body: JSON.stringify(
+              marked
+                ? { code: "ARTIFACT_DELETED", error: "artifact is deleted" }
+                : { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }
+            ),
           };
         }
         return answer;

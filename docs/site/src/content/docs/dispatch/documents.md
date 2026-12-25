@@ -103,9 +103,9 @@ the 1 MiB limit without opening it.
 
 ## Deleting a document
 
-**Delete** is in the document header and on the document's row in the issue's Artifacts tab.
-A document owned directly by a project shows **Delete** in its header only when the project allows recoverable deletion.
-The page hides **Delete** for the issue's spec and for documents with a stored role.
+Look for **Delete** in an eligible document's header or on its row in the owning issue's Artifacts tab.
+For a document owned directly by a project, **Delete** is only in its header, and only when the project allows recoverable deletion.
+The page hides **Delete** for files, images, uploads in agent conversations, and primary or role-assigned documents.
 An older document without a stored role, such as a legacy `plan.md`, may still show **Delete**.
 The server can infer the role from the slug and refuse deletion with its own explanation.
 When you choose **Delete**, the page checks whether deletion is recoverable.
@@ -113,7 +113,8 @@ If deletion would be permanent, the page refuses a project document or a closed 
 If a dialog opens, it asks `Delete <name>?` and says whether the delete is recoverable.
 Choose **Cancel** or close the dialog to stop its check before the page sends a new request.
 This includes the check before a retry you start.
-Closing the dialog cannot withdraw a request the page already sent or stop that request's automatic retries.
+Closing the dialog cannot withdraw a request the page already sent, and that request's reply can still settle it.
+It stops automatic retries for that attempt.
 
 Dispatch reads the `document_delete` flag from the file named by `DISPATCH_DOCUMENT_DELETE_FILE`.
 Its values are `off` for no projects (the default), `project:<KEY>` for one project, and `on` for all projects.
@@ -154,11 +155,14 @@ The delete and restore routes use a five-second transaction limit.
 After `503 TRANSACTION_TIMEOUT`, the transaction stopped before commit and changed nothing.
 An HTTP client can send the same request again.
 After confirmation, the page checks the delete setting and count before the first send and before each retry.
-After an earlier send, the page stops without sending again if it confirms the document is gone or marked deleted, or sees a higher delete count.
+After an earlier send, the page stops without sending again if it confirms the document is gone or marked deleted, or sees that a recorded delete count has increased.
 If the setting or count changes in another way and deletion is still allowed, the open dialog says **Confirm again** and shows whether deletion is recoverable.
 If the new setting disallows deletion, the page closes the dialog and shows the refusal beside **Delete**.
-An earlier send without a count also needs fresh confirmation if the current count is above zero.
-If the check fails, the page reports that it could not check and sends nothing more.
+To send a saved delete without a recorded count again, the page asks for fresh confirmation unless the earlier request was for permanent removal.
+For an earlier permanent removal, the page does not use a higher count as proof or ask again because of it.
+It sends that delete again only on an explicit **Retry**, and only while a fresh read still says the removal is permanent.
+If the check fails, the page sends nothing more and shows Dispatch's reason when available.
+A text read's `404` alone does not say whether the document was removed.
 If the page sent a delete but could not confirm the result, it shows an unconfirmed notice.
 If the dialog closes but the document view stays open, the unconfirmed notice can stay beside **Delete**.
 When you leave the document view, the browser keeps an unconfirmed delete under **Pending changes**, even after a reload of that tab.
@@ -188,8 +192,9 @@ version of the document that was rebuilt since. Your browser keeps those too, un
 or apply them.
 
 While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
-lists each document they belong to; a document that was removed reads **A removed document** when
-the edits do not name it. Each entry shows when the edits were saved, says whether they insert
+lists each document they belong to; a document that was removed or deleted reads **A removed document**
+when the edits do not name it. Open the document's entry to see whether it was permanently removed or marked deleted.
+Each entry shows when the edits were saved, says whether they insert
 text, delete text or change formatting, and offers **Discard**. Where the document is still there
 and the entry's edits still fit it, your browser compares the document as it is with the document
 after the entry, so the entry says exactly what it changes: a split or a join of a paragraph
