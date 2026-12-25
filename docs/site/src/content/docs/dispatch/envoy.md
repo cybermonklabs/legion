@@ -438,8 +438,15 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
-Dispatch appends one `check.state_changed` on an issue each time the state of one of its
-`before_merge` checks at a head changes. A release of Dispatch that withheld the event still stored
+Dispatch appends one `check.state_changed` whenever the settled state or supporting result
+references of a `before_merge` check at a head change.
+A failed read of continuous integration (CI) leaves that check's last published state in place.
+If a check has no published state, a failed read leaves it without one. Events for other checks
+can still list it in the set. When repositories share the same commit, a failed read in one
+also preserves the published state of that check at the commit in the others.
+Dispatch retries the read.
+The results routes report failures they encounter when they read CI, regardless of the last state published.
+A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
@@ -453,11 +460,11 @@ or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `s
 check a version of the Verification document adds is, carries `quiet: true` too, since a check
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
-form (`check: null`) there, and it carries `quiet: true` unless the removal made that head ready:
-every state the head still holds is `yes`, and a check it lost was not `yes` there. At a head a
-removal made ready no event is quiet, whichever carries its new set. No other state that
-changes after that start is quiet. The stream keeps every one, so a reader that follows each
-issue's check states, such as the Legion daemon, reads them there.
+form (`check: null`) there. The form is quiet unless the removal can make the head ready.
+Dispatch wakes followers if every remaining check has a pass and a removed check lacked a pass.
+For an unread check, Dispatch uses the last published state when deciding whether to wake
+followers. The results routes still read current evidence. The stream keeps quiet events for
+readers that follow check states, such as the Legion daemon.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
