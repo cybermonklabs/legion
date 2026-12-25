@@ -50,9 +50,6 @@ const LegionObservationsPageQuery = `select issue_key, field, value, observed_at
  limit $8 offset $9`
 
 func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)

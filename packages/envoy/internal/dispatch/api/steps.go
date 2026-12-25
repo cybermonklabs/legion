@@ -116,7 +116,7 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
+	actor, assignee, ok := s.stepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -124,7 +124,7 @@ func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 	if assignee {
 		write.EndCommit = input.EndCommit
 	}
-	s.writeIssueStep(w, r, write, actor, key, assignee, unmade, unchanged)
+	s.writeIssueStep(w, r, write, actor, r.PathValue("key"), assignee, unmade, unchanged)
 }
 
 func (s *server) putIssueStepRating(w http.ResponseWriter, r *http.Request) {
@@ -137,10 +137,11 @@ func (s *server) putIssueStepRating(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, input stepRatingInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
+	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
+	key := r.PathValue("key")
 	if input.Rating == nil {
 		writeError(w, r, apicode.StepInput, fmt.Sprintf(
 			"rating is required: the rating route writes a retro's rating, %d to %d, with its rating_reason", contracts.PlanRatingLeast, contracts.PlanRatingMost))
@@ -164,10 +165,11 @@ func (s *server) putIssueStepExperiment(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Request, input stepExperimentInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
+	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
+	key := r.PathValue("key")
 	if input.Experiment == nil && input.Variant == nil {
 		writeError(w, r, apicode.StepInput,
 			"experiment and variant are required: the experiment route writes the experiment and the variant of the run's issue")
@@ -185,11 +187,12 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	key := r.PathValue("key")
+	if !s.requireIssueV2(w, r, key) {
 		return
 	}
 	input := v2Body[stepCommitsInput](r)
-	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
+	actor, assignee, ok := s.stepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -292,19 +295,6 @@ func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pg
 	WriteJSON(w, http.StatusOK, record)
 }
 
-func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
-	actor, ok := s.requireActor(w, r, supplied)
-	if !ok {
-		return model.Actor{}, "", false
-	}
-	key := r.PathValue("key")
-	if !s.isIssueDaemon(r, actor, key) {
-		writeError(w, r, apicode.StepWriter, "only "+issueDaemonText(record, key))
-		return model.Actor{}, "", false
-	}
-	return actor, key, true
-}
-
 func issueDaemonText(record, key string) string {
 	return fmt.Sprintf(
 		"a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
@@ -325,29 +315,18 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"another writer made, a run of another role or kind, any other field and any other route of the " +
 	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
 
-func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, key string, assignee, ok bool) {
-	key = r.PathValue("key")
+func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, ok := s.actingPerson(w, r)
 		if ok {
 			person, ok = actSessionFromBody(w, r, person, supplied)
 		}
-		return person, key, true, ok
+		return person, true, ok
 	}
 	actor, ok = s.requireActor(w, r, supplied)
-	if !ok {
-		return model.Actor{}, "", false, false
-	}
-	if !s.isIssueDaemon(r, actor, key) {
-		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
-			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
-			issueDaemonText("a step record", key), workflowstore.RoleAcceptance, model.ScopePerson))
-		return model.Actor{}, "", false, false
-	}
-	return actor, key, false, true
+	return actor, false, ok
 }
 
-// refuseAllButTheAssignee refuses a person's acceptance (requireStepWriter) of the issue key unless
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
 	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
@@ -385,9 +364,6 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 }
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {

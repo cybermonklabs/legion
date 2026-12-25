@@ -59,4 +59,6 @@ The daemon's profile and the operator's controller machine install both plugins,
 
 - `.dispatch/architecture/pi-legion.md` at the repository root: the Oh My Pi Legion plugin.
 
+- `.dispatch/architecture/skill-scenario-rig.md` at the repository root: the skill-scenario rig (`scripts/skill-scenarios`) and the test helpers (`test`).
+
 - `.dispatch/architecture/skills.md` at the repository root: the skill catalogs and their distribution.

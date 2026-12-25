@@ -567,10 +567,6 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	}
 }
 
-// Every source route is authAny: an agent session lists, saves, refreshes and removes sources,
-// and a bearer save or removal is attributed to the session its body names. A save and a removal
-// are writes of a setting, so the agent's token holds the settings scope; the shared token, which
-// holds none, is refused the save and still lists and refreshes the sources.
 func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, twoSourceFake())

@@ -559,6 +559,20 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	}
 
 	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run("the rule refuses the unmarked issue pod before its body is read "+path, func(t *testing.T) {
+			rig.requireCreateRefused(t, func() *http.Request {
+				return workerA.presenting(t, http.MethodPost, path, workerAToken, map[string]any{"project": projectA, "title": 7, "force": true})
+			})
+		})
+		t.Run("controller A passes the rule and its body is read before its project is judged "+path, func(t *testing.T) {
+			response := rig.serve(ctrlA.presenting(t, http.MethodPost, path, ctrlAToken1, map[string]any{"project": projectB, "title": 7, "force": true}))
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("a body naming project B whose title is no string: %d %s, want the decoder's 400", response.Code, response.Body.String())
+			}
+		})
+	}
+
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		t.Run("controller B creates in B "+path, func(t *testing.T) {
 			serial++
 			response := rig.serve(ctrlB.presenting(t, http.MethodPost, path, ctrlBToken, map[string]any{

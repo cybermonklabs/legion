@@ -32,9 +32,6 @@ type deliveryPipelinePRChecks struct {
 }
 
 func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	at, err := parseOptionalRFC3339(r.URL.Query(), "at", s.clock().Now().UTC())
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())

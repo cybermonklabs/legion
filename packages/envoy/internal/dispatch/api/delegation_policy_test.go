@@ -47,7 +47,7 @@ func delegationInventoryRead(route apiRoute) bool {
 }
 
 func delegationInventoryNeedsScope(route apiRoute) bool {
-	if len(route.OAuthScopes) != 0 {
+	if len(route.Caller.scopes()) != 0 {
 		return true
 	}
 	for _, rule := range route.Authorities {
@@ -92,6 +92,14 @@ func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute
 	return request
 }
 
+func callerRefusesEveryToken(rule callerRule) bool {
+	switch rule.Kind {
+	case callerBrowser, callerBrowserSignIn:
+		return true
+	}
+	return false
+}
+
 func TestDelegationPolicyInventory(t *testing.T) {
 	t.Parallel()
 	listenerURL, sends := delegationListener(t, nil)
@@ -131,7 +139,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			admitted := route.CallerIntrospection || delegationInventoryRead(route) || delegationComputationRows[name] || delegationOperationRows[name]
-			browserOnly := admitted && route.Auth == authBrowser
+			refusesTokens := admitted && callerRefusesEveryToken(route.Caller)
 			key := fmt.Sprintf("delegation-inventory-%d", index)
 			beforeKeys := delegationKeyCount(t, rig.database, key)
 			ran := 0
@@ -139,6 +147,17 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			probeRoute.Handler = func(w http.ResponseWriter, _ *http.Request) {
 				ran++
 				w.WriteHeader(http.StatusNoContent)
+			}
+			switch route.Caller.Kind {
+			case callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
+				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore:
+				if admitted {
+					probeRoute.Caller = callerRule{Kind: callerSignedIn}
+				}
+			case callerAdmin:
+				probeRoute.Caller = callerRule{Kind: callerPerson}
+			case callerAdminApprove:
+				probeRoute.Caller = callerRule{Kind: callerPersonApprove}
 			}
 			response := httptest.NewRecorder()
 			probe := delegationInventoryProbe(t, caller, route, scene, token, key)
@@ -149,18 +168,19 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			} else {
 				rig.served.routeHandler(probeRoute).ServeHTTP(response, probe)
 			}
-			if !admitted || browserOnly {
+			if !admitted || refusesTokens {
 				if ran != 0 {
 					t.Fatalf("refused chain ran its handler %d times; want none", ran)
 				}
 				requireRefusal := func(what string, response *httptest.ResponseRecorder) {
 					t.Helper()
-					if !browserOnly {
+					if !refusesTokens {
 						requireDelegationRefusal(t, what, response)
 						return
 					}
-					if why := notTheGatesRefusal(response, browserSignInCode, ""); why != "" {
-						t.Fatalf("%s %s, want 403 %s", what, why, browserSignInCode)
+					code := route.Caller.refusalCode().Name()
+					if why := notTheGatesRefusal(response, code, ""); why != "" {
+						t.Fatalf("%s %s, want its caller rule's 403 %s", what, why, code)
 					}
 				}
 				requireRefusal("chain "+name, response)
@@ -206,7 +226,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 		}
 		return mounted
 	}
-	rank := routeRow{Method: http.MethodPost, Pattern: "/widget-ranks", Auth: authAny, Resource: "widget-ranks", Kind: kindComputation}
+	rank := routeRow{Method: http.MethodPost, Pattern: "/widget-ranks", Caller: callerRule{Kind: callerSignedIn}, Resource: "widget-ranks", Kind: kindComputation}
 	t.Run("a computation at both versions", func(t *testing.T) {
 		table := marked(rank)
 		if faults := applyDelegationPolicy(table, nil); len(faults) != 0 {
@@ -226,7 +246,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 	successorOfAFile := rank
 	successorOfAFile.Versions = onlyV2
 	routeFile := apiRoute{
-		routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets/rank", Auth: authAny},
+		routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets/rank", Caller: callerRule{Kind: callerSignedIn}},
 		Version:  apiV1, Successor: successorIs(http.MethodPost, "/widget-ranks"),
 	}
 	for _, refused := range []struct {

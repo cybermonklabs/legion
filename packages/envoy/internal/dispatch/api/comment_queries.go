@@ -26,9 +26,6 @@ import (
 )
 
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerCommentList(
 		w, r,
 		issueOwner(r.PathValue("key")),
@@ -257,7 +254,7 @@ type commentReadQuery struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -269,7 +266,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -277,7 +274,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComment) (string, error) {
+func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment shapedComment) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil
 	}
@@ -294,11 +291,13 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 	if err != nil || route.Kind != "role" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
+	if !caller.Proven || caller.Kind != "session" || caller.ID != session {
+		return "", nil
+	}
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
 		return "", err
 	}
-	principal := s.callerPrincipal(r)
 	if principal == "" {
 		return "", nil
 	}
@@ -313,7 +312,7 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
 			return "", nil
 		}
-		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
+		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, caller, principal)
 		if err != nil {
 			return "", err
 		}

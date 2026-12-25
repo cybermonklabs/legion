@@ -38,7 +38,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 func approveRows(served *server) []apiRoute {
 	var rows []apiRoute
 	for _, route := range served.routes() {
-		if slices.Contains(route.OAuthScopes, model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
+		if slices.Contains(route.Caller.scopes(), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {
 			rows = append(rows, route)
@@ -49,7 +49,7 @@ func approveRows(served *server) []apiRoute {
 
 func approveProbeBody(t *testing.T, route apiRoute) json.RawMessage {
 	t.Helper()
-	if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
+	if slices.Contains(route.Caller.scopes(), model.ScopeApprove) {
 		return json.RawMessage(routeProbeBody(route))
 	}
 	for _, rule := range route.Authorities {
@@ -88,7 +88,7 @@ func unionArmBody(t *testing.T, route apiRoute, arm string) json.RawMessage {
 func newCredentialRelayRig(t *testing.T) (*fakeBrokerRig, *brokerTokenRig) {
 	t.Helper()
 	credentials := newFakeBrokerRig(t)
-	return credentials, newBrokerTokenRigOn(t, testServerOptions{agentSecretsURL: credentials.server.URL})
+	return credentials, newBrokerTokenRigOn(t, testServerOptions{agentSecretsURL: credentials.server.URL, admins: []string{brokerTestPerson}})
 }
 
 func TestNoBrokerTokenGetsApprove(t *testing.T) {
@@ -146,7 +146,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 				t.Fatalf("%s %s: the broker tokens' requests reached the secrets broker %d times, want none", route.Method, route.Pattern, reached)
 			}
 			browser := rig.serve(withPerson(brokerRequest(t, route.Method, path, body, "", ""), brokerTestPerson))
-			if refused, why := authRefusal(browser); refused {
+			if refused, why := authRefusal(browser, route.Caller); refused {
 				t.Fatalf("%s %s refuses %s's browser session with %s: %s", route.Method, route.Pattern, brokerTestPerson, why, browser.Body.String())
 			}
 		})
@@ -278,7 +278,7 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 						t.Error("the refused request reached the broker or wrote a personal token")
 					}
 					browser := rig.serve(withPerson(brokerRequest(t, route.Method, target, body, "", ""), brokerTestPerson))
-					assertPastBoxApproveGate(t, browser)
+					assertPastBoxApproveGate(t, route, browser)
 				})
 			}
 		}
@@ -291,29 +291,51 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 		t.Errorf("refused credential writes claimed %d idempotency keys, want none", claimed)
 	}
 	t.Run("dismissed", func(t *testing.T) {
+		const stateRow = "PUT /api/v2/credential-requests/{id}/state"
+		at := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == stateRow })
+		if at < 0 {
+			t.Fatalf("the table mounts no %s", stateRow)
+		}
 		before := broker.calls
 		response := rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/credential-requests/"+kinds[0].id+"/state", token,
 			map[string]string{"state": "dismissed"}))
-		assertPastBoxApproveGate(t, response)
+		assertPastBoxApproveGate(t, routes[at], response)
 		if broker.calls != before+1 {
 			t.Errorf("dismissed reached the broker %d times, want 1", broker.calls-before)
 		}
 	})
+	const member = "member@example.com"
+	seedMember(t, rig.database, rig.deps, member, "full", "")
 	for _, route := range approveRows(rig.served) {
 		name := route.Method + " " + route.Pattern
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
-		t.Run("allowed "+name, func(t *testing.T) {
-			response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))
-			assertPastBoxApproveGate(t, response)
+		if route.Caller.Kind != callerAdminApprove {
+			t.Run("allowed "+name, func(t *testing.T) {
+				response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))
+				assertPastBoxApproveGate(t, route, response)
+			})
+			continue
+		}
+		t.Run("refused "+name, func(t *testing.T) {
+			target := strings.ReplaceAll(routeProbePath(route.Pattern), "{email}", member)
+			body := map[string]string{"member_kind": "full"}
+			response := rig.serve(caller.presenting(t, route.Method, target, token, body))
+			if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.AdminRequired.Name() {
+				t.Fatalf("%s under the confirmed box token answered %d %s, want 403 ADMIN_REQUIRED", name, response.Code, response.Body.String())
+			}
+			browser := rig.serve(withPerson(brokerRequest(t, route.Method, target, body, "", ""), brokerTestPerson))
+			if browser.Code != http.StatusOK {
+				t.Fatalf("%s from %s's browser answered %d %s, want 200", name, brokerTestPerson, browser.Code, browser.Body.String())
+			}
 		})
 	}
 }
 
-func assertPastBoxApproveGate(t *testing.T, response *httptest.ResponseRecorder) {
+func assertPastBoxApproveGate(t *testing.T, route apiRoute, response *httptest.ResponseRecorder) {
 	t.Helper()
-	refused, _ := authRefusal(response)
+	refused, _ := authRefusal(response, route.Caller)
 	if refused || (response.Code == http.StatusForbidden &&
 		decodeBody[refusalAnswer](t, response).Code == apicode.BrowserSignInRequired.Name()) {
 		t.Errorf("request did not pass the gate: %d %s", response.Code, response.Body.String())
@@ -336,7 +358,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	}
 	probed := 0
 	for _, route := range rig.served.routes() {
-		if !slices.Contains(route.OAuthScopes, model.ScopePerson) {
+		if !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -362,7 +384,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 		})
 	}
 	if probed == 0 {
-		t.Fatal("no route's OAuthScopes name person: the walk held nothing to the rule")
+		t.Fatal("no route's caller rule implies person: the walk held nothing to the rule")
 	}
-	t.Logf("%d routes' OAuthScopes name person", probed)
+	t.Logf("%d routes' caller rules imply person", probed)
 }

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: projectPrivacyStatePattern, Auth: authAny,
+		Method: http.MethodGet, Pattern: projectPrivacyStatePattern, Caller: callerRule{Kind: callerPrivacyStore},
 		Sight: sightPath, PrivacyStoresReach: true,
 		Description: "Read the project's current privacy state and revision from the database. " +
 			"Only a verified service account listed in DISPATCH_PRIVACY_STORES can read it. " +

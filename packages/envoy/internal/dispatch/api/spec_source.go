@@ -104,9 +104,6 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	pool, err := s.readyPool()
 	if err != nil {

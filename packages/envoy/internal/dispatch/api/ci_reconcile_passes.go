@@ -9,9 +9,6 @@ import (
 )
 
 func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	passes, err := recentCIPasses(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

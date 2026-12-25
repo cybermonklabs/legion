@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/results", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/results", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +

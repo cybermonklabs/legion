@@ -468,6 +468,20 @@ export const DOCUMENT_TEXT_GLUE = {
   refusal: namedRefusal("document-text glue"),
 } as const satisfies Glue;
 
+export const ADMITTED_CALLER_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_admitted_caller.go",
+  declarations: { admittedCallerKey: linesOf(/^type admittedCallerKey\b.*$/gm) },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-admitted-caller.go",
+      declares: { admittedCallerKey: /^type admittedCallerKey struct\{\}/ },
+    },
+    undeclared: { source: "dispatch-blocks-api-without-admitted-caller.go", declares: {} },
+  },
+  refusal: namedRefusal("admitted-caller glue"),
+} as const satisfies Glue;
+
 export const BLOCK_ID_GLUE = {
   reads: "pmdoc",
   placed: "internal/dispatch/pmdoc/skill_scenarios_block_ids.go",
@@ -552,6 +566,7 @@ type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
+type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
@@ -620,6 +635,14 @@ export function documentTextGlue(
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
 
+export function admittedCallerGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): AdmittedCallerGlue {
+  return formSource(ADMITTED_CALLER_GLUE, module, commit, api);
+}
+
 export function blockIdGlue(
   module: string,
   commit: string,
@@ -656,6 +679,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
   DOCUMENT_TEXT_GLUE,
+  ADMITTED_CALLER_GLUE,
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
@@ -676,6 +700,7 @@ export type ParserBuildForms = {
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
   documentTextGlue: DocumentTextGlue;
+  admittedCallerGlue: AdmittedCallerGlue;
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
@@ -711,6 +736,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
       documentTextGlue: documentTextGlue(module, commit, code.api),
+      admittedCallerGlue: admittedCallerGlue(module, commit, code.api),
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
@@ -740,6 +766,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
+    placed(ADMITTED_CALLER_GLUE.placed, forms.admittedCallerGlue),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),

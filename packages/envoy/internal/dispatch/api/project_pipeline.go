@@ -42,9 +42,6 @@ type projectPipelineResponse struct {
 }
 
 func (s *server) getProjectPipeline(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	now := s.clock().Now().UTC()
 	at, err := v2Query[projectPipelineQuery](r).atOr(now)
 	if err != nil {

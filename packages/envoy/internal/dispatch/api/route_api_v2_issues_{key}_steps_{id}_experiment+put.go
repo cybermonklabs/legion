@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/experiment", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/experiment", Caller: callerRule{Kind: callerLegionDaemon, Record: "a step record"}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Write the experiment and the variant of a run's issue, a bearer naming its session in actor: experiment is the experiment a " +
 			"draw put the issue in and variant the variant it drew there, each a name of 1 to 32 characters of a-z, " +
@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"which the record holds as sent answers the record and writes nothing. A body naming neither, one naming " +
 			"one alone, and a name outside its form are 400 STEP_INPUT naming the field, an id whose record is a run " +
 			"of another issue 409 STEP_OTHER_ISSUE, and a write that names no identity to an id no record has 404 " +
-			"STEP_NOT_FOUND; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+			"STEP_NOT_FOUND; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
 		Handler:  s.putIssueStepExperimentV2,
 		Resource: "experiment", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: stepExperimentInput{}},

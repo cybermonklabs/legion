@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/workflow-changes", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/workflow-changes", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:    sightFiltered,
 		Resource: "workflow-changes", Kind: kindReport, Read: readNoHistory,
 		Description: "The writes of issues' plans and of runs of their acceptance steps in a UTC day, oldest first by the " +

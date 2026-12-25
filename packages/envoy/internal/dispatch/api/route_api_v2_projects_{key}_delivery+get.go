@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/delivery", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/projects/{key}/delivery", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "A project's Delivery numbers over [from, to) (RFC3339; default the last 7 days, at most 84), each as the " +

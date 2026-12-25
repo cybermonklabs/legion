@@ -424,11 +424,10 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
-	actor, signedIn, err := s.optionalActor(r)
 	authTimeOf(r.Context()).observe()
 	liveUpgradeResolved(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, signedIn, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
@@ -571,9 +570,6 @@ func (s *server) rotateLiveSockets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) shutLiveSockets(w http.ResponseWriter, r *http.Request, hook string) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hook})
 }
 

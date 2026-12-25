@@ -255,18 +255,18 @@ func (rig *privateProjectRig) settleRewrite(t *testing.T, ask string) {
 	}
 }
 
-func answersCode(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
+func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
 	t.Helper()
 	if answer.Code < 400 {
 		return false
 	}
 	got, _ := refusalOf(t, answer)
-	return got == code.Name() || got == code.V1Name()
+	return answersCode(got, code)
 }
 
 func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
-	return len(route.OAuthScopes) > 0 && answer.Code == http.StatusForbidden && answersCode(t, answer, apicode.OAuthScopeRequired)
+	return len(route.Caller.scopes()) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
@@ -348,11 +348,11 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		refused, listed := c.caller.refuses[c.write.route]
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:
-		case c.write.twin && answersCode(t, taken, apicode.IDAmbiguous):
+		case c.write.twin && answerRefusesWith(t, taken, apicode.IDAmbiguous):
 			t.Logf("CONTROL %s: the conversation's own session, who sees both asks, is answered that the short id names two, %d %s", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		case refusedForScope(t, routes[c.write.route], taken) && refusedForScope(t, routes[c.write.route], hidden):
 			t.Logf("CONTROL %s: refused the scope its route needs, %d %s, as the unlisted person's request was", name, taken.Code, strings.TrimSpace(taken.Body.String()))
-		case listed && answersCode(t, taken, refused):
+		case listed && answerRefusesWith(t, taken, refused):
 			t.Logf("CONTROL %s: refused its credential, %d %s, as the route refuses it for any ask", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		default:
 			t.Errorf("%s, by the person the access list names: %d %s, want the write taken", name, taken.Code, strings.TrimSpace(taken.Body.String()))

@@ -498,9 +498,8 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 }
 
 func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !human {
@@ -509,8 +508,8 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		actor, err = bearerSessionActor(r, actor, input.Actor)
-		if err != nil {
+		var err error
+		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

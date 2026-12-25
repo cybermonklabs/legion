@@ -38,9 +38,8 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	session, err := requestSessionID(r)

@@ -504,9 +504,6 @@ type goingCatalogueBody struct {
 }
 
 func (s *server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	actions := s.going.Actions()
 	WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
 }

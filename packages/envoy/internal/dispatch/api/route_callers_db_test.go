@@ -1,0 +1,518 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func init() {
+	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge, finish: callerFinish,
+		passes: []string{passGate, passMalformed, passRuleTable}}
+}
+
+const (
+	passGate      = "pass (b): each refusal is the router's, before the handler, or a listed check of a request value"
+	passMalformed = "pass (c): a caller the router refuses before reading its request is refused whatever its query, body and path ids"
+	passRuleTable = "pass (d): each route's rule admits and refuses each caller as callerRuleTable states"
+)
+
+const (
+	decisionBeforeSight = "decided difference at point 4 of dispatch://INFRA-7328/comment/1ab99368-fa98-42ea-a453-4dfe23f33cbc: " +
+		"the caller gate answers a member before the sight gate"
+	decisionFollowerHidden = "decided difference in class 1 of R1 of spec v11, at dispatch://INFRA-7328/comment/a38bc0d2-13ac-4fdd-9e65-305ba71f0504: " +
+		"the follower rule refuses an ask that E1 marked hidden as it refuses a missing one"
+	decisionDaemonPerson = "decided difference in class 2 of R1 of spec v11 (dispatch://INFRA-7328/spec#b-r-declared), " +
+		"for the reason of dispatch://INFRA-7328/comment/34617589-2345-432c-9cc5-f5ea40a93c36: a Legion daemon's rule refuses " +
+		"a credential that holds person before E1's layers"
+	decisionBeforeActorCheck = "decided difference in class 2 of R1 of spec v11 (dispatch://INFRA-7328/spec#b-r-declared): " +
+		"an early check of the rule refuses before the base's actor check"
+	decisionUnkeyed = "decided difference at dispatch://INFRA-7328/comment/9c6bc8d8-141c-4c4c-98ac-8d83f33fb022: " +
+		"a request with no credential gets the rule's 401 whether or not it carries an Idempotency-Key"
+	decisionKeyUnnamed = "decided difference at dispatch://INFRA-7328/comment/0a781c73-b398-4c8a-aac7-f7e1500fd7e7: " +
+		"the router's refusal of a keyed write names no key and stores nothing under it"
+)
+
+func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {
+	rule := mount.rule()
+	switch kind.id {
+	case "restricted", "outsider":
+		sight := want.Status == http.StatusNotFound ||
+			want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.RestrictedMember)
+		if browser, refused := mount.refusesAlicesBrowser(base); sight && refused {
+			return decisionBeforeSight, want.reply().refusedAs(browser), true
+		}
+	case "personal-person", "personal-person-login", "personal-person-approve", "person-elsewhere":
+		daemon := rule.Kind == callerLegionDaemon || rule.Kind == callerRoleHolderDaemon
+		invalid := want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.ActorSessionMismatch)
+		missing := want.Status == http.StatusNotFound && want.Code == mount.codeName(apicode.IssueNotFound)
+		if browser, refused := mount.refusesAlicesBrowser(base); daemon && (missing || invalid) && refused {
+			if invalid {
+				return decisionBeforeActorCheck, want.reply().refusedAs(browser), true
+			}
+			return decisionDaemonPerson, want.reply().refusedAs(browser), true
+		}
+	case "none-unkeyed":
+		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
+			return decisionUnkeyed, want.reply().refusedAs(keyed.reply()), true
+		}
+	}
+	if code := rule.refusalCode(); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
+		if seen, ok := public(kind.id); ok && seen.Status == http.StatusForbidden && seen.Code == mount.codeName(code) {
+			if rule.Kind == callerFollower {
+				return decisionFollowerHidden, want.reply().refusedAs(seen.reply()), true
+			}
+			return decisionBeforeSight, want.reply().refusedAs(seen.reply()), true
+		}
+	}
+	if expected := want.reply(); expected.namesKey && expected.status >= http.StatusBadRequest {
+		expected.namesKey = false
+		if got == expected {
+			return decisionKeyUnnamed, expected, true
+		}
+	}
+	return "", callerReply{}, false
+}
+
+func (reply callerReply) refusedAs(refusal callerReply) callerReply {
+	reply.status, reply.code, reply.namesKey = refusal.status, refusal.code, false
+	return reply
+}
+
+func (mount callerMount) refusesAlicesBrowser(base func(string) (callerAnswer, bool)) (callerReply, bool) {
+	rule := mount.rule()
+	code := rule.refusalCode()
+	browser, ok := base("cookie")
+	if !ok || code.IsZero() || rule.refusalIsLate(true) || browser.Status != http.StatusForbidden || browser.Code != mount.codeName(code) {
+		return callerReply{}, false
+	}
+	return browser.reply(), true
+}
+
+func (mount callerMount) rule() callerRule {
+	if mount.socket {
+		return declaredSocket(mount.pattern).Caller
+	}
+	return mount.route.Caller
+}
+
+func (mount callerMount) codeName(code apicode.Code) string {
+	name, _, _ := codePair(cmp.Or(mount.route.Version, apiV1), code)
+	return name
+}
+
+type callerCredential struct {
+	resolves, person, hidden bool
+	session                  bool
+	admission, ruleAdmission callerAdmission
+	unasked                  error
+}
+
+func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capturedCaller, built callerBuilt) callerCredential {
+	t.Helper()
+	call, resolves := w.callOf(t, mount, kind, built.send, built.target)
+	if !resolves {
+		return callerCredential{}
+	}
+	credential := callerCredential{resolves: true, person: call.holds(model.ScopePerson), hidden: call.hidden, session: provesControllerSession(call.actor)}
+	credential.admission = call.admission(w, mount)
+	asked := kind.present(t, w, built.send.rekeyed(), built.target)
+	for name, value := range call.path {
+		asked.SetPathValue(name, value)
+	}
+	route := mount.route
+	if mount.socket {
+		route = apiRoute{routeRow: routeRow{Method: mount.method, Pattern: mount.pattern, Caller: mount.rule()}}
+	}
+	if route.decoded() {
+		decoded, err := decodeV2Request(asked, route)
+		if err != nil {
+			credential.unasked = fmt.Errorf("the route's decoder refuses the request: %w", err)
+			return credential
+		}
+		asked = decoded
+	}
+	credential.ruleAdmission = callerExpect(w.served.callerRuleAdmits(route, asked, call.actor, call.human))
+	return credential
+}
+
+var limitedTokenRefusals = []apicode.Code{apicode.ReadOnlyToken, apicode.AsOfTokenNotServed, apicode.ResultsOnlyToken, apicode.ApproveOnlyToken}
+
+func (mount callerMount) routerRefusal(reply callerReply, credential callerCredential) (string, bool) {
+	switch {
+	case !credential.resolves && reply.status == http.StatusUnauthorized:
+		return "a credential that does not resolve, 401", true
+	case !credential.resolves:
+		return "", false
+	case reply.status == http.StatusConflict && reply.code == mount.codeName(apicode.LoginChanged):
+		return "the login check of a write, 409 " + reply.code, true
+	case reply.status == http.StatusForbidden && reply.code == mount.codeName(apicode.SignInRequired):
+		return "the sign-in check of a write, 403 " + reply.code, true
+	case reply.status == http.StatusForbidden && reply.code == mount.codeName(apicode.ApproveOnlyToken) && mount.route.ApproveOnly:
+		return "the approve-only gate of a state or an ask's kind, 403 " + reply.code, false
+	case reply.status == http.StatusForbidden && slices.ContainsFunc(limitedTokenRefusals, func(code apicode.Code) bool { return reply.code == mount.codeName(code) }):
+		return "the limited-token gate, 403 " + reply.code, true
+	}
+	if refusal, own := mount.refusedByRule(reply, credential); refusal != "" {
+		return refusal, !own || credential.admission != callerRefusesLate
+	}
+	switch {
+	case reply.status != http.StatusForbidden:
+	case reply.code == mount.codeName(apicode.ProjectScope) || reply.code == mount.codeName(apicode.ProjectScopeDeployment):
+		return "the project check, 403 " + reply.code, false
+	case reply.code == mount.codeName(apicode.RestrictedMember):
+		return "the sight gate, 403 " + reply.code, false
+	}
+	return "", false
+}
+
+func (mount callerMount) refusedByRule(reply callerReply, credential callerCredential) (string, bool) {
+	rule := mount.rule()
+	switch {
+	case reply.status == http.StatusUnauthorized && mount.socket && mount.pattern == documentSocketPath.Pattern() && credential.admission != callerAdmits:
+		return "the caller rule, 401", false
+	case reply.status != http.StatusForbidden:
+		return "", false
+	}
+	if code := rule.refusalCode(); !code.IsZero() && reply.code == mount.codeName(code) {
+		if credential.admission == callerAdmits {
+			return "", false
+		}
+		return "the caller rule, its own 403 " + reply.code, true
+	}
+	switch {
+	case reply.code == mount.codeName(apicode.OAuthScopeRequired) && rule.alternative() == controllerRule && credential.session:
+		return "the caller rule's controller gate, 403 " + reply.code + " of a scope it needs", true
+	case reply.code == mount.codeName(apicode.OAuthScopeRequired):
+		for _, scope := range rule.scopes() {
+			if reply.challenge == insufficientScopeChallenge(scope) {
+				return "the caller rule, 403 " + reply.code + " of a scope it needs", false
+			}
+		}
+	case reply.code == mount.codeName(apicode.SessionScope) && rule.Kind == callerOwnSession:
+		return "the caller rule, 403 " + reply.code, false
+	}
+	if reply.code == mount.codeName(apicode.OAuthScopeRequired) && rule.Kind == callerPersonalCredential &&
+		reply.challenge == insufficientScopeChallenge(model.ScopePerson) && credential.admission != callerAdmits {
+		return "the caller rule, 403 " + reply.code + " of the person scope its late part needs", true
+	}
+	return "", false
+}
+
+type callerVerified struct {
+	identity.PrincipalIdentity
+	login string
+}
+
+func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal, bool, error) {
+	if email == i.login {
+		return auth.Principal{Issuer: callerPrincipal.Issuer, Subject: "callers-subject-" + email}, true, nil
+	}
+	return i.PrincipalIdentity.Principal(r, email)
+}
+
+func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
+	t.Helper()
+	rule := mount.rule()
+	row := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
+		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(), Projects: w.server.projectsSetting()}
+	where := row.where()
+	var probed struct {
+		sent  bool
+		reply callerReply
+		ran   int
+		key   string
+	}
+	probe := func() (callerReply, int, string) {
+		if !probed.sent {
+			request := kind.present(t, w, built.send.rekeyed(), built.target)
+			probed.sent, probed.key = true, request.Header.Get(contracts.IdempotencyKeyHeader)
+			probed.reply, probed.ran = w.probe(t, mount, request)
+		}
+		return probed.reply, probed.ran, probed.key
+	}
+	if keyedMethod(mount.route) && want.status >= http.StatusBadRequest {
+		reply, ran, key := probe()
+		base, _ := run.baseOf(row)(kind.id)
+		switch {
+		case key == "":
+		case ran == 0:
+			if !w.keyless(t, want, built.sentKey) || !w.keyless(t, reply, key) {
+				run.fail(passGate, "%s: the router refuses it, %s, and its refusal through the route's own chain, %s, names a key or leaves a row under the key its request sent",
+					where, want, reply)
+			} else {
+				run.count(passGate, "a refusal of the router's of a keyed write, naming no key and leaving no row, "+rule.Kind.String())
+			}
+		case base.NamesKey && !want.namesKey:
+			run.fail(passGate, "%s: the base answered %s and the head %s, naming no key, which only a refusal of the router's does; the route's own chain ran the handler %d times",
+				where, base.reply(), want, ran)
+		}
+	}
+	credential := w.credentialOf(t, mount, kind, built)
+	if credential.resolves {
+		switch _, inTable := callerRuleTable[rule.Kind]; {
+		case !inTable:
+			run.fail(passRuleTable, "%s: callerRuleTable states no rule of the kind %s", where, rule.Kind)
+		case credential.unasked != nil:
+			run.fail(passRuleTable, "%s: the head's %s rule could not be asked: %v", where, rule.Kind, credential.unasked)
+		case credential.admission != credential.ruleAdmission:
+			run.fail(passRuleTable, "%s: callerRuleTable says the %s rule %s, and the head's rule %s", where, rule.Kind, credential.admission, credential.ruleAdmission)
+		default:
+			run.count(passRuleTable, rule.Kind.String()+" "+credential.admission.String())
+		}
+	}
+	if credential.hidden && credential.admission != callerAdmits && strings.Contains(mount.pattern, "{id}") {
+		id := mount.pathValue(built.send.target, "{id}")
+		missing := built.send.rekeyed()
+		missing.target = strings.Replace(missing.target, id, uuid.NewString(), 1)
+		request := kind.present(t, w, missing, built.target)
+		key := request.Header.Get(contracts.IdempotencyKeyHeader)
+		switch reply := w.send(t, mount, request); {
+		case reply != want:
+			run.fail(passGate, "%s: on an ask the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want, missing.target, reply)
+		case keyedMethod(mount.route) && !w.keyless(t, reply, key):
+			run.fail(passGate, "%s: on an ask nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.target, reply)
+		default:
+			run.count(passGate, "a hidden ask answered as a missing one, "+rule.Kind.String())
+		}
+	}
+	refused := want.status == http.StatusUnauthorized || want.status == http.StatusForbidden ||
+		want.status == http.StatusConflict && want.code == mount.codeName(apicode.LoginChanged)
+	if !refused {
+		run.count(passGate, "no refusal of a caller, not judged")
+		return
+	}
+	refusal, early := mount.routerRefusal(want, credential)
+	if refusal == "" {
+		vary := callerVary{w: w, mount: mount, kind: kind, built: built, sent: &callerSent{}}
+		if entry, check, listed := mount.valueCheck(want); listed {
+			if credential.hidden && !w.server.public && !mount.hook {
+				run.count(passGate, "a check of a request value, varied where the caller sees the ask its path names")
+				return
+			}
+			if check.unvaried != nil {
+				if why := check.unvaried(t, vary); why != "" {
+					run.count(passGate, "a check of a request value, not varied: "+why)
+					return
+				}
+			}
+			maker := "a handler's"
+			if check.layer != nil && check.layer(mount, credential) {
+				maker = "a router layer's"
+				if reply, ran, _ := probe(); ran > 0 || reply != want {
+					run.fail(passGate, "%s: the base answered %s, which %s gives in a layer of the router, and the route's own chain answered %s and ran the handler %d times",
+						where, want, check.check, reply, ran)
+					return
+				}
+			}
+			moved := check.vary(t, vary)
+			if vary.sent.unsent != "" {
+				run.fail(passGate, "%s: the base answered %s, which %s gives for %s, and its value cannot be changed to one it admits: %s",
+					where, want, check.check, check.value, vary.sent.unsent)
+				return
+			}
+			answer, moves := vary.moved(t, check, moved)
+			if !moves {
+				run.fail(passGate, "%s: the base answered %s, which %s gives for %s, and sent with that value changed to one it admits it is answered %s, want %s",
+					where, want, check.check, check.value, moved, answer)
+				return
+			}
+			run.reach(entry)
+			run.count(passGate, maker+" check of a request value, answered "+answer+" once its value changes, "+check.check)
+			return
+		}
+		if entry, check, listed := mount.handlerCheck(want); listed {
+			run.reach(entry)
+			if admitted := check.admit(t, vary); !admitted.succeeded() {
+				run.fail(passGate, "%s: the base answered %s, which %s gives, and on a server whose state it admits it is answered %s, want a 2xx",
+					where, want, check.check, admitted)
+				return
+			}
+			run.count(passGate, "a decided check of the server's own state, answered a 2xx once that state admits the caller, "+check.check)
+			return
+		}
+		whose := "whose credential resolves"
+		if !credential.resolves {
+			whose = "whose credential does not resolve"
+		}
+		run.fail(passGate, "%s: the base answered %s to a caller %s, which is neither a refusal of the router's "+
+			"(the limited-token gate, the login and sign-in checks of a write, the route's caller rule %s, the project check, the sight gate), "+
+			"nor a check that callerValueChecks or callerHandlerChecks names, nor a decided difference", where, want, whose, rule.Kind)
+		return
+	}
+	reply, ran, _ := probe()
+	switch {
+	case ran > 0:
+		run.fail(passGate, "%s: the base answered %s, %s, and the handler ran %d times through the route's own chain", where, want, refusal, ran)
+	case reply != want:
+		run.fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want, refusal, reply)
+	}
+	run.count(passGate, "refused by "+refusal)
+	if !early {
+		return
+	}
+	for _, spoil := range callerSpoils {
+		spoiled, applies := spoil.spoil(mount, built.send.rekeyed())
+		if !applies {
+			continue
+		}
+		request := kind.present(t, w, spoiled, built.target)
+		key := request.Header.Get(contracts.IdempotencyKeyHeader)
+		answer, ran := w.probe(t, mount, request)
+		switch {
+		case ran > 0 || answer != want:
+			run.fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
+				where, spoil.name, spoiled.method, spoiled.target, answer, ran, want, refusal)
+		case keyedMethod(mount.route) && !w.keyless(t, answer, key):
+			run.fail(passMalformed, "%s with %s (%s %s): answered %s and left a row under the key its request sent", where, spoil.name, spoiled.method, spoiled.target, answer)
+		}
+		run.count(passMalformed, spoil.name+", "+rule.Kind.String())
+	}
+}
+
+var callerSpoils = []struct {
+	name  string
+	spoil func(mount callerMount, send callerSend) (callerSend, bool)
+}{
+	{name: "a query that does not decode", spoil: func(_ callerMount, send callerSend) (callerSend, bool) {
+		path, query, _ := strings.Cut(send.target, "?")
+		send.target = path + "?" + callerMalformedQuery
+		if query != "" {
+			send.target += "&" + query
+		}
+		return send, true
+	}},
+	{name: "a body that is no JSON", spoil: func(_ callerMount, send callerSend) (callerSend, bool) {
+		send.body, send.raw, send.contentType = nil, []byte(callerMalformedBody), "application/json"
+		return send, true
+	}},
+	{name: "path ids that name nothing", spoil: func(mount callerMount, send callerSend) (callerSend, bool) {
+		spoiled := mount.spoiledPath(send.target)
+		if spoiled == send.target {
+			return send, false
+		}
+		send.target = spoiled
+		return send, true
+	}},
+}
+
+const callerMalformedQuery = asOfParameter + "=%zz&zz_undeclared=1"
+
+const callerMalformedBody = `{"zz`
+
+const callerSpoiledID = "zz-spoiled-0"
+
+func (mount callerMount) spoiledPath(target string) string {
+	facts := mount.rule().Kind.facts()
+	decides := facts.ownSession || facts.path == "session_id"
+	path, query, queried := strings.Cut(target, "?")
+	values := strings.Split(path, "/")
+	for at, segment := range strings.Split(mount.pattern, "/") {
+		if at >= len(values) || !strings.HasPrefix(segment, "{") || decides && segment == "{session_id}" {
+			continue
+		}
+		if strings.HasSuffix(segment, "...}") {
+			values = append(values[:at], callerSpoiledID)
+			break
+		}
+		values[at] = callerSpoiledID
+	}
+	spoiled := strings.Join(values, "/")
+	if queried {
+		spoiled += "?" + query
+	}
+	return spoiled
+}
+
+func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Request) (callerReply, int) {
+	t.Helper()
+	ran := 0
+	counter := func(rw http.ResponseWriter, _ *http.Request) {
+		ran++
+		rw.WriteHeader(http.StatusNoContent)
+	}
+	mux := http.NewServeMux()
+	switch {
+	case !mount.socket:
+		route := mount.route
+		route.Handler = counter
+		mux.HandleFunc(mount.name(), w.served.routeHandler(route))
+	case mount.pattern == liveSocketPattern:
+		mux.Handle(mount.name(), w.served.liveSocketHandler(counter))
+	default:
+		mux.Handle(mount.name(), w.served.documentSocketHandler(callerProbedDocuments{documentSocket: w.deps.Docs.(documentSocket), serve: counter}))
+	}
+	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key), ran
+}
+
+func (w *callerWorld) keyless(t *testing.T, reply callerReply, key string) bool {
+	t.Helper()
+	if reply.namesKey {
+		return false
+	}
+	if key == "" {
+		return true
+	}
+	var rows int
+	if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
+		t.Fatalf("count the rows under the key %s: %v", key, err)
+	}
+	return rows == 0
+}
+
+type callerProbedDocuments struct {
+	documentSocket
+	serve http.HandlerFunc
+}
+
+func (d callerProbedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.serve(w, r) }
+
+func callerFinish(run *callerRun) {
+	callerListedChecksReached(run)
+	var daemon []string
+	for _, route := range (&server{}).routes() {
+		if kind := route.Caller.Kind; kind == callerLegionDaemon || kind == callerRoleHolderDaemon {
+			daemon = append(daemon, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(daemon)
+	if listed := slices.Sorted(slices.Values(callerDaemonMounts)); !slices.Equal(listed, daemon) {
+		run.fail(passRuleTable, "callerDaemonMounts names %v, and the routes whose rule is a Legion daemon's are %v", listed, daemon)
+	}
+}
+
+func (run *callerRun) reach(entry string) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.reached[entry] = true
+}
+
+func callerListedChecksReached(run *callerRun) {
+	for at, check := range callerValueChecks {
+		if !run.reached[callerValueEntry(at)] {
+			run.fail(passGate, "%s lists %s, %s (%s), on %v, and it held no request of the run to its kind",
+				callerValueEntry(at), check.code.Name(), check.check, check.value, check.mounts)
+		}
+	}
+	for at, check := range callerHandlerChecks {
+		if !run.reached[callerHandlerEntry(at)] {
+			run.fail(passGate, "%s lists %s, %s, on %v, and it held no request of the run to its kind", callerHandlerEntry(at), check.code.Name(), check.check, check.mounts)
+		}
+	}
+}

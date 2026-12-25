@@ -150,9 +150,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 	order by page.created_at desc, page.kind, page.id desc`
 
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
-	credential, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	caller, ok := s.actingPerson(w, r)
@@ -236,9 +235,8 @@ type personNodesV2Query struct {
 }
 
 func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
-	credential, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	caller, ok := s.actingPerson(w, r)

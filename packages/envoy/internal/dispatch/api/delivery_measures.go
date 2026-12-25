@@ -25,9 +25,6 @@ type deliveryMeasuresResponse struct {
 }
 
 func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {

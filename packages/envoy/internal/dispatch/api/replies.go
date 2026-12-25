@@ -353,10 +353,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
 	var credential model.Actor
 	if wantReply || after != nil {
-		var err error
-		credential, _, err = s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
+		var admitted bool
+		if credential, _, admitted = admittedCallerOf(r); !admitted {
+			return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
 		}
 	}
 

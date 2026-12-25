@@ -77,10 +77,11 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.gateCallerScopes(route, served.keyedWrites(
+		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	)))
+	))))
 	rig.handler = mux
 	return rig
 }

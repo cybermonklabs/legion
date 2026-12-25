@@ -57,7 +57,7 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 	_, pattern, _ := strings.Cut(route, " ")
 	request := httptest.NewRequest(http.MethodPost, pattern, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{}))
+	request = request.WithContext(skillScenariosCarryCaller(request.Context(), resolvedCaller{}))
 	answer := httptest.NewRecorder()
 	handler(answer, request)
 	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
@@ -156,7 +156,7 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 			if inHandler {
 				retry := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 				retry.Header.Set("Content-Type", contentType)
-				retry = retry.WithContext(context.WithValue(retry.Context(), resolvedCallerKey{}, resolvedCaller{human: true}))
+				retry = retry.WithContext(skillScenariosCarryCaller(retry.Context(), resolvedCaller{human: true}))
 				answer := httptest.NewRecorder()
 				(&server{}).uploadArtifactFor(answer, retry, artifactTarget{})
 				upload.TextRefusal = &skillScenariosRefused{Status: answer.Code, Body: answer.Body.Bytes()}

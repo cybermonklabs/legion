@@ -521,7 +521,9 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 		}, "alice", "budget-ended-before-every-read")
 	}
 
-	refused := send(http.HandlerFunc(expired.createBroadcast))
+	refused := send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expired.createBroadcast(w, withAdmittedCaller(t, expired, r))
+	}))
 	if refused.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(refused.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a send whose budget ended before every session was read: status=%d body=%s, want 503 ENVOY_UNAVAILABLE",

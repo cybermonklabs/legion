@@ -17,6 +17,8 @@ import {
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
+  ADMITTED_CALLER_GLUE,
+  admittedCallerGlue,
   DOCUMENT_TEXT_GLUE,
   documentTextGlue,
   LAYOUT_GLUE,
@@ -854,6 +856,83 @@ test("the document-text glue selects buildable forms, detects handler refusal co
   const missing = runProbe(probedModule(documentTextModule(), [], "api"));
   expect(missing.exitCode).not.toBe(0);
   expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
+});
+
+const ADMITTED_CALLER_DECLARATIONS = {
+  declared: [
+    "type admittedCallerKey struct{}",
+    "",
+    "func admittedCallerOf(ctx context.Context) (resolvedCaller, bool) {",
+    "\tcaller, ok := ctx.Value(admittedCallerKey{}).(resolvedCaller)",
+    "\treturn caller, ok",
+    "}",
+  ],
+  other: ["type admittedCallerKey string"],
+} as const;
+
+function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/api/request_keys.go": [
+      "package api",
+      "",
+      'import "context"',
+      "",
+      "type resolvedCallerKey struct{}",
+      "",
+      "type resolvedCaller struct{ human bool }",
+      "",
+      "func resolvedCallerOf(ctx context.Context) (resolvedCaller, bool) {",
+      "\tcaller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)",
+      "\treturn caller, ok",
+      "}",
+      ...(declaration === undefined ? [] : ["", ...ADMITTED_CALLER_DECLARATIONS[declaration]]),
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      'import "context"',
+      "",
+      "func Probe() []any {",
+      "\tctx := skillScenariosCarryCaller(context.Background(), resolvedCaller{human: true})",
+      "\tresolved, decided := resolvedCallerOf(ctx)",
+      ...(declaration === "declared"
+        ? [
+            "\tadmitted, passed := admittedCallerOf(ctx)",
+            "\treturn []any{resolved.human, decided, admitted.human, passed}",
+          ]
+        : ["\treturn []any{resolved.human, decided}"]),
+      "}",
+    ],
+  });
+}
+
+test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
+  const commit = "4".repeat(40);
+  const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;
+  expect(admittedCallerGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  const declaring = admittedCallerModule("declared");
+  const none = admittedCallerModule();
+  expect([declaring, none].map((module) => admittedCallerGlue(module, commit))).toEqual([
+    declared.source,
+    undeclared.source,
+  ]);
+  const other = admittedCallerModule("other");
+  expect(() => admittedCallerGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its admitted-caller glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of admittedCallerKey: ${ADMITTED_CALLER_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[ADMITTED_CALLER_GLUE.placed, source]], "api"));
+  for (const [module, answered] of [
+    [declaring, [true, true, true, true]],
+    [none, [true, true]],
+  ] as const) {
+    const called = probe(module, admittedCallerGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const mismatched = probe(admittedCallerModule(), declared.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("undefined: admittedCallerKey");
 });
 
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {

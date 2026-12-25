@@ -5,10 +5,10 @@
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
 // net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
-// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
-// body types. The routes the server mounts with its test hooks in, which of them register keys,
-// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
-// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
+// the package), the versions, the test-hook and INFRA-979 marks, and the query and body types.
+// The routes the server mounts with its test hooks in, which of them register keys, and which the
+// rules of /api/v2 bind, are derived from them as routes(), keyedMethod (request_keys.go) and
+// apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -48,7 +48,6 @@ const (
 	FieldMethod       = "Method"
 	FieldPattern      = "Pattern"
 	FieldHandler      = "Handler"
-	FieldOAuthScopes  = "OAuthScopes"
 	FieldTestHook     = "TestHook"
 	FieldVersions     = "Versions"
 	FieldOfINFRA979   = "OfINFRA979"
@@ -59,20 +58,19 @@ const (
 )
 
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook},
-	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldTestHook},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
-// why no rule about routes depends on it: none changes a route's method, pattern, handler or
-// scopes, the versions that serve it, whether the decoder reads it, its query and body types, or
-// whether register keys it. The reader lists as unreadable each field of either struct that it
-// neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
-// decides keyedMethod, is reported by every rule about routes until the reader reads it.
+// why no rule about routes depends on it: none changes a route's method, pattern or handler, the
+// versions that serve it, whether the decoder reads it, its query and body types, or whether
+// register keys it. The reader lists as unreadable each field of either struct that it neither
+// reads nor names here, so a field that comes to decide one of those, as NoRequestKey decides
+// keyedMethod, is reported by every rule about routes until the reader reads it.
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
-		"Auth":                "who may call the route, which its handler checks",
-		"OAuthAlternative":    "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
+		"Caller":              "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
 		"Description":         "the route's prose",
 		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
 		"Successor":           "the /api/v2 route its Link header names",
@@ -91,8 +89,7 @@ var Unmodelled = map[string]map[string]string{
 		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
 	},
 	"routeRow": {
-		"Auth":                    "who may call the route, which its handler checks",
-		"OAuthAlternative":        "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
+		"Caller":                  "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -103,7 +100,7 @@ var Unmodelled = map[string]map[string]string{
 		"CrossProject":            "that it reads across projects",
 		"Refusals":                "the refusals it answers",
 		"List":                    "a list's limit bounds",
-		"Authorities":             "the scopes one value of a request needs beside OAuthScopes",
+		"Authorities":             "the scopes one value of a request needs beside those of its caller rule",
 		"CreatesCredential":       "that a box sign-in with approve cannot call it",
 		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
 		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
@@ -132,6 +129,8 @@ var Unmodelled = map[string]map[string]string{
 		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"PrivacyStoresReach":      "that a listed store reaches the project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
+		"OwnProjectOnly":          "that a project-scoped credential reaches it on its own project alone, which the project check reads",
+		"CacheControl":            "the Cache-Control its handler sets before its checks, which the caller gate writes on a refusal in the handler's place",
 	},
 }
 
@@ -175,7 +174,6 @@ type Declaration struct {
 	Method       string
 	Pattern      string
 	Handler      string
-	Scopes       []string
 	TestHook     bool
 	OfINFRA979   bool
 	OnlyV2       bool
@@ -252,9 +250,6 @@ func (d *Declaration) String() string {
 			arms = append(arms, arm.Value+":"+short(arm.Type))
 		}
 		text.WriteString(" arms=" + strings.Join(arms, ","))
-	}
-	if len(d.Scopes) > 0 {
-		text.WriteString(" scopes=" + strings.Join(d.Scopes, ","))
 	}
 	for _, unread := range d.Unread {
 		text.WriteString(" unread=" + unread.Field)
@@ -589,11 +584,6 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	} else {
 		declaration.Handler = read.Handler.FullName()
 	}
-	if scopes, ok := fields[FieldOAuthScopes]; ok {
-		if declaration.Scopes, ok = r.scopes(scopes); !ok {
-			unread(FieldOAuthScopes, scopes, "OAuthScopes that are neither a literal of string constants nor a package-level variable holding one")
-		}
-	}
 
 	var shape routeShape
 	if value, ok := fields[FieldShape]; ok {
@@ -799,22 +789,6 @@ func (r *reader) literalValue(expression ast.Expr) (*ast.CompositeLit, bool) {
 	}
 	literal, ok := expression.(*ast.CompositeLit)
 	return literal, ok
-}
-
-func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
-	literal, ok := r.literalValue(expression)
-	if !ok {
-		return nil, false
-	}
-	scopes := make([]string, 0, len(literal.Elts))
-	for _, element := range literal.Elts {
-		value := r.pass.TypesInfo.Types[element].Value
-		if value == nil || value.Kind() != constant.String {
-			return nil, false
-		}
-		scopes = append(scopes, constant.StringVal(value))
-	}
-	return scopes, true
 }
 
 func (r *reader) body(expression ast.Expr) (kind string, arms []Arm, held types.Type, ok bool) {

@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,18 +25,16 @@ func requireSearchViewer(viewer model.Viewer) error {
 }
 
 func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	return actor, true
 }
 
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, model.Viewer{}, false
 	}
 	viewer, err := s.viewerAt(r.Context(), actor)
@@ -65,13 +62,9 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	return true
 }
 
-// now, it hands the request to hidden, the answer of a hidden document (withinSeenDocument), and
-// again. withinSeenDocument asks it for a route the sight gate admits every full member to whose
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
-	r = s.withResolvedCaller(r)
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return r, false
 	}
 	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
@@ -100,17 +93,17 @@ func viewerReads(viewer model.Viewer, project string) bool {
 }
 
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
-	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
-	if err != nil {
-		return model.Viewer{}, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return model.Viewer{}, errNoAdmittedCaller
 	}
 	return s.viewerAt(r.Context(), caller)
 }
 
 func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
-	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
-	if err != nil {
-		return nil, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return nil, errNoAdmittedCaller
 	}
 	return access.CredentialArgument(caller)
 }
@@ -201,10 +194,7 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 }
 
 func (s *server) requestReader(r *http.Request) model.Actor {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return model.Actor{}
-	}
+	actor, _, _ := admittedCallerOf(r)
 	return actor
 }
 

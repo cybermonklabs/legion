@@ -122,9 +122,6 @@ func deliveryNotConfigured(version apiVersion) string {
 }
 
 func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {
@@ -520,9 +517,6 @@ func nextUTCMidnight(t time.Time) time.Time {
 }
 
 func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || runID < 1 {
 		writeError(w, r, apicode.RunIDInput, "run id must be a positive integer")

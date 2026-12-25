@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Auth: authBrowser,
+		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: callerRule{Kind: callerBrowserSignIn},
 		Sight:       sightOwn,
 		Description: "Turn off push for this browser's subscription. The id is the endpoint's base64url SHA-256 digest. Another person's subscription is treated as not found.",
 		Handler:     s.deletePushSubscription,

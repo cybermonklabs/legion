@@ -1291,8 +1291,10 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 // TestAServiceOnlyBrokerTokenIsRefusedEveryWrite: the refusal is at the one chokepoint register
 // wraps every mutating row in, so it covers every write class — a project's object, the
 // deployment's own rows, a write whose project its body names, and a session's own rows — and
-// the rows below are one of each. Each refusal names the command that makes the write possible,
-// and nothing lands.
+// the rows below are one of each. It comes before every part of the route's caller rule but the
+// scopes it implies, so a route whose rule refuses the token for another session, for a bearer's
+// or a browser's credential gives it the same refusal. Each refusal names the command that makes
+// the write possible, and nothing lands.
 func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1302,29 +1304,47 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	own := seedProject(t, rig, brokerTestProject, "Broker")
 
 	writes := map[string]struct {
-		path string
-		body any
+		method, path string
+		body         any
 	}{
 		"a comment on its own project's issue": {
-			"/api/v1/issues/" + own.issue + "/comments",
+			http.MethodPost, "/api/v1/issues/" + own.issue + "/comments",
 			map[string]any{"body": "Written by nobody."},
 		},
 		"an issue whose body names the project": {
-			"/api/v1/issues",
+			http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": brokerTestProject, "title": "Filed by nobody", "spec": "# Spec"},
 		},
 		"a project of the deployment's own": {
-			"/api/v1/projects",
+			http.MethodPost, "/api/v1/projects",
 			map[string]any{"key": "NEW", "name": "New"},
 		},
 		"an artifact of its own session": {
-			"/api/v1/agents/" + brokerTestSession + "/artifacts",
+			http.MethodPost, "/api/v1/agents/" + brokerTestSession + "/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"an artifact of another session": {
+			http.MethodPost, "/api/v1/agents/ses_other_0001/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"an artifact of another session at /api/v2": {
+			http.MethodPost, "/api/v2/agents/ses_other_0001/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"the unlink of a GitHub account, a browser's route": {
+			http.MethodDelete, "/api/v1/me/github-account", nil,
+		},
+		"the unlink of a GitHub account at /api/v2": {
+			http.MethodDelete, "/api/v2/me/github-account", nil,
+		},
+		"a reply, a bearer's route": {
+			http.MethodPost, "/api/v1/comments/00000000-0000-0000-0000-000000000000/reply",
+			map[string]any{"body": "Replied by nobody."},
 		},
 	}
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
-			response := rig.serve(caller.presenting(t, http.MethodPost, write.path, token, write.body))
+			response := rig.serve(caller.presenting(t, write.method, write.path, token, write.body))
 			refusal := decodeBody[refusalAnswer](t, response)
 			if response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchSignInRequired {
 				t.Fatalf("status=%d refusal=%+v, want 403 %s", response.Code, refusal, contracts.DispatchSignInRequired)

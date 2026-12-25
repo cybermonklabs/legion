@@ -50,9 +50,6 @@ func pauseWait(w http.ResponseWriter, r *http.Request) (wait time.Duration, ok b
 }
 
 func (s *server) requireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (documentTestHooks, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	hooks, ok := s.deps.Docs.(documentTestHooks)
 	if !ok {
 		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)

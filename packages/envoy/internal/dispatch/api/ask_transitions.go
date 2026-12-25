@@ -172,8 +172,7 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
-	// own decision, so it is refused here on both routes that answer (refusePersonPodDecision), as
-	if refusePersonPodDecision(w, r, "an answer") {
+	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
 	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
@@ -202,7 +201,11 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	approveOnly := approveOnlyRequest(r)
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return model.Ask{}, false
+	}
+	approveOnly := credential.ApproveOnly
 	var named commentParties
 	if input.Text != nil && !approveOnly {
 		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
@@ -291,9 +294,6 @@ type resolveAskInput struct {
 }
 
 func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
@@ -320,7 +320,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
-	if actor.Kind != "session" || !actsAsPerson(r, s.callerHoldsScope(r, model.ScopePerson)) {
+	if actor.Kind != "session" || !actsAsPerson(r) {
 		return actor, true
 	}
 	asker, err := author()
@@ -355,7 +355,11 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
 		return model.Ask{}, false
 	}
-	pod := personPodRequest(r)
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return model.Ask{}, false
+	}
+	pod := credential.PersonPod
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
@@ -421,8 +425,7 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
-	// recordAnswer refuses it an answer (refusePersonPodDecision).
-	if refusePersonPodDecision(w, r, "a decline") {
+	if s.refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}
 	actor, ok := actSessionFromBody(w, r, actor, input.Actor)

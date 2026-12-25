@@ -80,15 +80,18 @@ type issueWriter struct {
 }
 
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		return issueWriter{}, err
+	caller, human, ok := admittedCallerOf(r)
+	if !ok {
+		return issueWriter{}, errNoAdmittedCaller
 	}
 	actor, err := recordedActor(r, caller, human, supplied)
 	if err != nil {
 		return issueWriter{}, err
 	}
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		return issueWriter{}, err
+	}
 	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, nil
 }
 

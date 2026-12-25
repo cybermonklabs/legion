@@ -94,7 +94,7 @@ func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyed
 		route.refuse(w, r, err, recovery)
 		return
 	}
-	s.writeAuthenticationError(w, r, err)
+	s.writeHandlerError(w, r, err)
 }
 
 type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
@@ -202,16 +202,19 @@ type resolvedCaller struct {
 	err   error
 }
 
-// one read of the caller the limited-token gate's three checks share (refuseLimitedToken):
-func resolvedCredential(ctx context.Context) *model.Credential {
-	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
-	if caller.err != nil {
-		return nil
-	}
-	return caller.actor.Credential
+func resolvedActor(ctx context.Context) (model.Actor, bool) {
+	caller, found := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	return caller.actor, found && caller.err == nil
 }
 
-// The read-only gate (refuseLimitedToken) and a results read (newComparisonReader) both read the
+func resolvedCredential(ctx context.Context) *model.Credential {
+	actor, ok := resolvedActor(ctx)
+	if !ok {
+		return nil
+	}
+	return actor.Credential
+}
+
 func readOnlyCredential(ctx context.Context) *model.Credential {
 	if credential := resolvedCredential(ctx); credential != nil && credential.ReadOnly {
 		return credential
@@ -251,12 +254,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.refuseKeyed(w, r, route, err, nil)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		if r.ContentLength > bodyLimit {
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return
@@ -1211,8 +1212,6 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
-	// among them.
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
 	headers = withSuccessorValues(r, headers)

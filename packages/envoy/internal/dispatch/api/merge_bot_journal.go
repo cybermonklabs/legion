@@ -41,10 +41,6 @@ type mergeBotJournalLayerV2 struct {
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
 	if s.deps.MergeBot == nil {
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return

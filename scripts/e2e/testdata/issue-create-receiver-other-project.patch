@@ -1,12 +1,12 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -29,9 +29,6 @@
- 	case !writer.credential.Holds(model.ScopeIssueCreate):
- 		message = "issue creation needs a credential that holds the " + model.ScopePerson +
- 			" scope or the " + model.ScopeIssueCreate + " scope, and this request's holds neither"
+@@ -66,9 +66,6 @@
+ 			project + "'s outage issue only where DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS names " + project + ", and it does not")
+ 	case !gated && !writer.credential.Holds(model.ScopeIssueCreate):
+ 		return issueCreateScopeRefusal(issueCreateNeitherScopeText)
 -	case writer.callerProject != "" && writer.callerProject != project:
--		message = "this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
--			writer.callerProject + " and cannot create issues in another project"
- 	default:
- 		return nil
+-		return issueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
+-			writer.callerProject + " and cannot create issues in another project")
  	}
+ 	return nil
+ }

@@ -179,7 +179,7 @@ func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, read
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.key+"/references", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	refused := httptest.NewRecorder()
-	who, ok := seed.server.actingReader(refused, request)
+	who, ok := seed.server.actingReader(refused, withAdmittedCaller(t, seed.server, request))
 	if !ok {
 		t.Fatalf("resolve the reader of the references request: status=%d body=%s", refused.Code, refused.Body.String())
 	}

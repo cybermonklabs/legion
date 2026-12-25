@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -16,9 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestWholeDurationUnits(t *testing.T) {
@@ -103,10 +100,10 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 				t.Fatal(err)
 			}
 			type printedEntry struct {
-				Method      string    `json:"method"`
-				Path        string    `json:"path"`
-				Auth        routeAuth `json:"auth"`
-				Description string    `json:"description"`
+				Method      string `json:"method"`
+				Path        string `json:"path"`
+				Auth        string `json:"auth"`
+				Description string `json:"description"`
 			}
 			var printed struct {
 				Routes []printedEntry `json:"routes"`
@@ -170,7 +167,7 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 func TestEveryIDRouteIsNamed(t *testing.T) {
 	t.Parallel()
 	withID := func(pattern string, entry *idRoute) apiRoute {
-		return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, IDs: entry}}
+		return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, IDs: entry}}
 	}
 
 	t.Run("a route that states no ID fails this walk", func(t *testing.T) {
@@ -243,23 +240,37 @@ func routeProbePath(pattern string) string {
 	return path
 }
 
+func asTheRuleAdmits(route apiRoute) (header, value string) {
+	switch route.Caller.Kind {
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon:
+		return "Authorization", "Bearer agent-token"
+	}
+	return "X-Dispatch-User", "alice"
+}
+
 func routeProbeBody(route apiRoute) string {
+	return routeProbeBodyAs(route, "s1")
+}
+
+func routeProbeBodyAs(route apiRoute, session string) string {
+	id, _ := json.Marshal(session)
+	actor := `{"kind":"session","id":` + string(id) + `}`
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
 		return `{"state":"approved"}`
 	case "POST /api/v2/issues/{key}/parent-approvals":
 		return `{"spec_version":1}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
-		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
+		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
 	case "POST /api/v1/asks/{id}/rewrites":
 		return ""
 	case "POST /api/v1/asks/{id}/instructed-rewrites":
 		return `{"instructions":"probe"}`
 	}
-	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
+	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": session}}); union {
 		return probe
 	}
-	return `{"actor":{"kind":"session","id":"s1"}}`
+	return `{"actor":` + actor + `}`
 }
 
 func routeProbePayload(route apiRoute) any {
@@ -269,7 +280,7 @@ func routeProbePayload(route apiRoute) any {
 	return nil
 }
 
-func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
+func authRefusal(response *httptest.ResponseRecorder, rule callerRule) (bool, string) {
 	switch response.Code {
 	case http.StatusUnauthorized:
 		return true, "401"
@@ -278,27 +289,17 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
-		switch body.Code {
-		case apicode.OAuthScopeRequired.V1Name(), "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
+		if code := rule.refusalCode(); answersCode(body.Code, apicode.OAuthScopeRequired) ||
+			!code.IsZero() && answersCode(body.Code, code) ||
+			rule.Kind == callerOwnSession && answersCode(body.Code, apicode.SessionScope) {
 			return true, "403 " + body.Code
 		}
 	}
 	return false, ""
 }
 
-var bearerOwnCookieRefusals = map[string]apicode.Code{
-	"/access/person":             apicode.AccessAccountRequired,
-	"/projects/{key}/membership": apicode.AccessAccountRequired,
-}
-
-func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {
-	pattern, _ := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
-	code, own := bearerOwnCookieRefusals[pattern]
-	if !own || response.Code != http.StatusForbidden {
-		return false
-	}
-	want, _, _ := codePair(route.Version, code)
-	return refusalCode(response.Body.Bytes()) == want
+func answersCode(name string, code apicode.Code) bool {
+	return name != "" && (name == code.Name() || name == code.V1Name())
 }
 
 func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string) string {
@@ -319,117 +320,4 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 		t.Fatalf("insert a personal token: %v", err)
 	}
 	return plaintext
-}
-
-// Every row's auth cell is checked against what its handler does to a cookie caller, a bearer,
-// and an anonymous request, so GET /api/v1 cannot describe a route the server refuses (or
-// admits) differently. A row that names OAuth scopes is checked against three bearers: the
-// deployment's shared token, which holds no scope and is refused OAUTH_SCOPE_REQUIRED; a
-// person's own token holding exactly the scopes the row declares, which is admitted; and, on a
-// row that names `approve`, a token of that person holding `person` alone, which is refused.
-// That last probe is what holds the gate to the table: without it a row the table declares
-// `approve` whose gate asked only for `person` would pass every test here. A row whose authority
-// rule holds on the probe itself - one that holds where a query key names no value, which the
-// probe never sends (GET /api/v2/agents/{session_id}/artifacts's list form) - is checked as a
-// row naming that rule's scopes is.
-//
-// A token holding `person`, `approve` and `p0`, the widest set a person's token may hold, keeps
-// every route the others reach (G4 of dispatch://INFRA-5637): it is admitted on every row that
-// admits the token holding `person` and `approve`, and on every `any` row that names no scope,
-// where the shared token is admitted. No probe body names a priority (routeProbeBody), so no
-// probe meets the check a priority of 0 makes.
-// If this test fails because it is brittle, delete it.
-func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
-	personOnly := personalTokenHolding(t, database, model.ScopePerson)
-	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
-	withSettings := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
-	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
-		t.Helper()
-		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
-		request.Header.Set("Content-Type", "application/json")
-		switch credential {
-		case "cookie":
-			request.Header.Set("X-Dispatch-User", "alice")
-		case "anonymous":
-		case "bearer":
-			request.Header.Set("Authorization", "Bearer agent-token")
-		default:
-			request.Header.Set("Authorization", "Bearer "+credential)
-		}
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			answered <- response
-		}()
-		return testwait.Receive(t, fmt.Sprintf("the %s caller's probe of %s %s to answer", credential, route.Method, route.Pattern), answered)
-	}
-	expectAdmitted := func(t *testing.T, route apiRoute, credential string) {
-		t.Helper()
-		response := probe(t, route, credential)
-		if refused, why := authRefusal(response); refused {
-			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
-		}
-	}
-	expectRefused := func(t *testing.T, route apiRoute, credential string) {
-		t.Helper()
-		response := probe(t, route, credential)
-		if refused, _ := authRefusal(response); !refused && (credential != "cookie" || !refusedWithItsOwnCode(route, response)) {
-			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
-		}
-	}
-	expectScopeRefusal := func(t *testing.T, route apiRoute, credential string) {
-		t.Helper()
-		response := probe(t, route, credential)
-		refused, why := authRefusal(response)
-		if !refused || why != "403 "+apicode.OAuthScopeRequired.V1Name() {
-			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.OAuthScopes, credential, response.Code, response.Body.String())
-		}
-	}
-	for _, route := range (&server{}).routes() {
-		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			switch route.Auth {
-			case authPublic:
-				expectAdmitted(t, route, "anonymous")
-			case authAny:
-				expectRefused(t, route, "anonymous")
-				expectAdmitted(t, route, "cookie")
-				if len(route.OAuthScopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
-					expectScopeRefusal(t, route, "bearer")
-					if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
-						expectScopeRefusal(t, route, personOnly)
-					}
-					if slices.Contains(route.OAuthScopes, model.ScopeSettings) {
-						expectScopeRefusal(t, route, personal)
-						expectScopeRefusal(t, route, withP0)
-						expectAdmitted(t, route, withSettings)
-						return
-					}
-					expectAdmitted(t, route, personal)
-					expectAdmitted(t, route, withP0)
-					return
-				}
-				expectAdmitted(t, route, "bearer")
-				expectAdmitted(t, route, withP0)
-			case authBearer:
-				expectRefused(t, route, "anonymous")
-				expectRefused(t, route, "cookie")
-				expectAdmitted(t, route, "bearer")
-			case authBrowser:
-				expectRefused(t, route, "anonymous")
-				expectAdmitted(t, route, "cookie")
-				for _, token := range []string{"bearer", withP0} {
-					response := probe(t, route, token)
-					if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
-						t.Errorf("token answered %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body)
-					}
-				}
-			default:
-				t.Fatalf("route %s %s has auth %q", route.Method, route.Pattern, route.Auth)
-			}
-		})
-	}
 }

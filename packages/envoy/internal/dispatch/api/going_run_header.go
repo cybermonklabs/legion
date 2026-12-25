@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withinGoingRun runs a write route's handler for the run of the command bar its request names in
-// is put on the context for the key layer and the handler, as refuseChangedLogin does, so it is
-// (requestKeyAnswersItself, the look refuseUploadToAClosedIssue takes for its refusal too) goes on
 func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		named := r.Header.Values(contracts.GoingRunHeader)
@@ -22,12 +19,11 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+		ctx := r.Context()
 		refuse := func() {
 			if !keyed {
 				writeGoingRequestNotFound(w, r)

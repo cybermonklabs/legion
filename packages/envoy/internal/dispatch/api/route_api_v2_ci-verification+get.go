@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/ci-verification", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/ci-verification", Caller: callerRule{Kind: callerSignedIn},
 		Read:  readNoHistory,
 		Sight: sightFiltered,
 		Description: "Read one pull-request head's CI verification stamp from the listener's CI record bucket. " +

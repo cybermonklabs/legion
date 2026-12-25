@@ -130,6 +130,8 @@ The root notes are:
 
 - `.dispatch/architecture/release-engineering.md`: the cross-package CI and release automation.
 
+- `.dispatch/architecture/session-scripts.md`: the scripts under `scripts/sessions` that read agent sessions and their archive, which no package holds.
+
 When a component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
 Write `depends_on` on one line, giving each edge its kind, as in `{a: build, b: runtime}` or `{}`.
 An edge is `build` where the note's code imports or may import the target's code.

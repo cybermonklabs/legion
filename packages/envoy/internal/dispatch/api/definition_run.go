@@ -47,8 +47,6 @@ func definitionDocumentLive(id string) string {
 		where tombstone.artifact_id = ` + id + ` and tombstone.deleted_at is not null)`
 }
 
-// The issue and document reads use these same owner clauses. The saved project
-// also has to remain readable: a moved subject can still have an old draft.
 func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
@@ -144,8 +142,6 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 			failure = "Dispatch could not define these words"
 		}
 	}
-	// A model deadline may have expired; it must not prevent storing its
-	// failure. On process shutdown the lifetime instead leaves recovery owed.
 	finish, cancelFinish := context.WithTimeout(lifetime, 5*time.Second)
 	defer cancelFinish()
 	if err := s.finishDefinition(finish, run, defined, failure); err != nil {
@@ -154,8 +150,6 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 }
 
 func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun) (*reviewer.Record, error) {
-	// The committed definition names the reader, not an HTTP credential.
-	// Check the reader's current access before sending the record again.
 	person := model.Actor{Kind: "user", ID: run.person}
 	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, person)
 	if err != nil {
@@ -232,8 +226,6 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 	}
 	run := definitionRun{id: id, person: person, model: s.deps.RewriteDefine.config.Model}
 	var ended bool
-	// A single update either takes the next attempt or ends a run that is
-	// out of time or attempts. An older worker cannot write past this claim.
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		update definitions d set heartbeat_at = now(), draft = null, first_text_at = null,
 			attempts = case when d.attempts < $3 and d.started_at + $4::interval > now() then d.attempts + 1 else d.attempts end,
@@ -262,9 +254,8 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if err := s.checkDefinitionAccess(r.Context(), id, person.ID, caller); err != nil {
@@ -278,7 +269,6 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
-		// Resolve the caller anew; a request's cached viewer outlives revocation.
 		viewer, err := s.viewerOf(ctx, caller)
 		if err != nil {
 			return nil, false, err

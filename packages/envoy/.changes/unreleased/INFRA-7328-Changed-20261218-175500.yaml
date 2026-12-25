@@ -1,0 +1,79 @@
+kind: Changed
+body: |-
+  Each Dispatch route and both sockets declare who may call them, a caller rule, and the router
+  enforces the rule once, before the handler: no credential, any signed-in caller, a bearer token,
+  a person at a browser (the GitHub-account routes and, under the auth `browser`, the push
+  routes), a sign-in, a personal token that holds
+  `person` or a broker-issued token under DPoP (the document socket), a credential that holds
+  `person`, one that holds `person` and `approve`, the person themself, never a person's pod's
+  token (an ask's answer, decline and hand-on at `/api/v1`), the caller's own session, the Legion
+  daemon of the issue, a proven session's broker token (a parent's approval), a CI job's results
+  token,
+  a credential that names an author, an ask's or a comment thread's follower, a service account
+  that `DISPATCH_PROJECT_REPOSITORY_READERS` lists, a service account that
+  `DISPATCH_ACCESS_ACCOUNTS` lists (the access answers), a service account that
+  `DISPATCH_PRIVACY_STORES` lists (a project's privacy state), a service account that
+  `DISPATCH_SESSION_MOVE_CONSUMERS` lists (a session move's assignment and consumption), a
+  session's own box sign-in token (a session move's reservation), a service credential alone (the
+  covered repositories), a credential held to no project (Legion's admission blocks), the session a
+  subscription names or a person (a subscriber's removal), the project's Legion daemon or a
+  person (a project's controller), the read-only broker service that
+  `DISPATCH_EXCLUSION_ROSTER_READERS` names for the project (a project's exclusion roster), a
+  person's own sign-in or personal token that a command-bar run's grant names (a run's create),
+  an administrator that `DISPATCH_ADMINS` lists on their own sign-in (the members), a credential
+  that holds `settings` (a setting's write), the same or the project's registered Legion
+  controller on a credential that proves its session (the settings a controller may write, which
+  the controller gate decides once the project check has named the project), or, where
+  `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential
+  that holds `person` or `issue-create` (an issue's create, which still holds a credential that
+  holds `issue-create` alone and names one project to that project). The server refuses to start
+  with a route or socket that declares no rule. The caller-read analyzer runs in non-race Bazel
+  builds and in the supplemental code-rule checks. The route indexes and the OpenAPI documents
+  give each route the same `auth` and `scopes` as before. A caller refused in the early part
+  gets that refusal before the as_of check, the query and body decoders, the id resolver and the
+  sight check, so a restricted member or a reader who does not see the row a path names gets the
+  rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first; on a project's
+  settings writes a limited member is still refused `403 RESTRICTED_MEMBER` before its credential's
+  scopes are read. The late part preserves the checks that must answer first: the results-token,
+  follower, subscription-remover, project-controller, project-daemon and command-bar run rules run
+  after the sight check and the project check, and the exclusion-roster, access-answer, session-move
+  and members' administrator rules after the query decoder and the sight check; the
+  Legion daemon's rules, and the rule of the step and commit writes, which also admits a credential
+  that holds `person` for the assignee's acceptance, judge a credential that does not hold `person`
+  once the body names its writer. On a
+  write, a changed sign-in (`409 LOGIN_CHANGED`) and a machine's token that names no person (`403
+  SIGN_IN_REQUIRED`) are answered in the same order as before. On
+  `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`,
+  `POST /api/v1/messages/{id}/reply` and `POST /api/v1/comments/{id}/reply`, a request sent with
+  no Idempotency-Key whose caller does not resolve is refused 401 by the router (503
+  `SIGNIN_UNAVAILABLE` for a sign-in that could not be renewed) where the handler answered 403
+  `ACCEPT_FORBIDDEN` or `REPLY_FORBIDDEN`; a person at a browser whose sign-in resolves still gets
+  that 403. On the Legion daemon's plan, attestation and role-holder writes and a step's rating and
+  experiment writes, a personal token that holds `person` gets the rule's own `403 STEP_WRITER` or
+  `403 ROLE_HOLDER_FORBIDDEN` where Dispatch answered `404 ISSUE_NOT_FOUND` first. On every
+  Legion daemon write of `/api/v2` (a plan, the role-holder set and session set, a step and its
+  rating, experiment and commits, and an attestation) and on the attestation and commits writes of
+  `/api/v1`, a writer that holds no person and that the daemon's rule refuses, such as the
+  deployment's shared token naming another session, gets `403 STEP_WRITER` or
+  `403 ROLE_HOLDER_FORBIDDEN` for a key of no issue too, where Dispatch answered
+  `404 ISSUE_NOT_FOUND` first; the sight check and the project check still answer such a writer
+  before the rule, as before. On `PUT` and `DELETE /api/v2/asks/{id}/followers/{session_id}`, a
+  caller the follower rule refuses gets `403 FOLLOWER_FORBIDDEN` whether or not it sees the ask and
+  whether or not the ask exists, where Dispatch answered `404 ASK_NOT_FOUND` first for an ask it
+  does not see. A project's delivery rank (`POST /api/v1` and `/api/v2/projects/{key}/delivery-rank`)
+  refuses a token scoped to another project in the project check, a public project's included,
+  with the same `403 PROJECT_SCOPE`. On `POST /api/v1/asks/{id}/answer`,
+  `POST /api/v1/asks/{id}/decline` and `PUT /api/v1/asks/{id}/asked-of`, a person's pod's token
+  gets `403 PERSON_POD_TOKEN` before the body is read; the `/api/v2` routes of those decisions
+  still refuse it in the handler. On a keyed write, the router's refusal of a caller its rule
+  refuses is made before the key is claimed: it names no Idempotency-Key and stores nothing under
+  it, so a repeat under that key is judged again, where Dispatch's handler refused such a caller
+  inside the keyed layer, naming the key and keeping the refusal. A client reads such an answer as
+  a refusal made before the claim: on a first attempt the write ends with that refusal, and after
+  an attempt that may have landed it stays unsettled. A Legion daemon's acceptance status write
+  the router refuses is sent again a bounded number of times and then left to its outbox, and a
+  write its outbox makes, such as an outage's, takes a 401 or 403 as no permanent refusal and
+  sends it again on backoff.
+time: 2026-12-18T17:55:00Z
+custom:
+  Issue: INFRA-7328

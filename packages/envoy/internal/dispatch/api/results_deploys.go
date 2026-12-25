@@ -77,9 +77,8 @@ func deployRepository(value string) (string, error) {
 }
 
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input deployInput
@@ -96,9 +95,8 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	deploy, created, err := s.recordDeploy(r, actor, v2Body[deployInput](r))
@@ -181,9 +179,6 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 }
 
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	repo, deploys, err := s.currentDeploysIn(r.Context(), r.URL.Query().Get("repo"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -193,9 +188,6 @@ func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[deploysV2Query](r)
 	_, deploys, err := s.currentDeploysIn(r.Context(), query.Repo)
 	if err != nil {

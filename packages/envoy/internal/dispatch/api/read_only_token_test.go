@@ -53,7 +53,8 @@ func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route a
 }
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
-var browserSignInCode = apicode.BrowserSignInRequired.Name()
+
+const readWalkRuleRefusal = "the caller rule's own refusal"
 
 func gateRefusalOf(response *httptest.ResponseRecorder) refusalAnswer {
 	var refusal refusalAnswer
@@ -79,12 +80,16 @@ func readOnlyTable() []apiRoute {
 }
 
 type readOnlyWalkToken struct {
-	name       string
-	token      string
-	cut        string
-	credential *model.Credential
-	personal   bool
+	name                      string
+	token                     string
+	cut                       string
+	actor                     model.Actor
+	credential                *model.Credential
+	personal                  bool
+	servesCoveredRepositories bool
 }
+
+var readOnlyServiceAloneTokens = []string{"the token narrowed from a pod-entry-no-person"}
 
 func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller) []readOnlyWalkToken {
 	t.Helper()
@@ -116,10 +121,16 @@ func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller)
 		if cut != "" {
 			cuts++
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, credential: actor.Credential})
+		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, actor: actor, credential: actor.Credential,
+			servesCoveredRepositories: slices.Contains(readOnlyServiceAloneTokens, name)})
 	}
 	if cuts == 0 {
 		t.Fatal("no token the walk sends carries a cut, and one must")
+	}
+	for _, name := range readOnlyServiceAloneTokens {
+		if _, sent := answers[name]; !sent {
+			t.Fatalf("readOnlyServiceAloneTokens names %q, which is no token the walk sends", name)
+		}
 	}
 	return append(tokens, readOnlyPersonalTokens(t, rig)...)
 }
@@ -148,7 +159,7 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 			t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut, holding person exactly where the token does and never read",
 				set.name, credential, err)
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, credential: actor.Credential, personal: true})
+		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, actor: actor, credential: actor.Credential, personal: true})
 	}
 	return tokens
 }
@@ -170,12 +181,21 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 			return contracts.DispatchReadOnlyToken
 		}
 	}
-	if route.Auth == authBrowser {
-		return browserSignInCode
-	}
-	for _, scope := range route.OAuthScopes {
+	for _, scope := range route.Caller.scopes() {
 		if !token.credential.Holds(scope) {
 			return readWalkScopeCode
+		}
+	}
+	switch route.Caller.Kind {
+	case callerBrowser, callerBrowserSignIn, callerPrivacyStore, callerProjectRepositoryReader, callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove:
+		return readWalkRuleRefusal
+	case callerServiceAlone:
+		if !token.servesCoveredRepositories {
+			return readWalkRuleRefusal
+		}
+	case callerUnscoped:
+		if !token.personal && token.actor.Project != nil && *token.actor.Project != "" {
+			return readWalkRuleRefusal
 		}
 	}
 	probe := &v2Request{}
@@ -222,7 +242,7 @@ func liveSocketAnswer(token readOnlyWalkToken) string {
 }
 
 type readOnlyTally struct {
-	walked, readOnly, cut, browser, scopes, served int
+	walked, readOnly, cut, scopes, rule, served int
 }
 
 func (tally *readOnlyTally) count(want string) {
@@ -232,10 +252,10 @@ func (tally *readOnlyTally) count(want string) {
 		tally.readOnly++
 	case contracts.DispatchAsOfTokenNotServed:
 		tally.cut++
-	case browserSignInCode:
-		tally.browser++
 	case readWalkScopeCode:
 		tally.scopes++
+	case readWalkRuleRefusal:
+		tally.rule++
 	case "":
 		tally.served++
 	}
@@ -272,6 +292,12 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its scopes' 403 %s and no handler",
 						token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
 				}
+			case readWalkRuleRefusal:
+				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) ||
+					response.Header().Get("WWW-Authenticate") != "" {
+					t.Errorf("%s: %s ran its handler %d times and answered %d %s (challenge %q), want its caller rule's 403 %s with no challenge and no handler",
+						token.name, name, ran, response.Code, response.Body.String(), response.Header().Get("WWW-Authenticate"), route.Caller.refusalCode())
+				}
 			default:
 				if ran != 0 {
 					t.Errorf("%s: %s ran its handler %d times, want none", token.name, name, ran)
@@ -298,11 +324,11 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
-		if classified := tally.readOnly + tally.cut + tally.browser + tally.scopes + tally.served; classified != tally.walked {
+		if classified := tally.readOnly + tally.cut + tally.scopes + tally.rule + tally.served; classified != tally.walked {
 			t.Fatalf("%s: classified %d of %d walked rows", token.name, classified, tally.walked)
 		}
-		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d browser refusals, %d scope refusals, %d served",
-			token.name, tally.walked, tally.readOnly, tally.cut, tally.browser, tally.scopes, tally.served)
+		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d scope refusals, %d caller-rule refusals, %d served",
+			token.name, tally.walked, tally.readOnly, tally.cut, tally.scopes, tally.rule, tally.served)
 	}
 }
 

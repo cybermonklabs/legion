@@ -132,9 +132,9 @@ type comparedBranchCommit struct {
 
 type readOnlyCheckDiscoveryKey struct{}
 
-func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
+func newComparisonReader(ctx context.Context, s *server, at string, readOnly bool, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: ctx.Value(readOnlyCheckDiscoveryKey{}) == true || readOnlyCredential(ctx) != nil,
+		server: s, readOnly: readOnly || ctx.Value(readOnlyCheckDiscoveryKey{}) == true,
 		at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},

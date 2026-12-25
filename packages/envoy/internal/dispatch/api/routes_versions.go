@@ -187,7 +187,7 @@ const (
 type routeRow struct {
 	Method       string
 	Pattern      string
-	Auth         routeAuth
+	Caller       callerRule
 	Sight        sightClass
 	Description  string
 	Handler      http.HandlerFunc
@@ -208,8 +208,6 @@ type routeRow struct {
 	Refusals []apicode.Refusal
 	List     listBounds
 
-	OAuthScopes             routeScopeSet
-	OAuthAlternative        scopeRule
 	Authorities             []authorityRule
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -219,10 +217,9 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	SessionPath string
-	IDs         *idRoute
-	Read        readEntry
+	SessionPath             string
+	IDs                     *idRoute
+	Read                    readEntry
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
@@ -237,12 +234,14 @@ type routeRow struct {
 	NoRequestKey         bool
 	NoSession            bool
 	ProjectScopedCallers bool
+	OwnProjectOnly       bool
 	Replay               keyedReplay
 	Reread               keyedReread
 	Resumes              bool
 	RefuseKey            func(http.ResponseWriter, *http.Request, error, json.RawMessage)
 	KeyedFor             func(*http.Request) (keyedRoute, bool)
 	AnswerHoldsSecret    bool
+	CacheControl         string
 	DocumentOwner        documentOwnerKind
 }
 
@@ -298,10 +297,10 @@ func (route apiRoute) shape() routeShape {
 
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
-		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
+		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks,
 	}
 	name := row.Method + " " + row.Pattern

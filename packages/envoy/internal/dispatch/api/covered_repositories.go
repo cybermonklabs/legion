@@ -27,16 +27,6 @@ const coveredRepositoriesStatement = `
 var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}
 
 func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if !provesServiceAlone(caller) {
-		writeError(w, r, apicode.ServiceCallerRequired, "only a verified service-account token, or the broker token of an "+
-			"account entry that names no person and no project, reads the covered repositories")
-		return
-	}
 	repos, err := s.coveredRepositories(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

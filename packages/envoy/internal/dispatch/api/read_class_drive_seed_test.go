@@ -269,22 +269,6 @@ func idOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 	return id
 }
 
-func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
-	t.Helper()
-	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
-		t.Helper()
-		response := httptest.NewRecorder()
-		w.rig.handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+w.personalWriter, ""))
-		if response.Code != want {
-			t.Fatalf("seed %s %s as P's personal token: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
-		}
-		return response
-	}
-	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
-	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
-	return run
-}
-
 const driveSpec = "# The drive\n\n" +
 	":::requirement{#r1}\nThe issue page lists every open ask.\n:::\n\n" +
 	"A paragraph the anchors quote: before the cut, and after it.\n\n" +
@@ -448,7 +432,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, ada, http.MethodPut, "/api/v1/me/documents/"+notes.Artifact.ID+"/read", map[string]any{"version": 1}, http.StatusOK)
 	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
 
-	w.values["goingRun"] = w.stoppedGoingRun(t)
+	w.values["goingRun"] = stoppedGoingRun(t, w.rig.handler, w.personalWriter)
 
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks

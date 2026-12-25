@@ -148,7 +148,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 			return signedIn(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Timed once"})
 		}}.requireTimedOnce(t, registry)
 		if resolved := logins.looked.Load() - looked; resolved != 1 {
-			t.Errorf("the issue create resolved its caller %d times, want once: the sight gate decides it for the request", resolved)
+			t.Errorf("the issue create resolved its caller %d times, want once: the caller gate decides it for the request", resolved)
 		}
 		twice := served.timeAuth(func(w http.ResponseWriter, r *http.Request) {
 			for range 2 {

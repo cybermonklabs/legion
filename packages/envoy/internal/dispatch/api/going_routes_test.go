@@ -768,7 +768,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
-	rig.server.createGoingRequest(response, request)
+	rig.server.createGoingRequest(response, withAdmittedCaller(t, rig.server, request))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -795,7 +795,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve alice before the hold: %v", err)
 	}
-	resolved := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+	resolved := context.WithValue(context.Background(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human})
 	held, release := poolguard.HoldsConnection(resolved)
 	defer release()
 

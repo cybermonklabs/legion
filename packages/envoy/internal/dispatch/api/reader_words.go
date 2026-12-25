@@ -24,9 +24,8 @@ func readsWordsOf(caller model.Actor, human bool, login string) bool {
 }
 
 func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[readerWordsQuery](r)

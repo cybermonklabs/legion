@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +

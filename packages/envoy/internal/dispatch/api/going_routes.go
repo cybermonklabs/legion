@@ -59,7 +59,7 @@ type textModelSetting struct {
 }
 
 func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
+	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -69,20 +69,6 @@ func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.createGoingRequestFrom(w, r, caller, input)
-}
-
-func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, false
-	}
-	if !graphstore.ProvesAuthor(caller.Recorded()) {
-		writeError(w, r, apicode.GoingAskerNamesNobody,
-			"this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload")
-		return model.Actor{}, false
-	}
-	return caller, true
 }
 
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
@@ -101,7 +87,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	if covers, scoped := s.callerProject(r); scoped && project != "" {
+	covers, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -245,9 +236,8 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 }
 
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -358,9 +348,6 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 }
 
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	configured := s.deps.Answerer != nil
 	WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
@@ -368,9 +355,6 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) getTextModelSetting(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
+func (s *server) getTextModelSetting(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.deps.Answerer != nil})
 }

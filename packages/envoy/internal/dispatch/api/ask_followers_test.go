@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -407,6 +408,42 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 	}
 	if strings.Join(followerEvents, " ") != "ask.follower_removed:s1 ask.follower_added:s1" {
 		t.Fatalf("follower events = %v", followerEvents)
+	}
+}
+
+// TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault: a follower write whose caller
+// holds no person scope and acts as a session other than the path's, which the follower rule
+// refuses before the handler runs (gatePathSession), is answered 500 by the handler's own read of
+// who writes (askFollowerActor), as a subscriber's removal answers its own, and is never recorded
+// as that other session. A caller that acts as the path's session is recorded as it.
+func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing.T) {
+	t.Parallel()
+	served := &server{deps: Deps{Logger: slog.New(slog.DiscardHandler)}}
+	for _, c := range []struct {
+		why    string
+		caller model.Actor
+		named  *model.Actor
+		acts   string
+	}{
+		{"the shared token naming another session", model.Actor{}, &model.Actor{Kind: "session", ID: "s-1"}, ""},
+		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, nil, ""},
+		{"the shared token naming the path's session", model.Actor{}, &model.Actor{Kind: "session", ID: "s-2"}, "s-2"},
+	} {
+		t.Run(c.why, func(t *testing.T) {
+			t.Parallel()
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPut, "/api/v1/asks/a1/followers/s-2", nil)
+			actor, ok := served.askFollowerActor(response, request, c.caller, false, "s-2", c.named)
+			if c.acts == "" {
+				if ok || response.Code != http.StatusInternalServerError {
+					t.Fatalf("recorded %+v (ok %t), answered %d %s; want 500 and nothing recorded", actor, ok, response.Code, response.Body.String())
+				}
+				return
+			}
+			if !ok || actor.ID != c.acts {
+				t.Fatalf("recorded %+v (ok %t), answered %d %s; want the session %s", actor, ok, response.Code, response.Body.String(), c.acts)
+			}
+		})
 	}
 }
 
