@@ -82,8 +82,8 @@ func heldNonce(msg bus.SubjectMessage) (recordedNonce, bool, error) {
 // settleFloorLocked is one above the checkpoint in force, the pending one or else the accepted one:
 // the owning source of a nonce recorded now for a write that no source owns.
 func (o *Owner) settleFloorLocked() uint64 {
-	if o.pending != nil {
-		return o.pending.sourceSeq + 1
+	if n := len(o.pending); n > 0 {
+		return o.pending[n-1].sourceSeq + 1
 	}
 	return o.accepted + 1
 }
@@ -96,30 +96,62 @@ func (o *Owner) nonceFor(id string) (string, bool) {
 	return n.nonce, ok
 }
 
+var errNonceGated = fmt.Errorf("%w: the write under another nonce key the partition recorded is unconfirmed", ErrUndecided)
+
+func (o *Owner) confirmNonce(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.unconfirmed, id)
+}
+
 // recordNonce records nonce as the nonce of a re-store of id, a copy or marker the source at owning
 // owns (0 where no source owns it), by creating its key before it returns, and answers the nonce in
 // force: nonce, or the one a key of id already holds, which another activation of the partition
-// created. Creation goes through the expect-empty guard (bus.CreateIfAbsent), so its batch expects
-// the last sequence envoy_fanout's leader holds on the key, 0 or a purge marker's, and commits only
-// when that and this owner's revision remain current. A value the guard finds is read and taken; a
-// record the leader lists and cannot read writes nothing and answers ErrKeyUnavailable, and the
-// owner goes on; a refused batch reads the owner key and stops the owner where another revision
-// holds it. Each attempt reads again, maxAttempts times in all. A stopped owner records nothing
-// and answers its stop.
+// created. The partition creates no new nonce key while the write under another nonce this owner
+// recorded is unconfirmed (confirmNonce): it answers ErrUndecided, so the writer that met the
+// foreign duplicate stores again later and writes that need no nonce go on, and the owner holds at
+// most one unconfirmed nonce write. Creation goes through the expect-empty guard
+// (bus.CreateIfAbsent), so its batch expects the last sequence envoy_fanout's leader holds on the
+// key, 0 or a purge marker's, and commits only when that and this owner's revision remain current;
+// it holds the owner's fence lock shared, so no write of the owner key moves the revision under it,
+// and waits for no state batch. A value the guard finds is read and taken; a record the leader
+// lists and cannot read writes nothing and answers ErrKeyUnavailable, and the owner goes on; a
+// refused batch reads the owner key and stops the owner where another revision holds it. Each
+// attempt reads again, maxAttempts times in all. A stopped owner records nothing and answers its
+// stop.
 func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64) (string, error) {
+	o.fences.RLock()
+	defer o.fences.RUnlock()
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
+		o.mu.Unlock()
 		return "", stop
 	}
 	if n, ok := o.nonces[id]; ok {
+		o.mu.Unlock()
 		return n.nonce, nil
 	}
-	key := NonceKey(o.cfg.Partition, id)
+	for other := range o.unconfirmed {
+		if other != id {
+			o.mu.Unlock()
+			return "", fmt.Errorf("store: create partition %d's nonce key of %s: %w", o.cfg.Partition, id, errNonceGated)
+		}
+	}
+	o.unconfirmed[id] = true
 	record := recordedNonce{nonce: nonce, owning: owning}
 	if owning == 0 {
 		record.owning = o.settleFloorLocked()
 	}
+	o.mu.Unlock()
+	recorded, err := o.createNonce(ctx, id, record)
+	if err != nil {
+		o.confirmNonce(id)
+	}
+	return recorded, err
+}
+
+func (o *Owner) createNonce(ctx context.Context, id string, record recordedNonce) (string, error) {
+	key := NonceKey(o.cfg.Partition, id)
 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutNonce{Nonce: record.nonce, SettleSeq: record.owning})
 	if err != nil {
 		return "", err
@@ -134,8 +166,7 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64
 		})
 		switch {
 		case err == nil:
-			o.nonces[id] = record
-			o.noteLiveNoncesLocked()
+			o.keepNonce(id, record)
 			return record.nonce, nil
 		case errors.Is(err, bus.ErrUnreadableSubject):
 			return "", keyUnavailable(o.log, stateStream, key, err)
@@ -152,8 +183,7 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64
 				return "", fmt.Errorf("store: partition %d's %w", o.cfg.Partition, err)
 			}
 			if ok {
-				o.nonces[id] = held
-				o.noteLiveNoncesLocked()
+				o.keepNonce(id, held)
 				return held.nonce, nil
 			}
 		case wrongStateRevision(err):
@@ -162,13 +192,20 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64
 				return "", ownerErr
 			}
 			if !found || owner.Sequence != o.revision {
-				return "", o.stopLocked(ErrStateWriteRefused, ErrSuperseded)
+				return "", o.stop(ErrStateWriteRefused, ErrSuperseded)
 			}
 		default:
 			return "", fmt.Errorf("store: create partition %d's nonce key %s: %w", o.cfg.Partition, key, err)
 		}
 	}
 	return "", fmt.Errorf("store: create partition %d's nonce key %s: its subject moved under each of %d writes", o.cfg.Partition, key, maxAttempts)
+}
+
+func (o *Owner) keepNonce(id string, record recordedNonce) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.nonces[id] = record
+	o.noteLiveNoncesLocked()
 }
 
 // noteLiveNoncesLocked takes the count of the partition's nonce keys into the most it held at once
@@ -188,26 +225,32 @@ func (o *Owner) noteLiveNoncesLocked() {
 // the first commit of the owner that reads it at its activation. The keys it holds before, the
 // activation's among them at its first commit, and the markers it stores count towards Peaks.
 func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
+	o.mu.Lock()
 	o.noteLiveNoncesLocked()
+	accepted := o.accepted
 	var settled []string
 	for id, n := range o.nonces {
-		if n.owning <= o.accepted {
+		if n.owning <= accepted {
 			settled = append(settled, id)
 		}
 	}
+	o.mu.Unlock()
 	slices.Sort(settled)
 	for chunk := range slices.Chunk(settled, maxBatchMessages) {
 		entries := make([]batchEntry, len(chunk))
 		for i, id := range chunk {
 			entries[i] = batchEntry{key: NonceKey(o.cfg.Partition, id), purgeTTL: nonceMarkerTTL}
 		}
-		if err := o.commitOwnedLocked(ctx, fmt.Sprintf("purge the nonce keys the checkpoint at %d settled", o.accepted), entries); err != nil {
+		if err := o.commitOwnedLocked(ctx, fmt.Sprintf("purge the nonce keys the checkpoint at %d settled", accepted), entries); err != nil {
 			return err
 		}
+		o.mu.Lock()
 		for _, id := range chunk {
 			delete(o.nonces, id)
+			delete(o.unconfirmed, id)
 		}
 		o.markers.add(o.clock.Now(), nonceMarkerTTL, len(chunk))
+		o.mu.Unlock()
 	}
 	return nil
 }

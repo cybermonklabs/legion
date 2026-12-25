@@ -318,8 +318,8 @@ func AuthorityKey(partition uint32, project string) string {
 }
 
 func (o *Owner) storeFloors(ctx context.Context, floors map[string]floor) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.writes.Lock()
+	defer o.writes.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
 		return stop
 	}
@@ -350,6 +350,8 @@ func (o *Owner) storeFloors(ctx context.Context, floors map[string]floor) error 
 	if err := o.commitOwnedLocked(ctx, "store partition 0's visibility floors", entries); err != nil {
 		return err
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if o.floors == nil {
 		o.floors = map[string]floor{}
 	}

@@ -1054,14 +1054,14 @@ func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) 
 	return o.fencedWrite(ctx, o.copyFenceLocked, subject, body, false)
 }
 
-// copyFenceLocked is the owner's copy fence, which its caller holds o.mu to read.
+// copyFenceLocked is the owner's copy fence, which its caller holds o.fences to read.
 func (o *Owner) copyFenceLocked() Fence {
 	f := copyFenceOf(o.cfg.Partition)
 	f.Seq = o.record.CopyFenceSeq
 	return f
 }
 
-// controlFenceLocked is partition 0's owner's control fence, which its caller holds o.mu to read.
+// controlFenceLocked is partition 0's owner's control fence, which its caller holds o.fences to read.
 func (o *Owner) controlFenceLocked() Fence {
 	f := controlFenceOf(o.cfg.Partition)
 	if o.record.ControlFenceSeq != nil {
@@ -1073,11 +1073,12 @@ func (o *Owner) controlFenceLocked() Fence {
 // fencedWrite makes one attempt at a write of the owner's on subject, conditional on the fence
 // fenceLocked reads as the owner key records it, the copy fence for a control record in
 // ENVOY_NOTIFICATIONS or partition 0's control fence for a pass copy in ENVOY_CONTROL, and carrying
-// no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). It reads the fence and writes under the
-// owner's lock, so the owner's own refresh (RefreshFences) never moves the fence in between, and
-// answers the fence the attempt named, whether it sent the write, the sequence the write is stored
-// at, and the publication's error. A stopped owner sends nothing and answers its stop, and so does
-// one whose replica's clock skew holds its writes (ClockSkew.Held), which answers the hold.
+// no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). It reads the fence and writes holding
+// the owner's fence lock shared, so the owner's own refresh (RefreshFences) never moves the fence
+// in between, and answers the fence the attempt named, whether it sent the write, the sequence the
+// write is stored at, and the publication's error. A stopped owner sends nothing and answers its
+// stop, and so does one whose replica's clock skew holds its writes (ClockSkew.Held), which answers
+// the hold.
 //
 // A refusal by the fence, a wrong last sequence (JetStream 10071 or 10164), does not prove that
 // another writer moved the fence, so the owner reads the fence's subject at its stream's leader
@@ -1090,8 +1091,8 @@ func (o *Owner) controlFenceLocked() Fence {
 // maxAttempts sends in all, and past them, or where the read cannot decide, the attempt answers
 // ErrWriteUnavailable with the owner running.
 func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subject string, body []byte, ofPass bool) (Fence, bool, uint64, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.fences.RLock()
+	defer o.fences.RUnlock()
 	if stop := o.stopped.Load(); stop != nil {
 		return Fence{}, false, 0, stop
 	}
@@ -1111,9 +1112,9 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
 		case readErr != nil:
 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the fence's read failed: %w", ErrWriteUnavailable, err, readErr)
 		case !o.holdsCopyFenceLocked(read, fence):
-			return fence, true, 0, o.stopLocked(ErrFenceRefused, err)
+			return fence, true, 0, o.stop(ErrFenceRefused, err)
 		case ofPass:
-			return fence, true, 0, o.stopLocked(ErrUnanswered, fmt.Errorf("the write of a pass on %s was answered %v while %s held the owner's version at %d, so it may be stored", subject, err, fence.Subject, fence.Seq))
+			return fence, true, 0, o.stop(ErrUnanswered, fmt.Errorf("the write of a pass on %s was answered %v while %s held the owner's version at %d, so it may be stored", subject, err, fence.Subject, fence.Seq))
 		case attempt == maxAttempts:
 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %d sends as a wrong last sequence while %s held the owner's version at %d: %w", ErrWriteUnavailable, maxAttempts, fence.Subject, fence.Seq, err)
 		}
