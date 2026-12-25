@@ -711,6 +711,7 @@ The release that drops it deploys in this order:
 
    A pod delete by any other identity, including a person, the pod garbage collector or a controller, is a deletion request for this check, not proof.
    A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails goes on serving (`processes.Registration`), and an idle one scans nothing.
+   Do not use a stored pod phase of `Succeeded` in another client's response as proof: it shows what the API server held, not who set the phase or when the containers exited, and a privileged writer can set the phase without runtime evidence.
    Unknown or contradictory state stops the release.
 
 3. While the release rolls out, no controller template or rollback target names a build before the reader release.
