@@ -18,6 +18,12 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    ["planted-faults-test.sh"],
+    visibility = ["//visibility:public"],
+)
+
 exports_files(
     ["gofmt-check.sh"],
     visibility = [

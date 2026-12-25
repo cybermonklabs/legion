@@ -184,6 +184,7 @@ The runner copies only the selected depth's Lean inputs, with their in-repositor
 A planted fault that changes an inactive Lean source is refused at that depth.
 When `lean.cgo` is true, Lake must create `.lake/build/cgo/` with the headers and libraries its Go checks need.
 The runner makes this directory available at the same path in each Go check's scratch tree, including patched and fuzz checks.
+It adds `-I<directory>/include` to `CGO_CFLAGS` and `-L<directory>` with `-l<name>` for each `lib<name>.a` at the top of the directory to `CGO_LDFLAGS`, so the model's `#cgo` lines name no path of their own; in Bazel, the `lake_library` in the cgo package's `cdeps` gives the same headers and archives.
 In that copy, each `.a` file at the top of the directory, a link to one included, and each archive that a linker script there names by its absolute path, has its LLVM dependent-library sections retyped to plain data.
 The Lean toolchain's `libc++.a`, `libc++abi.a` and `libunwind.a` hold such sections, which name `pthread`, `rt` and `dl`.
 `ld.lld` looks each name up on its library search path, and the Zig C compiler that CI's Bazel tests use gives it none, so the unchanged sections fail the link.

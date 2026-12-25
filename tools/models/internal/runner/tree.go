@@ -120,7 +120,19 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 			return err
 		}
 	}
-	env["CGO_CFLAGS"] = fmt.Sprintf("%s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), hash.Sum(nil))
+	libraries, err := filepath.Glob(filepath.Join(dest, "lib*.a"))
+	if err != nil {
+		return err
+	}
+	if len(libraries) == 0 {
+		return errors.New("lake build laid out no lib*.a in .lake/build/cgo")
+	}
+	link := []string{cmp.Or(env["CGO_LDFLAGS"], "-O2 -g"), "-L" + dest}
+	for _, library := range libraries {
+		link = append(link, "-l"+strings.TrimSuffix(strings.TrimPrefix(filepath.Base(library), "lib"), ".a"))
+	}
+	env["CGO_LDFLAGS"] = strings.Join(link, " ")
+	env["CGO_CFLAGS"] = fmt.Sprintf("%s -I%s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), filepath.Join(dest, "include"), hash.Sum(nil))
 	return nil
 }
 

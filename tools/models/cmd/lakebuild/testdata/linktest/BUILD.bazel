@@ -1,12 +1,14 @@
 # gazelle:ignore
 
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "go_fault_binaries", "go_library", "go_tagged_inner", "go_test")
 
 go_library(
     name = "linktest",
     srcs = [
         "answer.go",
         "doc.go",
+        "goanswer.go",
     ],
     cdeps = ["//tools/models/cmd/lakebuild/testdata/fixture"],
     cgo = True,
@@ -20,4 +22,29 @@ go_test(
     srcs = ["answer_test.go"],
     embed = [":linktest"],
     tagged = "leanlink",
+)
+
+go_tagged_inner(
+    name = "linktest_baseline",
+    data = [],
+    of = "linktest_test",
+    tag = "leanlink",
+)
+
+_FAULTS = go_fault_binaries(
+    name = "linktest_fault",
+    faults = {"go-answer-off-by-one": "//tools/models/cmd/lakebuild:testdata/faults/go-answer-off-by-one.patch"},
+    of = "linktest_test",
+    tag = "leanlink",
+)
+
+sh_test(
+    name = "fault_binaries_test",
+    size = "small",
+    srcs = ["//bazel/go:planted-faults-test.sh"],
+    args = [
+        "^TestTheGoCopyAgreesWithTheLinkedLean$$",
+        "$(rootpath :linktest_baseline)",
+    ] + ["$(rootpath %s)" % binary for binary in _FAULTS.values()],
+    data = [":linktest_baseline"] + _FAULTS.values(),
 )

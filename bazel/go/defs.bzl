@@ -88,6 +88,7 @@ load(
 )
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
+load("//bazel/go:planted.bzl", "patched_files")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
@@ -752,6 +753,77 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         testonly = True,
         visibility = visibility,
     )
+
+def _unique(labels):
+    seen = {}
+    for label in labels:
+        seen.setdefault(str(native.package_relative_label(label)), label)
+    return seen.values()
+
+def go_fault_binaries(name, of, tag, faults = {}, runfile_faults = {}, visibility = None):
+    """The test binaries of the Go planted faults of the package of the go_test `of`.
+
+    Each fault in faults gets `<name>_<fault>`: `of`'s test sources and its embedded libraries'
+    sources, copied with the fault's patch applied (//bazel/go:planted.bzl), compiled with `tag`
+    as go_tagged_inner compiles `of`, with the same dependencies, cgo and cdeps. A fault whose patch
+    changes only a file the tests read, not a source, goes in runfile_faults: it runs the baseline
+    binary with the patched copy, `<name>_<fault>`, in place of the file.
+
+    Args:
+      name: the prefix of the targets.
+      of: the go_test whose package the faults patch.
+      tag: the build tag the binaries are compiled with.
+      faults: {fault name: its patch}.
+      runfile_faults: {fault name: [its patch, the one file it patches]}.
+      visibility: the packages allowed to use the binaries.
+
+    Returns:
+      {fault name: the binary's label} for faults, and {fault name: {"files": {path: the patched
+      copy's label}}} for runfile_faults, the shape lean_model_tests' go_faults takes once the
+      caller adds the baseline binary.
+    """
+    _, build = _of(name, of)
+    srcs = list(build["srcs"])
+    deps = list(build.get("deps", []))
+    cdeps = []
+    cgo = build.get("cgo", False)
+    importpath = build.get("importpath", "")
+    for embedded in build.get("embed", []):
+        label = native.package_relative_label(embedded)
+        library = native.existing_rule(label.name) if label.package == native.package_name() and label.repo_name == "" else None
+        if not library:
+            fail("%s: %s embeds %s, which is not a target of this package, so its sources cannot be patched here" % (name, of, embedded))
+        srcs += list(library["srcs"])
+        deps += list(library.get("deps", []))
+        cdeps += list(library.get("cdeps", []))
+        cgo = cgo or library.get("cgo", False)
+        importpath = importpath or library.get("importpath", "")
+    binaries = {}
+    for fault, patch in faults.items():
+        patched_files(name = "%s_%s_srcs" % (name, fault), srcs = srcs, patch = patch, fault = fault, testonly = True)
+        _go_test_binary(
+            name = "%s_%s" % (name, fault),
+            srcs = [":%s_%s_srcs" % (name, fault)],
+            importpath = importpath,
+            deps = _unique(deps),
+            cdeps = _unique(cdeps),
+            cgo = cgo,
+            embedsrcs = build.get("embedsrcs", []),
+            x_defs = build.get("x_defs", {}),
+            gc_goopts = build.get("gc_goopts", []),
+            gotags = [tag],
+            target_compatible_with = build.get("target_compatible_with", []),
+            tags = ["ci-inner"],
+            testonly = True,
+            visibility = visibility,
+        )
+        binaries[fault] = ":%s_%s" % (name, fault)
+    for fault, (patch, path) in runfile_faults.items():
+        patched_files(name = "%s_%s" % (name, fault), srcs = [path], patch = patch, fault = fault, testonly = True, visibility = visibility)
+        label = native.package_relative_label(path)
+        binaries[fault] = {"files": {"%s/%s" % (label.package, label.name): ":%s_%s" % (name, fault)}}
+    return binaries
+
 
 def _vet_each_tag_set(goos, goarch, tool):
     """The lines that end a vet's bash script, run in the module whose root is this package: a go

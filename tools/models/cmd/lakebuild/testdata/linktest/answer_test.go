@@ -11,3 +11,11 @@ func TestTheLinkedLeanArchiveAnswers(t *testing.T) {
 		}
 	}
 }
+
+func TestTheGoCopyAgreesWithTheLinkedLean(t *testing.T) {
+	for n := uint32(0); n < 1000; n += 7 {
+		if got, want := GoAnswer(n), Answer(n); got != want {
+			t.Fatalf("GoAnswer(%d) = %d, the Lean copy answers %d", n, got, want)
+		}
+	}
+}

@@ -48,8 +48,6 @@ func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *b
 	file(t, r.Root, "lean/link.go", `//go:build leanlink
 
 package model
-// #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
-// #cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lmodel -lanswer
 // #include "answer.h"
 // extern int legion_named_answer;
 // extern int legion_direct_answer;
