@@ -34,7 +34,6 @@ jobs:
           import os
           import statistics
           import subprocess
-          import tempfile
           import time
           from pathlib import Path
 
@@ -82,16 +81,26 @@ jobs:
           server = int(subprocess.check_output(bazel + ['info', 'server_pid'], text=True).strip())
           assert sorted(os.sched_getaffinity(server)) == cpus, (server, os.sched_getaffinity(server))
           records['bazel_server'] = server
+          sandbox = Path(subprocess.check_output(bazel + ['info', 'output_base'], text=True).strip()) / 'sandbox'
+          records['sandbox_base'] = str(sandbox)
+          records['probes'] = []
           save()
 
 
-          def check_results(path):
+          def check_results(path, targets, reuse):
               tests = {}
               timeouts = []
-              expected = set(labels)
+              expected = set(targets)
+              reuse_values = []
               with path.open() as stream:
                   for line in stream:
                       event = json.loads(line)
+                      command = event.get('structuredCommandLine', {})
+                      if command.get('commandLineLabel') == 'canonical':
+                          for section in command.get('sections', []):
+                              reuse_values.extend(
+                                  opt['optionValue'] for opt in section.get('optionList', {}).get('option', [])
+                                  if opt['optionName'] == 'reuse_sandbox_directories')
                       lid = event['id'].get('testResult', {}).get('label')
                       if not lid:
                           continue
@@ -105,11 +114,19 @@ jobs:
                       assert trace.get('strategy') == 'linux-sandbox', (lid, trace)
                       tests[lid] = int(outcome['testAttemptDurationMillis']) / 1000
               assert tests.keys() == expected and expected, (len(tests), sorted(expected - tests.keys()))
+              assert reuse_values == ['1' if reuse else '0'], (path, reuse_values)
               return tests, sorted(timeouts)
 
 
-          def measure(phase, reuse):
-              sandbox = tempfile.mkdtemp(prefix=f'stash-{phase}.', dir=os.environ['RUNNER_TEMP'])
+          def stashes():
+              found = {}
+              for path in sorted(sandbox.glob('sandbox_stash/TestRunner/*/execroot')):
+                  stat = path.stat()
+                  found[str(path.relative_to(sandbox))] = [stat.st_ino, stat.st_ctime_ns]
+              return found
+
+
+          def measure(phase, reuse, targets=labels, probe=False):
               bep = root / (phase + '.bep.jsonl')
               profile = root / (phase + '.profile.json.gz')
               cmd = bazel + ['test', '--config=ci', '--jobs=4',
@@ -118,11 +135,12 @@ jobs:
                                '--runs_per_test=1', '--flaky_test_attempts=1', '--color=no', '--curses=no', '--noshow_progress',
                                '--reuse_sandbox_directories' if reuse else '--noreuse_sandbox_directories',
                                '--build_metadata=COMMIT_SHA=' + sha,
-                               '--sandbox_base=' + sandbox, '--build_event_json_file=' + str(bep),
-                               '--profile=' + str(profile), '--record_full_profiler_data', *labels]
+                               '--build_event_json_file=' + str(bep),
+                               '--profile=' + str(profile), '--record_full_profiler_data', *targets]
               row = {'phase': phase, 'reuse': reuse, 'command': cmd}
               assert sorted(os.sched_getaffinity(server)) == cpus, (phase, server)
-              records['arms'].append(row)
+              records['probes' if probe else 'arms'].append(row)
+              row['stash_before'] = stashes()
               save()
               began = time.monotonic()
               status = subprocess.run(cmd, check=False).returncode
@@ -130,11 +148,14 @@ jobs:
               save()
               assert status in (0, 3), (phase, status)
               assert sorted(os.sched_getaffinity(server)) == cpus, (phase, server)
-              tests, timeouts = check_results(bep)
+              tests, timeouts = check_results(bep, targets, reuse)
               assert status == (3 if timeouts else 0), (phase, status, timeouts)
+              if probe:
+                  assert not timeouts, (phase, timeouts)
               row['timeouts'] = timeouts
               row['test_seconds'] = tests
-              row['family_test_seconds'] = {group: sum(tests[test] for test in members) for group, members in families.items()}
+              if not probe:
+                  row['family_test_seconds'] = {group: sum(tests[test] for test in members) for group, members in families.items()}
               with gzip.open(profile, 'rt') as stream:
                   events = json.load(stream)['traceEvents']
               row['sandbox_profile_seconds'] = {
@@ -142,15 +163,23 @@ jobs:
                   for name in ['sandbox.populateInputsAndDirsToCreate', 'sandbox.filterInputsAndDirsToCreate',
                                'sandbox.createDirectories', 'sandbox.createInputs']
               }
-              row['stash_dirs'] = len(list(Path(sandbox).glob('bazel-sandbox.*/sandbox_stash/TestRunner/*/execroot')))
-              assert (row['stash_dirs'] > 0) == reuse, (phase, row['stash_dirs'], 'reuse control not observed')
+              row['stash_after'] = stashes()
               save()
-              print('MEASURED', phase, json.dumps({k: row[k] for k in ['seconds', 'timeouts', 'family_test_seconds', 'sandbox_profile_seconds', 'stash_dirs']}), flush=True)
+              before, after = row['stash_before'], row['stash_after']
+              if reuse:
+                  assert after and after != before, (phase, before, after)
+              else:
+                  assert after == before, (phase, before, after)
+              print('MEASURED', phase, json.dumps({k: row[k] for k in ['seconds', 'timeouts', 'sandbox_profile_seconds', 'stash_before', 'stash_after']}), flush=True)
               return row
 
 
+          probe_target = ['//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test']
+          measure('probe-reuse', True, probe_target, probe=True)
+          measure('probe-fresh', False, probe_target, probe=True)
+
           prebuild = bazel + ['build', '--config=ci', '--jobs=4', '--local_resources=cpu=4',
-                              '--color=no', '--curses=no', '--noshow_progress',
+                              '--color=no', '--curses=no', '--noshow_progress', '--noreuse_sandbox_directories',
                               *labels, '//bazel/sh:test_path_ci']
           records['prebuild'] = prebuild
           save()
