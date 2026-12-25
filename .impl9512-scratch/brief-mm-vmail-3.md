@@ -1,0 +1,22 @@
+# Brief: block mm-vmail, third worker (INFRA-9512)
+
+Read `/legion/scratch/tmp/impl9512/brief-common.md` first, then `brief-mm-vmail.md` (block, sources, controls) and `brief-mm-vmail-2.md` (the remote route and the script), then `report-mm-vmail.md` whole; its last section, "Where to resume (final, 08:4xZ; the pod is being replaced)", is where you start. Your block: `blocks/mm-vmail.md`; its rows: `blocks/rows-mm-vmail.md`.
+
+## What changed since that report
+- The pod was replaced. Every worktree and scratch file outside the shared tree is gone (`/legion/scratch/tmp/vmailwt.zTjT` too). The scratch commits stay on origin's `scratch/INFRA-9512-vmail` (tip 0271bc39). The shared tree was restored from the snapshot and holds markcheck as the last worker left it, ApplyFix's fixes in `scan/marks_apply.go` and `scan/marks_loop.go` (the answer names every context registered below P; a mark arriving while its session's write is in flight is decided from that write's outcome), and the re-cut f-joined controls.
+- `remote-case.sh` now takes `<check><case>`: `Mail2b` runs `^TestMarksVMail2b$`, `StorageRepair` runs `^TestMarksVStorageRepair$`; the listener cases are `Mail8` and `Owner12`. The `--sh` line is `"$LEGION_REMOTE_TEST" --ref <sha> --class build-nosandbox-spot --mem 8Gi --sh 'packages/envoy/internal/fanout/markcheck/remote-case.sh Mail2b [scaled]'`.
+- MmVstorageB writes `marks-v-storage`'s cases in `markcheck/marks_vstorage_live_test.go` beside you; it asks you for rig changes (`rig.go`). One it needs: a way to set `envoy_session_ends`' byte limit on the rig (its `EndsFull` case). Add it as a rig option early and tell it (`write agent://MmVstorageB`).
+- A fresh snapshot of the shared tree is on origin's `scratch/INFRA-9512-implementer` (ask your caller for its sha); make a new worktree from it under `$TMPDIR`, copy your files in, commit, push only `refs/heads/scratch/INFRA-9512-vmail` (30-minute timeout; the leak check takes 4-7 minutes).
+
+## Goal, in order (the report's list, items 1 to 5)
+1. 2b at a commit holding ApplyFix's fix: scaled, record, and its control `mm-vmail-answer-while-held` (must fail at its line).
+2. Case (1): its scaled run failed: the owner never froze (`marks_vmail1_live_test.go:126`); find why fan-out's applied answers report handled below `last_below_p` after `Rig.Handle` wrote every copy handled (skill://systematic-debugging). If the cause is in fan-out's code (scan/, service/), stop and write it up with evidence for your caller, who decides the fix; if it is the case or the rig, fix it. Then (1) scaled and record and its controls: answer-before-handled, position-ahead, wake-once, retire-absent, no-hour-alert, and alert-on-unread-wake (a control in the copy-age series computation, `service/marks_series.go`, proven against the lowest test that reads `envoy_marks_copy_unhandled_age_seconds` and then case (1)).
+3. Case (2): `mm-vmail-stop-delivery` at a control commit (scaled is enough); it must fail at the after-mark wait.
+4. Cases 3, 4, 5, 5a, 5b, 6, 7, 8, 9, 10 in the block's order, each with its controls. (3) and (7) need catch-up's read and its retention gap; (8) needs the listener rendered in markcheck as the architect ruled (its own user in the account production's layout gives it, with the store imports case (8) crosses; production builder if the tree has one, else rendered from Cipher's v24 listener rows, named in the rendering function's doc comment) and the move tool stand-in's order (compensating transition, waiting for its complete acknowledgement; `retire` until done, then a leader read showing every head retired; `<sid>.legacy` by compare-and-set, or its delete under `floor_unknown`; `aborted` last).
+
+## Rules beyond the common brief
+- Write only `internal/fanout/markcheck/` and the `controls/mm-vmail-*.patch` files your rows name; a change you need anywhere else (scan, service, fanouttest, nativeaccounts) goes to your caller first with its reason: your caller is committing those packages while you work.
+- **A remote run dies when your session ends.** Wait for each run you need (`wait`) before ending your turn, or write in "Where to resume" exactly which run to start again.
+- The pod may be replaced again: keep your report current after each result.
+
+Report path: `/legion/scratch/tmp/impl9512/report-mm-vmail.md` (append a "Third worker (MmVmailC)" section; keep it current, ending with "Where to resume").

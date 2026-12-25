@@ -1,0 +1,15 @@
+Control mm-vowner-sender-first-json-only of marks-v-owner (7) and (8): a CheckMoveBackSender that reads only the first JSON object of the Nats-Request-Info value, so a joined value whose first object is forged passes.
+It must fail TestCheckMoveBackSenderVectors:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestCheckMoveBackSenderVectors$' ./listenerwire/
+
+--- a/packages/envoy/listenerwire/moveback_sender.go
++++ b/packages/envoy/listenerwire/moveback_sender.go
+@@ -50,7 +50,7 @@
+ 		User    string `json:"user"`
+ 		NameTag string `json:"name_tag"`
+ 	}
+-	if err := json.Unmarshal([]byte(values[0]), &info); err != nil {
++	if err := json.NewDecoder(strings.NewReader(values[0])).Decode(&info); err != nil {
+ 		return fmt.Errorf("listenerwire: the %s of a move-back request does not decode: %w", moveBackRequestInfo, err)
+ 	}
+ 	if info.Account != moveBackAccount || !strings.HasPrefix(info.NameTag, moveBackNameTagPrefix) || info.User != info.NameTag || info.Service != "" {

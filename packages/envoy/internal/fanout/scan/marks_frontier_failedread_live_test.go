@@ -75,7 +75,6 @@ func holdAfterFailure(t *testing.T, w *marksWorld, p *scan.Partition, r *owedRea
 func TestAFailedOwedReadTakesTheLastAnsweredRead(t *testing.T) {
 	t.Parallel()
 	t.Run("an owed read, a nothing-owed read, then the reads fail", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, fanouttest.Options{})
 		var r owedReads
 		p := w.stepped(t, r.config(w, "fanout-a", nil))
@@ -101,7 +100,6 @@ func TestAFailedOwedReadTakesTheLastAnsweredRead(t *testing.T) {
 	})
 
 	t.Run("a nothing-owed read, an owed read, then the reads fail", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, fanouttest.Options{})
 		var r owedReads
 		p := w.stepped(t, r.config(w, "fanout-a", nil))
@@ -116,7 +114,6 @@ func TestAFailedOwedReadTakesTheLastAnsweredRead(t *testing.T) {
 	})
 
 	t.Run("ENVOY_NOTIFICATIONS' identity changed after the last answered read", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, fanouttest.Options{})
 		var r owedReads
 		p := w.stepped(t, r.config(w, "fanout-a", nil))
@@ -128,9 +125,11 @@ func TestAFailedOwedReadTakesTheLastAnsweredRead(t *testing.T) {
 			t.Fatalf("the frontier is %s, want the earliest time %s", at, marks.EarliestFrontierAt)
 		}
 	})
+}
 
+func TestAFailedOwedReadTakesTheLastAnsweredReadAfterATakeover(t *testing.T) {
+	t.Parallel()
 	t.Run("after a takeover whose acquisition read answered", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, shortLiveness)
 		var r owedReads
 		a := w.stepped(t, r.config(w, "fanout-a", nil))
@@ -156,7 +155,6 @@ func TestAFailedOwedReadTakesTheLastAnsweredRead(t *testing.T) {
 	// activation's read, the one that counts from the earlier owner's checkpoint: that read is the
 	// last that answers.
 	t.Run("a held source taken over from the earlier owner", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, shortLiveness)
 		var r owedReads
 		held := w.heldBelowCheckpoint(t, r.config(w, "fanout-a", nil))

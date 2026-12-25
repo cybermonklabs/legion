@@ -27,13 +27,57 @@ import (
 // written ended (m) at its N and the retry is refused not_owner.
 func TestAHeldSessionsSettlingDerivesEndCAgain(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		collected bool
-	}{
-		{name: "a session held in markheld"},
-		{name: "a session held in markheld, its heads collected before the settle", collected: true},
-	} {
+	heldInMarkheldDerivesEndCAgain(t, heldInMarkheldRow{name: "a session held in markheld"})
+}
+
+func TestAHeldSessionsSettlingDerivesEndCAgainWithItsHeadsCollectedBeforeTheSettle(t *testing.T) {
+	t.Parallel()
+	heldInMarkheldDerivesEndCAgain(t, heldInMarkheldRow{name: "a session held in markheld, its heads collected before the settle", collected: true})
+}
+
+func TestAHeldSessionsSettlingDerivesEndCAgainOfAListedSession(t *testing.T) {
+	t.Parallel()
+	t.Run("a listed session held before its read", func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_heldc_listed", 0)
+		c := w.owned(t, sid, ctxN(1), 1)
+		w.listedRecord(t, sid)
+		hold := newSeamHold(t)
+		cfg := w.marksConfig("fanout-a", marksOn())
+		cfg.MarksHooks.BeforeReconcileSession = func(s string) {
+			if s == sid {
+				hold.wait()
+			}
+		}
+		w.startPartition(t, 0, cfg, 0)
+		hold.await(t, "the reconcile to reach the listed session")
+		c.Retire()
+		w.requireStandsFor(t, "while the listed session is unsettled", sid, 1500*time.Millisecond)
+
+		hold.Release()
+		w.awaitEndCWithin(t, "once the listed session settled", sid, 1, 5*time.Second)
+		w.awaitEndC(t, sid, 1)
+	})
+}
+
+func TestAHeldSessionsSettlingDerivesEndCAgainOfAWrittenBackView(t *testing.T) {
+	t.Parallel()
+	writtenBackViewDerivesEndCAgain(t, writtenBackViewRow{name: "a written-back view decided by the owner's retry", other: true})
+}
+
+func TestAHeldSessionsSettlingDerivesEndCAgainOfAWrittenBackViewWithNoContextLeft(t *testing.T) {
+	t.Parallel()
+	writtenBackViewDerivesEndCAgain(t, writtenBackViewRow{name: "a written-back view whose last context retired, decided by the owner's retry"})
+}
+
+// heldInMarkheldRow is a session held in markheld.<sid>, its retired heads collected before the
+// settle where collected.
+type heldInMarkheldRow struct {
+	name      string
+	collected bool
+}
+
+func heldInMarkheldDerivesEndCAgain(t *testing.T, row heldInMarkheldRow) {
 		t.Run(row.name, func(t *testing.T) {
 			w := startMarksWorld(t, fanouttest.Options{})
 			sid := w.sessionIn(t, "ses_heldc", 0)
@@ -71,37 +115,16 @@ func TestAHeldSessionsSettlingDerivesEndCAgain(t *testing.T) {
 			w.awaitEndCWithin(t, "once the held session settled", sid, 1, 5*time.Second)
 			w.awaitEndC(t, sid, 1)
 		})
-	}
+}
 
-	t.Run("a listed session held before its read", func(t *testing.T) {
-		w := startMarksWorld(t, fanouttest.Options{})
-		sid := w.sessionIn(t, "ses_heldc_listed", 0)
-		c := w.owned(t, sid, ctxN(1), 1)
-		w.listedRecord(t, sid)
-		hold := newSeamHold(t)
-		cfg := w.marksConfig("fanout-a", marksOn())
-		cfg.MarksHooks.BeforeReconcileSession = func(s string) {
-			if s == sid {
-				hold.wait()
-			}
-		}
-		w.startPartition(t, 0, cfg, 0)
-		hold.await(t, "the reconcile to reach the listed session")
-		c.Retire()
-		w.requireStandsFor(t, "while the listed session is unsettled", sid, 1500*time.Millisecond)
+// writtenBackViewRow is a written-back view decided by the owner's retry, with a context of another
+// binding of the owner live where other.
+type writtenBackViewRow struct {
+	name  string
+	other bool
+}
 
-		hold.Release()
-		w.awaitEndCWithin(t, "once the listed session settled", sid, 1, 5*time.Second)
-		w.awaitEndC(t, sid, 1)
-	})
-
-	for _, row := range []struct {
-		name  string
-		other bool
-	}{
-		{name: "a written-back view decided by the owner's retry", other: true},
-		{name: "a written-back view whose last context retired, decided by the owner's retry"},
-	} {
+func writtenBackViewDerivesEndCAgain(t *testing.T, row writtenBackViewRow) {
 		t.Run(row.name, func(t *testing.T) {
 			w := startMarksWorld(t, fanouttest.Options{})
 			sid := w.sessionIn(t, "ses_heldc_pending", 0)
@@ -132,5 +155,4 @@ func TestAHeldSessionsSettlingDerivesEndCAgain(t *testing.T) {
 			w.awaitEndCWithin(t, "once the owner's retry decided the pending view", sid, 2, 5*time.Second)
 			w.awaitEndC(t, sid, 2)
 		})
-	}
 }

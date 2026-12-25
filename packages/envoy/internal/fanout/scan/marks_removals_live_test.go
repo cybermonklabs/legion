@@ -161,8 +161,20 @@ func TestACOrMRecordGoesAStreamsAgeAfterItsEnd(t *testing.T) {
 func TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey(t *testing.T) {
 	t.Parallel()
 	t.Run("its clock and its key", endedRecordGoesAtItsClockAndKey)
+}
+
+func TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKeyAnsweredAfterItsClock(t *testing.T) {
+	t.Parallel()
 	t.Run("its key answered after its clock", endedRecordWaitsForALateAnswer)
+}
+
+func TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKeyOfAnOpKeyARestoreLost(t *testing.T) {
+	t.Parallel()
 	t.Run("an .op key a restore lost", endedRecordOfALostOpKey)
+}
+
+func TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKeyARestoreBroughtBack(t *testing.T) {
+	t.Parallel()
 	t.Run("an answered end key a restore brought back", endedRecordWaitsForARestoredKey)
 }
 
@@ -495,13 +507,45 @@ func deposedTombstonePurge(t *testing.T) {
 func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge(t *testing.T) {
 	t.Parallel()
 	t.Run("a crash before the answered key's purge", crashBeforeAnsweredPurge)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWithEnvoyFanoutRestored(t *testing.T) {
+	t.Parallel()
 	t.Run("envoy_fanout restored with an answered key whose end key went", answeredKeyRestoredBack)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeAtAPlainStartsFirstWalk(t *testing.T) {
+	t.Parallel()
 	t.Run("the first walk before any answer at a plain start", func(t *testing.T) { walkBeforeAnyAnswer(t, false) })
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeAtAFirstWalkUnderANewIdentity(t *testing.T) {
+	t.Parallel()
 	t.Run("the first walk before any answer after a new identity of envoy_fanout", func(t *testing.T) { walkBeforeAnyAnswer(t, true) })
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseDeleteAReplacedAnswerCancels(t *testing.T) {
+	t.Parallel()
 	t.Run("a scheduled delete cancelled by a replaced answer", scheduledDeleteCancelledByAReplacedAnswer)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseDeleteANewEndsIdentityCancels(t *testing.T) {
+	t.Parallel()
 	t.Run("a scheduled delete cancelled by a new identity of envoy_session_ends", scheduledDeleteCancelledByANewEndsIdentity)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseFailedDeleteIsMadeAtTheNextWalk(t *testing.T) {
+	t.Parallel()
 	t.Run("a failed delete made at the next walk", failedDeleteMadeAtTheNextWalk)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeAtARestartPastTheKeep(t *testing.T) {
+	t.Parallel()
 	t.Run("a restart past the keep", func(t *testing.T) { activatedPastTheKeep(t, false) })
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeAtATakeoverPastTheKeep(t *testing.T) {
+	t.Parallel()
 	t.Run("a takeover past the keep", func(t *testing.T) { activatedPastTheKeep(t, true) })
 }
 

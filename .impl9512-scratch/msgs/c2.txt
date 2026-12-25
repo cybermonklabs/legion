@@ -1,0 +1,17 @@
+feat(envoy): fan-out's service runs the mark step behind ENVOY_FANOUT_MARKS (INFRA-9512)
+
+The service wires the partition loop's mark step into INFRA-8633's production
+fan-out, off by default:
+
+- Settings: ENVOY_FANOUT_MARKS takes on (any other value is refused at start),
+  ENVOY_MARKS_ON_OBJECT names the stack's marks-on object, and
+  ENVOY_FANOUT_OWNER_LANES the owners whose marks fan-out takes; each with its
+  malformed case.
+- service.Options.Marks registers the retire-end, move-back, standing-mark and
+  batch-bound hooks before the first activation, whatever the setting reads,
+  and binds part (2)'s hold and pending seam to each partition
+  (MarksLoopConfig.Bind); the program builds it through ProgramOptions.
+  Options.AbsenceBound is the test-only absence bound.
+- Series: the nine mark gauges, listed with envoy_unreadable_subject_total in
+  testdata/served-series.txt, which the alert rules' check reads.
+- The standing-mark hook answers from each partition's published snapshot.

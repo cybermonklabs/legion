@@ -1,0 +1,37 @@
+feat(envoy): the partition loop keeps a marked session through its ends, wakes, restores and the move back (INFRA-9512)
+
+The mark step of the partition loop, which INFRA-9512's earlier commits began
+(the handled replay, the start guard, applying a mark and answering it), now
+carries the rest of R18's mark on fan-out's side, each part as its block of the
+plan states it:
+
+- Ends: the end reader takes the owner's end keys from envoy_session_ends and
+  ends a mark by its owner's end (a), a newer binding's end (b), its contexts'
+  own retirement (c) or the move back (m), writing the tombstone; an end key
+  is kept until its answer is stored, and a full ends bucket holds only the
+  partition's mark work.
+- Wakes: while a copy below the mark waits unhandled, the partition stores
+  its owner a wake on the owner's lane, again each re-wake interval, and once
+  on a restore.
+- The restore and repair: a new identity of either mark store shuts the owner
+  key's gate; the reconcile lists the copies and records, writes back what a
+  restore lost, holds a session it cannot read (markheld/held keys), and opens
+  the gate once every session settles, with the restored-untouched and
+  held-session counts its series read.
+- Partition 0's zero step: the identity records, marks-reconciled, the
+  restore wake and the marks-on object's read before the turn-on.
+- The move back: retire's end (m) through the retire-end hook, the move tool's
+  handler (service.MoveBackHandler) and the takeover fence of a deposed write.
+- The ends frontier: the checkpoint carries the oldest owed source's stored
+  time while a hold defers an end check, read through INFRA-8633's owed-read
+  functions.
+- The applied answer names every context registered below the mark, and a
+  mark that arrives while its session's own write is in flight is decided
+  from that write's outcome.
+- The protocol core's absence bound comes from its config (zero for
+  AbsenceLimit), so tests can shorten it.
+
+The stores gain the end reader, the marks-on object's reader and the mark
+adapter's last pieces; the rig gains owners besides RigOwner, an owner's
+stop, the retire and stored-time seams and the fill helpers. Every new test
+was written first and failing; each check's control is in the controls commit.
