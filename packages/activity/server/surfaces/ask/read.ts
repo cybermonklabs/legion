@@ -29,8 +29,13 @@ export type TimeCoverage = {
   rows: Coverage[];
   sessions: number;
   partialWorkSessions: number;
+  uncountedWorkKnown: number;
 };
-type SessionCoverage = TimeCoverage & { selectionWide: boolean };
+type SessionCoverage = TimeCoverage & {
+  selectionWide: boolean;
+  listed?: Rows;
+  fallbackReason?: string;
+};
 export type ReadRequest = {
   generation: string;
   statements: readonly ReadStatement[];
@@ -240,21 +245,16 @@ export function admitSessions(
   given: readonly Pick<ExploreRows, "name" | "columns">[],
   sql: string
 ) {
-  let plan: ReturnType<typeof admit>;
-  try {
-    plan = admit(model, tables, given, sql);
-  } catch (cause) {
-    if (cause instanceof ReaderError && cause.code === "invalid_sql") return undefined;
-    throw cause;
-  }
-  if (
-    [...plan.columns.values()].some((columns) =>
-      [...columns].some((column) => column.endsWith("_ms"))
-    )
-  )
+  const plan = admit(model, tables, given, sql);
+  if (plan.tables.includes("session_time") || plan.tables.includes("issue_session_time"))
     throw new ReaderError(
       "session_plan",
-      "sessions_sql must list sessions without reading time columns."
+      "sessions_sql must list sessions from a membership table without reading time tables or time columns."
+    );
+  if (!plan.tables.includes("session_links") && !plan.tables.includes("experiment_sessions"))
+    throw new ReaderError(
+      "session_plan",
+      "sessions_sql must read session_links or experiment_sessions."
     );
   if (plan.aggregates)
     throw new ReaderError("session_plan", "sessions_sql must list sessions without aggregation.");
@@ -263,60 +263,76 @@ export function admitSessions(
 
 const sessionColumns = { host: true, session_id: true, issue_key: true, experiment_id: true };
 
-function coverageSessions(memory: Database, sql: string): CoverageSession[] | undefined {
-  try {
-    const query = memory.query<Record<string, unknown>, []>(sql);
-    const columns = query.columnNames;
+function coverageSessions(memory: Database, sql: string, needsIssue: boolean): CoverageSession[] {
+  const query = memory.query<Record<string, unknown>, []>(sql);
+  const columns = query.columnNames;
+  const hasIssue = columns.includes("issue_key");
+  const hasExperiment = columns.includes("experiment_id");
+  if (needsIssue && !hasIssue)
+    throw new ReaderError("session_plan", "sessions_sql must return issue_key for time per issue.");
+  if (
+    !columns.includes("host") ||
+    !columns.includes("session_id") ||
+    new Set(columns).size !== columns.length ||
+    !columns.every((name) => Object.hasOwn(sessionColumns, name))
+  )
+    throw new ReaderError("session_plan", "sessions_sql must return session identities.");
+  const { rows, truncated } = bounded(query.iterate(), Number.POSITIVE_INFINITY, resultBytes);
+  if (truncated)
+    throw new ReaderError("session_plan", "sessions_sql exceeded the session list size limit.");
+  const sessions: CoverageSession[] = [];
+  for (const { host, session_id, issue_key, experiment_id } of rows) {
     if (
-      !columns.includes("host") ||
-      !columns.includes("session_id") ||
-      new Set(columns).size !== columns.length ||
-      !columns.every((name) => Object.hasOwn(sessionColumns, name))
+      typeof host !== "string" ||
+      host.length === 0 ||
+      typeof session_id !== "string" ||
+      session_id.length === 0 ||
+      (hasIssue && (typeof issue_key !== "string" || issue_key.length === 0)) ||
+      (hasExperiment && (typeof experiment_id !== "string" || experiment_id.length === 0))
     )
-      return;
-    const { rows, truncated } = bounded(query.iterate(), Number.POSITIVE_INFINITY, resultBytes);
-    if (truncated || rows.length === 0) return;
-    const sessions: CoverageSession[] = [];
-    for (const { host, session_id, issue_key, experiment_id } of rows) {
-      if (
-        typeof host !== "string" ||
-        host.length === 0 ||
-        typeof session_id !== "string" ||
-        session_id.length === 0 ||
-        (columns.includes("issue_key") &&
-          (typeof issue_key !== "string" || issue_key.length === 0)) ||
-        (columns.includes("experiment_id") &&
-          (typeof experiment_id !== "string" || experiment_id.length === 0))
-      )
-        return;
-      sessions.push({
-        host,
-        session_id,
-        ...(typeof issue_key === "string" && { issue_key }),
-        ...(typeof experiment_id === "string" && { experiment_id }),
-      });
-    }
-    return sessions;
-  } catch (cause) {
-    if (!(cause instanceof SQLiteError)) throw cause;
+      throw new ReaderError("session_plan", "sessions_sql returned an invalid session identity.");
+    sessions.push({
+      host,
+      session_id,
+      ...(typeof issue_key === "string" && { issue_key }),
+      ...(typeof experiment_id === "string" && { experiment_id }),
+    });
   }
+  return sessions;
 }
 
 function readSessionCoverage(
   model: ReadModel,
   memory: Database,
   explore: NonNullable<ReadRequest["explore"]>,
-  tables: readonly Pick<ExploreRows, "name" | "columns">[]
+  tables: readonly Pick<ExploreRows, "name" | "columns">[],
+  needsIssue: boolean
 ): SessionCoverage | undefined {
   const coverage = explore.sessionCoverage;
   if (!coverage) return;
-  const plan = coverage.sql && admitSessions(model, explore.tables, tables, coverage.sql);
-  const sessions = plan ? coverageSessions(memory, plan.sql) : undefined;
-  if (sessions) {
-    const scoped = coverage.read(model.db, sessions);
-    if (scoped.sessions !== 0) return { ...scoped, selectionWide: false };
+  const fallback = (reason?: string): SessionCoverage => ({
+    ...coverage.read(model.db),
+    selectionWide: true,
+    fallbackReason: reason,
+  });
+  if (!coverage.sql) return fallback();
+  let sessions: CoverageSession[];
+  try {
+    const plan = admitSessions(model, explore.tables, tables, coverage.sql);
+    sessions = coverageSessions(memory, plan.sql, needsIssue);
+  } catch (cause) {
+    if (cause instanceof ReaderError || cause instanceof SQLiteError)
+      return fallback(cause.message);
+    throw cause;
   }
-  return { ...coverage.read(model.db), selectionWide: true };
+  if (sessions.length === 0) return fallback("sessions_sql returned no sessions.");
+  const scoped = coverage.read(model.db, sessions);
+  if (scoped.sessions === 0) return fallback("sessions_sql matched no selected sessions.");
+  return {
+    ...scoped,
+    selectionWide: false,
+    listed: { rows: sessions.slice(0, explore.limit), truncated: sessions.length > explore.limit },
+  };
 }
 
 /** Runs every statement, and copies every exploration table, inside one read of one generation. */
@@ -372,8 +388,10 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     memory.run("PRAGMA query_only = ON");
     const tables = [...explore.rows, ...built];
     let answer: Rows & { columns: string[] };
+    let needsIssue: boolean;
     try {
       const admitted = admit(model, explore.tables, tables, explore.sql);
+      needsIssue = admitted.tables.includes("issue_session_time");
       const query = memory.query<Record<string, unknown>, []>(admitted.sql);
       answer = {
         columns: query.columnNames,
@@ -383,7 +401,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       if (cause instanceof SQLiteError) throw new ReaderError("invalid_sql", cause.message);
       throw cause;
     }
-    const sessionCoverage = readSessionCoverage(model, memory, explore, tables);
+    const sessionCoverage = readSessionCoverage(model, memory, explore, tables, needsIssue);
     return {
       generation: request.generation,
       results,

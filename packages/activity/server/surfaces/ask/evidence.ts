@@ -5,17 +5,11 @@ import { issueKeySchema, type Receipt, selectionParams } from "../../../shared/c
 import { type TimeParts, type WorkStateDuration, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "../../model/session-spans";
-import {
-  readWork,
-  transcriptCoverage,
-  verifiedWorkCoverage,
-  type Work,
-  workHourRows,
-  workIncomplete,
-} from "../../model/work-sums";
+import { readWork, type Work, workHourRows } from "../../model/work-sums";
 import { experimentScopeSql, iso, readHostCoverage, type SelectionRead } from "../../selection";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
+import { workCoverageByHost } from "../timeline/read";
 import type {
   ComputedRows,
   CoverageSession,
@@ -873,13 +867,13 @@ function measuredTimeTables(db: Database, read: SelectionRead, focus: readonly s
     const uniqueSessions = `SELECT DISTINCT host, session_id FROM (${periods})`;
     const spans = sessionSpans(db, generation);
     const counts = db
-      .query<Pick<TimeCoverage, "sessions" | "partialWorkSessions">, typeof bindings>(`
-        WITH present AS (${uniqueSessions}), ${transcriptCoverage}, ${verifiedWorkCoverage}
-        SELECT count(*) AS sessions,
-          count(*) FILTER (WHERE h.transcript_through IS NULL OR (${workIncomplete})) AS partialWorkSessions
-        FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
-        LEFT JOIN ${spans} s USING (host, session_id)
-        LEFT JOIN transcript_coverage h USING (host)
+      .query<Omit<TimeCoverage, "rows">, typeof bindings>(`
+        WITH population AS (SELECT '' AS rowKey, p.* FROM (${periods}) p),
+        ${workCoverageByHost(spans)}
+        SELECT coalesce(sum(sessions), 0) AS sessions,
+          coalesce(sum(partialWorkSessions), 0) AS partialWorkSessions,
+          (SELECT uncounted_work_generation_id IS id FROM generation) AS uncountedWorkKnown
+        FROM work_coverage_by_host
       `)
       .get(bindings);
     if (!counts) throw new Error("Expected one row of time coverage counts.");

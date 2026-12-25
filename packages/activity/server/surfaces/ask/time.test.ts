@@ -1024,6 +1024,10 @@ test.each([
     expect(result.queries.at(-1)?.rows).toEqual([
       { sessions: 2, work_ms: totals?.timeByPart?.work, waiting_ms: totals?.timeByPart?.waiting },
     ]);
+    expect(result.queries.at(-2)).toMatchObject({
+      sql: roleSessionsSql,
+      rows: expect.arrayContaining([{ host: "host-b", session_id: session, issue_key: "DEMO-1" }]),
+    });
     expect(result.text).toBe(
       `1 session is not measured yet and not counted. ${note} ${label} with incomplete work coverage. ${summary}`
     );
@@ -1034,13 +1038,20 @@ test.each([
 // Fails if unavailable session identities make Ask present selection notes as answer-specific.
 test.each([
   { name: "missing", sessions_sql: undefined },
+  { name: "has an invalid field", sessions_sql: 42 },
   {
     name: "fails at runtime",
-    sessions_sql: "SELECT host, session_id FROM session_links WHERE abs(-9223372036854775808)",
+    sessions_sql:
+      "SELECT host, session_id, issue_key FROM session_links WHERE abs(-9223372036854775808)",
   },
   {
     name: "returns no rows",
-    sessions_sql: "SELECT host, session_id FROM session_links WHERE role = 'absent'",
+    sessions_sql: "SELECT host, session_id, issue_key FROM session_links WHERE role = 'absent'",
+  },
+  {
+    name: "omits the issue key for time per issue",
+    sessions_sql:
+      "SELECT host, session_id FROM session_links WHERE issue_key = 'DEMO-1' AND role = 'tester'",
   },
 ])(
   "time coverage identifies the selection when the session query $name",
@@ -1104,6 +1115,147 @@ test("a session query that reads a time column is refused and repaired once", as
   );
 });
 
+// Fails if a session list only sees the measured rows and can hide unmeasured testers.
+test.each([
+  { relation: "issue_session_time", filter: " WHERE issue_key = 'DEMO-1'", calls: 2 },
+  { relation: "session_time", filter: "", calls: 2 },
+  {
+    relation: "session_links",
+    filter: " WHERE issue_key = 'DEMO-1' AND role = 'tester'",
+    calls: 1,
+  },
+])(
+  "a zero for testers with a session list from $relation cannot hide unmeasured sessions",
+  async ({ relation, filter, calls }) => {
+    const deps = roleMeasurementFixture();
+    deps.model.db.run("DELETE FROM work_hours WHERE host = 'host-a'");
+    const sql = `SELECT coalesce(sum(interrupted_ms), 0) AS interrupted_ms
+    FROM issue_session_time JOIN session_links USING (issue_key, host, session_id)
+    WHERE issue_key = 'DEMO-1' AND role = 'tester'`;
+    const columns =
+      relation === "session_time" ? "host, session_id" : "host, session_id, issue_key";
+    const sessions_sql = `SELECT ${columns} FROM ${relation}${filter}`;
+    const inputs: unknown[] = [];
+    const result = await ask(
+      deps,
+      issue,
+      "How long were the testers of DEMO-1 interrupted?",
+      async (_, input) => {
+        inputs.push(JSON.parse(input));
+        if (inputs.length === 1) return { sql, sessions_sql, reports: "measured_time" };
+        return inputs.length === 2 && calls === 2
+          ? { sql, sessions_sql: roleSessionsSql, reports: "measured_time" }
+          : { text: "No recorded interruptions." };
+      }
+    ).catch((cause: unknown) => cause);
+    expect(inputs).toHaveLength(calls);
+    if (calls === 2)
+      expect(inputs[1]).toMatchObject({
+        sqliteError: expect.stringMatching(/sessions_sql.*time tables/i),
+      });
+    expect(result).toHaveProperty(
+      "text",
+      expect.stringMatching(
+        /^1 session is not measured yet and not counted.*So the result is unknown\.$/
+      )
+    );
+    expect(result).toHaveProperty(
+      "queries",
+      expect.arrayContaining([expect.objectContaining({ sql, rows: [{ interrupted_ms: 0 }] })])
+    );
+  }
+);
+
+// Fails if a final refusal of the session query throws or loses its diagnosis in the job log.
+test("two session query refusals keep the answer and log the reason", async () => {
+  const proposal = {
+    sql: roleTimeSql,
+    sessions_sql: "SELECT host, session_id, issue_key FROM issue_session_time WHERE waiting_ms > 0",
+    reports: "measured_time",
+  };
+  const log = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    let calls = 0;
+    const result = await ask(
+      roleMeasurementFixture(),
+      issue,
+      "How long did the testers of DEMO-1 wait?",
+      async () => (++calls <= 2 ? proposal : { text: "The query returned the tester sessions." })
+    ).catch((cause: unknown) => cause);
+    expect(result).toHaveProperty("text", expect.stringContaining(selectionNotes));
+    expect(calls).toBe(3);
+    expect(log.mock.calls).toEqual([
+      [
+        "Ask refused a SQL plan",
+        {
+          id: "07859af4-4b77-4007-9390-d7017aaabe11",
+          reason: expect.stringMatching(/sessions_sql.*time tables/i),
+        },
+      ],
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+// Fails if a zero is treated as known when a measured session is incomplete or the stamp is stale.
+test.each([
+  { name: "an open session", open: true, stale: false, companion: true },
+  {
+    name: "an open session and a nonzero session count",
+    open: true,
+    stale: false,
+    companion: true,
+    count: true,
+  },
+  { name: "an open session with selection-wide notes", open: true, stale: false, companion: false },
+  { name: "a stale uncounted-work stamp", open: false, stale: true, companion: true },
+])("a measured zero is unknown with $name", async ({ open, stale, companion, count }) => {
+  const deps = fixture(timelineMigrations);
+  const { db } = deps.model;
+  db.run("DELETE FROM experiment_memberships WHERE host = 'host-b'");
+  if (open) db.run("UPDATE session_work_coverage SET complete_through = ?", [from + 20 * minute]);
+  if (stale) db.run("UPDATE generation SET uncounted_work_generation_id = 'older'");
+  const sql = `SELECT ${count ? "count(*) AS sessions, " : ""}coalesce(sum(waiting_ms), 0) AS waiting_ms
+    FROM session_time WHERE waiting_ms = 0`;
+  let calls = 0;
+  const result = await ask(deps, experiment, "How much waiting time was recorded?", async () =>
+    ++calls === 1
+      ? {
+          sql,
+          ...(companion && { sessions_sql: "SELECT host, session_id FROM experiment_sessions" }),
+          reports: "measured_time",
+        }
+      : { text: "No waiting time was recorded." }
+  );
+  expect(result.queries.at(-1)?.rows).toEqual([
+    count ? { sessions: 1, waiting_ms: 0 } : { waiting_ms: 0 },
+  ]);
+  if (open) expect(result.text).toContain("1 session with incomplete work coverage.");
+  if (!companion) expect(result.text).toStartWith(selectionNotes);
+  if (stale)
+    expect(result.text).toContain("The number of sessions without measured work is unknown");
+  expect(result.text).toEndWith("So the result is unknown.");
+  expect(calls).toBe(1);
+});
+
+// Fails if identical host gaps repeat or omit the hosts whose imports lag.
+test("an identical gap names both participating hosts once", async () => {
+  const deps = partialMeasurementFixture();
+  deps.model.db.run(`INSERT INTO coverage SELECT source, 'host-c', through, state, detail, complete_through
+    FROM coverage WHERE source = 'intervals' AND host = 'host-d'`);
+  const result = await ask(
+    deps,
+    issue,
+    "How much waiting time was recorded?",
+    responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time").complete
+  );
+  expect(result.text).toContain(
+    "The host's work import stops before the end of the window (host-c and host-d)."
+  );
+  expect(result.text.match(/work import stops/g)).toHaveLength(1);
+});
+
 // Fails if a classifier-version detail appears in the opening or disappears from the receipt.
 test("classifier versions remain in the receipt and out of the time answer", async () => {
   const deps = partialMeasurementFixture();
@@ -1114,7 +1266,9 @@ test("classifier versions remain in the receipt and out of the time answer", asy
     "How much waiting time was recorded?",
     responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time").complete
   );
-  expect(result.text).toContain("The host's work import stops before the end of the window.");
+  expect(result.text).toContain(
+    "The host's work import stops before the end of the window (host-d)."
+  );
   expect(result.text).not.toContain("Classifier versions");
   expect(result.receipt.coverage).toContainEqual(
     expect.objectContaining({ source: "intervals", host: "host-d", classifierVersions: ["v2.1"] })
@@ -1122,38 +1276,48 @@ test("classifier versions remain in the receipt and out of the time answer", asy
 });
 
 // Fails if Ask's opening omits the Timeline's work notes or the partial host's receipt detail.
-test("the answer opens with the Timeline's measurement and partial host notes", async () => {
-  const deps = partialMeasurementFixture();
-  const { coverage } = withSelection(deps.model, issue, (selection) =>
-    new TimelineRead(deps.model, selection).coverage()
-  );
-  const notes = [
-    coverage.find(({ source }) => source === "work not measured yet")?.detail,
-    coverage.find(({ source }) => source === "work being measured again")?.detail,
-    coverage.find(({ source, host }) => source === "intervals" && host === "host-d")?.detail,
-  ];
-  expect(notes).toEqual([
-    "1 session is not measured yet and not counted.",
-    "1 session is being measured again. The total includes 0.83 hours from its earlier measurement. Those hours can still change.",
-    "The host's work import stops before the end of the window.",
-  ]);
-  const summary = "The query returned recorded waiting time.";
-  const result = await ask(
-    deps,
-    issue,
-    "How much waiting time was recorded?",
-    responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time", summary).complete
-  );
-  expect(result.text).toBe(
-    [
-      selectionNotes,
-      ...notes.slice(0, 2),
-      "3 of 4 sessions with incomplete work coverage.",
-      notes[2],
-      summary,
-    ].join(" ")
-  );
-});
+test.each([
+  { name: "an issue", selection: issue },
+  { name: "a project", selection: { scope: { kind: "project", project: "DEMO" }, window } },
+  {
+    name: "a set of experiments",
+    selection: { scope: { kind: "experiments", ids: ["exp-alpha", "exp-beta"] }, window },
+  },
+] satisfies { name: string; selection: Selection }[])(
+  "the answer for $name opens with the Timeline's measurement and partial host notes",
+  async ({ selection }) => {
+    const deps = partialMeasurementFixture();
+    const { coverage } = withSelection(deps.model, selection, (read) =>
+      new TimelineRead(deps.model, read).coverage()
+    );
+    const notes = [
+      coverage.find(({ source }) => source === "work not measured yet")?.detail,
+      coverage.find(({ source }) => source === "work being measured again")?.detail,
+      coverage.find(({ source, host }) => source === "intervals" && host === "host-d")?.detail,
+    ];
+    expect(notes).toEqual([
+      "1 session is not measured yet and not counted.",
+      "1 session is being measured again. The total includes 0.83 hours from its earlier measurement. Those hours can still change.",
+      "The host's work import stops before the end of the window.",
+    ]);
+    const summary = "The query returned recorded waiting time.";
+    const result = await ask(
+      deps,
+      selection,
+      "How much waiting time was recorded?",
+      responses("SELECT sum(waiting_ms) AS waiting_ms FROM session_time", summary).complete
+    );
+    expect(result.text).toBe(
+      [
+        selectionNotes,
+        ...notes.slice(0, 2),
+        "3 of 4 sessions with incomplete work coverage.",
+        "The host's work import stops before the end of the window (host-d).",
+        summary,
+      ].join(" ")
+    );
+  }
+);
 
 // Fails if a remeasurement note on its own makes a zero result unknown.
 test("zero work in a retained period keeps the remeasurement note and the answer", async () => {
@@ -1163,8 +1327,8 @@ test("zero work in a retained period keeps the remeasurement note and the answer
   db.run("DELETE FROM work_hours");
   db.run("INSERT INTO session_work_history VALUES ('fixture', 'host-a', ?, ?, ?, 1, '1', '2')", [
     session,
-    from + 20 * minute,
-    from + 30 * minute,
+    from,
+    to,
   ]);
   const note = withSelection(deps.model, experiment, (selection) =>
     new TimelineRead(deps.model, selection)
@@ -1179,9 +1343,7 @@ test("zero work in a retained period keeps the remeasurement note and the answer
   );
   const result = await ask(deps, experiment, "How much waiting time was recorded?", model.complete);
   expect(result.queries.at(-1)?.rows).toEqual([{ waiting_ms: 0 }]);
-  expect(result.text).toBe(
-    `${selectionNotes} ${note} 1 session with incomplete work coverage. ${summary}`
-  );
+  expect(result.text).toBe(`${selectionNotes} ${note} ${summary}`);
   expect(model.calls()).toBe(2);
 });
 

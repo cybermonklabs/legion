@@ -140,6 +140,10 @@ function sessionsInSelection(
     );
 }
 
+function logPlanRefusal(id: string, reason: string) {
+  console.warn("Ask refused a SQL plan", { id, reason });
+}
+
 /** Answers one question. Cancel and the deadline kill this process, which also stops its SQLite
  * statement and hangs up its store requests. */
 export async function answer(
@@ -200,6 +204,7 @@ export async function answer(
     traces,
     signal,
     onReading,
+    onPlanRefusal: (reason) => logPlanRefusal(id, reason),
   });
   const checked = askResultSchema.safeParse(result);
   if (!checked.success) {
@@ -242,8 +247,7 @@ export async function runJob(
           });
           return;
         }
-        if (cause instanceof SqlPlanRefusal)
-          console.warn("Ask refused a SQL plan", { id: run.data.id, reason: cause.reason });
+        if (cause instanceof SqlPlanRefusal) logPlanRefusal(run.data.id, cause.reason);
         else if (!(cause instanceof HttpError))
           console.error(
             "Ask could not read an answer",
