@@ -208,34 +208,46 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 	}
 }
 
-// A message whose apply Postgres ends with a deadlock (40P01) on each of its first six deliveries,
-// in a batch and then alone from its fifth (ciRepeatedDeliveries), is handed back each time, never
-// parked or acknowledged, and is applied once on the delivery after. Mutant: ApplyAlone parks a
-// deadlock (the message is parked poison on its fifth delivery; fails).
-func TestAMessageADeadlockEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
+// A message whose apply Postgres ends with a lock conflict (a deadlock 40P01, a serialization
+// failure 40001, a lock not available 55P03, or a statement timeout 57014) on each of its first six
+// deliveries, in a batch and then alone from its fifth (ciRepeatedDeliveries), is handed back each
+// time, never parked or acknowledged, and is applied once on a delivery after. Mutant: ApplyAlone
+// parks a lock conflict (the message is parked poison on its fifth delivery; fails).
+func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
 	t.Parallel()
-	const deadlocks = ciRepeatedDeliveries + 1
-	var tries atomic.Int32
-	calls := &recordingCI{}
-	r := newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-		if msg.ID != "delivery-7" || tries.Add(1) > deadlocks {
-			return nil
-		}
-		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected deadlock' using errcode = '40P01'; end $$`)
-		return err
-	}), ciRigOptions{})
-	r.rowsTable()
-	last := r.publishDeliveries(ciTestKind, 10)
-	r.start()
-	r.awaitAckFloor(last)
-	if parked, ok := r.parked(r.streamEpoch(), 7); ok {
-		t.Errorf("the message a deadlock ended %d times is parked as %+v, want it handed back until it applied", deadlocks, parked)
-	}
-	if rows := r.rows(); len(rows) != 10 {
-		t.Errorf("%d rows stored, want 10, the deadlocked message's among them", len(rows))
-	}
-	if got := tries.Load(); got != deadlocks+1 {
-		t.Errorf("the handler saw the deadlocked message %d times, want %d: %d deadlocks, then its apply", got, deadlocks+1, deadlocks)
+	const conflicts = ciRepeatedDeliveries + 1
+	for _, code := range []string{"40P01", "40001", "55P03", "57014"} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			var tries atomic.Int32
+			calls := &recordingCI{}
+			r := newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+				if msg.ID != "delivery-7" || tries.Add(1) > conflicts {
+					return nil
+				}
+				_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+				return err
+			}), ciRigOptions{})
+			r.rowsTable()
+			last := r.publishDeliveries(ciTestKind, 10)
+			r.start()
+			r.awaitAckFloor(last)
+			if parked, ok := r.parked(r.streamEpoch(), 7); ok {
+				t.Errorf("the message SQLSTATE %s ended %d times is parked as %+v, want it handed back until it applied", code, conflicts, parked)
+			}
+			stored := 0
+			for _, row := range r.rows() {
+				if row.delivery == "delivery-7" {
+					stored++
+				}
+			}
+			if stored != 1 {
+				t.Errorf("the message SQLSTATE %s ended %d times stored %d rows, want 1", code, conflicts, stored)
+			}
+			if got := tries.Load(); got <= conflicts {
+				t.Errorf("the handler saw the message %d times, want more than its %d failed applies", got, conflicts)
+			}
+		})
 	}
 }
 

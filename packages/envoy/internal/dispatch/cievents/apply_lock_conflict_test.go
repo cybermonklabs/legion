@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -68,14 +69,24 @@ func claimsOf(t *testing.T, pool *store.Pool, id string) int {
 	return n
 }
 
+var lockConflictForms = []struct {
+	name string
+	wrap func(error) error
+}{
+	{"as Postgres returned it", func(err error) error { return err }},
+	{"in a handler's ErrPoison", func(err error) error { return fmt.Errorf("%w: %w", ErrPoison, err) }},
+}
+
 // A message whose apply Postgres ends with a lock conflict (deadlock_detected 40P01,
 // serialization_failure 40001, lock_not_available 55P03, or query_canceled 57014 while the
 // caller's context lives) is handed back on every path that applies it, and applies when it comes
-// again. Applied alone (ApplyAlone, a message delivered 5 times), ApplyAlone returns the error, so
-// the intake rolls its transaction back and does not acknowledge the message, and nothing is parked
-// or claimed. In a batch (ApplyBatch), ApplyBatch returns it. Replayed from a parked row
-// (Replayer.Batch), the batch returns it and the row stays as it was. Mutant: ApplyAlone parks every
-// error of its apply (each alone case parks the message poison; fails).
+// again, whether the handler returns the error as Postgres returned it or in its ErrPoison. Applied
+// alone (ApplyAlone, a message delivered 5 times), ApplyAlone returns the error, so the intake rolls
+// its transaction back and does not acknowledge the message, and nothing is parked or claimed. In a
+// batch (ApplyBatch), ApplyBatch returns it. Replayed from a parked row (Replayer.Batch), the batch
+// returns it and the row stays as it was. Mutants: ApplyAlone parks every error of its apply (each
+// alone case parks the message poison; fails); a handler's ErrPoison read before the lock conflict
+// (each case in ErrPoison parks the message poison; fails).
 func TestALockConflictHandsTheMessageBackOnEveryPath(t *testing.T) {
 	t.Parallel()
 	for _, conflict := range lockConflicts {
@@ -83,70 +94,78 @@ func TestALockConflictHandsTheMessageBackOnEveryPath(t *testing.T) {
 			t.Parallel()
 			pool := storetest.Open(t).Pool
 			ctx := t.Context()
-			calls := &handlerCalls{}
-			registry := NewRegistry(failingFirst("ci_fake_conflicted", calls, raising(conflict.code)))
+			for f, form := range lockConflictForms {
+				t.Run(form.name, func(t *testing.T) {
+					registry := NewRegistry(failingFirst("ci_fake_conflicted", &handlerCalls{}, func(ctx context.Context, tx pgx.Tx) error {
+						return form.wrap(raising(conflict.code)(ctx, tx))
+					}))
 
-			t.Run("ApplyAlone", func(t *testing.T) {
-				raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-alone", `{}`)
-				result, err := applyAlone(t, pool, registry, raw)
-				if !store.ReadSQLState(err).Is(conflict.code) || result.Parked != "" {
-					t.Errorf("the apply alone that %s ended = %+v, %v; want SQLSTATE %s returned, so the intake hands the message back, and nothing parked",
-						conflict.name, result, err, conflict.code)
-				}
-				if row, ok := readParked(t, pool, applyEpoch, 1); ok {
-					t.Errorf("the message applied alone that %s ended is parked: %+v", conflict.name, row)
-				}
-				if n := claimsOf(t, pool, "delivery-alone"); n != 0 {
-					t.Errorf("the message handed back holds %d claims, want none", n)
-				}
-				result, err = applyAlone(t, pool, registry, raw)
-				if err != nil || result.Parked != "" || result.Refused != "" || result.Outcome != Acknowledge || len(result.Applied) != 1 {
-					t.Errorf("the message delivered again and applied alone = %+v, %v; want it applied and acknowledged", result, err)
-				}
-				if n := claimsOf(t, pool, "delivery-alone"); n != 1 {
-					t.Errorf("the message applied when delivered again holds %d claims, want its one", n)
-				}
-			})
+					t.Run("ApplyAlone", func(t *testing.T) {
+						seq, id := uint64(10*f+1), fmt.Sprintf("delivery-alone-%d", f)
+						raw := deliveryRaw(t, fakeKind, applyEpoch, seq, id, `{}`)
+						result, err := applyAlone(t, pool, registry, raw)
+						if !store.ReadSQLState(err).Is(conflict.code) || result.Parked != "" {
+							t.Errorf("the apply alone that %s ended = %+v, %v; want SQLSTATE %s returned, so the intake hands the message back, and nothing parked",
+								conflict.name, result, err, conflict.code)
+						}
+						if row, ok := readParked(t, pool, applyEpoch, seq); ok {
+							t.Errorf("the message applied alone that %s ended is parked: %+v", conflict.name, row)
+						}
+						if n := claimsOf(t, pool, id); n != 0 {
+							t.Errorf("the message handed back holds %d claims, want none", n)
+						}
+						result, err = applyAlone(t, pool, registry, raw)
+						if err != nil || result.Parked != "" || result.Refused != "" || result.Outcome != Acknowledge || len(result.Applied) != 1 {
+							t.Errorf("the message delivered again and applied alone = %+v, %v; want it applied and acknowledged", result, err)
+						}
+						if n := claimsOf(t, pool, id); n != 1 {
+							t.Errorf("the message applied when delivered again holds %d claims, want its one", n)
+						}
+					})
 
-			t.Run("ApplyBatch", func(t *testing.T) {
-				raw := deliveryRaw(t, fakeKind, applyEpoch, 2, "delivery-batch", `{}`)
-				tx, err := pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = ApplyBatch(ctx, tx, registry, []Raw{raw})
-				_ = tx.Rollback(ctx)
-				if !store.ReadSQLState(err).Is(conflict.code) {
-					t.Errorf("the batch that %s ended = %v; want SQLSTATE %s returned, so the intake hands the batch back", conflict.name, err, conflict.code)
-				}
-				if row, ok := readParked(t, pool, applyEpoch, 2); ok {
-					t.Errorf("the message in a batch that %s ended is parked: %+v", conflict.name, row)
-				}
-				if results := applyCommitted(t, pool, registry, raw); results[0].Parked != "" || len(results[0].Applied) != 1 {
-					t.Errorf("the batch delivered again = %+v; want its message applied", results[0])
-				}
-			})
+					t.Run("ApplyBatch", func(t *testing.T) {
+						seq := uint64(10*f + 2)
+						raw := deliveryRaw(t, fakeKind, applyEpoch, seq, fmt.Sprintf("delivery-batch-%d", f), `{}`)
+						tx, err := pool.Begin(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, err = ApplyBatch(ctx, tx, registry, []Raw{raw})
+						_ = tx.Rollback(ctx)
+						if !store.ReadSQLState(err).Is(conflict.code) {
+							t.Errorf("the batch that %s ended = %v; want SQLSTATE %s returned, so the intake hands the batch back", conflict.name, err, conflict.code)
+						}
+						if row, ok := readParked(t, pool, applyEpoch, seq); ok {
+							t.Errorf("the message in a batch that %s ended is parked: %+v", conflict.name, row)
+						}
+						if results := applyCommitted(t, pool, registry, raw); results[0].Parked != "" || len(results[0].Applied) != 1 {
+							t.Errorf("the batch delivered again = %+v; want its message applied", results[0])
+						}
+					})
 
-			t.Run("Replayer.Batch", func(t *testing.T) {
-				raw := deliveryRaw(t, fakeKind, applyEpoch, 3, "delivery-replay", `{}`)
-				if results := applyCommitted(t, pool, NewRegistry(), raw); results[0].Parked != ParkedNoHandler {
-					t.Fatalf("the message with no handler = %+v, want it parked no_handler", results[0])
-				}
-				replayer := NewReplayer(registry, nil)
-				if _, err := replayer.Batch(ctx, pool, time.Now()); !store.ReadSQLState(err).Is(conflict.code) {
-					t.Errorf("the replay that %s ended = %v; want SQLSTATE %s returned and the row left as it was", conflict.name, err, conflict.code)
-				}
-				if row, ok := readParked(t, pool, applyEpoch, 3); !ok || row.reason != ParkedNoHandler || row.attempts != 0 {
-					t.Errorf("after the replay that %s ended the row is %+v (held %t), want no_handler with no attempt", conflict.name, row, ok)
-				}
-				outcome, err := replayer.Batch(ctx, pool, time.Now())
-				if err != nil || outcome.Applied[fakeKind] != 1 {
-					t.Errorf("the next replay = %+v, %v; want the row applied", outcome, err)
-				}
-				if row, ok := readParked(t, pool, applyEpoch, 3); ok {
-					t.Errorf("the replayed row is still parked: %+v", row)
-				}
-			})
+					t.Run("Replayer.Batch", func(t *testing.T) {
+						seq := uint64(10*f + 3)
+						raw := deliveryRaw(t, fakeKind, applyEpoch, seq, fmt.Sprintf("delivery-replay-%d", f), `{}`)
+						if results := applyCommitted(t, pool, NewRegistry(), raw); results[0].Parked != ParkedNoHandler {
+							t.Fatalf("the message with no handler = %+v, want it parked no_handler", results[0])
+						}
+						replayer := NewReplayer(registry, nil)
+						if _, err := replayer.Batch(ctx, pool, time.Now()); !store.ReadSQLState(err).Is(conflict.code) {
+							t.Errorf("the replay that %s ended = %v; want SQLSTATE %s returned and the row left as it was", conflict.name, err, conflict.code)
+						}
+						if row, ok := readParked(t, pool, applyEpoch, seq); !ok || row.reason != ParkedNoHandler || row.attempts != 0 {
+							t.Errorf("after the replay that %s ended the row is %+v (held %t), want no_handler with no attempt", conflict.name, row, ok)
+						}
+						outcome, err := replayer.Batch(ctx, pool, time.Now())
+						if err != nil || outcome.Applied[fakeKind] != 1 {
+							t.Errorf("the next replay = %+v, %v; want the row applied", outcome, err)
+						}
+						if row, ok := readParked(t, pool, applyEpoch, seq); ok {
+							t.Errorf("the replayed row is still parked: %+v", row)
+						}
+					})
+				})
+			}
 		})
 	}
 }
@@ -188,12 +207,12 @@ func TestAMessageAppliedAloneIsParkedPoisonForAnyErrorButALockConflict(t *testin
 }
 
 // A message applied alone (ApplyAlone) whose write waits behind a row another transaction holds is
-// handed back when the statement_timeout its transaction set ends the wait (query_canceled 57014
-// while the caller's context lives): ApplyAlone returns the timeout and parks nothing, and the
-// message, delivered again once the row is free, applies. A wait the caller's own context ends is no
-// statement timeout: ApplyAlone returns an error and parks nothing, and the message applies when it
-// is delivered again. Mutant: ApplyAlone parks a statement timeout (the first case parks the message
-// poison; fails).
+// handed back when the statement_timeout its handler set ends that write's wait (query_canceled
+// 57014 while the caller's context lives): ApplyAlone returns the timeout the write met and parks
+// nothing, and the message, delivered again once the row is free, applies. A wait the caller's own
+// context ends is no statement timeout: ApplyAlone returns an error and parks nothing, and the
+// message applies when it is delivered again. Mutant: ApplyAlone parks a statement timeout (the
+// first case parks the message poison; fails).
 func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -210,9 +229,16 @@ func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 			if _, err := pool.Exec(ctx, `insert into ci_fake_held (key, applies) values ('held', 0)`); err != nil {
 				t.Fatal(err)
 			}
+			var writes []error
 			registry := NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_held", Version: 1,
 				Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
+					if !c.cancel {
+						if _, err := tx.Exec(ctx, `set local statement_timeout = '1s'`); err != nil {
+							return Applied{}, err
+						}
+					}
 					_, err := tx.Exec(ctx, `update ci_fake_held set applies = applies + 1 where key = 'held'`)
+					writes = append(writes, err)
 					return Applied{}, err
 				}})
 			raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-held", `{}`)
@@ -230,20 +256,17 @@ func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if !c.cancel {
-				if _, err := tx.Exec(ctx, `set local statement_timeout = '1s'`); err != nil {
-					t.Fatal(err)
-				}
-			}
 			pid := tx.Conn().PgConn().PID()
 			applyCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
 			type answer struct {
 				result Result
 				err    error
 			}
 			answered := make(chan answer, 1)
+			worked := make(chan struct{})
+			defer func() { cancel(); <-worked }()
 			go func() {
+				defer close(worked)
 				result, err := ApplyAlone(applyCtx, tx, registry, raw)
 				answered <- answer{result, err}
 			}()
@@ -257,9 +280,9 @@ func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 			switch {
 			case c.cancel && (got.err == nil || got.result.Parked != ""):
 				t.Errorf("the apply alone whose caller left = %+v, %v; want an error and nothing parked", got.result, got.err)
-			case !c.cancel && (!store.ReadSQLState(got.err).Is("57014") || got.result.Parked != ""):
-				t.Errorf("the apply alone its statement_timeout ended = %+v, %v; want SQLSTATE 57014 returned, so the intake hands the message back, and nothing parked",
-					got.result, got.err)
+			case !c.cancel && (len(writes) != 1 || !store.ReadSQLState(writes[0]).Is("57014") || !errors.Is(got.err, writes[0]) || got.result.Parked != ""):
+				t.Errorf("the apply alone whose write behind the held row answered %v = %+v, %v; want that write's SQLSTATE 57014 returned, so the intake hands the message back, and nothing parked",
+					writes, got.result, got.err)
 			}
 			if got.err == nil {
 				if err := tx.Commit(ctx); err != nil {
@@ -285,5 +308,37 @@ func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 				t.Errorf("the held row was written %d times, want once, by the delivery that applied", applies)
 			}
 		})
+	}
+}
+
+// A 57014 that an apply alone (ApplyAlone) answers once the caller's own context has ended is no
+// statement timeout and keeps the handling every such error of an apply alone has: ApplyAlone takes
+// the park, whose rollback the ended context refuses, so it returns the context's end, not the
+// 57014, and parks nothing. Mutant: every 57014 read as a lock conflict, whatever the context (the
+// 57014 is returned; fails).
+func TestAQueryCanceledOnceTheCallerLeftIsNoLockConflict(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	applyCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := &pgconn.PgError{Severity: "ERROR", Code: "57014", Message: "canceling statement due to user request"}
+	registry := NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_canceled", Version: 1,
+		Apply: func(context.Context, pgx.Tx, Message) (Applied, error) {
+			cancel()
+			return Applied{}, canceled
+		}})
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	result, err := ApplyAlone(applyCtx, tx, registry, deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-canceled", `{}`))
+	if !errors.Is(err, context.Canceled) || errors.Is(err, canceled) || result.Parked != "" {
+		t.Errorf("the apply alone that answered 57014 once its caller left = %+v, %v; want the context's end returned, not the 57014, and nothing parked",
+			result, err)
+	}
+	_ = tx.Rollback(t.Context())
+	if row, ok := readParked(t, pool, applyEpoch, 1); ok {
+		t.Errorf("the message whose apply answered 57014 once its caller left is parked: %+v", row)
 	}
 }
