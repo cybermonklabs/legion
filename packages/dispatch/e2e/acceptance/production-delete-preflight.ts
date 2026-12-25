@@ -293,7 +293,7 @@ export async function prepareSafeDeleteRun(
     };
     deploymentEvidence(deployment, project, mode);
   }
-  const prepared = {
+  const prepared: Omit<Preflight, "context" | "revoke"> = {
     mode,
     control,
     deployment,
