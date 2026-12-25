@@ -1,8 +1,8 @@
 kind: Fixed
 body: >-
-  When the daemon's record no longer matches an implementer's claim to a task on a multi-task issue,
-  `handoff_complete` sends the head from the implementer's report. The daemon checks it against the
-  pull request recorded for that run. A sibling task's merged head can no longer block the report.
+  When a multi-task issue's record has no unique task for an implementer's claim, `handoff_complete`
+  sends the head from the implementer's report. The daemon checks it against the pull request
+  recorded for that run. A sibling task's merged head can no longer block the report.
 time: 2026-12-25T14:18:13Z
 custom:
   Issue: INFRA-3570

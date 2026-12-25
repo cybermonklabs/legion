@@ -357,6 +357,7 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
 export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
+    "The top-level `pullRequest` is an issue summary. For a task's pull request, select its row by ID and read `tasks[].pullRequest`. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
     "`task-stopped` (its owner stopped its task with stop_task). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +

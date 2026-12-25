@@ -113,11 +113,12 @@ export function stepCopy(
   const own = issueBranch(env, FOR_STEP);
   // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
   const workspace = env["LEGION_WORKSPACE"] ?? "";
-  const task = record.tasks?.find(
+  const matches = record.tasks?.filter(
     (task) =>
       task.claim === token &&
       (task.state === "held" || (task.state === "running" && task.wait === undefined))
   );
+  const task = matches?.length === 1 ? matches[0] : undefined;
   if (task === undefined) {
     const issueCopy = { workspace, bookmark: own.bookmark };
     if ((record.tasks?.length ?? 0) > 1) return issueCopy;
@@ -251,7 +252,12 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const at = workspacePhase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
-  if (of === "step" && input.step !== undefined && at === "step" && report !== undefined) {
+  if (
+    of === "step" &&
+    input.step !== undefined &&
+    (workspacePhase === "step" || workspacePhase === undefined) &&
+    report !== undefined
+  ) {
     const head = reportHead(report, COMMIT_ID_PATTERN);
     if (head === undefined) {
       throw new Error("Set report.head to the commit you checked.");

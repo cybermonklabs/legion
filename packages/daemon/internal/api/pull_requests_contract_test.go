@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,10 +36,16 @@ const (
 
 var pullRequestsNow = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 
-type pullRequestsState struct{}
+type pullRequestsState struct{ project string }
 
-func (pullRequestsState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: pullRequestsProject, Now: pullRequestsNow})
+func init() {
+	api.HandoffProjectionForTest = func(project string) api.StateSource {
+		return pullRequestsState{project: project}
+	}
+}
+
+func (p pullRequestsState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: cmp.Or(p.project, pullRequestsProject), Now: pullRequestsNow})
 	return state, nil, err
 }
 
@@ -46,8 +53,8 @@ func (p pullRequestsState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *r
 	return p.State(ctx, tx)
 }
 
-func (pullRequestsState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: pullRequestsProject, Now: pullRequestsNow})
+func (p pullRequestsState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: cmp.Or(p.project, pullRequestsProject), Now: pullRequestsNow})
 	return observed, nil, err
 }
 
