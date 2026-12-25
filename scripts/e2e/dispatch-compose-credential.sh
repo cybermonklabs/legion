@@ -135,10 +135,11 @@ stamp "copied dev-stack's token for Dispatch as token, mode 0644, into a new 075
 
 psql_env pg_dsn -Xq -v ON_ERROR_STOP=1 -c "create database $database" >/dev/null || refuse "could not create the database $database"
 database_made=true
-database_url=''
-run_database_url_env database_url pg_dsn "$database" "this run gives its compose Dispatch that database" ||
-  refuse "LEGION_TEST_PG_DSN or DATABASE_URL: ${database_url#pg_dsn }"
-export DATABASE_URL=$database_url
+database_url=$(PG_DSN=$pg_dsn DATABASE=$database python3 -c '
+import os, urllib.parse
+u = urllib.parse.urlsplit(os.environ["PG_DSN"])
+print(urllib.parse.urlunsplit(u._replace(path="/" + os.environ["DATABASE"])))
+')
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
 ran=0 passed=0
@@ -179,7 +180,7 @@ render_holds unset "" "" /dev/null
 dispatch_up() {
   local name=$1 directory=$2
   {
-    printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" \
+    printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" "DATABASE_URL=$database_url" \
       "DISPATCH_AGENT_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" "DISPATCH_LISTEN_HOST=127.0.0.1" \
       "DISPATCH_PORT=$port" "DISPATCH_SERVER_URL=http://127.0.0.1:$port" "NATS_URLS=$NATS_URLS" "ENVOY_URL=$ENVOY_URL" \
       "ENVOY_TOKEN=$ENVOY_TOKEN" "ENVOY_ACCOUNT_TOKEN_FILE=$closed/listener-token"
