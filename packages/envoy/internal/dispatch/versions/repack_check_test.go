@@ -103,7 +103,9 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			t.Fatalf("connect to the scratch database: %v", err)
 		}
 		t.Cleanup(func() { _ = conn.Close(context.Background()) })
-		onRole("reset all")
+		onRole(fmt.Sprintf("set statement_timeout = '%dms'", store.RoleStatementTimeout.Milliseconds()))
+		onRole("reset lock_timeout")
+		onRole("reset idle_in_transaction_session_timeout")
 		connect := func(ctx context.Context) (*pgx.Conn, error) {
 			return pgx.Connect(ctx, source.Pool.Config().ConnString())
 		}
