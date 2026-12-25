@@ -64,7 +64,12 @@ func TestAdmitCloseCommentSendsOnceThenReadsFirst(t *testing.T) {
 	if state, again := admit(comment, t0.Add(5*time.Minute)); state != CloseCommentUnresolved || !again.Equal(attempted) {
 		t.Fatalf("an admit after the reattempt = %v at %v, want Unresolved at %v", state, again, attempted)
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.RecordCloseComment(ctx, tx, comment.Key, 42, t0.Add(6*time.Minute))) })
+	const commentIDAboveInt4 int64 = 8036025548
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.RecordCloseComment(ctx, tx, comment.Key, commentIDAboveInt4, t0.Add(6*time.Minute))) })
+	var stored int64
+	if err := st.Pool().QueryRow(ctx, `select comment_id from close_comments where key = $1`, comment.Key).Scan(&stored); err != nil || stored != commentIDAboveInt4 {
+		t.Fatalf("the recorded close comment holds the comment id %d (%v), want %d", stored, err, commentIDAboveInt4)
+	}
 	for _, at := range []time.Duration{7 * time.Minute, 24 * time.Hour} {
 		if state, _ := admit(comment, t0.Add(at)); state != CloseCommentPosted {
 			t.Fatalf("an admit %v after the first, once the comment is recorded = %v, want Posted", at, state)

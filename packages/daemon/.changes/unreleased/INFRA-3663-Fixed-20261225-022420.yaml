@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A task pull request's close outbox row no longer retries forever once GitHub has written its
+  close comment: the daemon records the comment's id as a bigint, so an id above 2^31, as GitHub's
+  comment ids now are, no longer fails the write, and the row ends instead of reading the pull
+  request and its comments again on every retry.
+time: 2026-12-25T02:24:20Z
+custom:
+    Issue: INFRA-3663
