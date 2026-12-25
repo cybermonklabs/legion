@@ -335,10 +335,10 @@ async function transition(tui: Terminal, packets: Capture[], text: string, metho
   });
 }
 
-async function modelList(label: string, socket: string) {
+async function modelList(label: string, socket: string, includeHidden = false) {
   const peer = await rpc(label, socket);
   try {
-    const result = await peer.request("model/list", { includeHidden: false });
+    const result = await peer.request("model/list", { includeHidden });
     assert(result && typeof result === "object" && "data" in result && Array.isArray(result.data) &&
       "nextCursor" in result && result.data.every((item: unknown) =>
         item && typeof item === "object" && "model" in item && typeof item.model === "string"),
@@ -427,8 +427,8 @@ function reportRecognition(launcher: Launcher, remote: ProcessInfo) {
   }
 }
 
-async function servedTurn(root: string, remoteEnv: Env, label: string, target: string, expected: string[]) {
-  const tui = terminal(root, remoteEnv, label, ["--remote", `unix://${target}`]);
+async function servedTurn(root: string, remoteEnv: Env, label: string, target: string, expected: string[], flags: string[] = []) {
+  const tui = terminal(root, remoteEnv, label, ["--remote", `unix://${target}`, ...flags]);
   try {
     await tui.sendPlan(label);
     return firstRequest(label, expected);
@@ -453,12 +453,16 @@ async function managedControl(root: string, env: Env, remoteEnv: Env, args: stri
       { label: "managed-before", toml: undefined, expected: [] },
       { label: "managed-catalog", toml: `model_catalog_json = ${JSON.stringify(override)}\n`, expected: [asyncMessage] },
       { label: "managed-questions", toml: "[tools.experimental_request_user_input]\nenabled = true\n", expected: [syncAsk, asyncAsk] },
-      { label: "managed-feature", toml: "[features]\nsend_message_to_user_async = true\n", expected: [] },
+      { label: "managed-feature", toml: "[features]\nsend_message_to_user_async = true\n", expected: [asyncMessage] },
       { label: "managed-cleared", toml: undefined, expected: [] },
     ];
     for (const [index, { label, toml, expected }] of states.entries()) {
       if (toml) writeFileSync(path, toml, { mode: 0o600 });
       else if (existsSync(path)) unlinkSync(path);
+      if (label === "managed-catalog") {
+        await tui.sendPlan("managed-existing");
+        firstRequest("managed-existing", []);
+      }
       if (index) await transition(tui, proxy.packets, "/new", "thread/start");
       await tui.sendPlan(label);
       const first = firstRequest(label, expected);
@@ -517,8 +521,10 @@ async function run() {
 
     const noCatalog = await server(root, "no-catalog", comparison, disabled);
     let baseline: ModelList;
+    let baselineAll: ModelList;
     try {
       baseline = await modelList("baseline", noCatalog.socket);
+      baselineAll = await modelList("baseline-all", noCatalog.socket, true);
       await servedTurn(root, remoteEnv, "no-catalog", noCatalog.socket, [asyncMessage]);
     } finally {
       await noCatalog.close();
@@ -545,6 +551,13 @@ async function run() {
       evidence("model-list-comparison.json", { baseline, listing, removals });
       console.log(JSON.stringify({ removals, modelList: listing.data.map((item) => item.model) }));
       assert.deepEqual(listing, baseline, "served model/list changed models, metadata or order");
+      const listRequest = proxy.packets.find((entry) => entry.direction === "client" && entry.packet.method === "model/list");
+      assert(listRequest?.packet.params?.includeHidden === true, "terminal did not request the full model list");
+      const terminalList = await until("terminal model/list response", () => proxy.packets.find((entry) =>
+        entry.direction === "server" && entry.connection === listRequest.connection && entry.packet.id === listRequest.packet.id));
+      assert(!terminalList.packet.error, "terminal model/list failed");
+      evidence("terminal.model-list.json", terminalList.packet.result);
+      assert.deepEqual(terminalList.packet.result, baselineAll, "terminal model/list changed models, metadata or order");
       await recognitionTurn(tui, "start");
       const start = firstRequest("start", []);
       const id = samples().find((row) => row.route === "start/model")?.thread;
@@ -576,9 +589,16 @@ async function run() {
       console.log(JSON.stringify({ terminalRequests: threadRequests.map(({ packet, configKeys, parameterKeys }) => ({ method: packet.method, configKeys, parameterKeys })) }));
       for (const method of methods) assert(threadRequests.some((entry) => entry.packet.method === method), `missing terminal ${method}`);
       for (const entry of threadRequests) {
-        assert(!entry.configKeys.some((key) => /^(tools|features|model_catalog_json)(\.|$)/.test(key)), `terminal sent protected config in ${entry.packet.method}`);
+        const config = entry.packet.params?.config;
+        const features = config && typeof config === "object" && "features" in config ? config.features : undefined;
+        assert(!entry.configKeys.some((key) => /^(tools|model_catalog_json)(\.|$)/.test(key)) &&
+          !(features && typeof features === "object" && asyncMessage in features),
+        `terminal sent protected config in ${entry.packet.method}`);
       }
       reportRecognition(app.record, remote);
+      const featureOffset = proxy.packets.length;
+      await servedTurn(root, remoteEnv, "terminal-feature", proxyPath, [asyncMessage], ["--enable", asyncMessage]);
+      evidence("terminal-feature-requests.json", proxy.packets.slice(featureOffset));
     } finally {
       await tui.close();
       await proxy.close();
