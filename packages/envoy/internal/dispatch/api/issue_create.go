@@ -757,7 +757,7 @@ func (s *server) createIssueInTry(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

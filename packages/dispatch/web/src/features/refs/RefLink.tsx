@@ -10,7 +10,7 @@ import {
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
-import { StatusGlyph } from "../../components/StatusGlyph";
+import { StatusGlyph } from "../../components/list/status";
 import { borderDefault } from "../../theme/shell-classes";
 import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";
@@ -102,8 +102,8 @@ export function RefLink({
     if (anchor === undefined || !missing) {
       return;
     }
-    return unlinkMissingReference(anchor);
-  }, [anchor, missing]);
+    return unlinkMissingReference(anchor, holdsPicture);
+  }, [anchor, holdsPicture, missing]);
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);
   const issue: IssueMark | undefined =
@@ -262,13 +262,24 @@ function markedWords(text: string, marked: readonly WordStretch[]): ReactNode {
 
 const LINK_ATTRIBUTES = ["href", "data-dispatch-ref", "data-dispatch-href", "data-markdown-link"];
 
-function unlinkMissingReference(anchor: HTMLElement): () => void {
+function unlinkMissingReference(anchor: HTMLElement, holdsPicture: boolean): () => void {
   const saved = LINK_ATTRIBUTES.flatMap((name) => {
     const value = anchor.getAttribute(name);
     return value === null ? [] : [[name, value] as const];
   });
+  const picture =
+    anchor.childNodes.length === 1 && anchor.firstChild instanceof HTMLImageElement
+      ? anchor.firstChild
+      : null;
+  const pictureLink = picture?.getAttribute("data-link") ?? null;
+  const pictureTitle = picture?.getAttribute("data-link-title") ?? null;
+  picture?.removeAttribute("data-link");
+  picture?.removeAttribute("data-link-title");
   const reference =
-    anchor.getAttribute("data-dispatch-ref") ?? anchor.getAttribute("data-dispatch-href") ?? "";
+    (holdsPicture ? anchor.getAttribute("data-dispatch-href") : null) ??
+    anchor.getAttribute("data-dispatch-ref") ??
+    anchor.getAttribute("data-dispatch-href") ??
+    "";
   for (const name of LINK_ATTRIBUTES) {
     anchor.removeAttribute(name);
   }
@@ -278,6 +289,8 @@ function unlinkMissingReference(anchor: HTMLElement): () => void {
     for (const [name, value] of saved) {
       anchor.setAttribute(name, value);
     }
+    if (pictureLink !== null) picture?.setAttribute("data-link", pictureLink);
+    if (pictureTitle !== null) picture?.setAttribute("data-link-title", pictureTitle);
   };
 }
 
@@ -554,7 +567,12 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       ? referenceRouteFromHref(href, appOrigins)
       : nodeRouteFromHref(href, appOrigins);
     if (route === undefined) {
-      if (href.startsWith("dispatch://")) {
+      if (/^\s*dispatch:\/\//i.test(href)) {
+        const picture = anchor.firstChild;
+        if (anchor.childNodes.length === 1 && picture instanceof HTMLImageElement) {
+          picture.removeAttribute("data-link");
+          picture.removeAttribute("data-link-title");
+        }
         anchor.replaceWith(...anchor.childNodes);
         continue;
       }
@@ -566,6 +584,14 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       continue;
     }
     const holdsPicture = anchor.querySelector("img, [data-dispatch-picture]") !== null;
+    const only = anchor.firstChild;
+    if (
+      anchor.childNodes.length === 1 &&
+      only instanceof Element &&
+      only.matches("img[data-link], [data-dispatch-picture]")
+    ) {
+      anchor.setAttribute("data-dispatch-href", href);
+    }
     const reads = holdsPicture
       ? "words"
       : referenceReading({

@@ -868,7 +868,10 @@ export function useRenderedMarkdown(
     for (const { anchor } of pictureAnchors) {
       anchor.toggleAttribute("data-picture-held", held);
     }
-    if (element === null || (referenceAnchors.length === 0 && pictureAnchors.length === 0)) {
+    if (
+      element === null ||
+      (referenceAnchors.length === 0 && pictureAnchors.length === 0 && !held)
+    ) {
       return;
     }
     return registerBodyReferences(element, referenceAnchors);

@@ -78,6 +78,8 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   },
   { method: "POST", pattern: "/api/v1/issues/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/results/dry-run", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/result-carries", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/result-carries/dry-run", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/results/{id}/retract", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },

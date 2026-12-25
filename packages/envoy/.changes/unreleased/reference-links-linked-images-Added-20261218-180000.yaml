@@ -11,7 +11,9 @@ body: |-
   stay unloaded while their view is held, and keep their own link separate from surrounding
   text links on table-cell paste. GitHub source links around pictures keep their pictures instead
   of becoming snippets. Quote replies and rich copy keep the picture's authored source, alt text
-  and title, and its outer link and title, including artifact pictures and activity or log links.
+  and title, and its permitted outer link and title, including artifact pictures and activity or
+  log links. Rich copy suppresses a missing target's link while quote replies retain its authored
+  destination. The missing link stays suppressed when its view is held and returns when resolved.
   Multiline link titles use bounded escaping context, and parsed images keep the schema's string
   defaults for absent link attributes.
   A stored document reads back as the tree that was written where five writers of the renderer

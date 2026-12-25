@@ -182,6 +182,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 // owner lock runs again (spellingTriesOf).
 func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
+	mutation := goingMutation(ctx)
+	restoreRank := mutation != nil && mutation.rank != nil
 	changesBlockers := input.NeedsAdd != nil || input.NeedsRemove != nil
 	if input.waits.provided && changesBlockers {
 		return issueWriteResult{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
@@ -342,6 +344,9 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return issueWriteResult{}, err
+	}
 	if s.deps.TestHooksEnabled {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
@@ -358,7 +363,7 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil {
+	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -369,7 +374,7 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 				return issueWriteResult{}, err
 			}
 		}
-		if input.Rank != nil && !rankPlan.Equal {
+		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -450,6 +455,9 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 	}
 	before, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if err := mutation.checkIssue(before); err != nil {
 		return issueWriteResult{}, err
 	}
 	if s.afterIssueLoad != nil {
@@ -628,7 +636,9 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
 	var rankPlaced boardrank.Placed
-	if input.Rank != nil {
+	if restoreRank {
+		set("rank", *mutation.rank)
+	} else if input.Rank != nil {
 		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -805,7 +815,7 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 				return issueWriteResult{}, err
 			}
 		}
-		if err := ledger.Commit(ctx); err != nil {
+		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -1040,7 +1050,7 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

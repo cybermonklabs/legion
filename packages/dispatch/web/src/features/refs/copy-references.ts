@@ -1,5 +1,6 @@
 import type { ReferenceReading } from "@legion/contracts";
 
+import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import { markdownClassName } from "./markdown-engine";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
@@ -88,24 +89,37 @@ function copyReferences(event: ClipboardEvent): void {
       const image = placeholder.querySelector("img[data-picture-image][src]");
       if (image === null && !placeholder.hasAttribute("data-picture-held")) continue;
       const selected = document.createRange();
-      if (image === null) selected.selectNodeContents(placeholder);
-      else selected.selectNode(image);
+      const caption = placeholder.firstChild;
+      if (image === null) {
+        selected.selectNodeContents(
+          placeholder.childNodes.length === 1 && caption instanceof Text ? caption : placeholder
+        );
+      } else {
+        selected.selectNode(image);
+      }
       if (
         range.compareBoundaryPoints(Range.START_TO_START, selected) > 0 ||
         range.compareBoundaryPoints(Range.END_TO_END, selected) < 0
       ) {
         continue;
       }
-      const outer = placeholder.parentElement;
-      const link =
-        outer instanceof HTMLAnchorElement &&
-        outer.hasAttribute("href") &&
-        outer.childNodes.length === 1 &&
-        outer.firstChild === placeholder
-          ? outer
-          : undefined;
+      const link = wholePictureLink(placeholder);
       const element = link ?? placeholder;
       pictures.set(element, copiedPicture(placeholder, link));
+    }
+    for (const image of root.querySelectorAll<HTMLImageElement>(`img[${HELD_IMAGE_SOURCE}]`)) {
+      const selected = document.createRange();
+      selected.selectNode(image);
+      if (
+        range.compareBoundaryPoints(Range.START_TO_START, selected) > 0 ||
+        range.compareBoundaryPoints(Range.END_TO_END, selected) < 0
+      ) {
+        continue;
+      }
+      const picture = image.cloneNode(true) as HTMLImageElement;
+      picture.setAttribute("src", picture.getAttribute(HELD_IMAGE_SOURCE) ?? "");
+      picture.removeAttribute(HELD_IMAGE_SOURCE);
+      pictures.set(image, picture);
     }
   }
   if (copied.size === 0 && pictures.size === 0) {
@@ -124,6 +138,16 @@ function copyReferences(event: ClipboardEvent): void {
   markup.append(cloneSelected(rich, (element) => pictures.get(element)));
   data.setData("text/html", absoluteAddresses(markup).innerHTML);
   event.preventDefault();
+}
+
+function wholePictureLink(picture: HTMLElement): HTMLAnchorElement | undefined {
+  const outer = picture.parentElement;
+  return outer instanceof HTMLAnchorElement &&
+    (outer.getAttribute("href") ?? "").trim() !== "" &&
+    outer.childNodes.length === 1 &&
+    outer.firstChild === picture
+    ? outer
+    : undefined;
 }
 
 function copiedPicture(placeholder: HTMLElement, link: HTMLAnchorElement | undefined): HTMLElement {

@@ -751,7 +751,11 @@ for (const paused of [false, true]) {
     const batched = answerEarlierReads(() => undefined);
     spy("getIssue", { closed_at: null });
     const data = cachedThread("comment-1", "Earlier says #rollout.");
-    serveCommentThread([data.comment, ...data.replies]);
+    const document = "00000000-0000-4000-8000-000000000001";
+    serveCommentThread([
+      data.comment,
+      ...data.replies.map((reply) => ({ ...reply, question_document: document })),
+    ]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     const draw = (margin: boolean) => (
@@ -798,12 +802,11 @@ for (const paused of [false, true]) {
       view.rerender(draw(true));
       viewport.show(card);
     });
-    const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
-    await waitFor(() =>
-      expect(batched.mock.calls.map(([reads]) => [...reads].sort())).toEqual([
-        ["/api/v1/comments/margin", reply],
-      ])
-    );
+    const reply = `/api/v1/references/questions?id=${document}&kind=artifact`;
+    await waitFor(() => {
+      const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
+      expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+    });
   });
 }
 

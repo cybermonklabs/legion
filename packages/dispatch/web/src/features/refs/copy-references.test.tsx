@@ -5,6 +5,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { ApiError, api } from "../../api/client";
 import type { CommentRead, IssueReferenceSummary } from "../../api/types";
@@ -13,6 +14,7 @@ import { compiledBlockSchema } from "../doc/schema";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
+import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
@@ -531,6 +533,344 @@ for (const { name, destination, link } of [
   }
 }
 
+for (const { name, destination, href, reference } of [
+  {
+    name: "root-relative activity",
+    destination: "/issues/CORE-2/activity",
+    href: "/issues/CORE-2/activity",
+    reference: "dispatch://CORE-2",
+  },
+  {
+    name: "absolute same-origin activity",
+    destination: `${TEST_ORIGIN}/issues/CORE-2/activity`,
+    href: "/issues/CORE-2/activity",
+    reference: "dispatch://CORE-2",
+  },
+  {
+    name: "conversation",
+    destination: "/issues/CORE-2/conversation",
+    href: "/issues/CORE-2/conversation",
+    reference: "dispatch://CORE-2",
+  },
+  {
+    name: "pinned spec",
+    destination: "dispatch://CORE-2/spec#b-p1@v3",
+    href: "/issues/CORE-2/artifacts/design-md?v=3",
+    reference: "dispatch://CORE-2/spec#b-p1@v3",
+  },
+]) {
+  test(`a picture's authored ${name} destination survives quote and rich paste`, async () => {
+    if (name === "pinned spec") {
+      spies.push(
+        spyOn(api, "getIssueSummary").mockResolvedValue({
+          ...CORE_1,
+          key: "CORE-2",
+          documents: [
+            {
+              id: "core-spec",
+              kind: "doc",
+              latest_version: 5,
+              name: "design.md",
+              primary: true,
+              slug: "design-md",
+            },
+          ],
+        }),
+        spyOn(api, "getReferences").mockResolvedValue({
+          edges: [],
+          node: graphNode({
+            block_id: "p1",
+            id: "core-spec",
+            kind: "block",
+            text: "The target paragraph.",
+            text_tree: displayTree("The target paragraph."),
+          }),
+        })
+      );
+    }
+    const markdown =
+      `[![  shot.png  ](${PICTURE} "artifact title")](${destination} "artifact link")\n\n` +
+      `[![chart](https://images.example/chart.png "web title")](${destination} "web link")\n\n` +
+      COMMENT;
+    const view = body(markdown);
+    try {
+      const artifact = await view.findByRole("img", { name: "shot.png" });
+      const web = await view.findByRole("img", { name: "chart" });
+      await waitFor(() => {
+        expect(artifact.closest("a")).toHaveAttribute("href", href);
+        expect(web.closest("a")).toHaveAttribute("href", href);
+        expect(view.container.textContent).toContain(CITATION);
+      });
+      expect(artifact).toHaveAttribute("src", PICTURE_BYTES);
+      expect(web).toHaveAttribute("src", "https://images.example/chart.png");
+      expect(artifact.closest("a")).toHaveAttribute("data-dispatch-ref", reference);
+      expect(web.closest("a")).toHaveAttribute("data-dispatch-ref", reference);
+      const quoted = selectionMarkdown(whole(view.container), view.container);
+      expect(quoted).toEqual([
+        `[![  shot.png  ](${PICTURE} "artifact title")](${destination} "artifact link")`,
+        `[![chart](https://images.example/chart.png "web title")](${destination} "web link")`,
+        COMMENT,
+      ]);
+      const quotedDoc = loadedEngine()?.parse(quoted.join("\n\n"));
+      if (quotedDoc === undefined) throw new Error("the quoted pictures did not parse");
+      const copied = copy(whole(view.container));
+      expect(copied.prevented).toBe(true);
+      const pasted = await pasteCopied(copied);
+      for (const doc of [quotedDoc, pasted.document, pasted.reparsed]) {
+        expect(picturesIn(doc)).toEqual([
+          {
+            attrs: {
+              alt: "  shot.png  ",
+              link: destination,
+              linkTitle: "artifact link",
+              src: PICTURE,
+              title: "artifact title",
+            },
+            marks: [],
+          },
+          {
+            attrs: {
+              alt: "chart",
+              link: destination,
+              linkTitle: "web link",
+              src: "https://images.example/chart.png",
+              title: "web title",
+            },
+            marks: [],
+          },
+        ]);
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("held artifact and web pictures copy together without loading the display", async () => {
+  const markdown =
+    `[![shot.png](${PICTURE} "artifact title")](https://docs.example/artifact "artifact link")\n\n` +
+    '[![chart](https://images.example/chart.png "web title")](https://docs.example/chart "web link")';
+  const view = page(
+    <ReferenceReadsHeld.Provider value={true}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={displayTree(markdown)} />
+    </ReferenceReadsHeld.Provider>
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).toBe("shot.png"));
+    const web = view.container.querySelector("img[data-held-image-src]");
+    if (web === null) throw new Error("the held web picture is missing");
+    const expected = [
+      {
+        attrs: {
+          alt: "shot.png",
+          link: "https://docs.example/artifact",
+          linkTitle: "artifact link",
+          src: PICTURE,
+          title: "artifact title",
+        },
+        marks: [],
+      },
+      {
+        attrs: {
+          alt: "chart",
+          link: "https://docs.example/chart",
+          linkTitle: "web link",
+          src: "https://images.example/chart.png",
+          title: "web title",
+        },
+        marks: [],
+      },
+    ];
+    const copied = copy(whole(view.container));
+    expect(copied.prevented).toBe(true);
+    expect(markup(copied.html).querySelector("[data-held-image-src]")).toBeNull();
+    const pasted = await pasteCopied(copied);
+    for (const doc of [pasted.document, pasted.reparsed]) {
+      expect(picturesIn(doc)).toEqual(expected);
+    }
+    expect(view.container.querySelector("img[src]")).toBeNull();
+    expect(web).toHaveAttribute("data-held-image-src", "https://images.example/chart.png");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held web picture alone copies its image and link without loading the display", async () => {
+  const view = page(
+    <ReferenceReadsHeld.Provider value={true}>
+      <MarkdownBody
+        markdown={
+          '[![chart](https://images.example/chart.png "web title")](https://docs.example/chart "web link")'
+        }
+        taskComments={WHOLE_TEXT}
+      />
+    </ReferenceReadsHeld.Provider>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("img[data-held-image-src]")).not.toBeNull()
+    );
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(true);
+    const pasted = await pasteCopied(copied);
+    for (const doc of [pasted.document, pasted.reparsed]) {
+      expect(picturesIn(doc)).toEqual([
+        {
+          attrs: {
+            alt: "chart",
+            link: "https://docs.example/chart",
+            linkTitle: "web link",
+            src: "https://images.example/chart.png",
+            title: "web title",
+          },
+          marks: [],
+        },
+      ]);
+    }
+    expect(view.container.querySelector("img[src]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row keeps adjacent whole-picture links separate through rich paste", async () => {
+  const markdown =
+    '[![A](dispatch://CORE-1/artifact/a-png@v1 "a")](https://u.test "L")' +
+    '[![B](dispatch://CORE-1/artifact/b-png@v1 "b")](https://u.test "L")';
+  const view = page(<RowText markdown={markdown} tree={displayTree(markdown)} />);
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("img[data-picture-image]")).toHaveLength(2)
+    );
+    const links = paragraph(view.container).querySelectorAll("a");
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link.childNodes).toHaveLength(1);
+      expect(link.querySelectorAll("[data-dispatch-picture]")).toHaveLength(1);
+    }
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(true);
+    const pasted = await pasteCopied(copied);
+    for (const doc of [pasted.document, pasted.reparsed]) {
+      expect(picturesIn(doc)).toEqual([
+        {
+          attrs: {
+            alt: "A",
+            link: "https://u.test",
+            linkTitle: "L",
+            src: "dispatch://CORE-1/artifact/a-png@v1",
+            title: "a",
+          },
+          marks: [],
+        },
+        {
+          attrs: {
+            alt: "B",
+            link: "https://u.test",
+            linkTitle: "L",
+            src: "dispatch://CORE-1/artifact/b-png@v1",
+            title: "b",
+          },
+          marks: [],
+        },
+      ]);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("whole held-caption text boundaries copy the picture alone and beside a text reference", async () => {
+  const view = page(
+    <ReferenceReadsHeld.Provider value={true}>
+      <MarkdownBody
+        markdown={`[![shot.png](${PICTURE} "image title")](https://docs.example/chart "link title") and ${COMMENT}.`}
+        taskComments={WHOLE_TEXT}
+      />
+    </ReferenceReadsHeld.Provider>
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).toBe(`shot.png and ${COMMENT}.`));
+    const words = view.container.querySelector("[data-dispatch-picture]")?.firstChild;
+    if (!(words instanceof Text)) throw new Error("the held caption is not text");
+    const sentence = paragraph(view.container);
+    for (const besideReference of [false, true]) {
+      const range = document.createRange();
+      range.setStart(words, 0);
+      if (besideReference) range.setEnd(sentence, sentence.childNodes.length);
+      else range.setEnd(words, words.length);
+      const copied = copy(range);
+      expect(copied.prevented).toBe(true);
+      expect(copied.text).toBe(besideReference ? `shot.png and ${COMMENT}.` : "shot.png");
+      const pasted = await pasteCopied(copied);
+      for (const doc of [pasted.document, pasted.reparsed]) {
+        expect(picturesIn(doc)).toEqual([
+          {
+            attrs: {
+              alt: "shot.png",
+              link: "https://docs.example/chart",
+              linkTitle: "link title",
+              src: PICTURE,
+              title: "image title",
+            },
+            marks: [],
+          },
+        ]);
+      }
+    }
+    expect(view.container.querySelector("img")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an unsupported uppercase Dispatch destination stays unlinked through quote and rich paste", async () => {
+  const view = body(
+    `[![shot.png](${PICTURE} "artifact title")](DISPATCH://CORE-2/unknown "artifact link")\n\n` +
+      '[![chart](https://images.example/chart.png "web title")](DISPATCH://CORE-2/unknown "web link")\n\n' +
+      COMMENT
+  );
+  try {
+    const artifact = await view.findByRole("img", { name: "shot.png" });
+    const web = await view.findByRole("img", { name: "chart" });
+    await waitFor(() => expect(view.container.textContent).toContain(CITATION));
+    expect(artifact.closest("a")).toBeNull();
+    expect(web.closest("a")).toBeNull();
+    const quoted = selectionMarkdown(whole(view.container), view.container);
+    const quotedDoc = loadedEngine()?.parse(quoted.join("\n\n"));
+    if (quotedDoc === undefined) throw new Error("the unlinked quote did not parse");
+    const copied = copy(whole(view.container));
+    expect(copied.prevented).toBe(true);
+    const pasted = await pasteCopied(copied);
+    for (const doc of [quotedDoc, pasted.document, pasted.reparsed]) {
+      expect(picturesIn(doc)).toEqual([
+        {
+          attrs: {
+            alt: "shot.png",
+            link: "",
+            linkTitle: "",
+            src: PICTURE,
+            title: "artifact title",
+          },
+          marks: [],
+        },
+        {
+          attrs: {
+            alt: "chart",
+            link: "",
+            linkTitle: "",
+            src: "https://images.example/chart.png",
+            title: "web title",
+          },
+          marks: [],
+        },
+      ]);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 for (const held of [false, true]) {
   for (const { name, alt, caption } of [
     { name: "empty", alt: "", caption: "shot-png" },
@@ -765,3 +1105,80 @@ test("copying an artifact picture whose outer target is missing does not restore
     getComment.mockRestore();
   }
 });
+
+for (const target of ["dispatch://CORE-404", "/issues/CORE-404/activity"]) {
+  test(`a missing web-picture target ${target} stays absent from rich paste and returns when resolved`, async () => {
+    const markdown = `[![chart](https://images.example/chart.png "image title")](${target} "link title") and ${COMMENT}.`;
+    const tree = displayTree(markdown);
+    let missing = true;
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+      if (key === "CORE-404" && missing) {
+        throw new ApiError(404, { code: "NOT_FOUND", error: "no issue" });
+      }
+      return { ...CORE_1, key };
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const draw = (held: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ReferenceReadsHeld.Provider value={held}>
+            <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+          </ReferenceReadsHeld.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const view = render(draw(false));
+    const expectPasted = async (link: string) => {
+      expect(selectionMarkdown(whole(view.container), view.container).join("\n\n")).toBe(markdown);
+      const copied = copy(whole(paragraph(view.container)));
+      expect(copied.prevented).toBe(true);
+      const pasted = await pasteCopied(copied);
+      for (const doc of [pasted.document, pasted.reparsed]) {
+        expect(picturesIn(doc)).toEqual([
+          {
+            attrs: {
+              alt: "chart",
+              link,
+              linkTitle: link === "" ? "" : "link title",
+              src: "https://images.example/chart.png",
+              title: "image title",
+            },
+            marks: [],
+          },
+        ]);
+      }
+    };
+    try {
+      const image = await view.findByRole("img", { name: "chart" });
+      await waitFor(() => {
+        expect(image.closest("a")).toHaveAttribute("data-dispatch-missing");
+        expect(view.container.textContent).toContain(CITATION);
+      });
+      await expectPasted("");
+      const readsBeforeHold = getIssueSummary.mock.calls.length;
+      view.rerender(draw(true));
+      await waitFor(() =>
+        expect(view.container.querySelector("img")?.closest("a")).toHaveAttribute(
+          "data-dispatch-missing"
+        )
+      );
+      await expectPasted("");
+      expect(view.container.querySelector("img[src]")).toBe(image);
+      expect(getIssueSummary.mock.calls.length).toBe(readsBeforeHold);
+      missing = false;
+      view.rerender(draw(false));
+      await act(() => client.invalidateQueries({ queryKey: ["issue-summary", "CORE-404"] }));
+      await waitFor(() =>
+        expect(view.container.querySelector("img")?.closest("a")).toHaveAttribute(
+          "href",
+          target.startsWith("/") ? target : "/issues/CORE-404"
+        )
+      );
+      await expectPasted(target);
+    } finally {
+      view.unmount();
+      client.clear();
+      getIssueSummary.mockRestore();
+    }
+  });
+}

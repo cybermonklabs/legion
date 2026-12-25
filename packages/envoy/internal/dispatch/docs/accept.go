@@ -10,6 +10,78 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+func acceptedSuggestionTree(w writeSearches, valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
+	tree := valid.Node()
+	budget := pmdoc.NewWriteBudget()
+	at, ok := pmdoc.ContainingTextblock(tree, match.From)
+	if !ok {
+		return nil, &ErrInvalidOp{Field: "quote", Reason: "the quote must start in a text block"}
+	}
+	if err := refuseCutLink(tree, at, match, with); err != nil {
+		return nil, err
+	}
+	code := at.Node.Type == "code_block"
+	var replacement *pmdoc.Node
+	var err error
+	if code {
+		replacement = codeReplacement(acceptedCode(tree, with, at, match))
+	} else if replacement, err = inlineAware(w, with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
+		return nil, err
+	}
+	inline := code || isInlineDocument(replacement)
+	if inline {
+		anchors, spans := pmdoc.MarksCovering(tree, match)
+		pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
+			markID, held := mark.Attrs.ID().Get()
+			return mark.Type == string(MarkSuggestion) && held && markID == id
+		}))
+		pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, match))
+	}
+	next, cut, err := valid.SpliceCut(match, replacement)
+	if err != nil {
+		return nil, acceptSpliceRefusal(err)
+	}
+	found, err := matchedBlocks(valid, match)
+	if err != nil {
+		return nil, err
+	}
+	if padsLikeTheBrowser(tree, match, at, inline) {
+		if next, err = padCutTables(next, found, cut, budget); err != nil {
+			return nil, acceptSpliceRefusal(err)
+		}
+	}
+	backs := w.readBacks()
+	if code {
+		if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
+			return nil, err
+		}
+	}
+	if next, err = settleAccepted(w, valid, next, found, with); err != nil {
+		return nil, err
+	}
+	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
+		return nil, err
+	}
+	if !insideAsk(at) {
+		if err := refuseUnreadableAccept(valid, next, found, match, at, with, replacement, backs); err != nil {
+			return nil, err
+		}
+		if err := refuseReshapedAccept(valid, next, found, match, at, with, replacement, backs); err != nil {
+			return nil, err
+		}
+	}
+	if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	if err := refuseBrokenAsks(tree, next); err != nil {
+		return nil, err
+	}
+	if err := refuseMisreadAccept(w, tree, next, with); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
 func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, with string) error {
 	link, cut := at.CutLinkWrittenAsItsText(match)
 	if end, ok := pmdoc.ContainingTextblock(tree, match.To); !cut && ok && end.Node != at.Node {
