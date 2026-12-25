@@ -169,8 +169,8 @@ func (s *Service) Connected() bool {
 }
 
 // Stop ends the context of every handler of the service and stops the service: it drains each of
-// its subscriptions, so the server sends it no request after Stop, and a request an endpoint had
-// already received is still handed to its handler, under the ended context.
+// its subscriptions, so the server sends it no request once it has read the drain, and a request
+// that the server had sent before is still handed to its handler, under the ended context.
 func (s *Service) Stop() error {
 	s.cancel()
 	if err := s.service.Stop(); err != nil {
