@@ -31,8 +31,15 @@ export interface Generation {
   refreshError: string | null;
 }
 export type WriteGeneration = (db: Database, generation: string) => undefined;
+/** Session keys for the candidate generation and its incremental predecessor, if one exists. */
+export type RefreshInputs = {
+  allSessions: readonly (readonly [host: string, sessionId: string])[];
+  changedSessions: readonly (readonly [host: string, sessionId: string])[];
+  previousGeneration: string | null;
+  previousTo: number | null;
+};
 export interface RefreshStep {
-  prepare(cut: ReadCut, signal: AbortSignal): Promise<WriteGeneration>;
+  prepare(cut: ReadCut, signal: AbortSignal, inputs?: RefreshInputs): Promise<WriteGeneration>;
 }
 export interface ReadModel {
   db: Database;
@@ -233,6 +240,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     WHERE EXISTS (SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (c.host, c.session_id))
        OR EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE (e.host, e.session_id) = (c.host, c.session_id))
     ORDER BY c.host, c.session_id`
+  );
+  const allChanges = db.query<{ host: string; sessionId: string }, []>(
+    "SELECT host, session_id AS sessionId FROM changed_sessions ORDER BY host, session_id"
   );
   const experimentKeys = db.query<{ host: string; sessionId: string }, []>(
     "SELECT DISTINCT host, session_id AS sessionId FROM stage_experiment_memberships"
@@ -619,7 +629,17 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         const apply: WriteGeneration[] = [];
         operation = "preparing surface data";
-        for (const step of steps) apply.push(await step.prepare(cut, signal));
+        if (steps.length > 0) {
+          const inputs: RefreshInputs = {
+            allSessions: allSessionKeys.all().map(({ host, sessionId }) => [host, sessionId]),
+            changedSessions: delta
+              ? allChanges.all().map(({ host, sessionId }) => [host, sessionId])
+              : [],
+            previousGeneration: delta ? (previous?.id ?? null) : null,
+            previousTo: delta?.previousTo ?? null,
+          };
+          for (const step of steps) apply.push(await step.prepare(cut, signal, inputs));
+        }
         signal.throwIfAborted();
         operation = "publishing the generation";
         const started = performance.now();
