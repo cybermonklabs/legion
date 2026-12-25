@@ -18,6 +18,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The build service runs the full suite. Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.
 
+- Matching pinned Dispatch test inputs on Linux use checksum-verified archives from `bazel/dispatch_release_archives.bzl`.
+  Other recipes and platforms use source assembly; a selected archive that fails to download or verify fails the fetch.
+
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.
   `//:gazelle_test` reads the whole tree to check that its Go build files are current.
