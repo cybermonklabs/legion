@@ -20,6 +20,12 @@ const (
 	Deferred = "DEFERRED"
 )
 
+// Known says whether a status is one a verdict can hold, so a decoded verdict that holds none is
+// refused rather than read as a pass.
+func Known(status string) bool {
+	return status == Pass || status == Fail || status == NoResult || status == NotRun || status == Deferred
+}
+
 type Verdict struct {
 	Status, Detail, Trace    string
 	Counterexample, Searched bool

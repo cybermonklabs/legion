@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "manifest",
     srcs = [
+        "bazel_faults.go",
         "depth.go",
         "family.go",
         "fault.go",
@@ -22,8 +23,10 @@ go_test(
     name = "manifest_test",
     size = "small",  # keep
     srcs = [
+        "bazel_faults_test.go",
         "family_test.go",
         "fault_module_test.go",
+        "legs_test.go",
         "manifest_test.go",
         "reads_test.go",
     ],

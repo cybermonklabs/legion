@@ -56,6 +56,31 @@ func TestValidateCommandStatus(t *testing.T) {
 	command(t, root, []string{"validate"}, 2, "", "manifest: expected an object\n")
 }
 
+func TestValidateReadsTheBazelListsTheEnvironmentNames(t *testing.T) {
+	root := runRepo(t, lockCatalog)
+	srcdir := t.TempDir()
+	for name, content := range map[string]string{
+		filepath.Join(srcdir, "_main/same.json"):  `{"model": "lock", "legs": [], "lean_faults": [], "go_faults": []}`,
+		filepath.Join(srcdir, "_main/other.json"): `{"model": "other", "legs": [], "lean_faults": [], "go_faults": []}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TEST_SRCDIR", srcdir)
+	t.Setenv(bazelFaultsKey, "_main/same.json")
+	command(t, root, []string{"validate"}, 0, "manifest: valid (1 models)\n", "")
+	t.Setenv(bazelFaultsKey, "_main/same.json _main/other.json")
+	command(t, root, []string{"validate"}, 2, "",
+		"manifest: "+filepath.Join(srcdir, "_main/other.json")+" lists the Bazel targets of \"other\", a model the manifest does not hold\n")
+	t.Setenv(bazelFaultsKey, "_main/same.json _main/same.json")
+	command(t, root, []string{"validate"}, 2, "",
+		"manifest: "+filepath.Join(srcdir, "_main/same.json")+" and "+filepath.Join(srcdir, "_main/same.json")+" both list the Bazel targets of \"lock\"; give each model one list\n")
+}
+
 func TestListCommands(t *testing.T) {
 	root := t.TempDir()
 	catalog := lockCatalog

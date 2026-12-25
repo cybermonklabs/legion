@@ -148,10 +148,10 @@ func decided(rows []Row, prop manifest.Property) bool {
 func (r Run) ExitCode() int {
 	status := 0
 	for _, row := range r.Rows {
-		switch row.Verdict.Status {
-		case verdict.NoResult, verdict.Fail:
+		switch {
+		case !verdict.Known(row.Verdict.Status), row.Verdict.Status == verdict.NoResult, row.Verdict.Status == verdict.Fail:
 			return 1
-		case verdict.NotRun:
+		case row.Verdict.Status == verdict.NotRun:
 			status = 3
 		}
 	}

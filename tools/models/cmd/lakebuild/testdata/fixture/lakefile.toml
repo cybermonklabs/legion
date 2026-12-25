@@ -1,0 +1,6 @@
+name = "fixture"
+defaultTargets = ["Fixture"]
+
+[[lean_lib]]
+name = "Fixture"
+defaultFacets = ["static"]

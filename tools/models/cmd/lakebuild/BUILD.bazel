@@ -1,0 +1,103 @@
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "lakebuild_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/models/cmd/lakebuild",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/models/internal/checker",
+        "//tools/models/internal/deplibs",
+        "//tools/models/internal/manifest",
+        "//tools/models/internal/verdict",
+    ],
+)
+
+go_binary(
+    name = "lakebuild",
+    embed = [":lakebuild_lib"],
+    visibility = ["//visibility:public"],
+)
+
+_LEAN_BUILD_TESTS = [
+    "TestBuildFailsAndNamesTheTheoremOfABrokenProof",
+    "TestBuildRecordsThePassingBuildAndAxiomsOfTheFixture",
+]
+
+_LEAN_FAULT_TESTS = {
+    "lakebuild_lean_fault_comment_test": "TestFaultOfACommentOnlyPatchIsNotCaughtAndNamed",
+    "lakebuild_lean_fault_command_test": "TestFaultThatErrorsInAnIndentedCommandIsNotCaught",
+    "lakebuild_lean_fault_indented_test": "TestFaultThatBreaksAnIndentedDefinitionIsNotCaught",
+    "lakebuild_lean_fault_line_test": "TestFaultThatBreaksADefinitionOnTheTheoremsLineIsNotCaught",
+    "lakebuild_lean_fault_definition_test": "TestFaultThatBreaksALaterDefinitionIsNotCaught",
+    "lakebuild_lean_fault_namespace_test": "TestFaultThatBreaksTheSameNameInAnotherNamespaceIsNotCaught",
+    "lakebuild_lean_fault_sorry_test": "TestFaultThatProvesBySorryIsCaughtByTheAxioms",
+    "lakebuild_lean_fault_theorem_test": "TestFaultThatBreaksTheTheoremIsCaughtByTheBuild",
+}
+
+_FAULT_TESTS = [
+    "TestFaultOfATheoremWhoseUnpatchedAuditFailsCannotBeJudged",
+    "TestFaultThatAddsAFileTheAuditReadsIsNotCaught",
+    "TestFaultThatAddsAFileUnderLakeTheAuditReadsIsNotCaught",
+    "TestFaultRefusesSourcesOtherThanTheLibrarys",
+    "TestFaultTheBuildFailsElsewhereIsNoResult",
+    "TestFaultTheBuildPassesIsUncaughtUnlessTheAxiomsFail",
+    "TestFaultThatChangesOnlyTheAuditDriverIsNotCaught",
+    "TestFaultVerdictHoldsNoMachinePath",
+    "TestOnlyTheControlCommandRecordsAnUncaughtFaultWithoutFailing",
+]
+
+go_test(
+    name = "lakebuild_test",
+    size = "small",
+    srcs = [
+        "fault_test.go",
+        "main_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_LEAN_BUILD_TESTS + _LEAN_FAULT_TESTS.values() + _FAULT_TESTS),
+    ],  # keep
+    data = glob(["testdata/faults/*.patch"]) + ["//tools/models/cmd/lakebuild/testdata/fixture:files"],  # keep
+    embed = [":lakebuild_lib"],
+    deps = [
+        "//tools/models/internal/deplibs",
+        "//tools/models/internal/deplibs/deplibstest",
+        "//tools/models/internal/verdict",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "lakebuild_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        tools = [
+            "git",
+            "lean",
+        ],
+    )
+    for name, tests in [("lakebuild_lean_build_test", _LEAN_BUILD_TESTS)] + [(name, [test]) for name, test in _LEAN_FAULT_TESTS.items()]
+]
+
+# keep
+go_test_part(
+    name = "lakebuild_fault_test",
+    size = "small",
+    of = "lakebuild_test",
+    args = [
+        "-test.run",
+        anchored(_FAULT_TESTS),
+    ],
+    tools = ["git"],
+)
+
+exports_files(
+    glob(["testdata/faults/*.patch"]),
+    visibility = ["//tools/models/cmd/lakebuild:__subpackages__"],
+)

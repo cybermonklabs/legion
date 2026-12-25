@@ -376,6 +376,36 @@ def check_model_inner(label, package, data, held, inners, raw):
                     "for a CI Go test in the model manifest")
 
 
+def check_model_legs(label, package, args, data, held, inners, raw):
+    """A Lean model's leg test runs the binaries its declaration names, for the leg its arguments
+    select, and the manifest's leg decides which Go tests those are."""
+    try:
+        declaration = json.loads(raw)
+        model = declaration["model"]
+        converter = LABEL_VARIABLE.fullmatch(declaration["test2json"])
+        binaries = {}
+        for name, entry in declaration["go_tests"].items():
+            binaries[name] = absolute(LABEL_VARIABLE.fullmatch(entry["binary"]).group(1), package)
+        fault_binaries = {absolute(LABEL_VARIABLE.fullmatch(entry["binary"]).group(1), package)
+                          for entry in declaration["go_faults"].values()}
+        packages = {(key, name): path for key, name, path, _, _ in model_go_tests()}
+        legs = model_legs()
+        selected = {word.partition("/")[2] for word in args if word.startswith(model + "/")}
+        if (
+            converter and absolute(converter.group(1), package) in data
+            and len(selected) == 1 and (model, (leg := selected.pop())) in legs
+            and set(held) <= set(binaries.values()) | fault_binaries
+            and all(binary in inners and inners[binary].package == packages[(model, name)]
+                    for name, binary in binaries.items())
+            and legs[(model, leg)] <= set(binaries)
+        ):
+            return
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    problems.append(f"{label}: MODELS_DECLARED does not name its held inners and converter for the "
+                    f"Go tests the model manifest gives the leg its arguments select")
+
+
 def go_tests(saved=None, *, graph=None) -> dict:
     """Each Go test target CI runs, by its public label: label -> GoTest.
 
@@ -419,13 +449,17 @@ def go_tests(saved=None, *, graph=None) -> dict:
         elif rule.get("ruleClass") == "sh_test":
             env = env_of(attributes)
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped, model_binary in wrappers:
+                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY"),
+                             env.get("MODELS_DECLARED")))
+    for label, package, args, data, wrapped, model_binary, model_declared in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
         if model_binary is not None:
             check_model_inner(label, package, data, held, inners, model_binary)
+            continue
+        if model_declared is not None:
+            check_model_legs(label, package, args, data, held, inners, model_declared)
             continue
         if not held:
             continue
@@ -589,6 +623,16 @@ def model_go_tests() -> list:
             package = (Path(test["module"]) / test["package"]).as_posix()
             tests.append((model["id"], test["name"], package, test["run"], test["name"] in ci_tests))
     return tests
+
+
+def model_legs() -> dict:
+    """The Go tests the model manifest gives each leg of a ci depth: {(model, leg): {go_test}}."""
+    manifest = json.loads(Path("tests/models/manifest.json").read_text())
+    legs = {}
+    for model in manifest["models"]:
+        for leg in model.get("depths", {}).get("ci", {}).get("legs", []):
+            legs[(model["id"], leg["name"])] = set(leg.get("go_tests", []))
+    return legs
 
 
 def main():

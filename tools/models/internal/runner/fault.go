@@ -230,6 +230,10 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 		v := verdict.TheoremBuild(out, build, p.Theorem)
 		row.Stage, row.Verdict, row.Elapsed = "build", verdict.Fault(v), out.Elapsed
 	} else {
+		reverted := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-R", "-p1", filepath.Join(s.Root, f.Patch)}, Dir: tree, Env: s.env})
+		if reverted.Problem != "" || reverted.Incomplete() || reverted.Code != 0 {
+			return faultError(row, "could not put the unpatched sources back before the axioms check: "+manifest.OneLine(reverted.Problem+reverted.Text))
+		}
 		axioms := s.leanAxioms(ctx, m, tree, env)
 		row.Verdict, row.Elapsed = verdict.Fault(verdict.Axioms(axioms, p.Theorem)), checker.Elapsed(out, axioms)
 	}
@@ -237,6 +241,9 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 }
 
 func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Fault, test manifest.GoTest, exe, warm string, depth manifest.Depth, row report.Row) []report.Row {
+	if s.declared != nil {
+		return s.declaredGoFault(ctx, m, f, test, depth, row)
+	}
 	row.Fault, row.Elapsed, row.Go = f.Name, nil, nil
 	if detail := limitDetail(ctx, ""); detail != "" {
 		row.Seed = ""

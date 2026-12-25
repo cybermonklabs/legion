@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/deplibs/deplibstest"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
@@ -47,8 +48,6 @@ func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *b
 	file(t, r.Root, "lean/link.go", `//go:build leanlink
 
 package model
-// #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
-// #cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lmodel -lanswer
 // #include "answer.h"
 // extern int legion_named_answer;
 // extern int legion_direct_answer;
@@ -86,6 +85,48 @@ func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
 	r, m, _, _ := linkedLeanFixture(t)
 	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCgoFlagQuotesAnArgumentGoWouldSplit(t *testing.T) {
+	for arg, want := range map[string]string{"/a/libm.a": "/a/libm.a", "/a b/libm.a": "'/a b/libm.a'", "/a b/it's.a": `"/a b/it's.a"`} {
+		if got, err := cgoFlag(arg); err != nil || got != want {
+			t.Errorf("cgoFlag(%q) = %q, %v; want %q", arg, got, err, want)
+		}
+	}
+	if got, err := cgoFlag(`/a b/it's "x".a`); err == nil {
+		t.Errorf("cgoFlag of both quotes = %q, want an error", got)
+	}
+}
+
+func TestTheCgoLinkFlagsGroupEveryLakeArchive(t *testing.T) {
+	r, m, _, _ := linkedLeanFixture(t)
+	capture := r.Capture
+	var flags string
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		out := capture(ctx, c)
+		if c.Args[0] == "go" && c.Env["CGO_LDFLAGS"] != "" {
+			flags = c.Env["CGO_LDFLAGS"]
+		}
+		return out
+	}
+	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(flags)
+	start, end := slices.Index(fields, "-Wl,--start-group"), slices.Index(fields, "-Wl,--end-group")
+	archives := 0
+	for i, field := range fields {
+		if !strings.HasSuffix(field, ".a") {
+			continue
+		}
+		archives++
+		if start < 0 || end < 0 || i < start || i > end {
+			t.Errorf("CGO_LDFLAGS %q leaves %s outside a linker group", flags, field)
+		}
+	}
+	if archives == 0 || end != len(fields)-1 {
+		t.Fatalf("CGO_LDFLAGS %q holds %d archives, want each one in a group that ends the flags", flags, archives)
 	}
 }
 
@@ -264,8 +305,8 @@ func writeLakeCgo(t *testing.T, dir, header string) {
 	t.Helper()
 	file(t, dir, ".lake/build/cgo/include/answer.h", header)
 	named := filepath.Join(dir, ".lake", "toolchain", "libnamed.a")
-	file(t, dir, ".lake/toolchain/libnamed.a", string(archive(t, member{"named.o", "legion_named_answer", dataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
-	file(t, dir, ".lake/build/cgo/libanswer.a", string(archive(t, member{"answer.o", "legion_direct_answer", dataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
+	file(t, dir, ".lake/toolchain/libnamed.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "named.o", Symbol: "legion_named_answer", Object: deplibstest.DataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
+	file(t, dir, ".lake/build/cgo/libanswer.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "answer.o", Symbol: "legion_direct_answer", Object: deplibstest.DataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
 	file(t, dir, ".lake/build/cgo/libmodel.a", "GROUP ( "+named+" )\n")
 }
 

@@ -1,0 +1,67 @@
+# gazelle:ignore
+
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "go_fault_binaries", "go_library", "go_tagged_inner", "go_test")
+
+go_library(
+    name = "linktest",
+    srcs = [
+        "answer.go",
+        "doc.go",
+        "goanswer.go",
+    ],
+    cdeps = ["//tools/models/cmd/lakebuild/testdata/fixture"],
+    cgo = True,
+    embed = [":linktest_inputs"],
+    importpath = "github.com/sjawhar/legion/tools/models/cmd/lakebuild/testdata/linktest",
+    visibility = ["//visibility:private"],
+)
+
+go_library(
+    name = "linktest_inputs",
+    srcs = ["inputs.go"],
+    embedsrcs = ["inputs.txt"],
+    importpath = "github.com/sjawhar/legion/tools/models/cmd/lakebuild/testdata/linktest",
+    visibility = ["//visibility:private"],
+)
+
+go_test(
+    name = "linktest_test",
+    size = "small",
+    srcs = ["answer_test.go"],
+    embed = [":linktest"],
+    tagged = "leanlink",
+)
+
+go_tagged_inner(
+    name = "linktest_baseline",
+    data = [],
+    of = "linktest_test",
+    tag = "leanlink",
+)
+
+_FAULTS = go_fault_binaries(
+    name = "linktest_fault",
+    baseline = ":linktest_baseline",
+    faults = {"go-answer-off-by-one": "//tools/models/cmd/lakebuild:testdata/faults/go-answer-off-by-one.patch"},
+)
+
+sh_test(
+    name = "fault_binaries_test",
+    size = "small",
+    srcs = ["//tools/models/cmd/faultbinaries"],
+    args = [
+        "--test2json",
+        "$(rootpath //bazel/go:test2json)",
+        "--import-path",
+        "github.com/sjawhar/legion/tools/models/cmd/lakebuild/testdata/linktest",
+        "--run",
+        "^TestTheGoCopyAgreesWithTheLinkedLean$$",
+        "--baseline",
+        "$(rootpath :linktest_baseline)",
+    ] + ["$(rootpath %s)" % binary for binary in _FAULTS.values()],
+    data = [
+        ":linktest_baseline",
+        "//bazel/go:test2json",
+    ] + _FAULTS.values(),
+)

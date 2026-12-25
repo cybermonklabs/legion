@@ -128,6 +128,75 @@
       ]
     },
     {
+      "id": "lean-fixture",
+      "kind": "lean",
+      "protocol": "The Lean fixture links one Lean function into Go through cgo and runs its CI depth as small Bazel tests.",
+      "owner": "INFRA-6532",
+      "dir": "tools/models/leanfixture/lean",
+      "code": ["tools/models/leanfixture/goanswer.go"],
+      "lean": {
+        "exe": "leanfixture-model",
+        "proofs": "LeanFixture/Proofs.lean",
+        "axioms_script": "tools/models/leanfixture/lean/axioms.sh",
+        "exe_env": "LEAN_FIXTURE_MODEL",
+        "cgo": true
+      },
+      "properties": [
+        { "name": "answerAdds", "kind": "hold", "theorem": "LeanFixture.answer_adds" },
+        { "name": "agrees", "kind": "hold", "go_test": "comparison" },
+        { "name": "seedsAgree", "kind": "hold", "go_test": "seeds" }
+      ],
+      "go_tests": [
+        {
+          "name": "comparison",
+          "module": "tools",
+          "package": "./models/leanfixture",
+          "run": "^FuzzAnswer$",
+          "fuzz": "FuzzAnswer",
+          "tags": ["leanlink"]
+        },
+        {
+          "name": "seeds",
+          "module": "tools",
+          "package": "./models/leanfixture",
+          "run": "^TestFixedSeeds$",
+          "tags": ["leanlink"]
+        }
+      ],
+      "faults": [
+        {
+          "name": "answer-off-by-one",
+          "patch": "tools/models/leanfixture/faults/answer-off-by-one.patch",
+          "violates": "answerAdds"
+        },
+        {
+          "name": "go-answer-off-by-one",
+          "patch": "tools/models/leanfixture/faults/go-answer-off-by-one.patch",
+          "violates": "agrees"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "fuzz": "1s",
+          "seeds": ["7", "11"],
+          "legs": [
+            { "name": "proofs", "stages": ["build", "axioms"] },
+            { "name": "compare", "stages": ["go-tests", "fuzz"], "go_tests": ["comparison"] },
+            { "name": "seeds", "stages": ["go-tests"], "go_tests": ["seeds"] }
+          ]
+        },
+        "deep": { "fuzz": "30s" }
+      },
+      "inputs": [
+        {
+          "path": "tools/models/leanfixture/testdata/fuzz/FuzzAnswer",
+          "depth": "ci",
+          "use": "go-test-data"
+        }
+      ]
+    },
+    {
       "id": "revocation",
       "kind": "quint",
       "protocol": "The revocation bound: each holder of a broker answer counts its validity from its own send of the introspection, so it admits a revoked token at most 10 seconds after the revocation commits.",

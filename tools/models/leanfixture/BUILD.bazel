@@ -1,0 +1,112 @@
+# gazelle:ignore
+
+load("//bazel/go:defs.bzl", "go_fault_binaries", "go_library", "go_tagged_inner", "go_test")
+load("//bazel/lean:defs.bzl", "lake_fault", "lake_fault_control", "lake_library", "lean_model_tests")
+
+lake_library(
+    name = "lean",
+    srcs = glob(
+        ["lean/**"],
+        exclude = [
+            "lean/README.md",
+            "lean/axioms.sh",
+        ],
+    ),
+    archives = ["LeanFixture"],
+    axioms_script = "lean/axioms.sh",
+    model = "lean-fixture",
+    package = "tools/models/leanfixture/lean",
+    proofs = "LeanFixture/Proofs.lean",
+)
+
+go_library(
+    name = "leanfixture",
+    srcs = [
+        "answer.go",
+        "doc.go",
+        "goanswer.go",
+    ],
+    cdeps = [":lean"],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/tools/models/leanfixture",
+    visibility = ["//visibility:private"],
+)
+
+go_test(
+    name = "leanfixture_test",
+    size = "small",
+    srcs = ["answer_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":leanfixture"],
+    tagged = "leanlink",
+)
+
+go_tagged_inner(
+    name = "leanfixture_leanlink",
+    data = [],
+    of = "leanfixture_test",
+    tag = "leanlink",
+)
+
+_GO_FAULTS = go_fault_binaries(
+    name = "leanfixture_fault",
+    baseline = ":leanfixture_leanlink",
+    faults = {"go-answer-off-by-one": "faults/go-answer-off-by-one.patch"},
+)
+
+lake_fault(
+    name = "answer-off-by-one",
+    library = ":lean",
+    patch = "faults/answer-off-by-one.patch",
+    theorem = "LeanFixture.answer_adds",
+    violates = "answerAdds",
+)
+
+lake_fault_control(
+    name = "comment-only",
+    library = ":lean",
+    patch = "controls/comment-only.patch",
+    theorem = "LeanFixture.answer_adds",
+    violates = "answerAdds",
+)
+
+filegroup(
+    name = "manifest_paths",
+    srcs = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ),
+    visibility = [
+        "//tests/models:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
+
+lean_model_tests(
+    name = "formal_model_lean_fixture",
+    controls = {
+        "proofs_uncaught_control": {
+            "expect": "planted fault comment-only was not caught",
+            "lean_faults": [":comment-only"],
+            "leg": "proofs",
+        },
+    },
+    data = [
+        ":manifest_paths",
+        "//tests/models:model_reads",
+    ],
+    go_faults = _GO_FAULTS,
+    go_tests = {
+        "comparison": ":leanfixture_leanlink",
+        "seeds": ":leanfixture_leanlink",
+    },
+    import_path = "github.com/sjawhar/legion/tools/models/leanfixture",
+    lean_faults = [":answer-off-by-one"],
+    legs = [
+        "compare",
+        "proofs",
+        "seeds",
+    ],
+    library = ":lean",
+    model = "lean-fixture",
+)

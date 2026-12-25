@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -170,9 +171,12 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 		row.Verdict = noResult("PostgreSQL test requires LEGION_TEST_PG_DSN")
 		return row, nil
 	}
-	if m.Kind == "lean" && exe == "" {
+	if m.Kind == "lean" && exe == "" && s.declared == nil {
 		row.Verdict = noResult("Lean build did not pass")
 		return row, nil
+	}
+	if fuzzStage && s.declared != nil {
+		return s.declaredFuzz(ctx, m, test, depth, row)
 	}
 	if !fuzzStage {
 		prebuilt, err := s.declaredGoTest(m, test)
@@ -181,7 +185,7 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 			return row, nil
 		}
 		if prebuilt != nil {
-			return s.runDeclaredGoTest(ctx, m, test, depth, row, prebuilt)
+			return s.runDeclaredGoTest(ctx, m, test, depth, row, prebuilt, "")
 		}
 	}
 	tree := *shared
@@ -218,6 +222,9 @@ type declaredGoTest struct {
 }
 
 func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*declaredGoTest, error) {
+	if s.declared != nil {
+		return s.declaredBinary(m, test)
+	}
 	const key = "MODELS_GO_TEST_BINARY"
 	raw := s.env[key]
 	if raw == "" || m.Kind != "quint" || len(test.Tags) != 0 || test.Fuzz != "" {
@@ -247,9 +254,14 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 	return &declared, nil
 }
 
-func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest) (report.Row, error) {
-	env := s.goEnv(m, s.Root, "", depth)
+func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest, tree string) (report.Row, error) {
+	root := cmp.Or(tree, s.Root)
+	env := s.goEnv(m, root, "", depth)
 	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath}
+	if row.Fault != "" {
+		delete(env, "LEGION_MODELS_GO_EXEC")
+	}
+	dir := filepath.Join(root, test.Module, test.Package)
 	if runner := env["LEGION_MODELS_GO_EXEC"]; runner != "" {
 		root := env["TEST_SRCDIR"]
 		if !filepath.IsAbs(root) || !filepath.IsLocal(runner) {
@@ -268,8 +280,19 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 	delete(env, "TESTBRIDGE_TEST_ONLY")
 	delete(env, "TESTBRIDGE_TEST_RUNNER_FAIL_FAST")
 	delete(env, "TEST_TOTAL_SHARDS")
+	if len(declared.expected) == 0 {
+		names, err := s.declaredSelected(ctx, declared, dir, env, test.Run)
+		if errors.Is(err, context.Canceled) {
+			return report.Row{}, err
+		}
+		if err != nil {
+			row.Verdict = noResult(manifest.OneLine(err.Error()))
+			return row, nil
+		}
+		declared.expected = names
+	}
 	out := s.capture(ctx, checker.Command{
-		Args: argv, Dir: filepath.Join(s.Root, test.Module, test.Package), Env: env, SplitStderr: true,
+		Args: argv, Dir: dir, Env: env, SplitStderr: true,
 	})
 	if out.Problem == checker.Interrupted {
 		return report.Row{}, context.Canceled

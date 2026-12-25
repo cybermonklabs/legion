@@ -88,6 +88,7 @@ load(
 )
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
+load("//bazel/go:planted.bzl", "patched_files", "patched_subset")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
@@ -677,7 +678,8 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       shards: the count of its shards, as go_test's shards.
       package_test_files: Add the package's test_files to explicit data. Set False to use only
         explicit data and the Go test sources inspected by the tag selector.
-      **attrs: the test's own attributes, which win over `of`'s.
+      **attrs: the test's own attributes, which win over `of`'s. A lake_library goes in the cdeps
+        of the go_library that holds `import "C"`; cdeps here are for cgo sources the test owns.
     """
     if not package_test_files and "data" not in attrs:
         fail("%s: package_test_files = False requires explicit data on a tagged test" % name)
@@ -704,7 +706,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards, case_caps = case_caps)
 
-def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False):
+def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False, cdeps = []):
     """Compile `of`'s test sources and dependencies with the selected build tag.
 
     A Bazel test wrapper holds the executable in its data and owns the run.
@@ -719,8 +721,19 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
       visibility: the packages allowed to use the inner directly.
       x_defs: linker variable overrides for this driver.
       standalone: the caller runs this binary directly, not through a Bazel test wrapper.
+      cdeps: the C libraries of cgo sources the test compiles itself, such as a lake_library
+        (//bazel/lean:defs.bzl); they turn cgo on. When the cgo sources are an embedded library's,
+        the cdeps go on that go_library, the one owner of the package's cgo, and not here.
     """
     _, build = _of(name, of)
+    if cdeps:
+        for embedded in build.get("embed", []):
+            label = native.package_relative_label(embedded)
+            if label.repo_name != "" or label.package != native.package_name():
+                continue
+            library = native.existing_rule(label.name)
+            if library and library.get("cgo"):
+                fail("%s: %s owns the package's cgo; give its go_library the cdeps" % (name, embedded))
     if data == None:
         data = build["data"]
     elif data:
@@ -736,11 +749,109 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
         gotags = [tag],
+        cdeps = cdeps,
+        cgo = bool(cdeps) or build.get("cgo", False),
         target_compatible_with = build.get("target_compatible_with", []),
         tags = [] if standalone else ["ci-inner"],
         testonly = True,
         visibility = visibility,
     )
+
+_FAULT_LIBRARY_ATTRS = ["deps", "cdeps", "cgo", "copts", "cppopts", "cxxopts", "clinkopts", "importpath", "importmap", "x_defs", "gc_goopts", "data"]
+
+_FAULT_BINARY_ATTRS = _FAULT_LIBRARY_ATTRS + ["gotags", "gc_linkopts", "pure", "static", "race", "msan", "linkmode", "target_compatible_with", "env"]
+
+def _local_rule(name, label):
+    parsed = native.package_relative_label(label)
+    rule = native.existing_rule(parsed.name) if parsed.package == native.package_name() and parsed.repo_name == "" else None
+    if not rule:
+        fail("%s: %s is not a target of this package, so its sources cannot be patched here" % (name, label))
+    return rule
+
+def _copied(rule, attrs):
+    copied = {}
+    for key in attrs:
+        value = rule.get(key)
+        if value != None:
+            copied[key] = list(value) if type(value) == "tuple" else value
+    return copied
+
+def _patched_pick(name, fault, part, tree, originals):
+    if not originals:
+        return []
+    target = "%s_%s_%s" % (name, fault, part)
+    patched_subset(name = target, tree = ":" + tree, files = list(originals), testonly = True)
+    return [":" + target]
+
+def _fault_target(name, fault, label):
+    return ":%s_%s_%s" % (name, fault, native.package_relative_label(label).name)
+
+def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, visibility = None):
+    """The test binaries of the Go planted faults of the package of the test binary `baseline`.
+
+    Each fault in faults gets `<name>_<fault>`: `baseline` rebuilt from its own attributes and
+    those of every library it embeds, with each of their sources and embedded files replaced by a
+    copy at the same repository path to which the fault's patch was applied (//bazel/go:planted.bzl),
+    so a fault binary differs from the baseline only by the patch. A fault whose patch changes only
+    a file the tests read, not a source, goes in runfile_faults: it runs the baseline binary with the
+    patched copy, `<name>_<fault>`, in place of the file.
+
+    Args:
+      name: the prefix of the targets.
+      baseline: the go_test_binary of this package, such as a go_tagged_inner, that the faults patch.
+      faults: {fault name: its patch}.
+      runfile_faults: {fault name: [its patch, the one file it patches]}.
+      visibility: the packages allowed to use the binaries.
+
+    Returns:
+      {fault name: the binary's label} for faults, and {fault name: {"files": {path from the
+      repository root: the patched copy's label}}} for runfile_faults, the shape lean_model_tests'
+      go_faults takes once the caller adds the baseline's go_test name.
+    """
+    root = _local_rule(name, baseline)
+    libraries = {}
+    pending = list(root.get("embed") or [])
+    for _ in range(64):
+        if not pending:
+            break
+        label = pending.pop()
+        library = _local_rule(name, label)
+        libraries[library["name"]] = library
+        pending += [e for e in (library.get("embed") or []) if native.package_relative_label(e).name not in libraries]
+    files = list(root["srcs"]) + list(root.get("embedsrcs") or [])
+    for library in libraries.values():
+        files += list(library["srcs"]) + list(library.get("embedsrcs") or [])
+    binaries = {}
+    for fault, patch in faults.items():
+        tree = "%s_%s_tree" % (name, fault)
+        patched_files(name = tree, srcs = files, patch = patch, fault = fault, testonly = True)
+        for library in libraries.values():
+            _go_library(
+                name = "%s_%s_%s" % (name, fault, library["name"]),
+                srcs = _patched_pick(name, fault, library["name"] + "_srcs", tree, library["srcs"]),
+                embedsrcs = _patched_pick(name, fault, library["name"] + "_embedsrcs", tree, library.get("embedsrcs")),
+                embed = [_fault_target(name, fault, e) for e in (library.get("embed") or [])],
+                testonly = True,
+                visibility = ["//visibility:private"],
+                **_copied(library, _FAULT_LIBRARY_ATTRS)
+            )
+        _go_test_binary(
+            name = "%s_%s" % (name, fault),
+            srcs = _patched_pick(name, fault, "test_srcs", tree, root["srcs"]),
+            embedsrcs = _patched_pick(name, fault, "test_embedsrcs", tree, root.get("embedsrcs")),
+            embed = [_fault_target(name, fault, e) for e in (root.get("embed") or [])],
+            tags = ["ci-inner"],
+            testonly = True,
+            visibility = visibility,
+            **_copied(root, _FAULT_BINARY_ATTRS)
+        )
+        binaries[fault] = ":%s_%s" % (name, fault)
+    for fault, (patch, path) in runfile_faults.items():
+        patched_files(name = "%s_%s" % (name, fault), srcs = [path], patch = patch, fault = fault, testonly = True, visibility = visibility)
+        label = native.package_relative_label(path)
+        binaries[fault] = {"files": {"/".join([part for part in [label.package, label.name] if part]): ":%s_%s" % (name, fault)}}
+    return binaries
+
 
 def _vet_each_tag_set(goos, goarch, tool):
     """The lines that end a vet's bash script, run in the module whose root is this package: a go

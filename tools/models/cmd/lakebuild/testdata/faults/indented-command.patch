@@ -1,0 +1,10 @@
+diff --git a/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Proofs.lean b/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Proofs.lean
+--- a/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Proofs.lean
++++ b/tools/models/cmd/lakebuild/testdata/fixture/Fixture/Proofs.lean
+@@ -3,5 +3,6 @@
+ namespace Fixture
+ 
+ theorem answer_adds (n : UInt32) : answer n = n + 41 := rfl
++  #check unrelatedMissingName
+ 
+ end Fixture

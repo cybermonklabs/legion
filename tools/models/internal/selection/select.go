@@ -32,7 +32,17 @@ type Options struct {
 type Model struct {
 	manifest.Model
 	Stages        []string
+	AllProperties []manifest.Property
 	usesPinnedBun bool
+}
+
+// EveryProperty is the model's properties before --property and the leg took their selection from
+// them, so what a fault violates does not change with the leg that runs.
+func (m Model) EveryProperty() []manifest.Property {
+	if len(m.AllProperties) != 0 {
+		return m.AllProperties
+	}
+	return m.Properties
 }
 
 func CheckDepth(command, depth string) error {
@@ -118,7 +128,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 			}
 			continue
 		}
-		var leg []string
+		var leg, legTests []string
 		if o.Leg != "" {
 			l, ok := m.Depths[o.Depth].Leg(o.Leg)
 			if !ok {
@@ -128,7 +138,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				}
 				return nil, &Error{fmt.Sprintf("%s: %s has no leg %s at %s; its legs there: %s", command, m.ID, o.Leg, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
 			}
-			leg = l.Stages
+			leg, legTests = l.Stages, l.GoTests
 		}
 		var stages []string
 		for _, stage := range stagesOf(m.Kind) {
@@ -142,14 +152,16 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg == nil || decidedIn(p, leg)) {
+			inLeg := leg == nil || decidedIn(p, leg) && (p.GoTest == "" || len(legTests) == 0 || slices.Contains(legTests, p.GoTest))
+			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && inLeg {
 				props = append(props, p)
 			}
 		}
 		checksModel := leg != nil && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(props) != 0 || checksModel) {
+			all := m.Properties
 			m.Properties = props
-			candidate := Model{Model: m, Stages: stages}
+			candidate := Model{Model: m, Stages: stages, AllProperties: all}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"

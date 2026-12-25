@@ -1,6 +1,7 @@
 package verdict
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -8,13 +9,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 var (
-	leanError    = regexp.MustCompile(`(?m)^error: ([^:\n]+):([0-9]+):`)
+	leanError    = regexp.MustCompile(`(?m)^error: ([^:\n]+):([0-9]+):(?:([0-9]+):)?`)
 	leanComplete = regexp.MustCompile(`(?m)^Build completed successfully(?: \([0-9]+ jobs?\))?\.$`)
 	axiomError   = regexp.MustCompile(`(?m)^(?:error:|.+:[0-9]+:[0-9]+: error:).*$`)
 )
@@ -54,32 +56,14 @@ func LeanBuild(out checker.Output, proofs, directory string) (BuildResult, error
 	if err != nil {
 		return BuildResult{}, err
 	}
-	var declarations []struct {
-		line int
-		name string
-	}
-	lineNum := 0
-	for line := range manifest.Lines(string(source)) {
-		lineNum++
-		if name := manifest.LeanTheoremName(line); name != "" {
-			declarations = append(declarations, struct {
-				line int
-				name string
-			}{lineNum, name})
-		}
-	}
+	scan := scanLean(string(source))
 	names := map[string]bool{}
 	for _, issue := range errors {
 		line, _ := strconv.Atoi(issue[2])
-		name := ""
-		for _, decl := range declarations {
-			if decl.line > line {
-				break
-			}
-			name = decl.name
-		}
+		column, _ := strconv.Atoi(issue[3])
+		name, why := scan.theoremAt(leanPos{line, column})
 		if name == "" {
-			return unavailable(fmt.Sprintf("build error before any theorem: %s:%s", proofs, issue[2])), nil
+			return unavailable(fmt.Sprintf("build error in %s:%s, which %s", proofs, issue[2], why)), nil
 		}
 		names[name] = true
 	}
@@ -89,10 +73,265 @@ func LeanBuild(out checker.Output, proofs, directory string) (BuildResult, error
 }
 
 func TheoremBuild(out checker.Output, result BuildResult, theorem string) Verdict {
-	if out.Code != 0 && result.failing[theorem[strings.LastIndexByte(theorem, '.')+1:]] {
+	if out.Code != 0 && result.failing[theorem] {
 		return Verdict{Status: Fail, Detail: "lake build failed in " + theorem, Trace: out.Text, Counterexample: true}
 	}
 	return result.Verdict
+}
+
+// DeclaresTheorem reports whether the Lean source declares the theorem of the fully qualified name.
+// The scan fails closed: a declaration runs from its first modifier, attribute or doc comment to
+// the next declaration or command, which may start at any column; a command away from the margin
+// ends the declaration before it, because Lean reads it as a command there and this scan cannot
+// say which declaration an error after it belongs to; a `where` starts helpers that belong to no
+// theorem; a private theorem matches no name; and a scope closed against Lean's rules leaves every
+// name unknown. So a build error counts for no theorem rather than for the wrong one.
+func DeclaresTheorem(source, theorem string) bool {
+	scan := scanLean(source)
+	return scan.reliable && slices.ContainsFunc(scan.spans, func(s leanSpan) bool { return s.theorem == theorem })
+}
+
+type leanPos struct{ line, column int }
+
+func (p leanPos) before(q leanPos) bool {
+	return p.line < q.line || p.line == q.line && p.column < q.column
+}
+
+type leanToken struct {
+	text string
+	pos  leanPos
+}
+
+type leanSpan struct {
+	start   leanPos
+	theorem string
+	why     string
+}
+
+type leanScan struct {
+	spans    []leanSpan
+	reliable bool
+}
+
+func (s leanScan) theoremAt(p leanPos) (string, string) {
+	i := -1
+	for j, span := range s.spans {
+		if p.before(span.start) {
+			break
+		}
+		i = j
+	}
+	switch {
+	case !s.reliable:
+		return "", "lies in a source whose scopes do not close as Lean closes them"
+	case i < 0:
+		return "", "lies in no theorem"
+	case s.spans[i].theorem == "":
+		return "", cmp.Or(s.spans[i].why, "lies in no theorem")
+	}
+	return s.spans[i].theorem, ""
+}
+
+var (
+	leanDeclarations = words("theorem", "lemma", "def", "abbrev", "instance", "example", "structure", "inductive", "class", "axiom", "opaque",
+		"macro", "macro_rules", "syntax", "notation", "infix", "infixl", "infixr", "prefix", "postfix", "elab", "elab_rules", "declare_syntax_cat",
+		"initialize", "builtin_initialize", "deriving", "where", "termination_by", "decreasing_by")
+	leanScopes    = words("namespace", "section", "end", "mutual")
+	leanCommands  = words("import", "open", "export", "variable", "universe", "set_option", "attribute")
+	leanModifiers = words("private", "protected", "noncomputable", "partial", "unsafe", "nonrec", "scoped", "local")
+)
+
+func words(list ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range list {
+		m[w] = true
+	}
+	return m
+}
+
+func leanCommand(text string) bool {
+	return leanCommands[text] || len(text) > 1 && strings.HasPrefix(text, "#")
+}
+
+func scanLean(source string) leanScan {
+	tokens := leanTokens(source)
+	scan := leanScan{reliable: true}
+	type scope struct{ kind, name string }
+	var scopes []scope
+	var prefix *leanPos
+	private := false
+	qualify := func(name string) string {
+		if root, ok := strings.CutPrefix(name, "_root_."); ok {
+			return root
+		}
+		var parts []string
+		for _, s := range scopes {
+			if s.kind == "namespace" {
+				parts = append(parts, s.name)
+			}
+		}
+		return strings.Join(append(parts, name), ".")
+	}
+	open := func(t leanToken) {
+		start := t.pos
+		if prefix != nil {
+			start = *prefix
+		}
+		scan.spans = append(scan.spans, leanSpan{start: start})
+		prefix, private = nil, false
+	}
+	for i, t := range tokens {
+		next := ""
+		if i+1 < len(tokens) && leanIdent(tokens[i+1].text) {
+			next = tokens[i+1].text
+		}
+		switch {
+		case t.text == "/--" || t.text == "@[" || leanModifiers[t.text]:
+			if prefix == nil {
+				prefix = &tokens[i].pos
+			}
+			private = private || t.text == "private"
+		case leanDeclarations[t.text]:
+			theorem := (t.text == "theorem" || t.text == "lemma") && !private && next != ""
+			open(t)
+			if theorem {
+				scan.spans[len(scan.spans)-1].theorem = qualify(next)
+			}
+		case leanScopes[t.text]:
+			open(t)
+			if next != "" && tokens[i+1].pos.line != t.pos.line {
+				next = ""
+			}
+			var parts []string
+			if next != "" {
+				parts = strings.Split(next, ".")
+			}
+			switch t.text {
+			case "namespace", "section":
+				if len(parts) == 0 {
+					if t.text == "namespace" {
+						scan.reliable = false
+					}
+					parts = []string{""}
+				}
+				for _, part := range parts {
+					scopes = append(scopes, scope{t.text, part})
+				}
+			case "mutual":
+				scopes = append(scopes, scope{"mutual", ""})
+			case "end":
+				if len(parts) == 0 {
+					parts = []string{""}
+				}
+				for j := len(parts) - 1; j >= 0; j-- {
+					top := len(scopes) - 1
+					if top < 0 || scopes[top].name != parts[j] {
+						scan.reliable = false
+						break
+					}
+					scopes = scopes[:top]
+				}
+			}
+		case leanCommand(t.text):
+			open(t)
+			if t.pos.column > 0 {
+				scan.spans[len(scan.spans)-1].why = "lies after the command " + t.text + " away from the margin, so this scan cannot say which declaration owns it"
+			}
+		}
+	}
+	return scan
+}
+
+func leanIdent(text string) bool {
+	r := []rune(text)
+	return len(r) > 0 && (r[0] == '_' || r[0] == '«' || unicode.IsLetter(r[0])) && !leanDeclarations[text] && !leanScopes[text] && !leanModifiers[text]
+}
+
+func leanIdentRune(r rune) bool {
+	return r == '_' || r == '\'' || r == '!' || r == '?' || r == '.' || unicode.IsLetter(r) || unicode.IsDigit(r) || r >= 0x2080 && r <= 0x209C
+}
+
+func leanTokens(source string) []leanToken {
+	var tokens []leanToken
+	text := []rune(manifest.NormalizeLines(source))
+	line, column := 1, 0
+	advance := func(n int) {
+		for range min(n, len(text)) {
+			if text[0] == '\n' {
+				line, column = line+1, 0
+			} else {
+				column++
+			}
+			text = text[1:]
+		}
+	}
+	has := func(prefix string) bool { return strings.HasPrefix(string(text[:min(len(text), len(prefix))]), prefix) }
+	literal := func(quote rune, word string, pos leanPos) {
+		advance(1)
+		for len(text) > 0 && text[0] != quote {
+			if text[0] == '\\' {
+				advance(1)
+			}
+			advance(1)
+		}
+		advance(1)
+		tokens = append(tokens, leanToken{word, pos})
+	}
+	for len(text) > 0 {
+		pos := leanPos{line, column}
+		r := text[0]
+		switch {
+		case unicode.IsSpace(r):
+			advance(1)
+		case has("--"):
+			for len(text) > 0 && text[0] != '\n' {
+				advance(1)
+			}
+		case has("/-"):
+			if has("/--") && !has("/--/") {
+				tokens = append(tokens, leanToken{"/--", pos})
+			}
+			for depth := 0; len(text) > 0; {
+				if has("/-") {
+					depth++
+					advance(2)
+				} else if has("-/") {
+					depth--
+					advance(2)
+					if depth == 0 {
+						break
+					}
+				} else {
+					advance(1)
+				}
+			}
+		case r == '"':
+			literal('"', `""`, pos)
+		case r == '\'' && len(text) > 2 && (text[2] == '\'' || text[1] == '\\'):
+			literal('\'', "''", pos)
+		case has("@["):
+			advance(2)
+			tokens = append(tokens, leanToken{"@[", pos})
+		case r == '#' || r == '_' || r == '«' || unicode.IsLetter(r):
+			n := 1
+			if r == '«' {
+				n = slices.Index(text, '»') + 1
+			}
+			for n > 0 && n < len(text) && (leanIdentRune(text[n]) || text[n] == '«') {
+				if text[n] == '«' {
+					n += max(slices.Index(text[n:], '»'), 0)
+				}
+				n++
+			}
+			n = max(n, 1)
+			tokens = append(tokens, leanToken{strings.TrimRight(string(text[:n]), "."), pos})
+			advance(n)
+		default:
+			tokens = append(tokens, leanToken{string(r), pos})
+			advance(1)
+		}
+	}
+	return tokens
 }
 
 func resolved(path string) string {

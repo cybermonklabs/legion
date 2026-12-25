@@ -1,0 +1,11 @@
+diff --git a/tools/models/leanfixture/lean/LeanFixture/Proofs.lean b/tools/models/leanfixture/lean/LeanFixture/Proofs.lean
+--- a/tools/models/leanfixture/lean/LeanFixture/Proofs.lean
++++ b/tools/models/leanfixture/lean/LeanFixture/Proofs.lean
+@@ -2,6 +2,7 @@ import LeanFixture.Answer
+ 
+ namespace LeanFixture
+ 
++-- A comment that changes no proof.
+ theorem answer_adds (n : UInt32) : answer n = n + 41 := rfl
+ 
+ end LeanFixture
