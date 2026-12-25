@@ -51,6 +51,24 @@ type keptIndexView struct {
 	inMemory  bool
 }
 
+// provenEmpty is the last sequence through which v proves its lane holds no copy past after, or
+// after when it proves none. At or below through, a pass named every copy of the lane the stream
+// still held past the lane's cursor, or kept it inside the open stretch, and below the stream's
+// first sequence the stream holds nothing. A cursor never moves back, and one that left the
+// stream left every copy at or below it, so that holds past a cursor read since.
+func (v keptIndexView) provenEmpty(after uint64) uint64 {
+	end := v.through
+	for _, seq := range v.copies {
+		if seq > after {
+			end = min(end, seq-1)
+		}
+	}
+	if v.open.from != 0 && v.open.through > after {
+		end = min(end, max(v.open.from, after+1)-1)
+	}
+	return max(end, after)
+}
+
 func newKeptLaneIndex() *keptLaneIndex {
 	return &keptLaneIndex{}
 }
@@ -277,12 +295,15 @@ const (
 
 // keptBelowFloor refuses a read by subject of a kept lane that would start below the read floor,
 // in the stream named stream: the caller gives the lane up from its cursor to below before, or to
-// the floor when before is 0 (roleKeepLaneCursor.giveUp), and then reads on from there.
+// the floor when before is 0 (roleKeepLaneCursor.giveUp), and then reads on from there. empty is
+// the last sequence through which the sweep proves the lane holds no copy past that cursor
+// (keptIndexView.provenEmpty), 0 when no sweep state served the read.
 type keptBelowFloor struct {
 	stream string
 	start  uint64
 	floor  keptFloor
 	before uint64
+	empty  uint64
 }
 
 func (e *keptBelowFloor) Error() string {
@@ -419,12 +440,19 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 			named = append(named, seq)
 		}
 	}
+	proven := func(stored bus.StoredMessage, err error) (bus.StoredMessage, error) {
+		var below *keptBelowFloor
+		if errors.As(err, &below) {
+			below.empty = index.provenEmpty(after)
+		}
+		return stored, err
+	}
 	if after+1 < first {
 		below := &keptBelowFloor{stream: stream, start: after + 1}
 		if len(named) != 0 {
 			below.before = named[0]
 		}
-		return bus.StoredMessage{}, below
+		return proven(bus.StoredMessage{}, below)
 	}
 	if index.open.from != 0 && after < index.open.through {
 		// A read by subject finds the lane's first copy from where it starts, a named one included,
@@ -434,7 +462,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 			if err == nil && index.inMemory {
 				cfg.keptIndex.noteFound(lane, start, stored)
 			}
-			return stored, err
+			return proven(stored, err)
 		}
 	}
 	for i, seq := range named {
@@ -443,13 +471,13 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		case errors.Is(err, nats.ErrMsgNotFound):
 			// The stream removed the copy from inside its range, or cannot read the block that holds
 			// it: a read by subject from there finds the lane's next copy, and fails on such a block.
-			return heldLaneRead(ctx, cfg, stream, lane, seq, named[i+1:])
+			return proven(heldLaneRead(ctx, cfg, stream, lane, seq, named[i+1:]))
 		case err == nil && stored.Subject != subject:
 			return bus.StoredMessage{}, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, seq, stored.Subject)
 		}
 		return stored, err
 	}
-	return drainLaneRead(ctx, cfg, stream, lane, max(after, index.through)+1, nil)
+	return proven(drainLaneRead(ctx, cfg, stream, lane, max(after, index.through)+1, nil))
 }
 
 // heldLaneRead reads lane by subject from start. An answer of no message while the sweep holds a

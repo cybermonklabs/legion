@@ -1567,8 +1567,13 @@ lane's last copy and cursor, then copies by subject, never from below the read f
 read over one second ends that pass's stretch reads. A drain whose read by subject would start
 below the floor stores one notice on `notifications.envoy.kept.given-up.<role>` naming the
 stretch from past its cursor, and only then moves the cursor past it, so a cursor passes no copy
-unread without a stored notice. A pass drops each held copy below the stream's first sequence,
-which left at its age.
+unread without a stored notice. A stretch the sweep proves holds no copy of the lane gets no
+notice: it lies at or below the sequence the pass read through, and no copy the pass named and no
+open stretch of the lane lies in it, since at or past the stream's first sequence the pass named
+every copy no cursor had passed and below it the stream holds nothing; the cursor moves past it
+alone (`listener kept role drain passed a stretch below the read floor that the sweep proves
+holds no copy of the lane, with no notice`). A pass drops each held copy below the stream's first
+sequence, which left at its age.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the oldest copy the sweep holds, 0 when it
 holds none; a pass that holds a copy an hour past the end of its keep, and never under two hours

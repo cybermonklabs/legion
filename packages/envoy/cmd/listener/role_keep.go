@@ -391,9 +391,11 @@ func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCur
 // no read by subject may start in (below): it reads the floor afresh, stores the given-up notice of
 // kept+1 through one below the floor, or below below.before when the sweep named a copy there, and
 // only then moves the cursor to the notice's end by compare-and-set, naming the notice. So the
-// stored cursor passes no copy unread unless a notice stored first in the same stream covers it.
-// claim is the stored cursor's claim, copied into the notice when its copy lies in the stretch. It
-// answers the new Kept, or kept when the fresh floor leaves nothing to give up.
+// stored cursor passes no copy unread unless a notice stored first in the same stream covers it. A
+// stretch the sweep proves holds no copy (below.empty), whose cursor claims nothing in it, gets no
+// notice: the cursor moves past it alone. claim is the stored cursor's claim, copied into the
+// notice when its copy lies in the stretch. It answers the new Kept, or kept when the fresh floor
+// leaves nothing to give up.
 func (c *roleKeepLaneCursor) giveUp(ctx context.Context, lane keptLane, kept uint64, below *keptBelowFloor, claim bus.KeptRoleCursor) (uint64, error) {
 	floor, err := readKeptFloor(ctx, c.cfg)
 	if err != nil {
@@ -419,6 +421,18 @@ func (c *roleKeepLaneCursor) giveUp(ctx context.Context, lane keptLane, kept uin
 	}
 	if claim.ForwardUnconfirmed >= notice.From && claim.ForwardUnconfirmed <= notice.Through {
 		notice.ForwardUnconfirmed = claim.ForwardUnconfirmed
+	}
+	if notice.Through <= below.empty && notice.Claiming == 0 && notice.ForwardUnconfirmed == 0 {
+		if err := c.end(ctx, notice.Through); err != nil {
+			return kept, err
+		}
+		c.cfg.logger.LogEvent(slog.LevelInfo, "listener kept role drain passed a stretch below the read floor that the sweep proves holds no copy of the lane, with no notice",
+			slog.String("role", c.role),
+			slog.Duration("keep_for", lane.keepFor),
+			slog.Uint64("from", notice.From),
+			slog.Uint64("through", notice.Through),
+			slog.Uint64("floor", floor.seq))
+		return notice.Through, nil
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	err = c.cfg.client.PublishKeptLaneGivenUp(writeCtx, notice)
