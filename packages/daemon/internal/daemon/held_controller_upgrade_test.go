@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -16,7 +15,7 @@ import (
 
 const lastV34Migration = 20261223125516
 
-func TestAnUpgradeSettlesEscalatedHoldControllerCopiesAndKeepsOrdinaryNotices(t *testing.T) {
+func TestAnUpgradeSettlesEscalatedHoldCopiesAndDeliversAnAddressedMessage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -45,8 +44,9 @@ func TestAnUpgradeSettlesEscalatedHoldControllerCopiesAndKeepsOrdinaryNotices(t 
 		`{"kind":"held","phase":"testing","summary":"task default, step 2","reason":"escalated","escalation":"Decide whether the runner may use the artifact store"}`, now)
 	architect := seed("notice", "LEGION-2",
 		`{"kind":"held","phase":"testing","summary":"task default, step 2","reason":"escalated","escalation":"Decide whether the runner may use the artifact store"}`, now.Add(time.Hour))
-	closed := seed("controller_notice", "LEGION-4",
-		`{"kind":"closed-check-failed","reason":"LEGION-4 closed by its checks, and check c-done then recorded a fail: result result-9."}`, now)
+	const addressedText = "I sent the migration report for your review."
+	addressed := seed("role_message", "LEGION-4",
+		`{"role":"legion-legion-controller","body":"`+addressedText+`"}`, now)
 	nearMatch := seed("controller_notice", "LEGION-5", `{"kind":"production-check-held","role":"tester"}`, now.Add(time.Hour))
 
 	if _, err := st.Migrate(ctx); err != nil {
@@ -60,7 +60,7 @@ func TestAnUpgradeSettlesEscalatedHoldControllerCopiesAndKeepsOrdinaryNotices(t 
 		}
 		return ids
 	}
-	if got, want := readRows(), []int64{architect, closed, nearMatch}; !slices.Equal(got, want) {
+	if got, want := readRows(), []int64{architect, addressed, nearMatch}; !slices.Equal(got, want) {
 		t.Errorf("rows after the upgrade = %v, want %v: only the controller's escalated-hold copy %d should be removed", got, want, marked)
 	}
 
@@ -78,21 +78,12 @@ func TestAnUpgradeSettlesEscalatedHoldControllerCopiesAndKeepsOrdinaryNotices(t 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Errorf("run the outbox: %v", err)
 	}
-	var delivered []string
-	for _, p := range listener.publishes() {
-		if p.Topic != "notifications.role.legion-legion-controller" || p.Payload == nil {
-			t.Errorf("unexpected outbox publication: %+v", p)
-			continue
-		}
-		var payload struct{ Kind string }
-		if err := json.Unmarshal([]byte(*p.Payload), &payload); err != nil {
-			t.Fatal(err)
-		}
-		delivered = append(delivered, payload.Kind)
-	}
-	t.Logf("controller deliveries: %v", delivered)
-	if !slices.Equal(delivered, []string{"closed-check-failed"}) || len(listener.attemptedTopics()) != 1 {
-		t.Errorf("want only the ordinary late check failure delivered and no other publish attempt; attempted %v", listener.attemptedTopics())
+	published := listener.publishes()
+	attempted := listener.attemptedTopics()
+	t.Logf("controller publications: %+v", published)
+	if len(published) != 1 || published[0].Topic != "notifications.role.legion-legion-controller" ||
+		published[0].Message != addressedText || len(attempted) != 1 {
+		t.Errorf("want only the explicitly addressed message delivered; publish attempts: %v", attempted)
 	}
 	if got, want := readRows(), []int64{architect, nearMatch}; !slices.Equal(got, want) {
 		t.Errorf("rows after outbox delivery = %v, want the original architect and near-match notices %v", got, want)
