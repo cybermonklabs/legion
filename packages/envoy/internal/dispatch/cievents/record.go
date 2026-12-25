@@ -740,10 +740,11 @@ func stubGoneGap(ctx context.Context, q store.Queryer, id int64) (Gap, error) {
 // it holds none), and a status context, by its repository, commit and context, where the record
 // holds it. A newer read already recorded stays. It writes nothing for a replay, which reads
 // nothing, for a kind with no table in this build, or for an answer that names no commit, whose
-// head no hold lock can cover before the write (ApplyBatch).
+// head no hold lock can cover before the write (ApplyBatch). Each kind's Lock step locks the row a
+// parked read of its kind writes (parkedRead), whether or not the answer's body parses.
 func RecordParkedRead(ctx context.Context, tx pgx.Tx, msg Message) error {
-	r := msg.Repair
-	if r == nil || !r.IsRead() || (r.ObjectID <= 0 && r.Kind != contracts.GithubStatusKind) || clean(r.HeadSHA) == "" {
+	r, ok := parkedRead(msg)
+	if !ok {
 		return nil
 	}
 	readAt := r.ReadAt
@@ -787,4 +788,12 @@ func RecordParkedRead(ctx context.Context, tx pgx.Tx, msg Message) error {
 		return fmt.Errorf("cievents: record the parked read of %s %d: %w", r.Kind, r.ObjectID, err)
 	}
 	return nil
+}
+
+func parkedRead(msg Message) (*contracts.CIRepair, bool) {
+	r := msg.Repair
+	if r == nil || !r.IsRead() || (r.ObjectID <= 0 && r.Kind != contracts.GithubStatusKind) || clean(r.HeadSHA) == "" {
+		return nil, false
+	}
+	return r, true
 }

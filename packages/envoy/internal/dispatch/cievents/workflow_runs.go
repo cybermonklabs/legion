@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -65,6 +66,9 @@ func lockWorkflowRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 		if in, err := incomingAttemptOf(msg); err == nil && in.attempt > 0 {
 			keys = append(keys, attemptKey{in.run, in.attempt})
 		}
+		if r, ok := parkedRead(msg); ok && r.Kind == contracts.GithubWorkflowRun && r.Attempt >= 0 && r.Attempt <= math.MaxInt32 {
+			keys = append(keys, attemptKey{r.ObjectID, int32(r.Attempt)})
+		}
 	}
 	if len(keys) == 0 {
 		return nil
@@ -86,7 +90,8 @@ func lockWorkflowRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 
 func lockWorkflowRunRows(ctx context.Context, tx pgx.Tx, runs, attempts []int64) error {
 	return store.ExecLockWait(ctx, tx, `select w.run_id from ci_workflow_runs w join unnest($1::bigint[], $2::bigint[]) k (run_id, run_attempt)
-		on w.run_id = k.run_id and w.run_attempt = k.run_attempt order by w.run_id, w.run_attempt for update of w`, runs, attempts)
+		on w.run_id = k.run_id and (k.run_attempt = 0 or w.run_attempt = k.run_attempt) order by w.run_id, w.run_attempt
+		for update of w`, runs, attempts)
 }
 
 func sign(n int64) int64 {

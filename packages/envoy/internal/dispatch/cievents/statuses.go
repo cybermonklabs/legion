@@ -59,6 +59,9 @@ func lockStatuses(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 		if in, err := incomingStatusOf(msg); err == nil {
 			keys = append(keys, statusKey{strings.ToLower(in.repo), in.sha, in.context})
 		}
+		if r, ok := parkedRead(msg); ok && r.Kind == contracts.GithubStatusKind {
+			keys = append(keys, statusKey{strings.ToLower(clean(r.Repo)), clean(r.HeadSHA), clean(r.ObjectName)})
+		}
 	}
 	if len(keys) == 0 {
 		return nil

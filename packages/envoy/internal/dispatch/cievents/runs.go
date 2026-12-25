@@ -73,6 +73,9 @@ func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 		if in, err := incomingOf(msg); err == nil {
 			ids = append(ids, in.id)
 		}
+		if r, ok := parkedRead(msg); ok && r.Kind == contracts.GithubCheckRun {
+			ids = append(ids, r.ObjectID)
+		}
 	}
 	if len(ids) == 0 {
 		return nil
