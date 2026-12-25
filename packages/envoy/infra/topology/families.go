@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/infra/topologyrecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -87,7 +88,7 @@ const waitingReason = "waiting for the auth service: " + deniedEnv + " is wait, 
 type denyRead struct {
 	table     familyTable
 	pod       podInput
-	configMap func(configMapName) configMaps
+	configMap func(topologyrecord.Name) topologyrecord.ConfigMap
 
 	usersRead bool
 	users     staticcensus.StaticUsers
@@ -183,11 +184,11 @@ func (d *denyRead) readStaticUsers(ctx context.Context) (staticcensus.StaticUser
 	if d.pod.authConf == nil {
 		return staticcensus.StaticUsers{}, errors.New(authConfEnv + " is unset, so the hub's static users are not read")
 	}
-	object, err := d.configMap(*d.pod.authConf).read(ctx)
+	object, err := d.configMap(*d.pod.authConf).Read(ctx)
 	if err != nil {
 		return staticcensus.StaticUsers{}, fmt.Errorf("read the hub's static users: %w", err)
 	}
-	text, ok := object.data[authConfKey]
+	text, ok := object.Data[authConfKey]
 	if !ok {
 		return staticcensus.StaticUsers{}, fmt.Errorf("the ConfigMap %s holds no key %s", d.pod.authConf, authConfKey)
 	}
@@ -223,12 +224,12 @@ func (d *denyRead) readLayout(ctx context.Context) error {
 	case d.pod.report == nil:
 		return errors.New(layoutRefusal + reportEnv + " is unset, so the run cannot read the ConfigMap " + denyProofs + " in the hub's namespace")
 	}
-	proofs := configMapName{namespace: d.pod.report.namespace, name: denyProofs}
-	object, err := d.configMap(proofs).read(ctx)
+	proofs := topologyrecord.Name{Namespace: d.pod.report.Namespace, Name: denyProofs}
+	object, err := d.configMap(proofs).Read(ctx)
 	if err != nil {
 		return fmt.Errorf("%s%w", layoutRefusal, err)
 	}
-	applied, ok := object.data[denyProofsKey]
+	applied, ok := object.Data[denyProofsKey]
 	switch {
 	case !ok:
 		return fmt.Errorf("%sthe key %s of the ConfigMap %s is absent", layoutRefusal, denyProofsKey, proofs)

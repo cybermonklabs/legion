@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/infra/topologyrecord"
 	"github.com/sjawhar/envoy/internal/contracts"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
@@ -32,22 +32,26 @@ type mapOf map[string]string
 
 type configMapsInMemory map[string]mapOf
 
-func (c configMapsInMemory) open(name configMapName) configMaps { return memoryConfigMap{c, name} }
+func (c configMapsInMemory) open(name topologyrecord.Name) topologyrecord.ConfigMap {
+	return memoryConfigMap{c, name}
+}
 
 type memoryConfigMap struct {
 	all  configMapsInMemory
-	name configMapName
+	name topologyrecord.Name
 }
 
-func (m memoryConfigMap) read(context.Context) (recordObject, error) {
+func (m memoryConfigMap) Read(context.Context) (topologyrecord.Object, error) {
 	data, ok := m.all[m.name.String()]
 	if !ok {
-		return recordObject{}, errors.New("read the ConfigMap " + m.name.String() + ": status 404")
+		return topologyrecord.Object{}, errors.New("read the ConfigMap " + m.name.String() + ": status 404")
 	}
-	return recordObject{data: maps.Clone(data), version: "1"}, nil
+	return topologyrecord.Object{Data: maps.Clone(data), Version: "1"}, nil
 }
 
-func (memoryConfigMap) write(context.Context, recordObject) error { return errors.New("no write") }
+func (memoryConfigMap) Write(context.Context, topologyrecord.Object) error {
+	return errors.New("no write")
+}
 
 const (
 	userA = "UCXQNI7DFELRJZHTK3AZZGYVZUMVD3DOMZRKU556A5KH6KETQM2B3P76"
@@ -254,33 +258,6 @@ func TestTheReleasedFamilyTableFailsClosed(t *testing.T) {
 	got := readCase{captures: []string{"notifications.envoy.control.>", "notifications.envoy.mailbox.>"}, table: &released, env: passingEnv(nil), maps: harmlessUsers()}.run(t)
 	if !got.refused() || len(got.families) != 3 {
 		t.Fatalf("under the release's table the deny read judged %v, want each of the three families refused", verdictsOf(got))
-	}
-}
-
-// The owed reasons the record can write are exactly the strings the production check accepts, each
-// owed kind of the reconciler mapping to one of them. The break it catches is an owed change written
-// with any other reason.
-func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
-	t.Parallel()
-	agreed := []string{"topology job", "lane key", "containment cut", "unresolved", "held update", "waiting for the auth service", "deny read"}
-	var written []string
-	for kind := reconcile.Owing(0); kind < 64; kind++ {
-		reason := owedReason(kind)
-		if reason == "" {
-			continue
-		}
-		if !slices.Contains(agreed, reason) {
-			t.Fatalf("the owed kind %d writes the reason %q, which is none of %v", kind, reason, agreed)
-		}
-		written = append(written, reason)
-	}
-	slices.Sort(written)
-	if want := []string{"deny read", "held update", "lane key", "topology job", "unresolved", "waiting for the auth service"}; !slices.Equal(written, want) {
-		t.Fatalf("the record writes the owed reasons %v, want %v", written, want)
-	}
-	o := outcomeOf([]reconcile.Change{{Stream: "ENVOY_NOTIFICATIONS", Owed: "of no kind"}}, nil)
-	if len(o.owed) != 0 || len(o.failure) != 1 {
-		t.Fatalf("an owed change of no kind made the outcome %+v, want no owed entry and one failure", o)
 	}
 }
 

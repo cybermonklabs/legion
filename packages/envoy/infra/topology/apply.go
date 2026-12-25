@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/topologyrecord"
 	"github.com/sjawhar/envoy/internal/bus"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
@@ -21,7 +22,7 @@ type applyRun struct {
 	placementWait  time.Duration
 	stores         []topology.Store
 	pod            podInput
-	configMap      func(configMapName) configMaps
+	configMap      func(topologyrecord.Name) topologyrecord.ConfigMap
 	families       familyTable
 }
 
@@ -35,23 +36,24 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 		stderrf(a.stderr, "%s: exits without acting: the probe shows the %s (%s), and the pod input expects the %s\n", a.program, shown, evidence, a.pod.expect)
 		return 1
 	}
-	var record *runRecord
+	var record *topologyrecord.Run
 	var noGenerations error
 	if a.pod.report != nil {
-		record = &runRecord{maps: a.configMap(*a.pod.report), runID: newRunID()}
-		var hold *jobHold
+		run := topologyrecord.NewRun(a.configMap(*a.pod.report))
+		record = &run
+		var hold *topologyrecord.JobHold
 		switch {
 		case len(a.pod.generations) > 0:
-			hold = &jobHold{Hold: a.pod.holdValue, RunID: record.runID, Generations: map[string]int64{}}
+			hold = &topologyrecord.JobHold{Hold: a.pod.holdValue, RunID: record.ID, Generations: map[string]int64{}}
 			for _, each := range a.pod.generations {
 				hold.Generations[each.deployment] = each.value
 			}
 		case a.pod.generationsDue:
-			noGenerations = fmt.Errorf("%s names no auth-service Deployment, so the run writes no %s", generationsEnv, jobHoldKey)
+			noGenerations = fmt.Errorf("%s names no auth-service Deployment, so the run writes no %s", generationsEnv, topologyrecord.JobHoldKey)
 		}
-		digest, err := listingDigest()
+		digest, err := ListingDigest()
 		if err == nil {
-			err = record.start(ctx, digest, hold)
+			err = record.Start(ctx, digest, hold)
 		}
 		if err != nil {
 			stderrf(a.stderr, "%s: write the record %s: %v\n", a.program, a.pod.report, err)
@@ -77,22 +79,22 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 	}
 	err = requestError(ctx, err)
 	a.printFindings(err)
-	ended := outcomeOf(changes, err)
+	ended := topologyrecord.OutcomeOf(changes, err)
 	if noGenerations != nil {
 		stderrf(a.stderr, "%s: %v\n", a.program, noGenerations)
-		ended.failure = append(ended.failure, noGenerations)
+		ended.Failures = append(ended.Failures, noGenerations)
 	}
 	code := 0
-	if len(ended.failure) > 0 || len(ended.missing) > 0 || ended.denied || len(ended.refused) > 0 && !a.pod.hold {
+	if len(ended.Failures) > 0 || len(ended.MissingBuckets) > 0 || ended.Denied || len(ended.Refused) > 0 && !a.pod.hold {
 		code = 1
 	}
 	if record != nil {
-		wrote, err := record.end(context.WithoutCancel(ctx), ended)
+		superseded, err := record.End(context.WithoutCancel(ctx), ended)
 		switch {
 		case err != nil:
-			stderrf(a.stderr, "%s: write the result %s to the record %s: %v\n", a.program, ended.result(), a.pod.report, err)
+			stderrf(a.stderr, "%s: write the result %s to the record %s: %v\n", a.program, ended.Result(), a.pod.report, err)
 			code = 1
-		case !wrote:
+		case superseded:
 			stderrf(a.stderr, "%s: another run's id stands in the record %s, so this run writes no result\n", a.program, a.pod.report)
 		}
 	}
