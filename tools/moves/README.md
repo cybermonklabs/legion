@@ -196,7 +196,7 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
   It runs with `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off` and `-trimpath` added to `GOFLAGS`, so a Go splitter builds from what the machine already has and downloads nothing.
-  Write a Go splitter as `go run <files> <arguments>`, each file a plain name beside `manifest.json`: CI's map test then runs a program that Bazel builds from those files, and compiles nothing itself (see the map test below).
+  A Go splitter imports only the standard library, since CI's map test builds it with the standard library alone (see the map test below).
 
 - `joiner`, which a map may leave out, is the command that joins a split back into the shared file.
   It runs as `splitter` runs, from the same copy of the registry directory and with the same environment.
@@ -691,14 +691,8 @@ Bazel uses the Go software development kit selected by `go.work` to collect the 
 For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that names no commit the checkout holds is left out, and the test refuses the map.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
-For each added map whose `splitter` or `joiner` is `go run <files> <arguments>`, Bazel builds a program from the files as the head holds them (`@registry_inputs//:programs`), with no target or file a map's author adds: `@registry_inputs` reads the command from the map's `manifest.json`.
-The command is `go run` followed straight by one or more `.go` file names, each named once, as a plain name in the map's registry directory that starts with no `-`, which `go` reads as a flag, and names no test file (`_test.go`) and no GOOS or GOARCH (such as `_linux.go` or `_linux_arm64.go`), whose file rules_go builds only for that platform.
-`go run` of named files ignores the build constraints in them, so each `//go:build` or `// +build` line above the package clause is blanked in the program's copy; Bazel builds a program only from files that `go run` and rules_go read alike: each file parses, imports no `"C"`, which rules_go leaves out of a pure build, holds no `//go:embed` directive, and has at most one `//go:build` line, which names no Go version such as `go1.21`, since that version is the file's language version.
-Bazel builds the program from the files in the order the command names them, the order in which `go run` initializes them; `TestRegistryProgramInitializesItsFilesInTheCommandsOrder` checks that order with `//tools/moves/internal/registryinputs:fixture_program`, built as a map's program is from the files of `go run z.go a.go`.
-Before the comparison, the test puts that program, with the command's arguments, in place of the command in its own copy of the map, so it compiles nothing; the program then runs as the command would, from the same copy of the registry directory and with the same environment and standard input.
-The carry itself always runs the map's command as written: only the test makes this swap.
-The test fails a map whose program was not built from exactly the files its command names, in that order.
-Any other command whose program is `go`, such as `go run -tags x split.go` or `go run ./cmd`, and a `go run <files>` command that Bazel built no program for, because a file is missing from the registry directory or breaks one of these rules, fails the test; a command of another program runs as written.
+The test runs each added map's `splitter` and `joiner` as the carry runs them, as written, from a `GOCACHE` seeded with the prebuilt standard library that the target declares (`//bazel/tools:go_stdlib_trimpath_cache`, a `-trimpath` build of all of it) and with `CGO_ENABLED=0`, so a `go run` command compiles only the map's own files.
+It runs them offline, with the standard library alone, so a map whose program imports a package outside the standard library fails the test with a problem that names the import; write such a program with the standard library only.
 The test reads these declared inputs in the sandbox, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 

@@ -3,7 +3,6 @@ package registry_test
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -233,6 +232,53 @@ func TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules(t *testing.T)
 	}
 }
 
+// A Go splitter whose program imports a package outside the standard library cannot build in the
+// declared comparison, which runs it offline with the standard library alone. The problem names
+// the import and says so, where the map's go.mod requires the module, so go itself reports only
+// that GOPROXY=off disables the module's lookup, and where the map has no go.mod.
+func TestDeclaredRegistryNamesAnImportOutsideTheStandardLibrary(t *testing.T) {
+	projector := fixtureProjector(t)
+	fixtureGo(t, "")
+	sum, err := os.ReadFile(filepath.Join(foldTestdata, "patches-base", "go.sum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const split = "package main\n\nimport (\n\t\"os\"\n\n\t\"golang.org/x/mod/semver\"\n)\n\nfunc main() { os.Exit(semver.Compare(\"v1\", \"v2\")) }\n"
+	for name, module := range map[string]map[string]string{
+		"its go.mod requires the module": {"go.mod": "module example.com/split\n\ngo 1.27\n\nrequire golang.org/x/mod v0.40.0\n", "go.sum": string(sum)},
+		"no go.mod":                      nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := testrepo.Init(t, map[string]string{"docs/guide.md": "# The guide.\nentry alpha\n"})
+			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+			m := manifest.Manifest{ID: "20261225120000-module-split", Kind: manifest.FileSplit,
+				Sources: []string{"docs/guide.md"}, Destinations: []string{"docs/guide"}, Splitter: []string{"go", "run", "split.go"},
+				Reads: []string{"docs/guide.md"}, Writes: []string{"docs/guide.md", "docs/guide"}}
+			text, err := json.MarshalIndent(m, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry := manifest.RegistryDir + "/" + m.ID
+			committed := map[string]string{registry + "/manifest.json": string(text) + "\n", registry + "/split.go": split}
+			for file, content := range module {
+				committed[registry+"/"+file] = content
+			}
+			head := testrepo.Commit(t, dir, committed, nil, "the map alone")
+
+			report, err := projectFixture(t, projector, dir, "head", base, head)
+			if err != nil || len(report.Problems) != 1 {
+				t.Fatalf("declared comparison of the map = %+v, %v; want one problem", report, err)
+			}
+			problem := report.Problems[0].Error()
+			for _, want := range []string{"imports golang.org/x/mod/semver (split.go:6:2), outside the standard library", "with the standard library alone"} {
+				if !strings.Contains(problem, want) {
+					t.Errorf("the problem\n%s\nholds no %q: it names the import and says that the test has only the standard library", problem, want)
+				}
+			}
+		})
+	}
+}
+
 func mapAndMove(t *testing.T, r *gitx.Repo, dir string, m manifest.Manifest, files map[string]string) string {
 	t.Helper()
 	registry := manifest.RegistryDir + "/" + m.ID
@@ -304,164 +350,4 @@ func fixtureGo(t *testing.T, modules string) {
 		return
 	}
 	declaredGo(t, modules)
-}
-
-func TestDeclaredRegistryProjectsTheGoRunProgramsOfAMap(t *testing.T) {
-	projector := fixtureProjector(t)
-	dir := testrepo.Init(t, map[string]string{"docs/guide.md": "# The guide.\n"})
-	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	const (
-		split  = "//go:build ignore\n\npackage main\n\nfunc main() { helper() }\n"
-		common = "package main\n\n//go:build ignore is a line of the body here\nfunc helper() {}\n"
-	)
-	registered := []struct {
-		m     manifest.Manifest
-		files map[string]string
-		built bool
-	}{
-		{manifest.Manifest{ID: "20261223120000-prebuilt", Kind: manifest.FileSplit,
-			Splitter: []string{"go", "run", "split.go", "common.go", "-local", "docs/guide.md"}, Joiner: []string{"python3", "join.py"}},
-			map[string]string{"split.go": split, "common.go": common, "join.py": "print()\n"}, true},
-		{manifest.Manifest{ID: "20261223130000-missing", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "gone.go", "docs/guide.md"}}, nil, false},
-		{manifest.Manifest{ID: "20261223140000-flagged", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "-tags", "x", "split.go"}},
-			map[string]string{"split.go": split}, false},
-		{manifest.Manifest{ID: "20261223150000-named", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "split_linux.go", "docs/guide.md"}},
-			map[string]string{"split.go": split, "split_linux.go": common}, false},
-		{manifest.Manifest{ID: "20261223160000-test-file", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "helper.v2_test.go", "docs/guide.md"}},
-			map[string]string{"split.go": split, "helper.v2_test.go": common}, false},
-		{manifest.Manifest{ID: "20261223170000-flag-file", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "-x.go", "split.go", "docs/guide.md"}},
-			map[string]string{"-x.go": common, "split.go": split}, false},
-		{manifest.Manifest{ID: "20261223180000-platform-file", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "common.v2_linux_arm64.go", "docs/guide.md"}},
-			map[string]string{"split.go": split, "common.v2_linux_arm64.go": common}, false},
-		{manifest.Manifest{ID: "20261223190000-go-version", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "docs/guide.md"}},
-			map[string]string{"split.go": "//go:build ignore && go1.21\n\npackage main\n\nfunc main() {}\n"}, false},
-		{manifest.Manifest{ID: "20261223200000-tab-separated", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "docs/guide.md"}},
-			map[string]string{"split.go": "//go:build\tignore\n\npackage main\n\nfunc main() {}\n"}, true},
-		{manifest.Manifest{ID: "20261223210000-cgo", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "common.go", "docs/guide.md"}},
-			map[string]string{"split.go": split, "common.go": "package main\n\nimport \"C\"\n\nfunc helper() {}\n"}, false},
-		{manifest.Manifest{ID: "20261223220000-embed", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "common.go", "docs/guide.md"}},
-			map[string]string{"split.go": split, "common.go": "package main\n\nimport _ \"embed\"\n\n//go:embed table\nvar table string\n\nfunc helper() {}\n"}, false},
-	}
-	head := base
-	for _, added := range registered {
-		registry := manifest.RegistryDir + "/" + added.m.ID
-		text, err := json.MarshalIndent(added.m, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		committed := map[string]string{registry + "/manifest.json": string(text) + "\n"}
-		for name, content := range added.files {
-			committed[registry+"/"+name] = content
-		}
-		head = testrepo.Commit(t, dir, committed, nil, "map "+added.m.ID)
-	}
-	testrepo.Git(t, dir, "checkout", "-q", "--detach", head)
-
-	out, err := projectInputs(t, projector, dir, "head", base, head)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := map[string]string{}
-	for _, added := range registered {
-		key := testrepo.Git(t, dir, "rev-parse", head+":"+manifest.RegistryDir+"/"+added.m.ID) + "-splitter"
-		keys[added.m.ID] = key
-		if _, err := os.Stat(filepath.Join(out, "programs", key)); (err == nil) != added.built {
-			t.Errorf("%s: the projector wrote a program for %q: %t, want %t", added.m.ID, strings.Join(added.m.Splitter, " "), err == nil, added.built)
-		}
-	}
-	for key, files := range map[string]map[string]string{
-		keys["20261223120000-prebuilt"]:      {"split.go": "\n\npackage main\n\nfunc main() { helper() }\n", "common.go": common},
-		keys["20261223200000-tab-separated"]: {"split.go": "\n\npackage main\n\nfunc main() {}\n"},
-	} {
-		for name, want := range files {
-			if got, err := os.ReadFile(filepath.Join(out, "programs", key, name)); err != nil || string(got) != want {
-				t.Errorf("program %s/%s = %q (%v), want %q: the file with each build constraint above its package clause blanked", key, name, got, err, want)
-			}
-		}
-	}
-	var order map[string][]string
-	raw, err := os.ReadFile(filepath.Join(out, "programs.json"))
-	if err == nil {
-		err = json.Unmarshal(raw, &order)
-	}
-	want := map[string][]string{keys["20261223120000-prebuilt"]: {"split.go", "common.go"}, keys["20261223200000-tab-separated"]: {"split.go"}}
-	if err != nil || !maps.EqualFunc(order, want, slices.Equal) {
-		t.Errorf("the projector recorded the files of its programs as %v (%v), want %v: each program's files in the order its command names them", order, err, want)
-	}
-}
-
-func TestDeclaredRegistryRunsAGoCommandAsItsPrebuiltProgram(t *testing.T) {
-	programs := t.TempDir()
-	order := map[string][]string{}
-	build := func(key string, files ...string) string {
-		t.Helper()
-		program := filepath.Join(programs, "program-"+key)
-		if err := os.WriteFile(program, nil, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		order[key] = files
-		return program
-	}
-	splitter := build("both-splitter", "split.go", "common.go")
-	joiner := build("both-joiner", "join.go")
-	build("fewer-splitter", "split.go")
-	raw, err := json.Marshal(order)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testrepo.Write(t, programs, map[string]string{"programs.json": string(raw)})
-	loaded := func(registry string, splitter, joiner []string) manifest.Loaded {
-		return manifest.Loaded{Manifest: manifest.Manifest{ID: "20261224120000-" + registry, Kind: manifest.FileSplit, Registry: registry, Splitter: splitter, Joiner: joiner}}
-	}
-
-	m := loaded("both", []string{"go", "run", "split.go", "common.go", "-local", "x.go", "docs/guide.md"}, []string{"go", "run", "join.go", "^@entry (.+)$", "docs/guide.md"})
-	got, err := withPrograms(programs, m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{splitter, "-local", "x.go", "docs/guide.md"}; !slices.Equal(got.Splitter, want) {
-		t.Fatalf("splitter = %q, want the program with the command's arguments %q", got.Splitter, want)
-	}
-	if want := []string{joiner, "^@entry (.+)$", "docs/guide.md"}; !slices.Equal(got.Joiner, want) {
-		t.Fatalf("joiner = %q, want %q", got.Joiner, want)
-	}
-	shown := got.restore(fmt.Errorf("map runs %s", strings.Join(got.Splitter, " "))).Error()
-	if want := "map runs go run split.go common.go -local x.go docs/guide.md"; shown != want {
-		t.Fatalf("a refusal naming the program reads %q, want the map's own command: %q", shown, want)
-	}
-
-	other := loaded("both", []string{"python3", "split.py"}, nil)
-	if got, err := withPrograms(programs, other); err != nil || !slices.Equal(got.Splitter, other.Splitter) || got.Joiner != nil {
-		t.Fatalf("a command of another program = %q, %q (%v), want it as written", got.Splitter, got.Joiner, err)
-	}
-
-	for name, tc := range map[string]struct {
-		m    manifest.Loaded
-		want string
-	}{
-		"no program":         {loaded("none", []string{"go", "run", "split.go"}, nil), "no program built for the splitter of map 20261224120000-none (go run split.go)"},
-		"a build flag":       {loaded("both", []string{"go", "run", "-tags", "x", "split.go"}, nil), "no program built for the splitter of map 20261224120000-both"},
-		"a package":          {loaded("both", []string{"go", "run", "./cmd", "docs/guide.md"}, nil), "no program built for the splitter of map 20261224120000-both"},
-		"another go command": {loaded("both", []string{"go", "build", "split.go"}, nil), "no program built for the splitter of map 20261224120000-both"},
-		"a joiner":           {loaded("none", []string{"python3", "split.py"}, []string{"go", "run", "join.go"}), "no program built for the joiner of map 20261224120000-none"},
-		"one file fewer":     {loaded("fewer", []string{"go", "run", "split.go", "common.go"}, nil), "the program built for the splitter of map 20261224120000-fewer (go run split.go common.go) comes from [split.go], not from the files its command names, [split.go common.go]"},
-		"another order":      {loaded("both", []string{"go", "run", "common.go", "split.go"}, nil), "the program built for the splitter of map 20261224120000-both (go run common.go split.go) comes from [split.go common.go], not from the files its command names, [common.go split.go]"},
-	} {
-		if _, err := withPrograms(programs, tc.m); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: withPrograms = %v, want an error holding %q", name, err, tc.want)
-		}
-	}
-}
-
-// go run initializes a program's files in the order its command names them, so the program the
-// registry test runs keeps that order: the fixture stands for go run z.go a.go, built as a map's
-// program is, and a build that sorted its files would print az.
-func TestRegistryProgramInitializesItsFilesInTheCommandsOrder(t *testing.T) {
-	if os.Getenv("TEST_SRCDIR") == "" {
-		t.Skip("the program under test is //tools/moves/internal/registryinputs:fixture_program, which Bazel builds")
-	}
-	out, err := exec.CommandContext(t.Context(), runfile(t, "LEGION_REGISTRY_FIXTURE_PROGRAM")).Output()
-	if err != nil || string(out) != "za" {
-		t.Fatalf("the program built from z.go and a.go printed %q (%v), want %q, as go run z.go a.go prints", out, err, "za")
-	}
 }

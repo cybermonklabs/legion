@@ -1,7 +1,6 @@
 """Project registry comparisons from the selected Git commits, using pinned Git on Linux."""
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load("@rules_go//go:def.bzl", "go_binary")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
@@ -14,11 +13,6 @@ def registry_modules(name, srcs, **kwargs):
     """The module tree a module_merge map's go mod tidy reads in the registry test: every module
     version the srcs name: the go.sum and go.work.sum contents that registryinputs writes."""
     go_module_proxy(name = name, srcs = srcs, mode = "sums", **kwargs)
-
-def registry_program(name, srcs, **kwargs):
-    """The program the registry test runs for a map's go run <srcs> <arguments>: srcs in the
-    command's order, the order in which go run initializes them."""
-    go_binary(name = name, srcs = srcs, out = name, pure = "on", **kwargs)
 
 def _registry_inputs_impl(rctx):
     environment = {}
@@ -50,14 +44,6 @@ def _registry_inputs_impl(rctx):
         build.append('registry_modules(name = "modules", srcs = glob(["modules/*/go.sum"]), visibility = ["//visibility:public"])')
     else:
         build.append('alias(name = "modules", actual = ":unused", visibility = ["//visibility:public"])')
-    programs = json.decode(rctx.read("programs.json")) if rctx.path("programs.json").exists else {}
-    if programs:
-        build.insert(0, 'load("@@//tools/moves/registry:inputs.bzl", "registry_program")')
-        for key, files in programs.items():
-            build.append('registry_program(name = "program-{}", srcs = {})'.format(key, repr(["programs/%s/%s" % (key, file) for file in files])))
-        build.append('filegroup(name = "programs", srcs = ["programs.json"] + [{}], visibility = ["//visibility:public"])'.format(", ".join(['":program-%s"' % key for key in programs])))
-    else:
-        build.append('alias(name = "programs", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)
 
 def _project(rctx, environment):
@@ -104,7 +90,7 @@ registry_inputs = repository_rule(
         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
     },
-    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs, the go.sum and go.work.sum files naming the versions their module_merge folds can read, and a program built from the files of each splitter or joiner written as go run <files> <arguments>, in the order the command names them.",
+    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
 )
 
 def _registry_test_files_impl(ctx):

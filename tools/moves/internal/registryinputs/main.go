@@ -1,15 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/build/constraint"
-	"go/parser"
-	"go/token"
 	"io"
 	"maps"
 	"os"
@@ -18,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -72,21 +67,12 @@ type projection struct {
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
 	sums         map[string][]byte
-	programs     map[string][]programFile
-}
-
-type programFile struct {
-	name   string
-	source []byte
 }
 
 type addedMap struct {
-	id          string
 	Kind        string   `json:"kind"`
 	PatchesBase string   `json:"patches_base"`
 	Sources     []string `json:"sources"`
-	Splitter    []string `json:"splitter"`
-	Joiner      []string `json:"joiner"`
 }
 
 type gitRepo struct {
@@ -152,111 +138,12 @@ func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, erro
 		if err != nil {
 			return nil, err
 		}
-		m := addedMap{id: id}
+		var m addedMap
 		if present && json.Unmarshal(raw, &m) == nil {
 			out = append(out, m)
 		}
 	}
 	return out, nil
-}
-
-func goRunFiles(argv []string) []string {
-	if len(argv) < 3 || argv[0] != "go" || argv[1] != "run" {
-		return nil
-	}
-	n := 2
-	for n < len(argv) && strings.HasSuffix(argv[n], ".go") {
-		n++
-	}
-	return argv[2:n]
-}
-
-var goosGoarch = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos " +
-	"386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm")
-
-func goName(name string) bool {
-	if path.Base(name) != name || !filepath.IsLocal(name) || strings.HasPrefix(name, "-") || strings.HasSuffix(name, "_test.go") {
-		return false
-	}
-	_, suffix, found := strings.Cut(strings.TrimSuffix(name, ".go"), "_")
-	if !found {
-		return true
-	}
-	parts := strings.Split(suffix, "_")
-	return !slices.Contains(goosGoarch, parts[len(parts)-1])
-}
-
-func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string][]programFile) error {
-	dir := registry + m.id
-	tree, err := r.line("rev-parse", "--verify", head+":"+dir)
-	if err != nil {
-		return err
-	}
-	for role, argv := range map[string][]string{"splitter": m.Splitter, "joiner": m.Joiner} {
-		files := goRunFiles(argv)
-		var sources []programFile
-		for _, name := range files {
-			if !goName(name) || slices.ContainsFunc(sources, func(f programFile) bool { return f.name == name }) {
-				break
-			}
-			raw, present, err := r.file(head, dir+"/"+name)
-			if err != nil {
-				return err
-			}
-			if !present {
-				break
-			}
-			source, alike := unconstrained(raw)
-			if !alike {
-				break
-			}
-			sources = append(sources, programFile{name, source})
-		}
-		if len(files) > 0 && len(sources) == len(files) {
-			programs[tree+"-"+role] = sources
-		}
-	}
-	return nil
-}
-
-func unconstrained(source []byte) ([]byte, bool) {
-	file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.ParseComments|parser.SkipObjectResolution)
-	if err != nil {
-		return nil, false
-	}
-	for _, spec := range file.Imports {
-		if imported, err := strconv.Unquote(spec.Path.Value); err != nil || imported == "C" {
-			return nil, false
-		}
-	}
-	var out []byte
-	last, goBuild := 0, false
-	for _, group := range file.Comments {
-		for _, comment := range group.List {
-			if strings.HasPrefix(comment.Text[2:], "go:embed") {
-				return nil, false
-			}
-			if comment.Slash > file.Package {
-				continue
-			}
-			if constraint.IsGoBuild(comment.Text) {
-				expr, err := constraint.Parse(comment.Text)
-				if err != nil || goBuild || constraint.GoVersion(expr) != "" {
-					return nil, false
-				}
-				goBuild = true
-			} else if !constraint.IsPlusBuild(comment.Text) {
-				continue
-			}
-			start := int(comment.Slash - file.FileStart)
-			out = append(out, source[last:start]...)
-			last = start + bytes.IndexByte(source[start:], '\n')
-		}
-	}
-	if last == 0 {
-		return source, true
-	}
-	return append(out, source[last:]...), true
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -428,7 +315,6 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 	entries := []comparison{}
 	trees, commits := map[string]bool{}, map[string]bool{}
 	sums := map[string][]byte{}
-	programs := map[string][]programFile{}
 	for _, span := range ranges {
 		atBase, err := ids(span.before)
 		if err != nil {
@@ -505,9 +391,6 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 						commits[found], patchesBase = true, found
 					}
 				}
-				if err := r.mapPrograms(m, span.after, programs); err != nil {
-					return data, err
-				}
 				if m.Kind != "module_merge" {
 					continue
 				}
@@ -538,7 +421,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 		}
 		entries = append(entries, entry)
 	}
-	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums, programs: programs}
+	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums}
 	if len(trees) != 0 {
 		data.ObjectFormat, err = r.line("rev-parse", "--show-object-format")
 		if err != nil {
@@ -647,28 +530,6 @@ func run(checkout, out string) error {
 			return err
 		}
 		if err := os.WriteFile(filepath.Join(dir, "go.sum"), content, 0o644); err != nil {
-			return err
-		}
-	}
-	order := map[string][]string{}
-	for key, files := range data.programs {
-		dir := filepath.Join(out, "programs", key)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-		for _, file := range files {
-			if err := os.WriteFile(filepath.Join(dir, file.name), file.source, 0o644); err != nil {
-				return err
-			}
-			order[key] = append(order[key], file.name)
-		}
-	}
-	if len(order) > 0 {
-		raw, err := json.Marshal(order)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(out, "programs.json"), raw, 0o644); err != nil {
 			return err
 		}
 	}
