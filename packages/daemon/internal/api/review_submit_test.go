@@ -286,10 +286,11 @@ func TestAnApprovedReviewWaitsForTheCurrentDraftFlag(t *testing.T) {
 	h, engine, _ := newReviewHarness(t)
 	reviewer, run := reviewFinalStep(t, h, true)
 	at := time.Now().UTC()
-	applyEntryFact(t, h, engine, "read-clean-merge-state", intake.PullRequestMergeability{
+	clean := intake.PullRequestMergeability{
 		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: at,
-	})
+	}
+	applyEntryFact(t, h, engine, "read-clean-merge-state", clean)
 	approveFinalStep(t, h, reviewer)
 	draft := intake.PullRequestDraft{Repo: "acme/widgets", Number: 42, HeadSHA: headSHA,
 		Draft: true, UpdatedAt: at.Add(time.Second)}
@@ -300,8 +301,11 @@ func TestAnApprovedReviewWaitsForTheCurrentDraftFlag(t *testing.T) {
 
 	handoff := completeFinalReview(t, h, reviewer)
 	assertFinalReviewStillRunning(t, h, run)
+	clean.ReadAt = at.Add(2 * time.Second)
+	applyEntryFact(t, h, engine, "clean-read-while-draft", clean)
+	assertFinalReviewStillRunning(t, h, run)
 
-	draft.Draft, draft.UpdatedAt = false, at.Add(2*time.Second)
+	draft.Draft, draft.UpdatedAt = false, at.Add(3*time.Second)
 	applyEntryFact(t, h, engine, "ready-for-review", draft)
 	if pr := reviewPullRequestRecord(t, h); pr.Draft {
 		t.Fatal("the pull request is still draft after ready_for_review")

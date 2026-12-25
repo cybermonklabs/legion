@@ -1023,6 +1023,7 @@ const (
 	roundApproved
 	roundRejected
 	roundStuck
+	roundDraft
 )
 
 type stuckCause int
@@ -1107,7 +1108,11 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 }
 
 func (r round) invalidatesReport() bool {
-	return r.outcome != roundApproved && r.outcome != roundRejected && !r.waitsOnMergeState && !r.codeOnItsWay
+	return r.outcome != roundApproved && r.outcome != roundRejected && !r.waitsForReadiness() && !r.codeOnItsWay
+}
+
+func (r round) waitsForReadiness() bool {
+	return r.outcome == roundDraft || r.waitsOnMergeState
 }
 
 func decisionRow(row record.PhaseRow, decision *record.ReviewDecision) record.PhaseRow {
@@ -1144,6 +1149,8 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		switch {
 		case pr.State == record.PullRequestClosed:
 			return round{}
+		case own && pr.State == record.PullRequestOpen && pr.Draft:
+			return round{outcome: roundDraft}
 		case !classify.RoundWaitsOnMergeState(at, false, row, pr):
 			if !completed {
 				return round{}

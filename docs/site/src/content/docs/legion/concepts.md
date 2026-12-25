@@ -753,6 +753,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   head, so the record is the word for the code the review read. A review-App review that no record
   names is nobody's and decides nothing, and a person's review decides by its webhook alone.
   An approval can end the round once the reviewer records its handoff.
+  The task's own pull request keeps the review open while the pull request is a draft.
   If the reviewer stops before sending the handoff, an operator can retry the review step so the reviewer can send it.
   The reviewer's own decision can supersede a person's approval before the handoff.
   An approval counts for the head it names. If the head moves,
