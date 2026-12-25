@@ -241,7 +241,13 @@ jobs:
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
-        run: bash bazel/tools/test-docker.sh stop
+        run: |
+          # A step timeout can leave the Bazel server running with these sandbox mounts.
+          if ! timeout --kill-after=5s 30s bazel shutdown; then
+            echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
+            exit 0
+          fi
+          bash bazel/tools/test-docker.sh stop
 
       - name: Collect test reports
         if: always()
