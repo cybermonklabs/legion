@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -312,10 +313,19 @@ func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 // test passes one: it is how a test commits a write between two of the census's reads and asks
 // whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
 func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
+	started := time.Now()
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
 	}
+	name := conn.Config().Database
+	last := started
+	phase := func(label string) {
+		now := time.Now()
+		fmt.Printf("STORE_CENSUS_PHASE database=%s phase=%s elapsed=%s total=%s\n", name, label, now.Sub(last), now.Sub(started))
+		last = now
+	}
+	phase("connect")
 	defer conn.Close(ctx)
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -339,6 +349,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		return nil, err
 	}
 	report.Absent = report.AbsentBecause != ""
+	phase("begin_and_schema")
 	if !report.Absent {
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
@@ -349,9 +360,11 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		if report.Kinds, err = censusOfKinds(ctx, tx, afterKind); err != nil {
 			return nil, err
 		}
+		phase("kinds")
 		if report.StoreOnly, err = readStoreOnly(ctx, tx); err != nil {
 			return nil, err
 		}
+		phase("store_only")
 		work, err := ReadRestoreWork(ctx, tx)
 		if err != nil {
 			return nil, err
@@ -360,9 +373,11 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		if report.Dangling, err = danglingCitations(ctx, tx, work, declined); err != nil {
 			return nil, err
 		}
+		phase("work_and_dangling")
 		if report.Projects, err = ProjectCensus(ctx, tx); err != nil {
 			return nil, err
 		}
+		phase("projects")
 		if report.ProjectFindings() > 0 {
 			limit := reportedDifferences
 			if report.ProjectIncomplete, err = projectIncomplete(ctx, tx, &limit); err != nil {
@@ -592,6 +607,7 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Co
 	read := map[string][]string{}
 	var authors *storedWriters
 	for _, held := range projections {
+		began := time.Now()
 		var args []any
 		if held.names != "" {
 			names, done := read[held.names]
@@ -619,6 +635,7 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Co
 			return nil, err
 		}
 		kinds = append(kinds, kind)
+		fmt.Printf("STORE_CENSUS_KIND database=%s kind=%s elapsed=%s\n", tx.Conn().Config().Database, held.name, time.Since(began))
 		if afterKind != nil {
 			if err := afterKind(ctx, held.name); err != nil {
 				return nil, err
