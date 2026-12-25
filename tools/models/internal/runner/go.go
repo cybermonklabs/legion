@@ -202,8 +202,10 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 		return nil, nil
 	}
 	var declared declaredGoTest
-	malformed := json.Unmarshal([]byte(raw), &declared)
-	if malformed == nil && declared.Faults != nil {
+	if err := json.Unmarshal([]byte(raw), &declared); err != nil {
+		return nil, fmt.Errorf("%s: %w", goTestDeclarationKey, err)
+	}
+	if declared.Faults != nil {
 		if err := declared.faultsError(m); err != nil {
 			return nil, err
 		}
@@ -214,9 +216,6 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 	match := literalRun.FindStringSubmatch(test.Run)
 	if match == nil {
 		return nil, nil
-	}
-	if malformed != nil {
-		return nil, fmt.Errorf("%s: %w", goTestDeclarationKey, malformed)
 	}
 	if declared.Model == "" || declared.Module == "" || declared.Package == "" || declared.ImportPath == "" {
 		return nil, fmt.Errorf("%s must name a model, module, package and import path", goTestDeclarationKey)
