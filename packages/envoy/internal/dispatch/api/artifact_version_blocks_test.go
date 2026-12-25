@@ -362,6 +362,29 @@ func TestAPlanVersionWriteRecordsTaskRunStarts(t *testing.T) {
 		"op": "replace", "find": "Review the previous publisher's draft.", "with": "Review the final draft.",
 	})
 	check(6, `{"review": 4}`)
+
+	checkReader := func(stage string) {
+		t.Helper()
+		want := plan.RefKey + "#review@4"
+		for _, path := range []string{
+			"/api/v1/artifacts/" + plan.ID + "/versions/6?blocks=true&task-identities=true",
+			"/api/v2/artifacts/" + plan.ID + "/versions/6?include=blocks&task-identities=true",
+		} {
+			answer := readVersionBlocks(t, handler, path)
+			if answer.Blocks == nil || len(*answer.Blocks) != 1 {
+				t.Fatalf("%s: %s did not return the one plan task", stage, path)
+			}
+			if got := (*answer.Blocks)[0].BlockID; got != want {
+				t.Errorf("%s: %s returned task identity %q, want %q", stage, path, got, want)
+			}
+		}
+	}
+	checkReader("unmapped text predecessor")
+	if filled, err := store.FillTaskRunStarts(testwait.Context(t), database.Pool); err != nil || filled != 1 {
+		t.Fatalf("backfill wrote %d versions, want one: %v", filled, err)
+	}
+	check(6, `{"review": 4}`)
+	checkReader("mapped predecessor")
 }
 
 func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {

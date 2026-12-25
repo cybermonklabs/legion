@@ -17,7 +17,7 @@ const planTaskBlockType = "plan_task"
 // The graph address may be reused after removal, so an identity also needs the first version of
 // this uninterrupted run.
 func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, refKey string, selected int, blocks []model.ArtifactBlock) error {
-	var previous map[string]int
+	var savedStarts map[string]int
 	loaded := selected <= 1
 	for i := range blocks {
 		block := &blocks[i]
@@ -25,14 +25,18 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 			continue
 		}
 		if !loaded {
+			var unmappedText bool
 			var err error
-			previous, _, err = versions.ReadTaskRunStarts(ctx, q, artifactID, selected-1)
+			savedStarts, unmappedText, err = versions.ReadTaskRunStarts(ctx, q, artifactID, selected-1)
+			if err == nil && unmappedText {
+				savedStarts, _, err = versions.ReadTaskRunStarts(ctx, q, artifactID, selected)
+			}
 			if err != nil {
 				return fmt.Errorf("read task identities for document %s at version %d: %w", artifactID, selected, err)
 			}
 			loaded = true
 		}
-		start := previous[block.ID]
+		start := savedStarts[block.ID]
 		if start == 0 {
 			start = selected
 		}
