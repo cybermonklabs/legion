@@ -82,7 +82,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 	}
 	if labelRemoved(*issue, fact) {
-		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+		return intake.Result{}, e.leaveOnLabelRemoval(ctx, tx, *issue, fact)
 	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
@@ -156,6 +156,10 @@ func labelRemoved(issue record.Issue, fact intake.DispatchIssue) bool {
 		return false
 	}
 	return issue.HandedOver && !fact.HandedOver && record.InWorkflow(issue) && !record.OutOfWorkflow(fact.Status)
+}
+
+func (e *Engine) leaveOnLabelRemoval(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	return e.leave(ctx, tx, issue, fact.Status, movedBy(fact))
 }
 
 func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
