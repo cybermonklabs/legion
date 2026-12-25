@@ -34,7 +34,7 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
 	}
 	ctx := testwait.Context(t)
-	if err := known.RecordWithin(ctx, KnownSession{SessionID: "ses_before_present"}, registrationNaming(), false, nil); err != nil {
+	if err := reconcileTo(ctx, known, "ses_before_present", nil); err != nil {
 		t.Fatalf("a write before the store opened its bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 	}
 
@@ -138,7 +138,7 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	if err := known.RecordRegistrationWithin(ctx, beforeDelete, KnownSession{SessionID: "ses_after_delete", Principal: "principal-a"}, nil); !errors.Is(err, ErrKnownSessionsUnavailable) {
 		t.Fatalf("a registration's write admitted before the delete, over the deleted bucket = %v, want %v", err, ErrKnownSessionsUnavailable)
 	}
-	if err := known.RecordWithin(ctx, KnownSession{SessionID: "ses_after_delete"}, registrationNaming(), false, nil); err != nil {
+	if err := reconcileTo(ctx, known, "ses_after_delete", nil); err != nil {
 		t.Fatalf("a write that keeps the stored principal, over the deleted bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 	}
 	if err := known.TouchWithin(ctx, "ses_before_delete", registrationNaming(), nil); err != nil {

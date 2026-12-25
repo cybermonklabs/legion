@@ -672,7 +672,7 @@ func TestAForgedKnownSessionManifestIsNoRecordAndTheNextWriteReplacesIt(t *testi
 	})
 }
 
-func TestAnInterestChangeReplacesARecordItCannotReadWholeWithTheEntrysRegistration(t *testing.T) {
+func TestAnInterestChangeReplacesARecordItCannotReadWholeWithTheHeadsOwnFields(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_known_interest_damaged"
 	topics := append(kvchunktest.Topics("damaged", 400), "notifications.team.left")
@@ -683,16 +683,16 @@ func TestAnInterestChangeReplacesARecordItCannotReadWholeWithTheEntrysRegistrati
 		}
 	}
 	for _, row := range []struct {
-		name    string
-		damaged bool
-		store   func(t *testing.T, conn *nats.Conn, known *KnownSessions)
+		name   string
+		forged bool
+		store  func(t *testing.T, conn *nats.Conn, known *KnownSessions)
 	}{
 		{"a forged manifest", true, func(t *testing.T, conn *nats.Conn, _ *KnownSessions) {
 			if _, err := rawKnown(t, conn).Put(sessionID, []byte(forgedKnownManifest)); err != nil {
 				t.Fatalf("store the forged manifest: %v", err)
 			}
 		}},
-		{"a chunked record missing a chunk", true, func(t *testing.T, conn *nats.Conn, known *KnownSessions) {
+		{"a chunked record missing a chunk", false, func(t *testing.T, conn *nats.Conn, known *KnownSessions) {
 			seed(t, known)
 			kv := rawKnown(t, conn)
 			chunks := kvchunktest.LiveChunkKeys(t, kv)
@@ -710,17 +710,19 @@ func TestAnInterestChangeReplacesARecordItCannotReadWholeWithTheEntrysRegistrati
 			known := openKnownOn(t, conn, stillNow())
 			row.store(t, conn, known)
 			left := topics[:len(topics)-1]
-			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"steer"}, UpdatedAt: 1, CredentialAt: 1}
-			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, entry, false, nil); err != nil {
+			if err := reconcileTo(testwait.Context(t), known, sessionID, left); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
-			want := "the damaged record's"
-			if row.damaged {
-				want = entry.Title
+			record, found := openKnownOn(t, conn, stillNow()).Get(sessionID)
+			if row.forged {
+				if found && len(record.Topics) > 0 {
+					t.Errorf("after an interest change over a forged manifest a store that read the bucket afresh answers a record of %d topics; want none, since the manifest shows no registration's", len(record.Topics))
+				}
+				return
 			}
-			if record, found := openKnownOn(t, conn, stillNow()).Get(sessionID); !found || record.Title != want || !slices.Equal(record.Topics, left) {
-				t.Errorf("after an interest change a store that read the bucket afresh answers a record titled %q with %d topics (found %t); want %q with the %d the change left",
-					record.Title, len(record.Topics), found, want, len(left))
+			if !found || record.Title != "the damaged record's" || !slices.Equal(record.Topics, left) {
+				t.Errorf("after an interest change a store that read the bucket afresh answers a record titled %q with %d topics (found %t); want the head's own %q with the %d the change left",
+					record.Title, len(record.Topics), found, "the damaged record's", len(left))
 			}
 		})
 	}
@@ -754,7 +756,7 @@ func TestAnInterestChangeOverACachedRecordMissingAChunkEndsItsCountOnTheStoreTha
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: left}, registrationNaming(), false, nil); err != nil {
+			if err := reconcileTo(testwait.Context(t), known, sessionID, left); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			if _, err := kv.Put(after, []byte(fmt.Sprintf(`{"session_id":%q,"last_seen":%d}`, after, stillNow()().UnixMilli()))); err != nil {
@@ -785,7 +787,6 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 	errContinuity := errors.New("changing the registration principal requires its current key or proof")
 	topics := kvchunktest.Topics("keyed", 400)
 	left := topics[:len(topics)-1]
-	entry := SessionEntry{Title: "the PUB registration's", Capabilities: []string{"steer"}, Projects: []string{"PUB"}, AdmissionToken: "admission-pub", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
 	for _, row := range []struct {
 		name    string
 		damaged bool
@@ -809,7 +810,7 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: left}, entry, false, nil); err != nil {
+			if err := reconcileTo(ctx, known, sessionID, left); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			t.Run("another key with no proof gets the stored key and hash and no proof", func(t *testing.T) {
@@ -838,16 +839,19 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 			if !row.damaged {
 				return
 			}
-			t.Run("the record records no scope built from the entry, so a token without PRIV is shown nothing of it", func(t *testing.T) {
+			t.Run("the record keeps the head's own scope, title and capabilities, so a token without PRIV is shown nothing of it", func(t *testing.T) {
 				record, found, err := known.Read(ctx, sessionID)
 				if err != nil || !found {
 					t.Fatalf("Read after the interest change = %t, %v; want the record", found, err)
 				}
-				if record.Scope != nil || record.ScopeRecorded() {
-					t.Errorf("the record written over the damaged PRIV one holds the scope %v, recorded %t under %s; want none", record.ScopeProjects(), record.ScopeRecorded(), principal)
+				if !record.ScopeRecorded() || !slices.Equal(record.ScopeProjects(), []string{"PRIV"}) {
+					t.Errorf("the record written over the damaged PRIV one holds the scope %v, recorded %t under %s; want the head's [PRIV], recorded", record.ScopeProjects(), record.ScopeRecorded(), principal)
 				}
-				if record.Title != entry.Title || !slices.Equal(record.Capabilities, entry.Capabilities) {
-					t.Errorf("the record written over the damaged one is titled %q with %v; want the entry's %q and %v", record.Title, record.Capabilities, entry.Title, entry.Capabilities)
+				if record.Title != "the PRIV registration's" || !slices.Equal(record.Capabilities, []string{"priv-cap"}) {
+					t.Errorf("the record written over the damaged one is titled %q with %v; want the head's own", record.Title, record.Capabilities)
+				}
+				if extra := slices.DeleteFunc(slices.Clone(record.Topics), func(topic string) bool { return slices.Contains(topics, topic) }); len(extra) > 0 {
+					t.Errorf("the record holds %v, which the head did not; want no topic the head lacked", extra)
 				}
 			})
 		})

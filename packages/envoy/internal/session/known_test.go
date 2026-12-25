@@ -166,7 +166,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	newer = storeNewer("written by a newer build again")
 	storedAt := clock.Now().UnixMilli()
 	clock.set(clock.Now().Add(time.Second))
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: sessionID}, registrationNaming(), false, nil); err != nil {
+	if err := reconcileTo(context.Background(), known, sessionID, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	requireKept("RecordWithin", newer, storedAt)
@@ -235,7 +235,7 @@ func TestAnInterestChangeOverADamagedRecordKeepsTheNewerBuildsKeysTheStoreHoldsF
 					t.Fatalf("control: the copy took the other generation's row as %v; the case needs it applied at the head's revision", outcome)
 				}
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: topics[:len(topics)-1]}, registrationNaming(), false, nil); err != nil {
+			if err := reconcileTo(ctx, known, sessionID, topics[:len(topics)-1]); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			handle, _ := known.watch().Handle()
@@ -402,7 +402,7 @@ func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	known.MatchEach("notifications.team.deploy-squad", func(record KnownSession) {
 		t.Errorf("MatchEach on a nil store visited %#v", record)
 	})
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_any"}, registrationNaming(), false, nil); err != nil {
+	if err := reconcileTo(context.Background(), known, "ses_any", nil); err != nil {
 		t.Errorf("RecordWithin on a nil store = %v, want nil", err)
 	}
 	if err := known.TouchWithin(context.Background(), "ses_any", registrationNaming(), nil); err != nil {

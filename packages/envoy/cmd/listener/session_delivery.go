@@ -1397,44 +1397,48 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 	return nil
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, removed bool, logger *logging.Logger) {
-	if err := writeFollowedTopics(ctx, d, sessionID, sent, removed, false); err != nil {
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
+	if err := reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged); err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, removed, refusal bool) error {
-	var entry session.SessionEntry
-	if !refusal {
-		var err error
-		entry, err = d.sessions.Get(sessionID)
-		if err != nil {
-			return nil
-		}
-	}
-	topics, _, err := storedTopics(ctx, d.registry, sessionID)
-	if errors.Is(err, errInterestRowMissing) {
-		var read rebuildRead
-		var cause, delivery string
-		topics, _, read, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+func removalChangedRow(removal store.InterestRemoval) bool {
+	return removal.TookTopic || len(removal.Removed) > 0
+}
+
+func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool) error {
+	entry, _ := d.sessions.Get(sessionID)
+	return d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, func(ctx context.Context) ([]string, bool, error) {
+		row, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
 		switch {
+		case err == nil:
+			return row.Topics, true, nil
+		case !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, store.ErrMalformedInterest):
+			return nil, false, fmt.Errorf("read the session's interests: %w", err)
+		}
+		topics, _, read, cause, delivery, err := d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+		switch {
+		case err != nil:
+			return nil, false, fmt.Errorf("read the session's interests: %w", err)
 		case read == rebuildSessionGone:
-			return nil
+			return nil, false, nil
 		case read == rebuildHeld:
-			err = &interestRowHeldError{cause: cause, delivery: delivery}
+			return nil, false, fmt.Errorf("read the session's interests: %w", &interestRowHeldError{cause: cause, delivery: delivery})
 		}
-	}
-	if err != nil {
-		return fmt.Errorf("read the session's interests: %w", err)
-	}
-	if refusal {
-		entry, err = d.sessions.Get(sessionID)
+		return topics, true, nil
+	}, sent)
+}
+
+func reconcileRegisteredTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent) error {
+	return d.known.ReconcileTopicsWithin(ctx, sessionID, session.SessionEntry{}, false, func(ctx context.Context) ([]string, bool, error) {
+		row, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
 		if err != nil {
-			return nil
+			return nil, false, fmt.Errorf("read the session's interest row from the bucket's leader: %w", err)
 		}
-	}
-	return d.known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Topics: topics}, entry, removed, sent)
+		return row.Topics, true, nil
+	}, sent)
 }
 
 type sessionLocks struct {

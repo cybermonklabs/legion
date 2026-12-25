@@ -109,7 +109,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	case err != nil:
 		return unavailable("read the stored interests", err)
 	}
-	var tookTopic bool
+	var rowChanged bool
 	if !filterHeld {
 		refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
 		if err != nil {
@@ -122,7 +122,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			if err != nil {
 				return unavailable("remove the stored topics of a private project", err)
 			}
-			tookTopic = removal.TookTopic
+			rowChanged = removalChangedRow(removal)
 			logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
 				slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
 		}
@@ -133,7 +133,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 	}
 	if !filterHeld {
-		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), tookTopic, true)
+		err = reconcileFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged)
 		if err == nil {
 			return refusedNarrowing{}, nil
 		}

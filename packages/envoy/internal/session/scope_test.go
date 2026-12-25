@@ -598,7 +598,7 @@ func TestAKnownRecordsScopeStandsOnlyUnderThePrincipalItWasRecordedUnder(t *test
 	if !recorded(registered, "the registration's record") {
 		t.Errorf("control: a registration of this build left its scope unrecorded")
 	}
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: registered, Topics: []string{"notifications.team.changed"}}, registrationNaming("INFRA"), false, nil); err != nil {
+	if err := reconcileTo(testwait.Context(t), known, registered, []string{"notifications.team.changed"}); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	if !recorded(registered, "the interest change's record") || !slices.Equal(storedProjects(t, known, registered), []string{"INFRA"}) {
@@ -656,7 +656,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	}
 	requireScope("control: the registration", read("the registration's record"), []string{"PUB"})
 	clock.Advance(time.Second)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.changed"}}, registrationNaming("PUB"), false, nil); err != nil {
+	if err := removeTo(testwait.Context(t), known, sessionID, []string{"notifications.team.changed"}, registrationNaming("PUB")); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	requireScope("an interest change", read("the interest change's record"), []string{"PUB"})

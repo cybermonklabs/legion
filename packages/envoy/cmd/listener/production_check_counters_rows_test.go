@@ -459,7 +459,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: id, Title: entry.Title, Capabilities: entry.Capabilities, Topics: []string{}}, entry, false, nil); err != nil {
+		if err := reconcileKnown(testwait.Context(t), r.known, id, []string{}, entry, false); err != nil {
 			t.Fatal(err)
 		}
 		w := startCounterWindow(t, r)

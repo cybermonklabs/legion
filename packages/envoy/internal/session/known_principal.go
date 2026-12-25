@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
@@ -96,24 +97,28 @@ func (k *KnownSession) markRegistration() {
 }
 
 type Admission struct {
-	revision      uint64
-	streamCreated time.Time
-	found         bool
-	holds         bool
-	scope         []string
-	scoped        bool
-	keyThumbprint string
-	proofHash     string
-	notOpen       bool
-	clearTried    bool
+	revision        uint64
+	streamCreated   time.Time
+	admitted        KnownSession
+	admittedUnknown map[string]json.RawMessage
+	wroteRow        bool
+	holds           bool
+	scope           []string
+	scoped          bool
+	keyThumbprint   string
+	proofHash       string
+	notOpen         bool
+	clearTried      bool
 }
 
 func (a Admission) Revision() uint64 { return a.revision }
 
-// Found reports whether the bucket's leader held a record of the session when the registration
-// was admitted: over no record, or a delete or purge marker, an interest change writes nothing, so
-// it cannot fence that registration's write.
-func (a Admission) Found() bool { return a.found }
+// WroteRow is the admission of a registration whose own write changed the session's interest row:
+// its record write is then sent even where it matches the record the admission read.
+func (a Admission) WroteRow() Admission {
+	a.wroteRow = true
+	return a
+}
 
 func (a Admission) Holds(projects []string, keyThumbprint string) bool {
 	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
@@ -180,8 +185,11 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	}
 	held := leaderKnownSession(stored)
 	admission := Admission{
-		revision: stored.Revision, streamCreated: streamCreated, found: stored.Kind == bus.LeaderPut,
+		revision: stored.Revision, streamCreated: streamCreated,
 		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+	}
+	if stored.Kind == bus.LeaderPut {
+		admission.admittedUnknown, _ = store.DecodeKeeping(stored.Value, &admission.admitted, knownSessionKeys)
 	}
 	if !held.PrincipalRecorded || held.Principal == principal {
 		admission.holds = held.PrincipalRecorded

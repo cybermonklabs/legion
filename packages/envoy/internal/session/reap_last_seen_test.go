@@ -260,7 +260,7 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 			return known.recordLastHeartbeat(ctx, sessionID, registration, nil)
 		}},
 		{"interest_change", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
-			return known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: changed}, registration, false, nil)
+			return removeTo(ctx, known, sessionID, changed, registration)
 		}},
 		{"clean_stop", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
 			return known.TouchWithin(ctx, sessionID, registration, nil)
