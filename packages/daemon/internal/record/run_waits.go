@@ -126,9 +126,14 @@ type waitStepKey struct {
 	at    phase.Phase
 }
 
+type waitPhaseRows struct {
+	rows []PhaseRow
+	err  error
+}
+
 type waitStateRows struct {
 	issues    map[string]*Issue
-	phases    map[string][]PhaseRow
+	phases    map[string]waitPhaseRows
 	retros    map[waitRunKey]*RunRetro
 	standings map[waitStepKey]bool
 	sessions  map[claim.Token]string
@@ -139,7 +144,8 @@ func (r waitStateRows) Issue(_ context.Context, _ pgx.Tx, issue string) (*Issue,
 }
 
 func (r waitStateRows) Phases(_ context.Context, _ pgx.Tx, issue string) ([]PhaseRow, error) {
-	return r.phases[issue], nil
+	result := r.phases[issue]
+	return result.rows, result.err
 }
 
 func (r waitStateRows) RunRetro(_ context.Context, _ pgx.Tx, issue string, generation uint64) (*RunRetro, error) {
@@ -152,6 +158,37 @@ func (r waitStateRows) StepStands(_ context.Context, _ pgx.Tx, issue string, gen
 
 func (r waitStateRows) ClaimSession(_ context.Context, _ pgx.Tx, token claim.Token) (string, plan.AgentID, error) {
 	return r.sessions[token], "", nil
+}
+
+func queryWaitPhases(ctx context.Context, tx pgx.Tx, issues []string) (map[string]waitPhaseRows, error) {
+	rows, err := tx.Query(ctx, phasesByIssueSQL, issues)
+	if err != nil {
+		return nil, fmt.Errorf("list phases of waiting runs: %w", err)
+	}
+	defer rows.Close()
+	phases := make(map[string]waitPhaseRows, len(issues))
+	for rows.Next() {
+		fields, err := scanPhaseFields(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list phases of waiting runs: %w", err)
+		}
+		issue := fields.phase.Issue
+		result := phases[issue]
+		if result.err != nil {
+			continue
+		}
+		phase, err := fields.decode()
+		if err != nil {
+			phases[issue] = waitPhaseRows{err: fmt.Errorf("list phases for %s: %w", issue, err)}
+			continue
+		}
+		result.rows = append(result.rows, phase)
+		phases[issue] = result
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list phases of waiting runs: %w", err)
+	}
+	return phases, nil
 }
 
 var waitIssuesSQL = builtSQL(`select ` + issueColumns + ` from issues where project = $2 and key in
@@ -226,7 +263,7 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 			return nil, fmt.Errorf("read the standing steps of waiting runs: %w", err)
 		}
 	}
-	state.phases, err = s.PhasesOf(ctx, tx, keys)
+	state.phases, err = queryWaitPhases(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}

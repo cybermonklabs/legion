@@ -672,6 +672,55 @@ func assertWaitSettlementCause(t *testing.T, pool *pgxpool.Pool, run record.Run,
 	}
 }
 
+func TestWaitSettlementOnlyReadsPhasesWhenNeeded(t *testing.T) {
+	t.Parallel()
+	for _, ended := range []bool{true, false} {
+		t.Run(map[bool]string{true: "run ended", false: "phase needed"}[ended], func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			const id = "phase-read-wait"
+			run := declareWaitOn(t, pool, engine, seedWaitTester(t, pool), "ses", id, waitTesterClock())
+			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if ended {
+					_, changed, err := record.NewStore().EndRun(ctx, tx, run.Ref, "")
+					if err != nil {
+						return err
+					}
+					if !changed {
+						return fmt.Errorf("did not end run %v", run.Ref)
+					}
+				}
+				tag, err := tx.Exec(ctx, `update phases set decision = '[]'::jsonb
+					where issue = $1 and role = $2`, run.Ref.Issue(), string(run.Role))
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return fmt.Errorf("set the undecodable decision on %d phases, want 1", tag.RowsAffected())
+				}
+				return nil
+			})
+
+			result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test",
+				"settle-undecodable-phase", intake.ControllerTick{}, WaitReconciler{Engine: engine})
+			wantCause := ""
+			if ended {
+				wantCause = "run ended"
+				if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+					t.Fatalf("settle ended run: result %+v, error %v", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "decode the review decision") {
+				t.Fatalf("settle a run that needs the phase: got %v, want a decision decode error", err)
+			}
+			wait := runWaitOf(t, pool, run.Ref).Wait
+			if wait == nil || wait.ID != id || (wait.EndedAt != nil) != ended || wait.EndCause != wantCause {
+				t.Fatalf("stored wait = %+v, want id %q, ended=%t, cause=%q", wait, id, ended, wantCause)
+			}
+		})
+	}
+}
+
 func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) {
 	t.Parallel()
 	for _, resume := range []bool{true, false} {
