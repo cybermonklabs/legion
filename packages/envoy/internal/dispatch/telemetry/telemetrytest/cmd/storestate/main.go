@@ -174,8 +174,12 @@ func serve(launcher string, env []string, log *os.File, url string, work func(en
 
 func awaitServer(url string, ended <-chan error) error {
 	client := http.Client{Timeout: time.Second}
-	return await(ended, "answered /ping", func(context.Context) (bool, error) {
-		response, err := client.Get(url + "/ping")
+	return await(ended, "answered /ping", func(ctx context.Context) (bool, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/ping", nil)
+		if err != nil {
+			return false, err
+		}
+		response, err := client.Do(request)
 		if err != nil {
 			return false, err
 		}
@@ -192,6 +196,9 @@ func await(ended <-chan error, fact string, read func(context.Context) (bool, er
 		held, err := read(ctx)
 		if held {
 			return nil
+		}
+		if err == nil {
+			err = errors.New("not yet")
 		}
 		var refused *telemetry.Error
 		if errors.As(err, &refused) {
