@@ -203,11 +203,13 @@ type Statement struct {
 }
 
 type Pool struct {
-	At       Pos
-	Receiver string
-	Method   string
-	ReadOnly bool
-	SQL      *SQL
+	At         Pos
+	Receiver   string
+	Method     string
+	ReadOnly   bool
+	SQL        *SQL
+	Batch      []SQL
+	BatchKnown bool
 }
 
 type SQL struct {

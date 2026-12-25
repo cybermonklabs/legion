@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -819,8 +820,6 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file that becomes a document has no file text: search reads its Markdown from here
-		// (file_text holds a row for each artifact of kind file alone).
 		if err := queueExec(ledger, `delete from file_text where artifact_id = $1`, artifact.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -890,12 +889,6 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file's text is written here, from the bytes the upload holds, after the insert whose
-		// trigger owes it (migration 20261224024627) and in the same transaction, so a reader of
-		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
-		// the extractor reads the versions the release before this one inserts. An image has none,
-		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:
-		// search reads the files of issues and projects alone.
 		if kind == "file" && target.Session == "" {
 			state, text := store.FileTextColumns(input.content)
 			if err := queueExec(ledger, store.WriteFileText, artifact.ID, version.Number, state, text); err != nil {
@@ -2061,12 +2054,7 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 }
 
 func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
-	versions := map[string][]model.Version{}
-	if ids := artifactIDs(artifacts); len(ids) > 0 {
-		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
-			return scanVersionsByArtifact(rows, versions)
-		})
-	}
+	versions := queueArtifactVersions(b, artifactIDs(artifacts))
 	approvals := queueApprovals(ctx, b, artifacts, newestListedVersion)
 	return func() {
 		applyVersions(artifacts, versions)
@@ -2074,8 +2062,16 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 	}
 }
 
-// The version count is kept separately from the bounded set of version rows.
-// Probe the primary key for the latest and most recently reviewed versions.
+func queueArtifactVersions(b *pgx.Batch, ids []string) map[string][]model.Version {
+	versions := map[string][]model.Version{}
+	if len(ids) != 0 {
+		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
+			return scanVersionsByArtifact(rows, versions)
+		})
+	}
+	return versions
+}
+
 var latestArtifactVersionsStatement = `
 	select ` + versionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
@@ -2554,27 +2550,39 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 	return artifact, nil
 }
 
-// answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return loadArtifactRowByIDWith(ctx, q, id, "")
 }
 
 func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string, targets ...any) (model.Artifact, error) {
-	parsed, err := parseArtifactID(id)
+	parsed, err := seenArtifactID(ctx, id)
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	if hidesID(ctx, parsed) {
-		return model.Artifact{}, artifactNotFound()
-	}
-	if columns != "" {
-		columns = ", " + columns
+	if columns == "" {
+		return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByIDStatement, parsed))
 	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+columns+`
+		select `+docs.ArtifactColumns+`, `+columns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
 	`, parsed), targets...)
 }
+
+func seenArtifactID(ctx context.Context, id string) (string, error) {
+	parsed, err := parseArtifactID(id)
+	if err != nil {
+		return "", err
+	}
+	if hidesID(ctx, parsed) {
+		return "", artifactNotFound()
+	}
+	return parsed, nil
+}
+
+const artifactByIDStatement = `
+		select ` + docs.ArtifactColumns + `
+		from artifacts` + docs.ArtifactDeletionJoin + ` where id = $1
+	`
 
 func loadLiveArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return liveArtifact(loadArtifactRowByID(ctx, q, id))
@@ -2741,7 +2749,7 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 	if target.IssueKey == nil || kind != "doc" {
 		return nil
 	}
-	if role := model.RoleOfDocumentSlug(slug); role != "" {
+	if role := documentwire.RoleOfDocumentSlug(slug); role != "" {
 		return &role
 	}
 	return nil
@@ -2749,11 +2757,11 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 
 func documentPlays(artifact model.Artifact, role string) bool {
 	return artifact.Role == role ||
-		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
+		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == documentwire.RoleDocumentSlugs[role])
 }
 
 func documentRoleOf(artifact model.Artifact) string {
-	for role := range model.RoleDocumentSlugs {
+	for role := range documentwire.RoleDocumentSlugs {
 		if documentPlays(artifact, role) {
 			return role
 		}
@@ -2765,12 +2773,12 @@ func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
 
-var verificationRolePredicate = inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification)
+var verificationRolePredicate = inboxsql.DocumentRolePredicate("", documentwire.ArtifactRoleVerification)
 
-var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", model.ArtifactRolePlan)
+var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", documentwire.ArtifactRolePlan)
 
 func decisionsAreNodes(target artifactTarget, name string) error {
-	if target.IssueKey == nil || model.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
+	if target.IssueKey == nil || documentwire.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
 		return nil
 	}
 	return errorf(apicode.DecisionsAreNodes,
@@ -2933,7 +2941,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {
-	base := model.ArtifactSlug(name)
+	base := documentwire.ArtifactSlug(name)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {

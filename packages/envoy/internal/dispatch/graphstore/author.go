@@ -41,38 +41,16 @@ func SameAuthor(writer, reader model.Actor) bool {
 	return proved && reads && written == read
 }
 
-// author is who a credential proved, the one thing an author-private node is read by: the root's
-// R19 makes an author the person a credential proved, so two credentials of one person - her
-// cookie, her personal token, a session the broker verified as hers - are one author, and a node
-// any of them wrote is hers under each of them. Kind is "person", with the canonical login as the
-// id; the actor's own kind, for a credential that proves its own id and no person: a session the
-// broker proved and owned by nobody, or an actor of any other kind that carries an id, such as the
-// server's own {system, premortem-convert} (api's PremortemConverter); or "service", with the
-// workload a service-account token proved.
-//
-// Only a person joins credentials, and a workload the sessions a pod names. A session is its own
-// author, by its own id, only where the record says its credential proved it (model.Actor's
-// Proven, which only a broker-issued token sets on a session): every session of a workload
-// carries the same workload, so an author by the workload would let each such session read what
-// any other reserved. A session id that is not proven is one a request's body named, which
-// proves nothing: beside the workload the pod's own token proved its author is that workload, as
-// the pod's token's is, and with no workload it is nobody.
 type author struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
 }
 
-// Author kinds that are no actor kind.
 const (
 	authorPerson  = "person"
 	authorService = "service"
 )
 
-// provedAuthor is the author a credential proved, in the order authorSQL reads a stored one: the
-// owner a session or a personal token carries, then a person at a browser, then the credential's
-// own id, which a session proves only where the broker proved it (author), then a workload, which
-// a credential with no id it proves is authored by. proved is false for a credential that names
-// none of them.
 func provedAuthor(actor model.Actor) (author, bool) {
 	switch {
 	case actor.Owner != nil && *actor.Owner != "":
@@ -116,15 +94,6 @@ func VisibilityFor(requested string, actor model.Actor) (string, error) {
 	return "", &InvalidAttributeValueError{Attribute: AttributeVisibility, Value: requested}
 }
 
-// authorCredential is the part of an actor two credentials are compared by, in the shape a
-// stored `made_by` holds it: exactly the fields model.Actor.SameCredential compares, and no
-// field two requests of one credential differ in. Owner and Service are pointers so a
-// credential that names none is a JSON null here and a missing key there, which compare equal
-// as jsonb, where an empty string would compare equal to neither.
-//
-// Author and PersonScope ride beside those four and are never compared with them: the author the
-// credential proved (provedAuthor), and whether it holds the person scope. AuthorCredentialIsSQL
-// removes both before comparing the four credential fields.
 type authorCredential struct {
 	Kind        string  `json:"kind"`
 	ID          string  `json:"id"`
@@ -139,7 +108,18 @@ type authorCredential struct {
 // (provedAuthor), as AuthorIsSQL compares that. A credential that proves no author binds nil,
 // which is SQL null, which both comparisons answer false for - so a reader the store cannot name
 // reads no author-private node at all, rather than every node written on the shared bearer.
+// The JSON is a json.RawMessage so an undescribed parameter is encoded as JSON, not bytea.
 func ActingCredential(actor model.Actor) any {
+	if encoded := ActingCredentialBytes(actor); encoded != nil {
+		return json.RawMessage(encoded)
+	}
+	return nil
+}
+
+// ActingCredentialBytes is the JSON ActingCredential binds, and nil for a credential that proves
+// no author. A key or a digest of the reader reads it here rather than through ActingCredential's
+// interface value, so a change of what ActingCredential returns does not change those bytes.
+func ActingCredentialBytes(actor model.Actor) []byte {
 	proved, ok := provedAuthor(actor)
 	if !ok {
 		return nil
@@ -149,7 +129,6 @@ func ActingCredential(actor model.Actor) any {
 		PersonScope: actor.Credential.Holds(model.ScopePerson),
 	})
 	if err != nil {
-		// Strings and string pointers: json.Marshal has nothing here to fail on.
 		return nil
 	}
 	return encoded
@@ -228,21 +207,15 @@ func NamesCredential(actor model.Actor) bool {
 	return actor.ID != "" || (actor.Owner != nil && *actor.Owner != "") || (actor.Service != nil && *actor.Service != "")
 }
 
-// actingCredentialSQL is the acting credential bound at param as authorNameSQL builds a stored
-// one: its four fields, without the author and person-scope metadata ActingCredential adds.
 func actingCredentialSQL(param string) string {
 	return `(` + param + `::jsonb - 'author'::text - 'person_scope'::text)`
 }
 
-// namesCredentialSQL is NamesCredential over a stored author.
 func namesCredentialSQL(column string) string {
 	return `coalesce(` + column + `->>'id', '') <> '' or coalesce(` + column + `->>'owner', '') <> ''` +
 		` or coalesce(` + column + `->>'service', '') <> ''`
 }
 
-// authorNameSQL is a stored author as ActingCredential encodes the acting one: the kind and the
-// id as text, empty where the record left them out, and the owner and the workload as the JSON
-// they are, so a credential that names none compares equal to a null and not to an empty name.
 func authorNameSQL(column string) string {
 	return `jsonb_build_object(` +
 		`'kind', coalesce(` + column + `->>'kind', ''), ` +
@@ -251,9 +224,6 @@ func authorNameSQL(column string) string {
 		`'service', ` + column + `->'service')`
 }
 
-// authorSQL is provedAuthor over a stored author, case for case and in the same order, and null
-// for a stored author that names none. An actor with no owner, no workload or no proven mark
-// leaves the key out (model.Actor's omitempty), which reads as null here as an empty name does.
 func authorSQL(column string) string {
 	return `case
 		when coalesce(` + column + `->>'owner', '') <> ''
@@ -268,8 +238,6 @@ func authorSQL(column string) string {
 	end`
 }
 
-// authorKeySQL is one author as the rule compares two: its kind, and its id, a person's login put
-// through user_threads_login, the form every SQL read of this tree compares a login in.
 func authorKeySQL(kind, id string) string {
 	return `jsonb_build_object('kind', ` + kind + `, 'id', case when ` + kind + ` = '` + authorPerson +
 		`' then user_threads_login(` + id + `) else ` + id + ` end)`
@@ -295,11 +263,6 @@ func (e *VisibilityNotAdmittedError) Error() string {
 
 func (e *VisibilityNotAdmittedError) Unwrap() error { return ErrVisibilityNotAdmitted }
 
-// authorOnlyKinds is every node kind the store takes a node reserved for its author of, by the
-// kind the graph addresses it by (AddressKind). It is filled once at start, by the read
-// registry's init (AdmitAuthorOnly), before any write runs, and only read after that, so it takes
-// no lock. A program that never loads the registry holds none, and its store takes no
-// author-only node at all.
 var authorOnlyKinds = map[string]struct{}{}
 
 // AdmitAuthorOnly is the hand-off of the kinds that may hold a node reserved for its author: the

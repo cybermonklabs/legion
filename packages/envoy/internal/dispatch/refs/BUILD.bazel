@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: refs_test skips them and refs_measurements_test, tagged manual, runs them
-# by hand, so no CI run reports their skips as a pass.
 # keep
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
@@ -124,6 +121,7 @@ go_test(
         "excerpt_oracle_test.go",
         "excerpt_owed_test.go",
         "excerpt_statement_plans_test.go",
+        "excerpt_window_test.go",
         "excerpt_writes_test.go",
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
@@ -145,12 +143,15 @@ go_test(
         "kept_counts_worker_test.go",
         "lock_waits_test.go",
         "moment_seams_test.go",
+        "node_loads_one_trip_test.go",
+        "node_loads_test.go",
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
         "prefix_test.go",
         "project_repositories_test.go",
         "question_blocks_cache_test.go",
+        "reasoning_retired_parent_test.go",
         "rebuild_race_test.go",
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
@@ -177,8 +178,8 @@ go_test(
         "visibility_census_test.go",
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
+        "writes_mention_test.go",
     ],
-    # Every test but MEASUREMENTS, which refs_measurements_test runs by hand.
     args = [
         "-test.skip",
         anchored(MEASUREMENTS),
@@ -187,7 +188,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        # fence_cases_test.go reads the shared fence cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
     ],
     embed = [":refs"],
@@ -196,10 +196,7 @@ go_test(
         "testdata/unbatched_one_source_seed.sql",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    # The kept count's restore cases dump and restore the database with the postgresql tool's
-    # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -238,7 +235,6 @@ go_test(
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
 go_test_part(
     name = "refs_measurements_test",
@@ -258,8 +254,6 @@ go_test_part(
     ],
 )
 
-# The file the Bun tests of //packages/contracts read by relative path
-# (src/github-repository-names.test.ts holds the TypeScript table to it), named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
@@ -267,7 +261,6 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     ["testdata/github-repository-names.json"],

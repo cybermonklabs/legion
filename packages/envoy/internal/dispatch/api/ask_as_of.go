@@ -5,11 +5,22 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func queueSingleAskAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func(*model.Ask) bool {
+	apply := queueAsksAtTheCut(ctx, b, ids, trees)
+	if apply == nil {
+		return func(*model.Ask) bool { return false }
+	}
+	return func(ask *model.Ask) bool {
+		return apply(ask, "/ask")
+	}
+}
 func leaveOutAskWording(ctx context.Context, place string, trees bool) {
 	leaveOut(ctx, place+"/question", place+"/options", place+"/multiple", place+"/urgency")
 	if trees {
@@ -23,36 +34,34 @@ func leaveOutRouteReach(ctx context.Context, route *string, place string) {
 	}
 }
 
-func (s *server) threadsAtTheCut(ctx context.Context, threads []*askThread, places []string, trees bool) error {
-	var replies []model.Comment
-	var at []string
-	for index, thread := range threads {
-		leaveOutRouteReach(ctx, thread.Route, places[index])
-		reply := elementsOf(places[index] + "/replies")
-		for number := range thread.Replies {
-			replies, at = append(replies, thread.Replies[number].Comment), append(at, reply(number))
-		}
-	}
-	_, err := s.commentsAtTheCut(ctx, replies, func(index int) string { return at[index] }, trees)
-	return err
-}
-
-func (s *server) issueAsksAtTheCut(ctx context.Context, asks []model.Ask, rows []issueAskRow, trees bool) error {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return nil
+func queueListedAsksAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func([]*model.Ask) {
+	apply := queueAsksAtTheCut(ctx, b, ids, trees)
+	if apply == nil {
+		return func([]*model.Ask) {}
 	}
 	at := elementsOf("")
-	if _, err := s.askFieldsAtTheCut(ctx, asks, at, trees); err != nil {
-		return err
-	}
-	var threads []*askThread
-	var places []string
-	for index := range rows {
-		if rows[index].Thread != nil {
-			threads, places = append(threads, rows[index].Thread), append(places, at(index)+"/thread")
+	return func(asks []*model.Ask) {
+		for index, ask := range asks {
+			apply(ask, at(index))
 		}
 	}
-	return s.threadsAtTheCut(ctx, threads, places, trees)
+}
+
+func queueAsksAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func(*model.Ask, string) bool {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return nil
+	}
+	var wording, blocks map[string]bool
+	queueIDsAtTheCut(b, asof.AsksWordingUnknownStatement, ids, cut, &wording)
+	queueIDsAtTheCut(b, asof.AskAnchorBlocksNotGivenStatement, ids, cut, &blocks)
+	leaveOutWaitingOn := queuePastWaitingOn(ctx, b, ids)
+	return func(ask *model.Ask, at string) bool {
+		leaveOutWaitingOn(ask, at)
+		undatedBlock := anchorNamesNoBlock(ask.Anchor) && blocks[ask.ID]
+		applyAskFieldsAtTheCut(ctx, ask, at, trees, wording[ask.ID], undatedBlock)
+		return undatedBlock
+	}
 }
 
 func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
@@ -67,11 +76,12 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 	}
 }
 
-func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
-	return s.inboxAtTheCutUnder(ctx, rows, trees, elementsOf(""))
+func leaveOutInboxEntryAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateLine, place string) {
+	leaveOut(ctx, place+"/snoozed_until")
+	approvalGateAtTheCut(ctx, gate, place)
 }
 
-func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
+func (s *server) meInboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
@@ -80,14 +90,27 @@ func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees 
 	places := make([]string, len(rows))
 	for index := range rows {
 		asks[index] = rows[index].Ask
-		leaveOut(ctx, at(index)+"/snoozed_until")
-		approvalGateAtTheCut(ctx, rows[index].ApprovalGate, at(index))
+		leaveOutInboxEntryAtTheCut(ctx, rows[index].ApprovalGate, at(index))
 		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
 	}
 	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {
 		return err
 	}
 	_, err := s.askFieldsAtTheCut(ctx, asks, at, trees)
+	return err
+}
+
+func (s *server) threadsAtTheCut(ctx context.Context, threads []*askThread, places []string, trees bool) error {
+	var replies []model.Comment
+	var at []string
+	for index, thread := range threads {
+		leaveOutRouteReach(ctx, thread.Route, places[index])
+		reply := elementsOf(places[index] + "/replies")
+		for number := range thread.Replies {
+			replies, at = append(replies, thread.Replies[number].Comment), append(at, reply(number))
+		}
+	}
+	_, err := s.commentsAtTheCut(ctx, replies, func(index int) string { return at[index] }, trees)
 	return err
 }
 

@@ -1,10 +1,6 @@
 package texttrees
 
-import (
-	"strconv"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-)
+import "strconv"
 
 type AskTextField uint8
 
@@ -37,38 +33,26 @@ func (t AskText) Path(prefix string) string {
 	}
 }
 
-type AskContent struct {
-	Question   string
-	Options    []model.AskOption
-	Answer     *model.AskAnswer
-	Resolution *model.AskResolution
+type AskOption interface {
+	AskOptionTexts() (label, description string)
 }
 
-func AskContentOf(ask model.Ask) AskContent {
-	return AskContent{
-		Question:   ask.Question,
-		Options:    ask.Options,
-		Answer:     ask.Answer,
-		Resolution: ask.Resolution,
-	}
+type AskContent[O AskOption] struct {
+	Question         string
+	Options          []O
+	AnswerText       string
+	ResolutionReason string
 }
 
-func AskEditPreviousContent(previous model.AskEditPrevious) AskContent {
-	return AskContent{Question: previous.Question, Options: previous.Options}
-}
-
-func VisitAskTexts(content AskContent, visit func(AskText)) {
+func VisitAskTexts[O AskOption](content AskContent[O], visit func(AskText)) {
 	visitAskText(visit, AskText{Field: AskQuestionText, Option: -1, Text: content.Question})
 	for index, option := range content.Options {
-		visitAskText(visit, AskText{Field: AskOptionLabelText, Option: index, Text: option.Label})
-		visitAskText(visit, AskText{Field: AskOptionDescriptionText, Option: index, Text: option.Description})
+		label, description := option.AskOptionTexts()
+		visitAskText(visit, AskText{Field: AskOptionLabelText, Option: index, Text: label})
+		visitAskText(visit, AskText{Field: AskOptionDescriptionText, Option: index, Text: description})
 	}
-	if content.Answer != nil && content.Answer.Text != nil {
-		visitAskText(visit, AskText{Field: AskAnswerText, Option: -1, Text: *content.Answer.Text})
-	}
-	if content.Resolution != nil {
-		visitAskText(visit, AskText{Field: AskResolutionReasonText, Option: -1, Text: content.Resolution.Reason})
-	}
+	visitAskText(visit, AskText{Field: AskAnswerText, Option: -1, Text: content.AnswerText})
+	visitAskText(visit, AskText{Field: AskResolutionReasonText, Option: -1, Text: content.ResolutionReason})
 }
 
 func visitAskText(visit func(AskText), text AskText) {
@@ -78,11 +62,11 @@ func visitAskText(visit func(AskText), text AskText) {
 	visit(text)
 }
 
-func AppendAskTexts(texts []string, content AskContent) []string {
+func AppendAskTexts[O AskOption](texts []string, content AskContent[O]) []string {
 	VisitAskTexts(content, func(text AskText) { texts = append(texts, text.Text) })
 	return texts
 }
 
-func AskWrittenTexts(texts []string, question string, options []model.AskOption) []string {
-	return AppendAskTexts(texts, AskContent{Question: question, Options: options})
+func AskWrittenTexts[O AskOption](texts []string, question string, options []O) []string {
+	return AppendAskTexts(texts, AskContent[O]{Question: question, Options: options})
 }

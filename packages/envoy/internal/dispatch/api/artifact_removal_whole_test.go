@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -369,7 +370,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			{what: "a document a comment cites", document: cited, reason: "something in Dispatch links to it"},
 			{what: "a document another document's block cites", document: blockCited, reason: "something in Dispatch links to it"},
 			{what: "a document an ask's option cites", document: askCited, reason: "something in Dispatch links to it"},
-			{what: "a document that plays a role", document: plan, reason: "it plays the " + model.ArtifactRolePlan + " role"},
+			{what: "a document that plays a role", document: plan, reason: "it plays the " + documentwire.ArtifactRolePlan + " role"},
 			{what: "a picture", document: picture, reason: "it is a " + picture.Kind + " and not a document"},
 		} {
 			assertRemovalRefused(t, handler, database, refused.what, refused.document, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED",

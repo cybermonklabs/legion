@@ -189,8 +189,8 @@ func (s *server) readReferences(
 			edge := &edges[i]
 			if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
 				source := edge.Source().Head
-				if source == "" {
-					source = listed.statusCommentTexts[edge.Node.ID]
+				if text, found := listed.statusCommentTexts[edge.Node.ID]; found {
+					source = text
 				}
 				s.projectStatusReferenceExcerpt(edge, source, sees)
 			}
@@ -1019,7 +1019,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.deps.Store.Pool}, who, query); err != nil {
 			return err
 		}
 		if query.Direction == "in" {
@@ -1028,7 +1028,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 			}
 		}
 		if viewerHidesRows(ctx) {
-			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
+			if list.statusCommentTexts, err = statusReferenceTexts(ctx, tx, list.edges); err != nil {
 				return err
 			}
 		}
@@ -1040,13 +1040,31 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	return list, err
 }
 
-func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []refs.Edge) (map[string]string, error) {
+type oneTripTx struct {
+	pgx.Tx
+	pool *store.Pool
+}
+
+func (t oneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return t.pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)
+}
+
+func statusReferenceTexts(ctx context.Context, q store.Queryer, edges []refs.Edge) (map[string]string, error) {
 	var revisions map[string]int
+	var bodies []string
 	for i := range edges {
 		edge := &edges[i]
 		node := &edge.Node
-		if edge.Excerpt == nil || edge.Source().Head != "" || node.ChangedVersion <= 0 ||
-			!isGeneratedStatusReference(node) {
+		if edge.Excerpt == nil || !isGeneratedStatusReference(node) {
+			continue
+		}
+		if head := edge.Source().Head; head != "" {
+			if node.Kind == "comment" && refs.ExcerptWindowCut(head) {
+				bodies = append(bodies, node.ID)
+			}
+			continue
+		}
+		if node.ChangedVersion <= 0 {
 			continue
 		}
 		if kind, _, _, ok := refs.ParseItemBlockNode(node.ID); !ok || kind != refs.ItemComment {
@@ -1057,7 +1075,7 @@ func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []ref
 		}
 		revisions[node.ID] = node.ChangedVersion
 	}
-	return refs.ItemBlockTextsAt(ctx, q, refs.ItemComment, revisions)
+	return refs.ItemTextsAt(ctx, q, refs.ItemComment, revisions, bodies)
 }
 
 func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {

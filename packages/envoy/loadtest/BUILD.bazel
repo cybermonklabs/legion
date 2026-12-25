@@ -7,6 +7,12 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # gazelle:exclude replay_seed_db_test.go
 # gazelle:exclude seed_db_fixture_test.go
 
+# keep
+DISPATCH_DB = [
+    "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
+    "TestTheReadLimitsPreflightPassesOnARealDispatch",
+]
+
 # gazelle:exclude accept_test.go
 # gazelle:exclude recovery_test.go
 # keep
@@ -40,6 +46,7 @@ go_library(
         "events.go",
         "guard.go",
         "hold_check.go",
+        "listener_census.go",
         "live.go",
         "lockprobe.go",
         "locksampler.go",
@@ -67,9 +74,12 @@ go_library(
         "pgwire.go",
         "plandocs.go",
         "proxy.go",
+        "read_limits_verdict.go",
+        "readers.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
+        "refs_census.go",
         "relay.go",
         "replay_anchor.go",
         "replay_bundle.go",
@@ -91,11 +101,17 @@ go_library(
         "restart.go",
         "restartreport.go",
         "rooms.go",
+        "route_seed_ids.go",
         "routes.go",
         "run.go",
         "sample.go",
         "schedule.go",
         "seed.go",
+        "seed_asks.go",
+        "seed_asks_census.go",
+        "seed_asks_plan.go",
+        "seed_asks_refs.go",
+        "seed_asks_verify.go",
         "seed_polls.go",
         "seed_polls_check.go",
         "seed_polls_write.go",
@@ -124,15 +140,19 @@ go_library(
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asks",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
@@ -150,6 +170,7 @@ go_library(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
         "@org_golang_x_sync//errgroup",
+        "@org_golang_x_time//rate",
     ],
 )
 
@@ -216,7 +237,7 @@ go_test(
         "replay_reconstruction_fixture_test.go",
     ],
     embed = [":loadtest_lib"],
-    deps = ["//packages/envoy/internal/dispatch/model"],
+    deps = ["//packages/envoy/dispatchwire/documents"],
 )
 
 go_test(
@@ -226,8 +247,10 @@ go_test(
         "cloudsqlcpu_test.go",
         "durable_probe_test.go",
         "events_test.go",
+        "fixture_json_test.go",
         "guard_test.go",
         "hold_check_test.go",
+        "listener_census_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
@@ -237,44 +260,84 @@ go_test(
         "opendocs_monitoring_test.go",
         "opendocs_series_test.go",
         "pgpoll_test.go",
+        "read_limits_mix_test.go",
+        "read_limits_preflight_test.go",
+        "read_limits_verdict_test.go",
+        "readers_test.go",
+        "refs_census_test.go",
         "replay_bundle_requests_test.go",
         "replay_request_sizes_test.go",
+        "route_counts_test.go",
         "run_test.go",
+        "seed_asks_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(DISPATCH_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "asks-census-2026-12-03.json",  # keep
         "cluster/manifests/oidc-issuer.yaml",  # keep
+        "common.sh",  # keep
+        "listener-census-2026-12-03.json",  # keep
         "open-docs-2026-11-30.json",  # keep
+        "read-limits.sh",  # keep
         "routes-polls.txt",  # keep
+        "routes-read-limits.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
+        "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
     env = {
-        "ENVOY_TEST_BINARIES": json.encode({
-            "command": "envoy-listener",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-            }],
-        }),
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "envoy-listener",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                }],
+            },
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
+        ]),
     },  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/listenerclient",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -342,6 +405,17 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     deps = ["@com_github_google_pprof//profile"],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_dispatch_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(DISPATCH_DB),
+    ],
+    services = ["postgres"],
 )
 
 # gazelle:exclude ref_seed_cases_test.go
@@ -585,6 +659,7 @@ go_test(
         "cgroup_report_cases_test.go",
         "cgroup_test.go",
         "curves_test.go",
+        "fixture_json_test.go",
     ],
     embed = [":loadtest_lib"],
 )

@@ -1,6 +1,7 @@
 package inboxsql
 
 import (
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -29,20 +30,18 @@ func DocumentRolePredicate(alias, role string) string {
 		alias += "."
 	}
 	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
-		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
+		alias + `issue_key is not null and ` + alias + `slug = '` + documentwire.RoleDocumentSlugs[role] + `'))`
 }
 
 // AliasedVerificationRole is the same predicate for the Verification document of a query whose
 // artifacts table is aliased `a`: the issue read, the coverage read and the check resolver all join
 // it that way.
-var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerification)
+var AliasedVerificationRole = DocumentRolePredicate("a", documentwire.ArtifactRoleVerification)
 
 // IssueGateRoot uses the project prefix of the issue row aliased i. A parent in another
 // project does not remove the issue from its own project's gate.
 const IssueGateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
 
-// gateStoredSteps is the project's stored list without the retired `decisions` step, as every
-// read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
 // kept for one release: check-narrowings
 const gateStoredSteps = `case when p.gated_steps = array['` + RetiredDecisionsStep + `']::text[] then array['` + model.GatedStepSpec + `']::text[] ` +
 	`else array_remove(p.gated_steps, '` + RetiredDecisionsStep + `') end`
@@ -101,8 +100,6 @@ var GateVersions = GateArtifactsTerms + `
 	from gate_issues i left join gate_artifacts d on d.key = i.key
 `
 
-// openApprovalAsksSelect is the select list shared by the present and historical request reads,
-// in scanOpenApprovalRequests order.
 const openApprovalAsksSelect = `
 		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + WaitingOnExpression
 

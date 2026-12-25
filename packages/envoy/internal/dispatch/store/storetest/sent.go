@@ -1,15 +1,19 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
+	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,9 +22,44 @@ import (
 const PoolPing = "-- ping"
 
 type SentStatements struct {
-	mu    sync.Mutex
-	sent  []SentStatement
-	blind []string
+	mu             sync.Mutex
+	sent           []SentStatement
+	trips          []RoundTrip
+	blind          []string
+	nextConnection int
+}
+
+type RoundTripKind string
+
+const (
+	RoundTripStartup  RoundTripKind = "startup"
+	RoundTripSync     RoundTripKind = "sync"
+	RoundTripSimple   RoundTripKind = "simple"
+	RoundTripFunction RoundTripKind = "function"
+)
+
+type RoundTrip struct {
+	Kind            RoundTripKind
+	Connection      int
+	ApplicationName string
+	Statements      []SentStatement
+	Prepared        []string
+	Closes          int
+	Refused         []RefusedStatement
+}
+
+type RefusalPhase string
+
+const (
+	RefusalParse    RefusalPhase = "parse"
+	RefusalDescribe RefusalPhase = "describe"
+	RefusalBind     RefusalPhase = "bind"
+)
+
+type RefusedStatement struct {
+	SQL   string
+	Phase RefusalPhase
+	Code  string
 }
 
 type SentStatement struct {
@@ -28,9 +67,19 @@ type SentStatement struct {
 	Failed          bool
 	Code            string
 	ResultBytes     int
+	Rows            int
+	MaxColumnBytes  int
 	ConnectionFirst bool
+	oids            []uint32
 	formats         []int16
 	values          [][]byte
+}
+
+// ConnectHook reports whether s is the connect hook's record of the session's default
+// statement_timeout (store.RecordDefaultStatementTimeoutQuery), the first statement of each
+// connection a pool opens and none of a read's own.
+func (s SentStatement) ConnectHook() bool {
+	return s.ConnectionFirst && s.SQL == store.RecordDefaultStatementTimeoutQuery
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -55,6 +104,67 @@ func (s SentStatement) Int8(index int) (int64, bool) {
 	return number, err == nil
 }
 
+var sentArrayCast = regexp.MustCompile(`(?i)\$([1-9][0-9]*)\s*::\s*(?:pg_catalog\.)?(?:text|uuid)\s*\[\s*\]`)
+
+var sentTypeMaps = sync.Pool{New: func() any { return pgtype.NewMap() }}
+
+func (s SentStatement) Strings(index int) ([]string, bool) {
+	if index < 0 || index >= len(s.values) || s.values[index] == nil {
+		return nil, false
+	}
+	value, format := s.values[index], s.format(index)
+	var oid uint32
+	if index < len(s.oids) {
+		oid = s.oids[index]
+	}
+	if oid == 0 {
+		oid = inferredArrayOID(s.SQL, index, format, value)
+	}
+	if oid != pgtype.TextArrayOID && oid != pgtype.UUIDArrayOID {
+		return nil, false
+	}
+	if format == pgtype.TextFormatCode {
+		oid = pgtype.TextArrayOID
+	}
+	var array pgtype.Array[pgtype.Text]
+	types := sentTypeMaps.Get().(*pgtype.Map)
+	err := types.Scan(oid, format, value, &array)
+	sentTypeMaps.Put(types)
+	if err != nil || len(array.Dims) > 1 {
+		return nil, false
+	}
+	result := make([]string, len(array.Elements))
+	for i, element := range array.Elements {
+		if !element.Valid {
+			return nil, false
+		}
+		result[i] = element.String
+	}
+	return result, true
+}
+
+func inferredArrayOID(sql string, index int, format int16, value []byte) uint32 {
+	switch format {
+	case pgtype.BinaryFormatCode:
+		if len(value) >= 12 {
+			switch binary.BigEndian.Uint32(value[8:12]) {
+			case pgtype.TextOID:
+				return pgtype.TextArrayOID
+			case pgtype.UUIDOID:
+				return pgtype.UUIDArrayOID
+			}
+		}
+	case pgtype.TextFormatCode:
+		number := strconv.Itoa(index + 1)
+		for _, match := range sentArrayCast.FindAllStringSubmatch(sql, -1) {
+			if match[1] == number {
+				return pgtype.TextArrayOID
+			}
+		}
+	}
+	return 0
+}
+
 func (s SentStatement) format(index int) int16 {
 	switch {
 	case len(s.formats) == 0:
@@ -72,6 +182,29 @@ func (r *SentStatements) Statements() []SentStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]SentStatement(nil), r.sent...)
+}
+
+func (r *SentStatements) RoundTrips() []RoundTrip {
+	return r.RoundTripsSince(0)
+}
+
+func (r *SentStatements) RoundTripCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.trips)
+}
+
+func (r *SentStatements) RoundTripsSince(from int) []RoundTrip {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	trips := slices.Clone(r.trips[from:])
+	for i := range trips {
+		trip := &trips[i]
+		trip.Statements = slices.Clone(trip.Statements)
+		trip.Prepared = slices.Clone(trip.Prepared)
+		trip.Refused = slices.Clone(trip.Refused)
+	}
+	return trips
 }
 
 func (r *SentStatements) Blind() []string {
@@ -92,9 +225,22 @@ func (r *SentStatements) blindTo(what string) {
 	r.mu.Unlock()
 }
 
-func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store.Store {
+type SentStoreOption func(*pgxpool.Config)
+
+func SentStoreWithMaxConns(maxConns int32) SentStoreOption {
+	return func(config *pgxpool.Config) {
+		config.MaxConns = maxConns
+		config.MinConns = min(config.MinConns, maxConns)
+		config.MinIdleConns = min(config.MinIdleConns, maxConns)
+	}
+}
+
+func SentStore(t testing.TB, database *store.Store, sent *SentStatements, options ...SentStoreOption) *store.Store {
 	t.Helper()
 	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
+		for _, option := range options {
+			option(config)
+		}
 		config.ConnConfig.TLSConfig = nil
 		for _, fallback := range config.ConnConfig.Fallbacks {
 			fallback.TLSConfig = nil
@@ -129,6 +275,7 @@ type sent struct {
 	name        string
 	statement   string
 	query       string
+	oids        []uint32
 	object      byte
 	formats     []int16
 	values      [][]byte
@@ -137,31 +284,48 @@ type sent struct {
 	resultBytes int
 }
 
+type sentPrepared struct {
+	query string
+	oids  []uint32
+	id    uint64
+}
+
+type sentPortal struct {
+	SentStatement
+	preparedID uint64
+}
+
 type sendingConn struct {
 	net.Conn
-	recorder   *SentStatements
-	mu         sync.Mutex
-	written    []byte
-	answered   []byte
-	started    bool
-	greeted    bool
-	lost       bool
-	ran        bool
-	waiting    []sent
-	discarding bool
-	copying    bool
-	prepared   map[string]string
-	portals    map[string]SentStatement
+	recorder       *SentStatements
+	mu             sync.Mutex
+	written        []byte
+	answered       []byte
+	started        bool
+	greeted        bool
+	lost           bool
+	ran            bool
+	waiting        []sent
+	discarding     bool
+	copying        bool
+	prepared       map[string]sentPrepared
+	portals        map[string]sentPortal
+	trip           RoundTrip
+	rows           int
+	maxColumn      int
+	nextPreparedID uint64
+	listedPrepared []uint64
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
-	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
-}
-
-func (c *sendingConn) record(statement SentStatement) {
-	statement.ConnectionFirst = !c.ran
-	c.ran = true
-	c.recorder.record(statement)
+	recorder.mu.Lock()
+	recorder.nextConnection++
+	number := recorder.nextConnection
+	recorder.mu.Unlock()
+	return &sendingConn{
+		Conn: conn, recorder: recorder, prepared: map[string]sentPrepared{}, portals: map[string]sentPortal{},
+		trip: RoundTrip{Connection: number},
+	}
 }
 
 func (c *sendingConn) Write(p []byte) (int, error) {
@@ -204,6 +368,21 @@ func (c *sendingConn) readWritten(p []byte) {
 			case cancelRequestCode:
 			default:
 				c.started = true
+				parameters := c.written[startupHeaderBytes:length]
+				for len(parameters) > 1 {
+					key, rest, ok := bytes.Cut(parameters, []byte{0})
+					if !ok {
+						break
+					}
+					value, rest, ok := bytes.Cut(rest, []byte{0})
+					if !ok {
+						break
+					}
+					if string(key) == "application_name" {
+						c.trip.ApplicationName = string(value)
+					}
+					parameters = rest
+				}
 			}
 			c.written = c.written[length:]
 			continue
@@ -282,7 +461,7 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("a Parse that does not decode: %v", err))
 			return
 		}
-		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query})
+		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query, oids: parse.ParameterOIDs})
 	case 'B':
 		var bind pgproto3.Bind
 		if err := bind.Decode(body); err != nil {
@@ -352,6 +531,7 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	if !c.greeted {
 		if kind == 'Z' {
 			c.greeted = true
+			c.endTrip(RoundTripStartup)
 		}
 		return
 	}
@@ -371,15 +551,20 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	case kind == 'Z':
 		c.readyForQuery(body)
 	case kind == '1' && head.kind == 'P':
-		c.prepared[head.name] = head.query
+		c.nextPreparedID++
+		c.prepared[head.name] = sentPrepared{query: head.query, oids: head.oids, id: c.nextPreparedID}
+		c.listPrepared(head.query, c.nextPreparedID)
 		c.done()
 	case kind == '2' && head.kind == 'B':
-		query, known := c.prepared[head.statement]
+		statement, known := c.prepared[head.statement]
 		if !known {
 			c.lose(fmt.Sprintf("a BindComplete for the statement %q, which the server never acknowledged preparing", head.statement))
 			return
 		}
-		c.portals[head.name] = SentStatement{SQL: query, formats: head.formats, values: head.values}
+		c.portals[head.name] = sentPortal{
+			SentStatement: SentStatement{SQL: statement.query, oids: statement.oids, formats: head.formats, values: head.values},
+			preparedID:    statement.id,
+		}
 		c.done()
 	case kind == '3' && head.kind == 'C':
 		if head.object == 'S' {
@@ -387,9 +572,22 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		} else {
 			delete(c.portals, head.name)
 		}
+		c.trip.Closes++
 		c.done()
 	case kind == 't' && head.kind == 'D' && head.object == 'S':
+		var params pgproto3.ParameterDescription
+		if err := params.Decode(body); err != nil {
+			c.lose(fmt.Sprintf("a ParameterDescription that does not decode: %v", err))
+			return
+		}
+		if statement, known := c.prepared[head.name]; known {
+			statement.oids = params.ParameterOIDs
+			c.prepared[head.name] = statement
+		}
 	case (kind == 'T' || kind == 'n') && head.kind == 'D':
+		if query, id := c.described(head); id != 0 && !slices.Contains(c.listedPrepared, id) {
+			c.listPrepared(query, id)
+		}
 		c.done()
 	case (kind == 'C' || kind == 'I' || kind == 's') && head.kind == 'E':
 		portal, bound := c.portals[head.name]
@@ -398,22 +596,83 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			return
 		}
 		portal.ResultBytes = head.resultBytes
-		c.record(portal)
+		c.record(portal.SentStatement)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
 		c.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
 		head.resultBytes = 0
 	case kind == 'V' && head.kind == 'F':
-		c.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
+		c.record(SentStatement{SQL: functionCallSQL(head.function)})
 	case kind == 'G' && (head.kind == 'E' || head.kind == 'Q'):
 		c.copyIn()
 	case kind == 'D' && (head.kind == 'E' || head.kind == 'Q'):
 		head.resultBytes += messageHeaderBytes + len(body)
+		c.dataRow(body)
 	case (kind == 'H' || kind == 'W' || kind == 'd' || kind == 'c') && (head.kind == 'E' || head.kind == 'Q'):
 	case kind == 'T' && head.kind == 'Q':
 	default:
 		c.lose(fmt.Sprintf("a %q message from the server, which the %q waiting for an answer does not expect", kind, head.kind))
 	}
+}
+
+func functionCallSQL(oid uint32) string {
+	return fmt.Sprintf("a call of the function with object id %d", oid)
+}
+
+func (c *sendingConn) described(message *sent) (string, uint64) {
+	if message.object == 'S' {
+		statement := c.prepared[message.name]
+		return statement.query, statement.id
+	}
+	portal := c.portals[message.name]
+	return portal.SQL, portal.preparedID
+}
+
+func (c *sendingConn) listPrepared(sql string, id uint64) {
+	c.trip.Prepared = append(c.trip.Prepared, sql)
+	c.listedPrepared = append(c.listedPrepared, id)
+}
+
+func (c *sendingConn) dataRow(body []byte) {
+	if len(body) >= 2 {
+		columns := int(binary.BigEndian.Uint16(body))
+		body = body[2:]
+		longest := 0
+		for ; columns > 0 && len(body) >= 4; columns-- {
+			length := int(int32(binary.BigEndian.Uint32(body)))
+			body = body[4:]
+			if length < -1 || length > len(body) {
+				break
+			}
+			if length >= 0 {
+				longest = max(longest, length)
+				body = body[length:]
+			}
+		}
+		if columns == 0 && len(body) == 0 {
+			c.rows++
+			c.maxColumn = max(c.maxColumn, longest)
+			return
+		}
+	}
+	c.lose("a DataRow whose column lengths do not match its body")
+}
+
+func (c *sendingConn) record(statement SentStatement) {
+	statement.Rows, statement.MaxColumnBytes = c.rows, c.maxColumn
+	statement.ConnectionFirst = !c.ran
+	c.rows, c.maxColumn, c.ran = 0, 0, true
+	c.recorder.record(statement)
+	c.trip.Statements = append(c.trip.Statements, statement)
+}
+
+func (c *sendingConn) endTrip(kind RoundTripKind) {
+	c.trip.Kind = kind
+	c.recorder.mu.Lock()
+	c.recorder.trips = append(c.recorder.trips, c.trip)
+	c.recorder.mu.Unlock()
+	c.trip = RoundTrip{Connection: c.trip.Connection, ApplicationName: c.trip.ApplicationName}
+	c.listedPrepared = c.listedPrepared[:0]
 }
 
 func (c *sendingConn) done() {
@@ -479,15 +738,24 @@ func (c *sendingConn) refused(body []byte) {
 			c.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
 			head.refused = true
 		case 'F':
-			c.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
+			c.record(SentStatement{SQL: functionCallSQL(head.function), Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'E':
-			statement, bound := c.portals[head.name]
+			portal, bound := c.portals[head.name]
+			statement := portal.SentStatement
 			if !bound {
 				statement = SentStatement{SQL: fmt.Sprintf("the portal %q, which the server never acknowledged binding", head.name)}
 			}
 			statement.Failed, statement.Code, statement.ResultBytes = true, refusal.Code, head.resultBytes
 			c.record(statement)
+		case 'P':
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: head.query, Phase: RefusalParse, Code: refusal.Code})
+		case 'D':
+			query, _ := c.described(head)
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: query, Phase: RefusalDescribe, Code: refusal.Code})
+		case 'B':
+			statement := c.prepared[head.statement]
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: statement.query, Phase: RefusalBind, Code: refusal.Code})
 		}
 	}
 	if ends {
@@ -516,6 +784,14 @@ func (c *sendingConn) readyForQuery(body []byte) {
 		return
 	}
 	c.done()
+	switch head.kind {
+	case 'S':
+		c.endTrip(RoundTripSync)
+	case 'Q':
+		c.endTrip(RoundTripSimple)
+	case 'F':
+		c.endTrip(RoundTripFunction)
+	}
 	if head.kind == 'Q' {
 		delete(c.prepared, "")
 		delete(c.portals, "")

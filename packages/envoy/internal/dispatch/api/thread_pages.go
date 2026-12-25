@@ -189,8 +189,6 @@ var commentThreadPageQuery = `
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )` + selectThreadPage
 
-// Historical replies can point to other replies. Walk only the descendants
-// of this artifact page's selected roots, without changing unscoped pages.
 const scopedCommentThreadRows = `
  with recursive thread_ids as (
   select id from comments where id = any($1::uuid[]) and issue_key = $2 and ask_id is null
@@ -347,9 +345,9 @@ var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
-  join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
-  order by picked.pos`
+	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + ` ` + askReadFromByKey + `
+		where a.id = any($1::uuid[])
+		order by array_position($1::uuid[], a.id)`
 )
 
 func askThreadPageStatement(stateFilter string) string {
@@ -389,21 +387,35 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	asks, lastReplies, err := queryAskReads(ctx, pool, who, askThreadRowsQuery, selected.ids())
-	if err != nil {
+	ids := selected.ids()
+	var stage pgx.Batch
+	var asks []model.Ask
+	var lastReplies map[string]model.AskLastReply
+	queueAskReads(&stage, &asks, &lastReplies, askThreadRowsQuery, ids)
+	var threads *listedAskThreadRows
+	if withThread {
+		threads = &listedAskThreadRows{includeAnswers: true}
+	}
+	apply := queueAskListDetails(ctx, &stage, who, ids, threads, trees)
+	if err := pool.SendBatchInOneTrip(ctx, &stage).Close(); err != nil {
 		return askThreadPage{}, err
 	}
-	reads, err := s.shapeIssueAskRows(ctx, who, asks, lastReplies, withThread, trees)
-	if err != nil {
+	if err := apply(askReadPointers(asks)); err != nil {
 		return askThreadPage{}, err
 	}
+	if threads != nil {
+		if err := s.completeListedAskThreads(ctx, nil, who, ids, threads, trees); err != nil {
+			return askThreadPage{}, err
+		}
+	}
+	reads := s.shapeIssueAskRows(ctx, asks, lastReplies, threads, trees)
 	for i, read := range reads {
 		result.Threads = append(result.Threads, askThreadRow{issueAskRow: read, LastActivityAt: selected.positions[i].activity()})
 	}
 	return result, nil
 }
 
-func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []model.Ask, lastReplies map[string]model.AskLastReply, withThread, trees bool) ([]issueAskRow, error) {
+func (s *server) shapeIssueAskRows(ctx context.Context, asks []model.Ask, lastReplies map[string]model.AskLastReply, threads *listedAskThreadRows, trees bool) []issueAskRow {
 	reader := s.readDisplayTrees(ctx, trees)
 	rows := make([]issueAskRow, len(asks))
 	for i, ask := range asks {
@@ -412,12 +424,11 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 		if reply, ok := lastReplies[ask.ID]; ok {
 			rows[i].LastReply = &reply
 		}
-	}
-	if withThread {
-		if err := s.attachIssueAskThreads(ctx, who, rows, reader); err != nil {
-			return nil, err
+		if threads != nil {
+			thread := threads.shape(ask.ID, reader)
+			rows[i].Thread = &thread
 		}
 	}
 	reader.resolve()
-	return rows, nil
+	return rows
 }

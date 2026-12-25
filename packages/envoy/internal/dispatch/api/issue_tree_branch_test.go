@@ -376,7 +376,6 @@ func TestTreeRootCommentWindows(t *testing.T) {
 	issue := createAtCutIssue(t, handler, "TRWN", "Two comment windows", nil)
 	var want []string
 	for n := range 255 {
-		// Explicit UUIDs make the expected times and membership independent of tree sorting.
 		want = append(want, fmt.Sprintf("00000000-0000-4000-8000-%012d", n))
 	}
 	seedExec(t, database, "write 255 visible root comments in order", `
@@ -483,5 +482,21 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 	}
 	if !slices.Equal(got, want[50:]) || tail.Cursor != nil {
 		t.Fatalf("the reply continuation changed membership or did not end: got %v, want %v", got, want[50:])
+	}
+}
+
+func TestATreeCursorADeployedBuildIssuedIsTaken(t *testing.T) {
+	t.Parallel()
+	for name, issued := range map[string]struct {
+		who    model.Actor
+		reader string
+	}{
+		"a person":               {model.Actor{Kind: "user", ID: "alice"}, "05fe03c16337516e073abfaf44cfc070"},
+		"a credential of nobody": {model.Actor{}, "879752336dd135e976a27c70c84f68e1"},
+	} {
+		cursor := treeCursor{Issue: "TRBR-1", Branch: "b-1", Reader: issued.reader}
+		if _, err := parseIssueTreeQuery(issueTreeQuery{Cursor: *cursor.encode()}, issued.who, "TRBR"); err != nil {
+			t.Errorf("%s: a cursor a deployed build issued is refused: %v", name, err)
+		}
 	}
 }

@@ -42,7 +42,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			strings.Replace(valid, " elapsed_ms=12", "", 1),
 			valid + ` caller="unterminated`,
 		}, "\n")
-		got, err := readLatencyLog(strings.NewReader(log), from, to)
+		got, err := readLatencyLog(strings.NewReader(log), from, to, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				elapsed := append(slices.Repeat([]int64{10}, 94), slices.Repeat([]int64{tc.p95}, 4)...)
 				elapsed = append(elapsed, tc.p99, tc.p99)
-				row := latencyRow{key: question, judged: true, rl: &routeLatency{elapsed: elapsed}}
+				row := latencyRow{key: question, rl: &routeLatency{elapsed: elapsed}}
 				row.judge()
 				if len(row.reasons) != tc.failures {
 					t.Errorf("p95 %d, p99 %d: reasons %v, want %d", tc.p95, tc.p99, row.reasons, tc.failures)
@@ -86,7 +86,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			})
 		}
 		for _, n := range []int{1, 2} {
-			row := latencyRow{key: question, judged: true, rl: &routeLatency{elapsed: slices.Repeat([]int64{10}, 1000), fiveXX: n}}
+			row := latencyRow{key: question, rl: &routeLatency{elapsed: slices.Repeat([]int64{10}, 1000), fiveXX: n}}
 			row.judge()
 			if len(row.reasons) != n-1 {
 				t.Errorf("%d server errors out of 1000: reasons %v, want %d", n, row.reasons, n-1)
@@ -111,7 +111,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			{"listed route has no lines", 100, 100, 0, 0, 0, 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				row := latencyRow{key: answers, judged: true, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent},
+				row := latencyRow{key: answers, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent},
 					rl: &routeLatency{elapsed: slices.Repeat([]int64{9}, tc.ok+tc.notModified+tc.rejected),
 						status: map[int]int{200: tc.ok, 304: tc.notModified, 401: tc.rejected}}}
 				row.judge()

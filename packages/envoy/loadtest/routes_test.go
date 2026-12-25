@@ -29,7 +29,7 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		"cli GET /api/v1/references?to={key_ref}":      {"/api/v1/references?to=dispatch%3A%2F%2FLGA-7", false},
 	}
 	for _, route := range mix.Routes {
-		path := route.render(issue, "LGB")
+		path := route.render(issue, "LGB", rand.New(rand.NewPCG(1, 2)))
 		expected, found := want[route.Name]
 		if !found || path != expected.path || route.Person != expected.person {
 			t.Errorf("%s: observed request %q with person=%t, want %+v", route.Name, path, route.Person, expected)
@@ -73,7 +73,7 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 		t.Fatalf("default mix needs more than an issue seed: %v", err)
 	}
 	for _, route := range mix.Routes {
-		path := route.render(seedIssue{Key: "LGA-1", ArtifactID: "artifact-1"}, "LGA")
+		path := route.render(seedIssue{Key: "LGA-1", ArtifactID: "artifact-1"}, "LGA", rand.New(rand.NewPCG(1, 2)))
 		if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "{}") {
 			t.Errorf("%s sends an unresolved request path %q", route.Name, path)
 		}
@@ -229,7 +229,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	if err := checkRouteMixSeed(mix, nil); err != nil {
 		t.Fatalf("issue seed should suffice for {artifact_id}: %v", err)
 	}
-	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP"); got != "/api/v1/artifacts/issue-artifact/text" {
+	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP", rand.New(rand.NewPCG(1, 2))); got != "/api/v1/artifacts/issue-artifact/text" {
 		t.Fatalf("issue request path = %q", got)
 	}
 	seed := routeLoopSeed()

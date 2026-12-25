@@ -195,10 +195,7 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 		}
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
-	var seesStatusProject func(string) bool
-	if viewerHidesRows(ctx) {
-		seesStatusProject = projectSeen(ctx)
-	}
+	seesStatusProject := statusProjectSight(ctx)
 	for owner, owned := range ids {
 		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
 		if err != nil {
@@ -212,6 +209,47 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 		}
 	}
 	return nil
+}
+
+func statusProjectSight(ctx context.Context) func(string) bool {
+	if viewerHidesRows(ctx) {
+		return projectSeen(ctx)
+	}
+	return nil
+}
+
+func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
+	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
+	var ids [len(kinds)][]string
+	for index := range comments {
+		comment := &comments[index]
+		if comment.RepliesToBlock == nil || comment.ReplyBlock != nil {
+			continue
+		}
+		switch replyBlockOwner(*comment.RepliesToBlock) {
+		case refs.ItemAsk:
+			ids[0] = append(ids[0], comment.ID)
+		case refs.ItemComment:
+			ids[1] = append(ids[1], comment.ID)
+		}
+	}
+	var blocks [len(kinds)]map[string]*model.ReplyBlock
+	seesStatusProject := statusProjectSight(ctx)
+	for index, kind := range kinds {
+		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, &blocks[index]); err != nil {
+			return nil, err
+		}
+	}
+	return func() {
+		for index := range comments {
+			comment := &comments[index]
+			for _, byID := range blocks {
+				if block, found := byID[comment.ID]; found {
+					comment.ReplyBlock = block
+				}
+			}
+		}
+	}, nil
 }
 
 func hydrateMessageReplyBlocks(ctx context.Context, q queryer, who model.Actor, messages ...*model.Message) error {

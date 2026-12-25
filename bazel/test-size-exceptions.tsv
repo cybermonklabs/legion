@@ -680,6 +680,8 @@
 //packages/envoy/internal/dispatch/api:api_norace_counted_test	small	moderate	60
 //packages/envoy/internal/dispatch/api:api_norace_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_pg_stat_test	medium	moderate	300
+//packages/envoy/internal/dispatch/api:api_round_trips_at_a_cut_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_48
+//packages/envoy/internal/dispatch/api:api_round_trips_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_47
 //packages/envoy/internal/dispatch/api:api_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_10	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_11	medium	moderate	300
@@ -721,8 +723,6 @@
 //packages/envoy/internal/dispatch/api:api_test_shard_44	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_45	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_46	medium	moderate	300
-//packages/envoy/internal/dispatch/api:api_test_shard_47	medium	moderate	300
-//packages/envoy/internal/dispatch/api:api_test_shard_48	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_5	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_6	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_7	medium	moderate	300

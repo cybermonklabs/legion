@@ -18,6 +18,8 @@ const q10 = `select coalesce(U&"!00e4" UESCAPE '!'.asked_of, 'fallback') from as
 
 const joins = `left join projects p on p.key = coalesce(i.project_key, ar.project_key)` // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the join the rule reads, the project reached through either owner, which is written once, in internal/dispatch/inbox/inboxsql/asks\.go`
 
+const condition = `where p.key = coalesce(i.project_key, ar.project_key)` // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the join the rule reads, the project reached through either owner, which is written once`
+
 // The two-step spelling: coalesce(a.asked_of, i.assignee). // want `^askedofexpr: internal/dispatch/docs/copies\.go spells the rule for which person an ask waits on`
 
 const other = `select coalesce(a.asked_ofx, i.assignee) from asks a`             // allowed: another column, the name read whole

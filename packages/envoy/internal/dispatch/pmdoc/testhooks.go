@@ -9,9 +9,6 @@ import (
 	"sync/atomic"
 )
 
-// createStaged is whether this process creates the elements its manifest stages for the next
-// version (CreateStagedForTest). It is apart from the manifest, so the store's installer, which
-// installs the manifest again at each wake, leaves it as it is.
 var createStaged atomic.Bool
 
 // CreateStagedForTest makes this process create each element its manifest reads but stages for
@@ -22,6 +19,13 @@ var createStaged atomic.Bool
 func CreateStagedForTest() (restore func()) {
 	previous := createStaged.Swap(true)
 	return func() { createStaged.Store(previous) }
+}
+
+// ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
+// next read of each text looks for its tree as a process that holds no tree does. The cache is the
+// whole process's, so a test calls it only where no other test of its process runs beside it.
+func ForgetDisplayTreesForTest() {
+	displayCache().DeleteFunc(func(displayCacheKey) bool { return true })
 }
 
 // UseManifestForTest makes manifest, a schema manifest in blocks.json's format, the one this

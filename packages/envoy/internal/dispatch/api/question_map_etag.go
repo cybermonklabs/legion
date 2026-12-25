@@ -107,7 +107,7 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 }
 
 func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
-	cred, _ := graphstore.ActingCredential(who).([]byte)
+	cred := graphstore.ActingCredentialBytes(who)
 	return fmt.Appendf(nil,
 		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), s.deps.BuildCommit,

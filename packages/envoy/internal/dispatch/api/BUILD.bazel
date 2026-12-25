@@ -21,7 +21,9 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/live",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
@@ -181,6 +183,31 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+ROUND_TRIPS = [
+    "TestTheAskReadsSendEachStageInOneRoundTrip",
+    "TestTheBulkCopiesOfTheRoundTripCorpusHoldTheRowsOfTheHandlersItems",
+    "TestTheBulkCopiesOfTheRoundTripCorpusReadAsTheHandlersItems",
+    "TestTheDisplayTreeReadsSendEachStageInOneRoundTrip",
+    "TestTheInboxDisplayTreeReadsSendEachStageInOneRoundTrip",
+    "TestTheInboxReadsSendEachStageInOneRoundTrip",
+    "TestTheReplyThreadAndCommentReadsSendEachStageInOneRoundTrip",
+]
+
+ROUND_TRIPS_AT_A_CUT = [
+    "TestTheAskReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheAssignedInboxReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheDisplayTreeReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut",
+    "TestTheInboxDisplayTreeReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheInboxReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheLimitedMembersAskReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheOneItemRoundTripCorpusHoldsEachKindAtACut",
+    "TestTheProjectInboxReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheReplyThreadAndCommentReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheSecondPartOfTheRoundTripCorpusHoldsItsAsksAtACut",
+    "TestTheThirdPartOfTheRoundTripCorpusHoldsItsAnswersAtACut",
+]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -191,7 +218,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + ROUND_TRIPS + ROUND_TRIPS_AT_A_CUT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -244,7 +271,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 48,  # keep
+    shards = 46,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -262,6 +289,8 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
@@ -488,6 +517,40 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_round_trips_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ROUND_TRIPS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_round_trips_at_a_cut_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ROUND_TRIPS_AT_A_CUT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
     services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,

@@ -52,8 +52,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 
 	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             14 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             12 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
@@ -68,8 +68,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		meInboxCookieCountsNoTrees:   4,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             5,
+		"bearer-get-ask":             3,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,

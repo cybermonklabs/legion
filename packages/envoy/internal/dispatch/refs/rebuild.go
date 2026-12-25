@@ -243,9 +243,6 @@ func sourceRead(kind, id string) (string, error) {
 	case "artifact":
 		return artifactSourceRead, nil
 	case "ask":
-		// AskIndexedText's rule in SQL (AskBlockHeldSQL): an ask a document block holds writes no
-		// refs rows of its own, so its text is empty here and its question is the document's to
-		// index; an ask whose block has left its document is read whole again.
 		return `select case when ` + AskBlockHeldSQL("a") + ` then '' else a.question end, a.author, coalesce(a.edited_at, a.created_at)
 			from asks a where a.id = $1::uuid`, nil
 	case "comment":
@@ -647,11 +644,20 @@ func HoldsQuestionCandidate(body string, origins text.Origins) bool {
 	return probe.asked
 }
 
-type questionProbe struct {
-	asked bool
+func WritesMention(body string, origins text.Origins) bool {
+	probe := &questionProbe{}
+	located, _ := mentions.Mentions(body, origins, probe)
+	return len(located) > 0 || probe.asked || probe.askedKeys
 }
 
-func (p *questionProbe) Issues(keys []string) (map[string]bool, error) { return nil, nil }
+type questionProbe struct {
+	asked, askedKeys bool
+}
+
+func (p *questionProbe) Issues(keys []string) (map[string]bool, error) {
+	p.askedKeys = true
+	return nil, nil
+}
 
 func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 	p.asked = true

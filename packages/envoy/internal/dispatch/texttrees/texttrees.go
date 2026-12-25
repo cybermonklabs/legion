@@ -9,7 +9,7 @@
 // latest mode keeps for a document. The column is a smallint with no check on its value, so the
 // third mode needed no migration: a body's row is simply a row of mode 2.
 //
-// It is a package of its own, depending on store, pmdoc and model and on nothing else of the
+// It is a package of its own, depending on store and pmdoc and on nothing else of the
 // server, because api is not the only package that writes the table: the architecture importer,
 // which api imports, and the background fill (texttreefill) write it too. Everything each of them
 // needs is here, so each reaches the table the same way, and the one walk of an ask's stored texts
@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -52,7 +53,6 @@ func For(st *store.Store) Table {
 	return New(st.Pool)
 }
 
-// errNoPool is every method's answer on a table with no pool behind it.
 var errNoPool = errors.New("texttrees: no database pool")
 
 // Key is one row's key in text_trees at this build's parser version: the text's sum and the
@@ -212,17 +212,11 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
-// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with,
-// a named method so keyedwrite's Allowed list names the write itself.
 func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes []int16, encoded [][]byte) error {
 	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
 	return err
 }
 
-// storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
-// keeping a row already stored. The version is bound, as ReadStatement's is: an INSERT ... ON
-// CONFLICT DO NOTHING locks only the partition it routes to, whether the version is bound or
-// written out.
 const storeTreesQuery = `
 	insert into text_trees (sum, mode, version, tree)
 	select stored.sum, stored.mode, $1, stored.tree
@@ -230,12 +224,14 @@ const storeTreesQuery = `
 	order by stored.sum, stored.mode
 	on conflict do nothing`
 
-// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it,
-// and the Inbox splices it in over the texts of its page. The version is bound, not written out:
-// text_trees is partitioned by version (store.EnsureTextTreePartition), and a generic plan of
-// this statement, cached by a pooled connection, locks every attached partition and prunes to
-// $1's at run time. Once a retention's detach of a partition has taken its first step, the same
-// cached plan locks only the attached partitions, so no read waits on the partition being dropped
+// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it
+// unnamed (store.Pool.SendBatchInOneTrip), and the Inbox splices it in over the texts of its page.
+// The version is bound, not written out: text_trees is partitioned by version
+// (store.EnsureTextTreePartition), and an unnamed run is planned with $1's value and locks only
+// $1's partition. Under a generic plan, which plan_cache_mode = force_generic_plan forces or a
+// connection that prepares the statement may settle on, it locks every attached partition and
+// prunes at run time; once a retention's detach of a partition has taken its first step, such a
+// plan locks only the attached partitions, so no read waits on the partition being dropped
 // (TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits).
 //
 // OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
@@ -270,7 +266,6 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	for index := range keys {
 		key := &keys[index]
 		mode := int16(key.Mode)
-		// A mode outside the column's range has no row. Do not look up its truncated value.
 		if pmdoc.DisplayMode(mode) != key.Mode {
 			continue
 		}
@@ -281,30 +276,30 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
-	if err != nil {
+	var batch pgx.Batch
+	var stored map[Key]json.RawMessage
+	batch.Queue(ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes).Query(func(rows pgx.Rows) error {
+		var err error
+		stored, err = scanReadKeys(rows, len(seen))
+		return err
+	})
+	if err := t.pool.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
-	defer rows.Close()
-	stored := make(map[Key]json.RawMessage, len(seen))
+	return stored, nil
+}
+
+func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
+	stored := make(map[Key]json.RawMessage, keys)
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
-		// The tree is scanned as the driver's own bytes, which are good only until the next row,
-		// and copied by append: an append's array is as long as the allocation the runtime rounds
-		// it up to, where the scan into a []byte would make one exactly the tree's length. The
-		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree), so this
-		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
 			return nil, fmt.Errorf("read a stored display tree: %w", err)
 		}
-		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	return stored, nil
+	return stored, rows.Err()
 }
