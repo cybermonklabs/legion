@@ -156,17 +156,20 @@ type Recovery struct {
 	// every registered mailbox of the partition: a stream_replaced marker naming ENVOY_MAILBOXES' new
 	// identity at the first sequence past its restored tail; a stream_replaced marker naming a
 	// replaced identity of ENVOY_NOTIFICATIONS at the first sequence the restore may have lost that
-	// the partition never decided, which also goes into the mailbox of each context of the
-	// partition whose head key holds a head, applied or not (StartRebuild); and a retention marker at
-	// the first source after the checkpoint that the stream no longer holds.
+	// the partition never decided (replaced); and a retention marker at the first source after the
+	// checkpoint that the stream no longer holds.
 	Gaps []Marker
 	// held are the partition's copies of the source the restored mailbox stream's newest copy of the
 	// partition names, which that stream holds at or below its restored tail, each sequence by copy
 	// id: the rebuild decides that source again, and takes each of these as stored.
-	held      map[string]uint64
-	sourceGap int
-	open      *listenerwire.FanoutOpenRebuild
-	readAt    time.Time
+	held map[string]uint64
+	// replaced is the stream_replaced marker of a replaced identity of ENVOY_NOTIFICATIONS, nil for
+	// none, which the rebuild also owes each context of the partition whose head key holds a head
+	// and that its core does not hold as registered at its start (StartRebuild); also where the
+	// stored rebuild has settled sources past its start and owes no gap marker before them.
+	replaced *Marker
+	open     *listenerwire.FanoutOpenRebuild
+	readAt   time.Time
 	// reached is the source position of the checkpoint the recovery read, or the source a live
 	// owner had reached (RecoverInPlace): no write of the rebuild settles at or below it (owning).
 	reached uint64
@@ -403,15 +406,18 @@ func (s recoveryStreams) link(recoveryID string) (listenerwire.RecoveryLink, boo
 
 func (r *Recovery) keep(open *listenerwire.FanoutOpenRebuild, links []listenerwire.RecoveryLink, mailboxes string) {
 	r.After = protocol.Position{StreamID: open.StreamID, Seq: open.After}
-	r.Restores, r.Gaps, r.sourceGap, r.open = links, nil, 0, open
-	if open.Progress != nil && *open.Progress > open.After {
+	r.Restores, r.Gaps, r.replaced, r.open = links, nil, nil, open
+	progressed := open.Progress != nil && *open.Progress > open.After
+	if progressed {
 		r.After.Seq = *open.Progress
-	} else {
-		for _, gap := range open.Gaps {
-			r.Gaps = append(r.Gaps, Marker{Kind: string(gap.Kind), Gap: protocol.Position{StreamID: gap.StreamID, Seq: gap.FirstSeq}})
-			if gap.Kind == listenerwire.FanoutRebuildGapKindStreamReplaced && gap.StreamID != mailboxes {
-				r.sourceGap = len(r.Gaps)
-			}
+	}
+	for _, gap := range open.Gaps {
+		m := Marker{Kind: string(gap.Kind), Gap: protocol.Position{StreamID: gap.StreamID, Seq: gap.FirstSeq}}
+		if gap.Kind == listenerwire.FanoutRebuildGapKindStreamReplaced && gap.StreamID != mailboxes {
+			r.replaced = &m
+		}
+		if !progressed {
+			r.Gaps = append(r.Gaps, m)
 		}
 	}
 	r.Through = r.After.Seq
@@ -521,7 +527,7 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 	}
 	if sourceGap != nil {
 		rec.Gaps = append(rec.Gaps, *sourceGap)
-		rec.sourceGap = len(rec.Gaps)
+		rec.replaced = sourceGap
 	}
 	rec.After.Seq = after
 	return restored, nil
@@ -566,6 +572,7 @@ func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm)
 		if err != nil {
 			r.end()
 			w.setHeld(nil, 0)
+			w.oweReplaced(nil, nil)
 			return err
 		}
 		if done {
@@ -592,43 +599,49 @@ type Rebuilding struct {
 }
 
 // StartRebuild starts the rebuild of the partition's copies from rec through arm: it stores rec's
-// gap markers in each registered mailbox of the partition, as arm's core holds it, in rec's order,
-// and the stream_replaced marker of a replaced identity of ENVOY_NOTIFICATIONS also in each context
-// of the partition whose head key holds a head, a registration, a follow, an unfollow, a
-// retirement or a loss mark, whether or not the core applied it, read before the first copy at
+// gap markers in each registered mailbox of the partition, as arm's core holds it, in rec's order;
+// owes the stream_replaced marker of a replaced identity of ENVOY_NOTIFICATIONS
+// (Recovery.replaced) also to each other context of the partition whose head key holds a head, a
+// registration, a follow, an unfollow, a retirement or a loss mark, read before the first copy at
 // the bucket stream's leader on the owner's storage connection (HeadAttempt.PartitionHeads), a
 // bucket whose stream does not exist holding none; and takes the copies the restored mailbox
-// stream holds (Recovery.held) as stored until the rebuild is done. Each store is the writer's: a
-// copy of the source the restored mailbox stream's newest copy of the partition names, which that
-// stream holds at or below its restored tail, is taken as stored there, since a restored stream's
-// duplicate window need not hold its id; and any other copy is stored under its copy id. A failed
-// read or store answers its error and stores nothing more; the boundary is read beside the steps
-// (Step), so nothing of it is read here.
+// stream holds (Recovery.held) as stored until the rebuild is done. The rebuild stores an owed
+// stream_replaced marker right after the first registration marker it stores in that context's
+// mailbox (CopyWriter.Store), and in each mailbox where it stores none, before rebuild_complete
+// (Step): a registration committed before the restore that the core applies only in the rebuild
+// is marked where the delivery-promise model's lateReplacedMarker marks it. Each store is the
+// writer's: a copy of the source the restored mailbox stream's newest copy of the partition names,
+// which that stream holds at or below its restored tail, is taken as stored there, since a
+// restored stream's duplicate window need not hold its id; and any other copy is stored under its
+// copy id. A failed read or store answers its error and stores nothing more; the boundary is read
+// beside the steps (Step), so nothing of it is read here.
 func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm RebuildArm) (*Rebuilding, error) {
 	r := &Rebuilding{w: w, rec: rec, arm: arm, next: rec.After.Seq + 1, boundary: make(chan uint64, 1)}
 	registered, err := registeredMailboxes(arm)
 	if err != nil {
 		return nil, err
 	}
-	w.setHeld(nil, rec.owning())
-	for i, m := range rec.Gaps {
-		mailboxes := registered
-		if i+1 == rec.sourceGap {
-			if mailboxes, err = w.headMailboxes(ctx, arm, registered); err != nil {
-				w.setHeld(nil, 0)
-				return nil, err
-			}
+	var owed []string
+	if rec.replaced != nil {
+		if owed, err = w.headMailboxes(ctx, arm, registered); err != nil {
+			return nil, err
 		}
-		if err := w.storeIn(ctx, mailboxes, m); err != nil {
+	}
+	w.setHeld(nil, rec.owning())
+	for _, m := range rec.Gaps {
+		if err := w.storeIn(ctx, registered, m); err != nil {
 			w.setHeld(nil, 0)
 			return nil, err
 		}
 	}
 	w.setHeld(rec.held, rec.owning())
+	w.oweReplaced(owed, rec.replaced)
 	r.ctx, r.end = context.WithCancel(w.owner.Context())
 	return r, nil
 }
 
+// headMailboxes are the mailboxes of the partition's contexts whose head key holds a head and that
+// registered does not name, in order.
 func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, registered []string) ([]string, error) {
 	reader := &HeadAttempt{o: w.owner, h: w.owner.h}
 	keys, err := reader.PartitionHeads(ctx, w.owner.cfg.Partition, arm.Partitions())
@@ -638,7 +651,7 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 	case err != nil:
 		return nil, fmt.Errorf("store: read the head keys of partition %d before the stream_replaced marker: %w", w.owner.cfg.Partition, err)
 	}
-	mailboxes := slices.Clone(registered)
+	var mailboxes []string
 	for _, key := range keys {
 		if key.Head == nil {
 			continue
@@ -647,7 +660,7 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 		if err != nil {
 			return nil, err
 		}
-		if !slices.Contains(mailboxes, mailbox) {
+		if !slices.Contains(registered, mailbox) && !slices.Contains(mailboxes, mailbox) {
 			mailboxes = append(mailboxes, mailbox)
 		}
 	}
@@ -658,9 +671,10 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 // Step hands the arm the next message of ENVOY_NOTIFICATIONS after the last it handed, read at the
 // stream's leader, as a source of rec.Chain's identity, and reports false, through rec.Through once
 // the rebuild knows it; once the rebuild has passed rec.Through, the arm stores the open rebuild
-// with that boundary (RebuildArm.StoreBoundary), and then the step stores a rebuild_complete marker
-// of each recovery id of rec.Restores in each mailbox registered then, after the rebuilt copies,
-// and reports true from then on. An error leaves the step to be taken again.
+// with that boundary (RebuildArm.StoreBoundary), and then the step stores the stream_replaced
+// marker in each mailbox the rebuild still owes it (StartRebuild) and a rebuild_complete marker of
+// each recovery id of rec.Restores in each mailbox registered then, after the rebuilt copies, and
+// reports true from then on. An error leaves the step to be taken again.
 //
 // Where rec holds no boundary yet, the step takes the boundary the read beside the steps found, if
 // it has found one, and otherwise starts that read where none runs (awaitBoundary), under the
@@ -720,6 +734,11 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	if r.rec.open != nil {
 		if err := r.arm.StoreBoundary(ctx); err != nil {
 			return false, fmt.Errorf("store: store the restore boundary %d before rebuild_complete: %w", r.rec.Through, err)
+		}
+	}
+	for _, mailbox := range r.w.owedReplaced() {
+		if err := r.w.storeReplaced(ctx, mailbox); err != nil {
+			return false, err
 		}
 	}
 	var completes []Marker
@@ -803,6 +822,49 @@ func (w *CopyWriter) setHeld(held map[string]uint64, owning uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.held, w.rebuildOwning = held, owning
+}
+
+// oweReplaced sets the stream_replaced marker m, nil for none, that the rebuild under way owes each
+// of mailboxes (CopyWriter.replaced).
+func (w *CopyWriter) oweReplaced(mailboxes []string, m *Marker) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.replaced = nil
+	if m == nil || len(mailboxes) == 0 {
+		return
+	}
+	w.replaced = make(map[string]Marker, len(mailboxes))
+	for _, mailbox := range mailboxes {
+		owed := *m
+		owed.Mailbox = mailbox
+		w.replaced[mailbox] = owed
+	}
+}
+
+// owedReplaced are the mailboxes the rebuild under way still owes its stream_replaced marker, in
+// order.
+func (w *CopyWriter) owedReplaced() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Sorted(maps.Keys(w.replaced))
+}
+
+// storeReplaced stores the stream_replaced marker the rebuild under way owes mailbox, where it owes
+// one, and owes it no more once it is stored.
+func (w *CopyWriter) storeReplaced(ctx context.Context, mailbox string) error {
+	w.mu.Lock()
+	m, ok := w.replaced[mailbox]
+	w.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	if _, err := w.StoreMarker(ctx, m); err != nil {
+		return fmt.Errorf("store: store the %s marker in %s: %w", m.Kind, mailbox, err)
+	}
+	w.mu.Lock()
+	delete(w.replaced, mailbox)
+	w.mu.Unlock()
+	return nil
 }
 
 // storeInRegistered stores each of markers in each registered mailbox of the partition, as arm's

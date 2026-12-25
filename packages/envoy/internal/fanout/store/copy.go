@@ -137,6 +137,9 @@ type CopyWriter struct {
 	// rebuildOwning is the source that owns the rebuild under way's writes as far as the rebuild
 	// knows its end (Recovery.owning); 0 outside a rebuild.
 	rebuildOwning uint64
+	// replaced are, by mailbox, the stream_replaced marker the rebuild under way owes a context its
+	// core did not hold as registered at the rebuild's start (StartRebuild); nil outside a rebuild.
+	replaced map[string]Marker
 	// tips are the newest messages stored or confirmed on each mailbox subject since its latest
 	// term marker, including a marker after an in-place restore (tipOf).
 	tips       map[string]mailboxTip
@@ -217,10 +220,11 @@ func (w *CopyWriter) countRefused(position protocol.Position) {
 // write.Source, whose stored subject is write.OriginSubject: its publication digest is computed
 // from src's stated sender (native.StatedSender), its publication id (native.SourcePublicationID)
 // of its position in the stream that first stored it (firstStored) and that subject, read for the
-// digest alone. A marker is write's registration or repository_withheld marker. src owns the
-// write: a nonce key the write needs settles with it, or, during a rebuild, with the later of it and
-// the source past the rebuild's end (recordNonce, Recovery). A stopped owner stores nothing and
-// answers its stop.
+// digest alone. A marker is write's registration or repository_withheld marker; during a rebuild a
+// registration marker is followed by the stream_replaced marker the rebuild owes its mailbox
+// (StartRebuild). src owns the write: a nonce key the write needs settles with it, or, during a
+// rebuild, with the later of it and the source past the rebuild's end (recordNonce, Recovery). A
+// stopped owner stores nothing and answers its stop.
 func (w *CopyWriter) Store(ctx context.Context, write protocol.Write, src protocol.Source) (uint64, error) {
 	return w.storeOwned(ctx, write, src, src.Seq)
 }
@@ -235,7 +239,11 @@ func (w *CopyWriter) storeOwned(ctx context.Context, write protocol.Write, src p
 		mw.owning = owning
 		return w.store(ctx, mw)
 	case protocol.WriteMarker:
-		return w.storeMarker(ctx, markerOf(write), owning)
+		seq, err := w.storeMarker(ctx, markerOf(write), owning)
+		if err != nil || write.Marker != native.MarkerRegistration {
+			return seq, err
+		}
+		return seq, w.storeReplaced(ctx, write.Mailbox)
 	}
 	return 0, fmt.Errorf("store: a %s write goes to no session mailbox", write.Kind)
 }

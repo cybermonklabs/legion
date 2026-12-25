@@ -112,3 +112,37 @@ func TestARestoredIdentityMarksEveryContextWhoseHeadHoldsARecord(t *testing.T) {
 		}
 	}
 }
+
+// A context whose registration committed before a restore of ENVOY_NOTIFICATIONS and that the
+// partition had not applied gets the restore's stream_replaced marker right after the registration
+// marker the rebuild stores for it, where the delivery-promise model's lateReplacedMarker stores
+// it, and a context the partition held as registered gets it at the rebuild's start. Context c1
+// follows a topic, and owner A copies s1 and checkpoints it; context c2's registration commits and
+// is confirmed, and A decides neither of its records; ENVOY_NOTIFICATIONS is snapshotted, and s2 is
+// stored and lost with the restore, which gives the stream a new identity. Owner B recovers: c1's
+// mailbox holds its registration marker, the copy of s1, the stream_replaced marker and then
+// rebuild_complete; c2's holds its registration marker, the stream_replaced marker naming the
+// replaced identity, and then rebuild_complete.
+func TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegistrationMarker(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	c1 := ctxN(1)
+	r.register(t, aArm, c1, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	c2 := fanouttest.ContextHeads(t, r.ops).Context(sid(0), native.ProjectScopePerson, false, project)
+	r.records[c2.Register(restoreTopic)] = registrationOf(restoreTopic)
+	snap := r.snapshot(t, bus.Stream)
+	r.publish(t, restoreTopic, bus.Stream)
+	old := r.streamID(t, bus.Stream)
+	link := r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications-1")
+
+	_, bw := r.owner(t, 1, holderB)
+	r.recoverAndRebuild(t, bw, aArm.State())
+	r.requireLog(t, mailboxOf(t, sid(0), c1),
+		native.MarkerRegistration, copyAt(old, s1), "gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
+	mailbox := mailboxOf(t, c2.SID, c2.Ctx)
+	r.requireLog(t, mailbox, native.MarkerRegistration, "gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
+	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: max(s1, link.RestoredThrough) + 1})
+}
