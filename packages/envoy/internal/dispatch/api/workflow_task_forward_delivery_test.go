@@ -32,6 +32,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			reported := h.Origin.SHA("p11")
 			writeHead(t, f.database, repo, pull, reported, "open", f.issue.Key)
+			verifyFixturePullRepository(t, f.database, repo, pull)
 
 			finish := func(task, session, body string) string {
 				t.Helper()
@@ -54,6 +55,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			carried := h.Origin.Git(t, work, "rev-parse", "HEAD")
 			h.Origin.Push(t, work, carried)
 			writeHead(t, f.database, repo, pull, carried, "open", f.issue.Key)
+			verifyFixturePullRepository(t, f.database, repo, pull)
 			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, repo)
 			deps := f.served.deps
 			deps.GitHub = h.GitHubClient()
@@ -71,6 +73,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 				landedHead = h.Origin.Commit(t, work, carried, "ordinary edit", map[string]string{"own.txt": "unreviewed\n"})
 				h.Origin.Push(t, work, landedHead)
 				writeHead(t, f.database, repo, pull, landedHead, "open", f.issue.Key)
+				verifyFixturePullRepository(t, f.database, repo, pull)
 				rejected, err := gate.ResultsAt(t.Context(), f.issue.Key, landedHead, repo, base, pull)
 				if err != nil || !slices.Contains(rejected.Failing, "task_delivery_head") {
 					t.Fatalf("gate failed to distinguish an ordinary descendant from a forward merge: %+v %v", rejected, err)
@@ -83,7 +86,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
 				Repo: repo, Number: pull, HeadSHA: landedHead, HeadRef: "legion/" + f.issue.Key, BaseRef: tc.mergeBase,
 				IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true, State: "merged", MergeCommitSHA: merge,
-				MergedAt: &when, EventAt: &when,
+				MergedAt: &when, EventAt: &when, CheckedAt: &when, VerifiedHeadRepository: repo,
 			}); err != nil {
 				t.Fatal(err)
 			}

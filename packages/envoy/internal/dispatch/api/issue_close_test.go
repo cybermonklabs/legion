@@ -66,6 +66,17 @@ func (rig closeRig) revision(t *testing.T) int {
 func (rig closeRig) protectedMerge(t *testing.T, number int) {
 	t.Helper()
 	writeKnownMergeOnBase(t, rig.database, closeRepo, number, headCommit, rig.issue, "main", mergeCommit)
+	verifyFixturePullRepository(t, rig.database, closeRepo, number)
+}
+
+func verifyFixturePullRepository(t *testing.T, database *store.Store, repo string, number int) {
+	t.Helper()
+	seedExec(t, database, "the fixture's exact pull repository",
+		`update pull_request_heads
+		   set event_at = observed.at, verified_head_repository = repo,
+		       verified_repository_head_sha = head_sha, verified_repository_event_at = observed.at
+		  from (select clock_timestamp() as at) observed
+		 where repo = $1 and number = $2`, repo, number)
 }
 
 func (rig closeRig) verification(t *testing.T, content string) string {

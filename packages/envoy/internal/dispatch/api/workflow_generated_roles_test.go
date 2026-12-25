@@ -249,6 +249,7 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 	recordWork := func(m mergeCase) string {
 		t.Helper()
 		writeHead(t, f.database, settlementRepo, m.number, m.head, "open", f.issue.Key)
+		verifyFixturePullRepository(t, f.database, settlementRepo, m.number)
 		if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 			where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, m.number, f.issue.Key); err != nil {
 			t.Fatal(err)
@@ -277,6 +278,7 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 	observe := func(m mergeCase, attempt string) {
 		t.Helper()
 		writeKnownMergeOnBase(t, f.database, settlementRepo, m.number, m.head, f.issue.Key, "main", m.landed)
+		verifyFixturePullRepository(t, f.database, settlementRepo, m.number)
 		if row := taskAttemptIn(t, f.workflow(t), attempt); !row.Delivered {
 			t.Fatalf("the test did not record the original task's protected delivery: %+v", row)
 		}
