@@ -5,7 +5,7 @@ import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations } from "./schema";
-import type { Credit } from "./source";
+import { type Credit, queueActions } from "./source";
 import { refresh } from "./storage";
 
 const repo = "example/widgets";
@@ -36,6 +36,7 @@ const pr = (number: number, receivedAt: number, outcome: string, overrides: obje
   label: `Change ${number}`,
   outcome,
   revision: "a1",
+  reason: "",
   at: receivedAt - 1_000,
   receivedAt,
   ...overrides,
@@ -49,6 +50,7 @@ const review = (number: number, id: string, receivedAt: number, outcome: string)
   label: "reviewer",
   outcome,
   revision: "a1",
+  reason: "",
   at: receivedAt - 500,
   receivedAt,
 });
@@ -124,17 +126,21 @@ function answer(data: Data, name: string, params: Params): unknown[] {
     case "credits":
       return data.credits;
     case "github": {
-      const rows = data.github.filter(
-        (row) =>
-          selected.has(pullKey(row.repo, row.number)) &&
-          row.receivedAt <= observedAt &&
-          (row.kind === "pr" || /^[1-9]\d*$/.test(String(row.id)))
-      );
+      const isQueue = (row: Row) =>
+        row.kind === "pr" && (queueActions as readonly unknown[]).includes(row.action);
+      const rows = data.github
+        .filter(
+          (row) =>
+            selected.has(pullKey(row.repo, row.number)) &&
+            row.receivedAt <= observedAt &&
+            (row.kind === "pr" || /^[1-9]\d*$/.test(String(row.id)))
+        )
+        .map((row): Row => ({ ...row, reason: isQueue(row) ? row.reason : "" }));
       const earlier = new Map<string, Row>();
       for (const row of rows.filter((row) => row.receivedAt < from)) {
         const key =
           row.kind === "pr"
-            ? pullKey(row.repo, row.number)
+            ? `${pullKey(row.repo, row.number)}:${isQueue(row)}`
             : `${pullKey(row.repo, row.number)}:${row.id}:${row.outcome}`;
         if (
           row.kind === "review" &&
@@ -277,6 +283,7 @@ function writer(data: Data, fail = () => false) {
 const tables = [
   "pulls_credit",
   "pulls_snapshot",
+  "pulls_queue",
   "pulls_event",
   "pulls_pull",
   "pulls_bucket",
@@ -545,6 +552,78 @@ describe("one refresh", () => {
       model.close();
     }
   });
+
+  test("writes each pull state's head and each queue action, keeping the latest of each before the window", async () => {
+    const data = empty();
+    data.credits.push(credit(50));
+    data.github.push(
+      pr(50, at(-40), "open", { action: "enqueued", revision: "h0" }),
+      pr(50, at(-30), "open", { action: "dequeued", reason: "CI_FAILURE", revision: "h0" }),
+      pr(50, at(-20), "open", { revision: "h1" }),
+      pr(50, at(10), "open", { action: "enqueued", revision: "h1" }),
+      pr(50, at(20), "open", {
+        action: "auto_merge_disabled",
+        reason: "Manually disabled by user",
+        revision: "h2",
+      })
+    );
+    const model = writer(data);
+    try {
+      await model.publish({ from: at(0), to: at(60) });
+      expect(
+        model.db.query("SELECT received, head_sha FROM pulls_snapshot ORDER BY received").all()
+      ).toEqual([
+        { received: at(-30), head_sha: "h0" },
+        { received: at(-20), head_sha: "h1" },
+        { received: at(10), head_sha: "h1" },
+        { received: at(20), head_sha: "h2" },
+      ]);
+      expect(
+        model.db
+          .query("SELECT id, action, reason, native, received FROM pulls_queue ORDER BY received")
+          .all()
+      ).toEqual([
+        {
+          id: `delivery-50-${at(-30)}`,
+          action: "dequeued",
+          reason: "CI_FAILURE",
+          native: at(-30) - 1_000,
+          received: at(-30),
+        },
+        {
+          id: `delivery-50-${at(10)}`,
+          action: "enqueued",
+          reason: "",
+          native: at(10) - 1_000,
+          received: at(10),
+        },
+        {
+          id: `delivery-50-${at(20)}`,
+          action: "auto_merge_disabled",
+          reason: "Manually disabled by user",
+          native: at(20) - 1_000,
+          received: at(20),
+        },
+      ]);
+      expect(
+        model.db
+          .query(
+            "SELECT github_head, hold_kind, hold_label, hold_outcome, hold_at, hold_received, hold_url FROM pulls_pull"
+          )
+          .get()
+      ).toEqual({
+        github_head: "h2",
+        hold_kind: "queue",
+        hold_label: "Manually disabled by user",
+        hold_outcome: "auto_merge_disabled",
+        hold_at: null,
+        hold_received: at(20),
+        hold_url: `https://github.com/${repo}/pull/50`,
+      });
+    } finally {
+      model.close();
+    }
+  });
 });
 
 function history(): Data {
@@ -574,6 +653,14 @@ function history(): Data {
   data.runs.push(run("125", 1, at(30), "in_progress", [25]), run("125", 2, at(32), "success", []));
   data.jobs.push(job("7025", "125", at(33), "success"));
   data.checks.push(check(25, "7025", at(31)));
+  data.jobs.push(job("7112", "112", at(56), "failure"));
+  data.github.push(
+    pr(13, at(5), "open", { action: "enqueued" }),
+    pr(13, at(8), "open", { action: "dequeued", reason: "CI_FAILURE", at: at(5) - 1_000 }),
+    pr(14, at(-100), "open", { action: "enqueued" }),
+    pr(14, at(-95), "open", { action: "dequeued", reason: "MERGE_CONFLICT" }),
+    pr(14, at(-90), "open")
+  );
   return data;
 }
 
@@ -661,6 +748,19 @@ describe("an incremental refresh writes the tables a full refresh writes at the 
   test("after the window start moves past a pull request's workflow receipts only", async () => {
     const log = await compare(() => {}, { from: at(34), to: at(126) });
     expect(log).toContain("jobs:listed");
+  });
+
+  test("after a queue receipt arrives", async () => {
+    await compare((data) => {
+      data.github.push(
+        pr(15, at(122), "open", { action: "dequeued", reason: "MERGE_CONFLICT", at: at(110) })
+      );
+    }, next);
+  });
+
+  test("after the window start moves past a pull request's queue receipts", async () => {
+    const log = await compare(() => {}, { from: at(9), to: at(126) });
+    expect(log).toContain("github:listed");
   });
 });
 

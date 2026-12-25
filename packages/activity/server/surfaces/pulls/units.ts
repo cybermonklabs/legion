@@ -1,5 +1,11 @@
 import type { PullEvent } from "./contract";
-import type { CheckObservation, GithubReceipt, WorkflowJob, WorkflowRun } from "./source";
+import {
+  type CheckObservation,
+  type GithubReceipt,
+  queueActions,
+  type WorkflowJob,
+  type WorkflowRun,
+} from "./source";
 
 /**
  * One version of a counted unit. It is visible at a cutoff C when `visible <= C` and `until` is
@@ -29,6 +35,18 @@ export interface Snapshot {
   search: string;
   state: string;
   updated: number | null;
+  received: number;
+  head: string | null;
+}
+
+/** A merge queue or auto-merge action on a pull request, from its GitHub delivery. */
+export interface QueueReceipt {
+  repo: string;
+  number: number;
+  id: string;
+  action: (typeof queueActions)[number];
+  reason: string;
+  native: number | null;
   received: number;
 }
 
@@ -86,6 +104,24 @@ export function snapshot(row: GithubReceipt): Snapshot {
     search: `${row.repo}#${row.number} ${title ?? ""}`.toLowerCase(),
     state: row.outcome,
     updated: row.at,
+    received: row.receivedAt,
+    head: row.revision || null,
+  };
+}
+
+const isQueueAction = (action: string): action is QueueReceipt["action"] =>
+  (queueActions as readonly string[]).includes(action);
+
+/** The queue action a pull request delivery records, or null when it records none. */
+export function queueReceipt(row: GithubReceipt): QueueReceipt | null {
+  if (row.kind !== "pr" || !isQueueAction(row.action)) return null;
+  return {
+    repo: row.repo,
+    number: row.number,
+    id: row.id,
+    action: row.action,
+    reason: row.reason,
+    native: row.at,
     received: row.receivedAt,
   };
 }

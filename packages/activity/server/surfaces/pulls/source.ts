@@ -27,6 +27,7 @@ const github = pull.extend({
   id: z.string().min(1),
   action: z.string(),
   ...fields,
+  reason: z.string(),
   at: integer.nullable(),
   receivedAt: integer,
 });
@@ -86,6 +87,15 @@ const reviewId = "trim(BOTH '\"' FROM JSONExtractRaw(payload, 'review_id'))";
 const version = "concat(toString(action_rank), ':', delivery_id)";
 const checkId = "toUInt64OrZero(trim(BOTH '\"' FROM JSONExtractRaw(check, 'id')))";
 
+/** Pull request delivery actions that change the merge queue or auto-merge. */
+export const queueActions = [
+  "dequeued",
+  "enqueued",
+  "auto_merge_disabled",
+  "auto_merge_enabled",
+] as const;
+const queueAction = `kind = 'pr' AND action IN (${queueActions.map((action) => `'${action}'`).join(", ")})`;
+
 /**
  * The primary key of each receipt table starts with the raw repository name, so each query
  * first selects the raw names whose lowercase form it needs: the key still applies, and a
@@ -121,24 +131,25 @@ function receipts(selection: string) {
   )`;
   return {
     /**
-     * Pull request snapshots and reviews received in the window, plus the latest snapshot and
-     * the first record of each review disposition received before it.
+     * Pull request snapshots and reviews received in the window, plus, received before it, the
+     * latest snapshot, the latest queue action and the first record of each review disposition.
      */
     github: `/* pulls:github */
     WITH ${selection}
-    SELECT repo, number, kind, id, action, label, outcome, revision, at, receivedAt FROM (
+    SELECT repo, number, kind, id, action, label, outcome, revision, reason, at, receivedAt FROM (
       SELECT *,
-        row_number() OVER (PARTITION BY repo, number, kind, earlier
+        row_number() OVER (PARTITION BY repo, number, kind, queue, earlier
           ORDER BY at DESC NULLS LAST, receivedAt DESC, fact_key DESC) AS latest,
         row_number() OVER (PARTITION BY repo, number, kind, id, outcome, earlier
           ORDER BY receivedAt, fact_key) AS first
       FROM (
         SELECT lower(repository) AS repo, number, toString(kind) AS kind, toString(action) AS action,
-          fact_key, received_at < ${windowStart} AS earlier,
+          fact_key, received_at < ${windowStart} AS earlier, ${queueAction} AS queue,
           if(kind = 'pr', fact_key, ${reviewId}) AS id,
           if(kind = 'pr', ${json("title")}, ${json("author")}) AS label,
           if(kind = 'pr', ${githubState}, lowerUTF8(${json("state")})) AS outcome,
           if(kind = 'pr', ${json("head_sha")}, ${json("commit_id")}) AS revision,
+          if(queue, ${json("reason")}, '') AS reason,
           ${nativeTime(`if(kind = 'pr', ${json("updated_at")}, ${json("submitted_at")})`)} AS at,
           toUnixTimestamp64Milli(received_at) AS receivedAt
         FROM events.github_deliveries_public

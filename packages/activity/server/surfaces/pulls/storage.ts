@@ -13,6 +13,8 @@ import {
 } from "./source";
 import {
   pullKey,
+  type QueueReceipt,
+  queueReceipt,
   reviewUnits,
   type Snapshot,
   snapshot,
@@ -57,6 +59,7 @@ interface Prepared {
 
 interface Collected {
   snapshots: Snapshot[];
+  queue: QueueReceipt[];
   units: Unit[];
   earliest: Map<string, number>;
 }
@@ -116,7 +119,12 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
       if (!isCredited(row.repo, row.number)) continue;
       receipt(row.repo, row.number, row.receivedAt);
       if (row.kind === "review") reviews.push(row);
-      else into.snapshots.push({ ...snapshot(row), repo: intern(row.repo) });
+      else {
+        into.snapshots.push({ ...snapshot(row), repo: intern(row.repo) });
+        const queued = queueReceipt(row);
+        if (queued)
+          into.queue.push({ ...queued, repo: intern(queued.repo), reason: intern(queued.reason) });
+      }
     }
     const runs: WorkflowRun[] = [];
     for await (const row of read(selection.runs, decode.runs))
@@ -192,7 +200,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
             ? await changes(last, cut, observedAt, credited, signal)
             : null;
         const intern = interner();
-        const collected: Collected = { snapshots: [], units: [], earliest: new Map() };
+        const collected: Collected = { snapshots: [], queue: [], units: [], earliest: new Map() };
         if (plan === null) {
           for (let part = 0; part < parts; part++) {
             const params = { parts, part, from: cut.from, observedAt };
@@ -243,17 +251,20 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
             );
           if (plan) {
             const snapshots = db.query("DELETE FROM pulls_snapshot WHERE repo = ? AND number = ?");
+            const actions = db.query("DELETE FROM pulls_queue WHERE repo = ? AND number = ?");
             const events = db.query("DELETE FROM pulls_event WHERE repo = ? AND number = ?");
             for (const { repo, number } of touched) {
               snapshots.run(repo, number);
+              actions.run(repo, number);
               events.run(repo, number);
             }
           } else {
             db.run("DELETE FROM pulls_snapshot");
+            db.run("DELETE FROM pulls_queue");
             db.run("DELETE FROM pulls_event");
           }
           const snapshot = db.query(
-            "INSERT OR IGNORE INTO pulls_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT OR IGNORE INTO pulls_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
           );
           for (const row of collected.snapshots)
             snapshot.run(
@@ -264,6 +275,18 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
               row.search,
               row.state,
               row.updated,
+              row.received,
+              row.head
+            );
+          const queue = db.query("INSERT OR IGNORE INTO pulls_queue VALUES (?, ?, ?, ?, ?, ?, ?)");
+          for (const row of collected.queue)
+            queue.run(
+              row.repo,
+              row.number,
+              row.id,
+              row.action,
+              row.reason,
+              row.native,
               row.received
             );
           const event = db.query(

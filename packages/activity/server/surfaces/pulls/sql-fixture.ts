@@ -109,6 +109,46 @@ const deliveries: [string, number, string, string, number, string][] = [
     repo,
     7,
     "pr",
+    "enqueued",
+    at("22:10:00.000", "2026-12-22"),
+    pullPayload(7, at("22:10:00.000", "2026-12-22"), { action: "enqueued", draft: "true" }),
+  ],
+  [
+    repo,
+    7,
+    "pr",
+    "auto_merge_enabled",
+    at("22:30:00.000", "2026-12-22"),
+    pullPayload(7, at("22:30:00.000", "2026-12-22"), {
+      action: "auto_merge_enabled",
+      draft: "true",
+    }),
+  ],
+  [
+    repo,
+    7,
+    "pr",
+    "enqueued",
+    at("16:20:00.000"),
+    pullPayload(7, at("16:20:00.000"), { action: "enqueued", draft: "true" }),
+  ],
+  [
+    repo,
+    7,
+    "pr",
+    "dequeued",
+    at("21:01:00.000"),
+    pullPayload(7, at("16:20:00.000"), {
+      action: "dequeued",
+      draft: "true",
+      head_sha: "d4e5f6",
+      reason: "CI_FAILURE",
+    }),
+  ],
+  [
+    repo,
+    7,
+    "pr",
     "edited",
     at("16:10:10.000"),
     pullPayload(7, at("16:10:09.000"), { draft: "true" }),
@@ -494,12 +534,76 @@ export function checkRefresh({ db, secondReads }: PullsFixture) {
     version("review:110", "review", "changes_requested", at("21:01:59.000"), at("21:02:00.000")),
   ]);
   assert.deepEqual(
-    db.query("SELECT number, state, received FROM pulls_snapshot ORDER BY number, received").all(),
+    db
+      .query(
+        "SELECT number, state, received, head_sha FROM pulls_snapshot ORDER BY number, received"
+      )
+      .all(),
     [
-      { number: 7, state: "draft", received: at("23:00:00.000", "2026-12-22") },
-      { number: 7, state: "draft", received: at("16:10:10.000") },
-      { number: 8, state: "closed", received: at("15:00:01.000") },
-      { number: 11, state: "merged", received: at("14:00:01.000") },
+      { number: 7, state: "draft", received: at("22:30:00.000", "2026-12-22"), head_sha: "a1b2c3" },
+      { number: 7, state: "draft", received: at("23:00:00.000", "2026-12-22"), head_sha: "a1b2c3" },
+      { number: 7, state: "draft", received: at("16:10:10.000"), head_sha: "a1b2c3" },
+      { number: 7, state: "draft", received: at("16:20:00.000"), head_sha: "a1b2c3" },
+      { number: 7, state: "draft", received: at("21:01:00.000"), head_sha: "d4e5f6" },
+      { number: 8, state: "closed", received: at("15:00:01.000"), head_sha: "a1b2c3" },
+      { number: 11, state: "merged", received: at("14:00:01.000"), head_sha: "a1b2c3" },
+    ]
+  );
+  assert.deepEqual(
+    db
+      .query(
+        "SELECT number, action, reason, native, received FROM pulls_queue ORDER BY number, received"
+      )
+      .all(),
+    [
+      {
+        number: 7,
+        action: "auto_merge_enabled",
+        reason: "",
+        native: at("22:30:00.000", "2026-12-22"),
+        received: at("22:30:00.000", "2026-12-22"),
+      },
+      {
+        number: 7,
+        action: "enqueued",
+        reason: "",
+        native: at("16:20:00.000"),
+        received: at("16:20:00.000"),
+      },
+      {
+        number: 7,
+        action: "dequeued",
+        reason: "CI_FAILURE",
+        native: at("16:20:00.000"),
+        received: at("21:01:00.000"),
+      },
+    ]
+  );
+  assert.deepEqual(
+    db
+      .query(
+        "SELECT number, github_head, hold_kind, hold_label, hold_outcome, hold_at, hold_received FROM pulls_pull WHERE hold_kind IS NOT NULL ORDER BY number"
+      )
+      .all(),
+    [
+      {
+        number: 7,
+        github_head: "d4e5f6",
+        hold_kind: "queue",
+        hold_label: "CI_FAILURE",
+        hold_outcome: "dequeued",
+        hold_at: null,
+        hold_received: at("21:01:00.000"),
+      },
+      {
+        number: 10,
+        github_head: null,
+        hold_kind: "review",
+        hold_label: "fixture-reviewer[bot]",
+        hold_outcome: "changes_requested",
+        hold_at: at("21:01:59.000"),
+        hold_received: at("21:02:00.000"),
+      },
     ]
   );
   assert.deepEqual(db.query("SELECT number, state FROM pulls_pull ORDER BY number").all(), [

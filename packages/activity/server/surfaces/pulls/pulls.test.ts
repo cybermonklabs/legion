@@ -94,7 +94,9 @@ async function fixture<T>(
             row.terminal ?? null,
             row.terminalAt ?? null
           );
-        const snapshot = db.query("INSERT INTO pulls_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        const snapshot = db.query(
+          "INSERT INTO pulls_snapshot (repo, number, id, title, search, state, updated, received) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        );
         for (const row of rows.snapshots ?? []) {
           const title = row.title ?? null;
           const pull = `${row.repo ?? repo}#${row.number ?? number}`;
