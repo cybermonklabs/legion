@@ -6,6 +6,8 @@ go_library(
         "engine.go",
         "explain.go",
         "groups.go",
+        "lister.go",
+        "load.go",
         "reach.go",
         "record.go",
     ],
@@ -15,7 +17,6 @@ go_library(
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/store",
         "//tools/testkeys/internal/summary",
-        "@org_golang_x_tools//go/gcexportdata",
     ],
 )
 

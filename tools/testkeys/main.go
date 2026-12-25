@@ -18,9 +18,23 @@
 // store -store names: a directory, or the HTTP address of a bazel-remote cache.
 //
 // Every key also covers the files of the checkout that decide how Bazel builds and runs every Go
-// test binary and that no package's files show: the module graph with rules_go's version, the
-// patches to rules_go's test main and runner, the Bazel configuration, and the repository's Go test
-// macro and wrapper.
+// test binary and that no package's files show: the module file and the files it includes, its
+// lock, the Bazel configuration and version, every patch, the files of the Go rules and of the test
+// wrappers, and each other .bzl file below bazel that the Go test macro loads. A macro elsewhere
+// can only set attributes of the test's rule, which ci reads. Every key covers the platform too:
+// CI's LEGION_PLATFORM digest of the system programs and libraries a test can read outside its
+// declared inputs, libc and the dynamic loader among them. Without that digest the keys are local,
+// a developer's own: keys, explain and check say so, and ci compares no key and writes no pass.
+//
+// ci takes two more things from Bazel, each by a list of what is known to be harmless, so that
+// something new counts until someone lists it. A rule of the repository that sets an attribute
+// testkeys neither reads nor lists leaves its package's tests with no key, also when the query
+// does not show the value, as for one a select chooses; the rules of a module
+// dependency need no check, since its version and MODULE.bazel, whose directives and patches shape
+// them, are in every key. And every option of the bazel test command joins every key, except those
+// that only select, schedule, cache or report. --config is one of these because Bazel lists what it
+// expands to, and --repo_env because it varies with each run: what it makes a repository rule
+// write shows in the files Bazel compiles, which ci compares.
 package main
 
 import (
@@ -71,7 +85,22 @@ func (c *common) engine(st store.Store) (*keys.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &keys.Engine{Store: st, Analyser: version, Settings: c.settings}, nil
+	return &keys.Engine{Store: st, Analyser: version, Settings: append(slices.Clone(c.settings), "platform "+platform())}, nil
+}
+
+func platform() string {
+	if p := os.Getenv("LEGION_PLATFORM"); p != "" {
+		return p
+	}
+	return localPlatform
+}
+
+const localPlatform = "local"
+
+func printLocal(w io.Writer) {
+	if platform() == localPlatform {
+		fmt.Fprintln(w, "testkeys: no LEGION_PLATFORM, so these keys are local: never compare them with CI's")
+	}
 }
 
 func (c *common) tagList() []string {
@@ -131,46 +160,12 @@ func runIn(ctx context.Context, e *keys.Engine, dir string, bin *golist.Binary) 
 	return in.Run(ctx, bin)
 }
 
-var buildFiles = []string{"MODULE.bazel", "MODULE.bazel.lock", ".bazelrc", "bazel/go/defs.bzl", "bazel/go/test_pipeline.bzl", "bazel/go/wrapper.sh"}
-
-var buildFilePatterns = []string{"patches/rules_go-*.patch", "bazel/patches/rules_go-*.patch"}
-
-func buildInputs(dir string) ([]string, error) {
-	files := slices.Clone(buildFiles)
-	for _, pattern := range buildFilePatterns {
-		matches, err := filepath.Glob(filepath.Join(dir, pattern))
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range matches {
-			rel, err := filepath.Rel(dir, m)
-			if err != nil {
-				return nil, err
-			}
-			files = append(files, filepath.ToSlash(rel))
-		}
-	}
-	sort.Strings(files)
-	var out []string
-	for _, f := range files {
-		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, "input "+f+" "+store.Key(string(b)))
-	}
-	return out, nil
-}
-
 func printStats(w io.Writer, s keys.Stats) {
 	source := "computed"
 	if s.KeysFromStore {
 		source = "read from the store"
 	}
-	fmt.Fprintf(w, "testkeys: %d packages: %d analysed, %d read from the store; keys %s; %.1fs", s.Packages, s.Analysed, s.FromStore, source, s.Seconds)
+	fmt.Fprintf(w, "testkeys: %d packages, %d of them our own: %d analysed, %d read from the store; keys %s; %.1fs", s.Packages, s.Own, s.Analysed, s.FromStore, source, s.Seconds)
 	if s.StoreErrors > 0 {
 		fmt.Fprintf(w, "; %d store calls failed", s.StoreErrors)
 	}
@@ -218,9 +213,12 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 		}
 	}
 	for _, t := range res.Tests {
-		if t.Key == "" {
+		switch {
+		case t.Key == "":
 			fmt.Fprintf(stdout, "%s\tnot reusable: %s\n", t.Name, t.Unknown)
-		} else {
+		case t.Whole != "":
+			fmt.Fprintf(stdout, "%s\t%s\tof the whole binary: %s\n", t.Name, t.Key, t.Whole)
+		default:
 			fmt.Fprintf(stdout, "%s\t%s\n", t.Name, t.Key)
 		}
 	}
@@ -236,6 +234,7 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 		}
 	}
 	printStats(stderr, res.Stats)
+	printLocal(stderr)
 	inGroups, largest := 0, 0
 	for _, g := range res.Groups {
 		inGroups += len(g.Tests)
@@ -292,6 +291,7 @@ func explainCommand(ctx context.Context, root string, args []string, stdout, std
 		return err
 	}
 	printStats(stderr, after.Stats)
+	printLocal(stderr)
 	return explain(stdout, before, after, only)
 }
 
@@ -390,6 +390,7 @@ func checkCommand(ctx context.Context, root string, args []string, stdout, stder
 		return err
 	}
 	printStats(stderr, scratch.Stats)
+	printLocal(stderr)
 	differ := compare(stdout, stored, scratch)
 	if differ > 0 {
 		return fmt.Errorf("%d differences between the keys from the store and the keys from nothing", differ)

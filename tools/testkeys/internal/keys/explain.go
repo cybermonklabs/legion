@@ -1,14 +1,13 @@
 package keys
 
 import (
+	"maps"
 	"slices"
-	"sort"
 )
 
 // Change is one difference between the parts of two keys of a test. Kind is "setting", "init",
-// "added", "removed", "changed" (a declaration's syntax), "methods" (the method set of a type
-// whose values reach an interface), "interface" (a type that reaches an interface in one of the
-// two only), "reflect" or "unknown"; What names the setting, line or declaration.
+// "added", "removed" or "changed" (a declaration's source), "whole" or "unknown"; What names the
+// setting, line or declaration, or gives the reason.
 type Change struct {
 	Kind string
 	What string
@@ -17,10 +16,10 @@ type Change struct {
 // Diff lists what differs from before to after.
 func Diff(before, after *Parts) []Change {
 	var out []Change
-	if before.Unknown != after.Unknown {
-		for _, u := range []string{before.Unknown, after.Unknown} {
-			if u != "" {
-				out = append(out, Change{"unknown", u})
+	for _, reasons := range [][3]string{{"unknown", before.Unknown, after.Unknown}, {"whole", before.Whole, after.Whole}} {
+		for _, reason := range reasons[1:] {
+			if reasons[1] != reasons[2] && reason != "" {
+				out = append(out, Change{reasons[0], reason})
 			}
 		}
 	}
@@ -39,19 +38,6 @@ func Diff(before, after *Parts) []Change {
 		case a != b:
 			out = append(out, Change{"changed", id})
 		}
-	}
-	for _, id := range union(before.Types, after.Types) {
-		b, inBefore := before.Types[id]
-		a, inAfter := after.Types[id]
-		switch {
-		case inBefore != inAfter:
-			out = append(out, Change{"interface", id})
-		case a != b:
-			out = append(out, Change{"methods", id})
-		}
-	}
-	if before.Reflect != after.Reflect {
-		out = append(out, Change{"reflect", "a call of a method chosen by reflection"})
 	}
 	return out
 }
@@ -76,17 +62,7 @@ func lineChanges(kind string, before, after []string) []Change {
 }
 
 func union(a, b map[string]string) []string {
-	set := map[string]bool{}
-	for k := range a {
-		set[k] = true
-	}
-	for k := range b {
-		set[k] = true
-	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	all := maps.Clone(a)
+	maps.Copy(all, b)
+	return slices.Sorted(maps.Keys(all))
 }

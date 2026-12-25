@@ -153,6 +153,18 @@ func NewRemote(base string) *Remote {
 
 const outputName = "testkeys.record"
 
+const maxRecord = 256 << 20
+
+// ReadAll reads a record to its end, and fails past the size no record has, so a bad one in a
+// shared store cannot use up the memory of the job that reads it.
+func ReadAll(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxRecord+1))
+	if err == nil && len(b) > maxRecord {
+		err = fmt.Errorf("a record is larger than %d bytes", maxRecord)
+	}
+	return b, err
+}
+
 // Get implements Store.
 func (r *Remote) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	entry, ok, err := r.get(ctx, "/ac/"+key)
@@ -196,7 +208,7 @@ func (r *Remote) get(ctx context.Context, path string) ([]byte, bool, error) {
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		body, err := io.ReadAll(resp.Body)
+		body, err := ReadAll(resp.Body)
 		return body, err == nil, err
 	case http.StatusNotFound:
 		return nil, false, nil

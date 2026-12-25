@@ -7,17 +7,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 
+	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
-const recordFormat = 1
+const recordFormat = 2
 
 type record struct {
 	Format  int              `json:"format"`
 	Summary *summary.Summary `json:"summary"`
-	Export  []byte           `json:"export"`
 }
 
 type keysetRecord struct {
@@ -43,7 +42,7 @@ func decode(b []byte, v any) error {
 	if err != nil {
 		return err
 	}
-	raw, err := io.ReadAll(zr)
+	raw, err := store.ReadAll(zr)
 	if err != nil {
 		return err
 	}

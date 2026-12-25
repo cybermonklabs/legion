@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -89,13 +90,22 @@ func writeRun(t *testing.T, shards ...shard) (string, string) {
 	return bep, dir
 }
 
+func readRun(t *testing.T, r *report, bep, dir string) {
+	t.Helper()
+	attempts, _, err := readBEP(bep, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.outcomes(attempts, dir, target); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func shadow(t *testing.T, st store.Store, tests []keys.TestKey, shards ...shard) *report {
 	t.Helper()
 	bep, dir := writeRun(t, shards...)
 	r := &report{target: target, keys: &keys.Result{Tests: tests}}
-	if err := r.outcomes(bep, dir, target); err != nil {
-		t.Fatal(err)
-	}
+	readRun(t, r, bep, dir)
 	r.compare(context.Background(), st, target, "abc123")
 	return r
 }
@@ -105,29 +115,30 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 	tests := []keys.TestKey{
 		{Name: "TestRan", Key: "k1"},
 		{Name: "TestCached", Key: "k2"},
-		{Name: "TestRan/sub", Key: "k3"},
+		{Name: "TestAlsoRan", Key: "k3"},
 		{Name: "TestFails", Key: "k4"},
 		{Name: "TestOpaque", Unknown: "github.com/x.F: go:linkname"},
 		{Name: "TestBesideAFailure", Key: "k5"},
+		{Name: "TestSkips", Key: "k6"},
 	}
 	first := shadow(t, st, tests,
-		shard{number: 1, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "passed", "TestOpaque": "passed"}},
+		shard{number: 1, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "passed", "TestAlsoRan": "passed", "TestOpaque": "passed", "TestSkips": "skipped"}},
 		shard{number: 2, cached: true, cases: map[string]string{"TestCached": "passed"}},
 		shard{number: 3, cases: map[string]string{"TestBesideAFailure": "passed", "TestFails": "failed"}})
 	if first.written != 2 || len(first.covered) != 0 {
-		t.Fatalf("a first run wrote %d passes and found %v covered, want TestRan and TestRan/sub written and none covered", first.written, first.covered)
+		t.Fatalf("a first run wrote %d passes and found %v covered, want TestRan and TestAlsoRan written and none covered", first.written, first.covered)
 	}
 	if first.shards != 3 || first.cached != 1 {
 		t.Fatalf("the run counted %d shard attempts, %d cached, want 3 and 1", first.shards, first.cached)
 	}
 	for _, test := range tests {
 		_, ok, _ := st.Get(context.Background(), passKey(target, test.Name, test.Key))
-		if want := test.Name == "TestRan" || test.Name == "TestRan/sub"; ok != want {
+		if want := test.Name == "TestRan" || test.Name == "TestAlsoRan"; ok != want {
 			t.Fatalf("a pass of %s stored: %t, want %t", test.Name, ok, want)
 		}
 	}
 	text := first.markdown()
-	for _, want := range []string{"| Ran in this job | 5 |", "| Results Bazel copied from its cache, not runs | 1 |", "| Tests with no key (not reusable) | 1 |", "go:linkname"} {
+	for _, want := range []string{"| Ran in this job | 5 |", "| Skipped in this job | 1 |", "| Results Bazel copied from its cache, not runs | 1 |", "| Tests with no key (not reusable) | 1 |", "go:linkname"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the report lacks %q:\n%s", want, text)
 		}
@@ -135,12 +146,12 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 
 	tests[0].Key = "k1-changed"
 	second := shadow(t, st, tests,
-		shard{number: 1, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "failed", "TestOpaque": "passed", "TestFails": "failed"}},
+		shard{number: 1, cases: map[string]string{"TestRan": "passed", "TestAlsoRan": "failed", "TestOpaque": "passed", "TestFails": "failed"}},
 		shard{number: 2, cases: map[string]string{"TestCached": "passed"}})
-	if want := []string{"TestRan/sub"}; !slices.Equal(second.covered, want) {
+	if want := []string{"TestAlsoRan"}; !slices.Equal(second.covered, want) {
 		t.Fatalf("the second run found %v covered, want %v: TestRan's key changed and TestCached's first result was copied", second.covered, want)
 	}
-	if want := []string{"TestRan/sub"}; !slices.Equal(second.wrong, want) {
+	if want := []string{"TestAlsoRan"}; !slices.Equal(second.wrong, want) {
 		t.Fatalf("the failing tests a stored pass covers are %v, want %v", second.wrong, want)
 	}
 	raw, ok, err := st.Get(context.Background(), passKey(target, "TestCached", "k2"))
@@ -150,6 +161,18 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 	var rec passRecord
 	if err := json.Unmarshal(raw, &rec); err != nil || rec.State != "candidate" || rec.Commit != "abc123" || rec.Shard != 2 || rec.Inputs != nil {
 		t.Fatalf("the stored pass is %+v (%v), want a candidate of commit abc123 from shard 2 with no recorded inputs", rec, err)
+	}
+}
+
+func TestAShardThatLeftNoReportIsNamedInTheTable(t *testing.T) {
+	bep, dir := writeRun(t, shard{number: 1, cases: map[string]string{"TestRan": "passed"}}, shard{number: 2, cases: map[string]string{"TestLost": "passed"}})
+	if err := os.RemoveAll(filepath.Join(dir, "test-reports", "pkg", "sub", "sub_test_shard_2")); err != nil {
+		t.Fatal(err)
+	}
+	r := &report{target: target, keys: &keys.Result{Tests: []keys.TestKey{{Name: "TestRan", Key: "a"}, {Name: "TestLost", Key: "b"}}}}
+	readRun(t, r, bep, dir)
+	if text := r.markdown(); r.noReport != 1 || !strings.Contains(text, "1 of them left no test report") {
+		t.Fatalf("%d of 2 attempts count as without a report, want 1, and the table says:\n%s", r.noReport, text)
 	}
 }
 
@@ -175,30 +198,38 @@ func TestTheReportNamesTheTargetsPackage(t *testing.T) {
 	}
 }
 
-func TestAPackageWhoseGoFilesDifferFromBazelsIsNotReusable(t *testing.T) {
-	rule := func(name, class, importpath string, srcs, embed []string, extra ...map[string]any) string {
-		attrs := []map[string]any{
-			{"name": "srcs", "stringListValue": srcs},
-			{"name": "importpath", "stringValue": importpath},
-			{"name": "embed", "stringListValue": embed},
+type attrs map[string]any
+
+func queryLine(name, class string, set attrs) string {
+	var list []map[string]any
+	for _, attr := range slices.Sorted(maps.Keys(set)) {
+		a := map[string]any{"name": attr, "explicitlySpecified": true}
+		switch v := set[attr].(type) {
+		case nil:
+			a["type"] = "STRING"
+		case string:
+			a["type"], a["stringValue"] = "STRING", v
+		case []string:
+			a["type"], a["nodep"] = "STRING_LIST", false
+			if len(v) > 0 {
+				a["stringListValue"] = v
+			}
+		case map[string]string:
+			a["type"] = "STRING_DICT"
+			var dict []map[string]string
+			for _, k := range slices.Sorted(maps.Keys(v)) {
+				dict = append(dict, map[string]string{"key": k, "value": v[k]})
+			}
+			a["stringDictValue"] = dict
 		}
-		for _, e := range extra {
-			attrs = append(attrs, e)
-		}
-		b, _ := json.Marshal(map[string]any{"type": "RULE", "rule": map[string]any{"name": name, "ruleClass": class, "attribute": attrs}})
-		return string(b)
+		list = append(list, a)
 	}
-	lines := []string{
-		rule("//pkg/sub:sub", "go_library", "example.com/sub", []string{"//pkg/sub:sub.go"}, nil),
-		rule("//pkg/sub:sub_test_inner", "go_test_binary", "", []string{"//pkg/sub:sub_test.go"}, []string{"//pkg/sub:sub"},
-			map[string]any{"name": "x_defs", "stringDictValue": []map[string]string{{"key": "example.com/sub.Version", "value": "1"}}}),
-		rule("//dep:dep", "go_library", "example.com/dep", []string{"//dep:dep.go", "//dep:gen_go"}, nil),
-		rule("//same:same", "go_library", "example.com/same", []string{"//same:same.go", "//same:same_windows.go", "//same:same_amd64.s", "//same:same_arm64.s"}, nil,
-			map[string]any{"name": "cgo", "booleanValue": true, "explicitlySpecified": true}),
-		rule("//opt:opt", "go_library", "example.com/opt", []string{"//opt:opt.go"}, nil,
-			map[string]any{"name": "gc_goopts", "stringListValue": []string{"-N", "-l"}, "explicitlySpecified": true}),
-		rule("@@gazelle++go_deps+com_example_third//:third", "go_library", "example.com/third", []string{"@@gazelle++go_deps+com_example_third//:a.go"}, nil),
-	}
+	b, _ := json.Marshal(map[string]any{"type": "RULE", "rule": map[string]any{"name": name, "ruleClass": class, "attribute": list}})
+	return string(b)
+}
+
+func queryView(t *testing.T, lines ...string) *bazelView {
+	t.Helper()
 	file := filepath.Join(t.TempDir(), "query.json")
 	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -207,31 +238,153 @@ func TestAPackageWhoseGoFilesDifferFromBazelsIsNotReusable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(view.xdefs, []string{"x_def example.com/sub.Version=1"}) {
-		t.Fatalf("the target's link-time values are %v", view.xdefs)
+	return view
+}
+
+func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T) {
+	const third = "@@gazelle++go_deps+com_example_third//"
+	const sub, dep = "example.com/sub", "example.com/dep"
+	library := attrs{"srcs": []string{"//pkg/sub:sub.go"}, "importpath": sub, "deps": []string{"//dep:dep"}, "generator_name": "sub"}
+	test := attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}, "data": []string{"//x:y"}, "race": "auto", "gc_goopts": []string{}}
+	depends := attrs{"srcs": []string{"//dep:dep.go", "//dep:dep_windows.go"}, "importpath": dep}
+	bin := func() *golist.Binary {
+		return &golist.Binary{Packages: []*golist.Package{
+			{ID: dep, Path: dep, Dir: "/r/dep", Own: true, GoFiles: []string{"/r/dep/dep.go"}, Ignored: []string{"dep_windows.go"}},
+			{ID: "example.com/third", Path: "example.com/third", GoFiles: []string{"/m/third/a.go"}},
+			{ID: sub + " [" + sub + ".test]", Path: sub, Dir: "/r/pkg/sub", Own: true, GoFiles: []string{"/r/pkg/sub/sub.go", "/r/pkg/sub/sub_test.go"}},
+			{ID: "fmt", Path: "fmt", Std: true, GoFiles: []string{"/g/fmt/print.go"}},
+		}}
 	}
-	bin := &golist.Binary{Packages: []*golist.Package{
-		{ID: "example.com/dep", Path: "example.com/dep", GoFiles: []string{"/r/dep/dep.go"}},
-		{ID: "example.com/same", Path: "example.com/same", GoFiles: []string{"/r/same/same.go"}, Others: []string{"/r/same/same_amd64.s"}, Ignored: []string{"same_windows.go", "same_arm64.s"}},
-		{ID: "example.com/third", Path: "example.com/third", GoFiles: []string{"/m/third/a.go", "/m/third/b.go"}},
-		{ID: "example.com/opt", Path: "example.com/opt", GoFiles: []string{"/r/opt/opt.go"}},
-		{ID: "example.com/sub [example.com/sub.test]", Path: "example.com/sub", GoFiles: []string{"/r/pkg/sub/sub.go", "/r/pkg/sub/sub_test.go"}},
-		{ID: "example.com/fmt", Path: "fmt", Std: true, GoFiles: []string{"/g/fmt/print.go"}},
-	}}
-	differ := view.mismatches(bin)
-	want := map[string]string{
-		"example.com/dep":   "Bazel compiles gen_go into example.com/dep, which the go command does not list",
-		"example.com/third": "Bazel does not compile b.go of example.com/third",
-		"example.com/opt":   `Bazel builds //opt:opt with gc_goopts = "-N -l", which testkeys does not model`,
-	}
-	if !maps.Equal(differ, want) {
-		t.Fatalf("differences %v, want %v: cgo = True is the go command's cgo listing, which golist compares with the pure one", differ, want)
-	}
-	view.mark(bin, differ)
-	for _, p := range bin.Packages {
-		if marked := p.Unknown != ""; marked != (want[p.Path] != "") {
-			t.Fatalf("%s is marked %q", p.ID, p.Unknown)
+	for _, c := range []struct {
+		name           string
+		rule           attrs
+		attr           string
+		value          any
+		marked, reason string
+	}{
+		{"as the go command lists it", nil, "", nil, "", ""},
+		{"a compiler option of a dependency", depends, "gc_goopts", []string{"-N", "-l"}, dep, `//dep:dep with gc_goopts = "-N -l"`},
+		{"a compiler option of the library the test embeds", library, "gc_goopts", []string{"-N"}, sub, `//pkg/sub:sub with gc_goopts = "-N"`},
+		{"the race detector", test, "race", "on", sub, `//pkg/sub:sub_test_inner with race = "on"`},
+		{"another architecture", test, "goarch", "arm64", sub, `with goarch = "arm64"`},
+		{"another directory to run in", test, "rundir", "/tmp", sub, `with rundir = "/tmp"`},
+		{"a value that the query does not show", test, "pure", nil, sub, `with pure = ""`},
+		{"a dictionary no Go rule has today", library, "new_dictionary", map[string]string{"a": "b"}, sub, "with new_dictionary"},
+		{"an attribute no Go rule has today", library, "new_attribute", "x", sub, `with new_attribute = "x"`},
+		{"a value from the workspace status", test, "x_defs", map[string]string{sub + ".Commit": "{STABLE_COMMIT}"}, sub, "stamps " + sub + ".Commit"},
+		{"the order of its files", depends, "srcs", []string{"//dep:dep_windows.go", "//dep:dep.go"}, dep, "in another order"},
+		{"a generated source", depends, "srcs", []string{"//dep:dep.go", "//dep:gen_go"}, dep, "Bazel compiles dep/gen_go"},
+		{"a source of the same name from another package", depends, "srcs", []string{"//other:dep.go"}, dep, "Bazel does not compile dep/dep.go"},
+	} {
+		rules := map[string]attrs{}
+		for name, rule := range map[string]attrs{"library": library, "test": test, "depends": depends} {
+			rules[name] = maps.Clone(rule)
+			if c.rule != nil && fmt.Sprint(rule) == fmt.Sprint(c.rule) {
+				rules[name][c.attr] = c.value
+			}
 		}
+		view := queryView(t,
+			queryLine("//pkg/sub:sub", "go_library", rules["library"]),
+			queryLine("//pkg/sub:sub_test_inner", "go_test_binary", rules["test"]),
+			queryLine("//dep:dep", "go_library", rules["depends"]),
+			queryLine(third+":third", "go_library", attrs{"srcs": []string{third + ":a.go"}, "importpath": "example.com/third", "copts": []string{"-O2"}}))
+		b := bin()
+		view.mark(b, view.mismatches("/r", b))
+		for _, p := range b.Packages {
+			if want := p.Path == c.marked; (p.Unknown != "") != want || want && !strings.Contains(p.Unknown, c.reason) {
+				t.Errorf("%s: %s is marked %q, want marked: %t with %q", c.name, p.Path, p.Unknown, want, c.reason)
+			}
+		}
+	}
+}
+
+func TestWhatBazelSetsForTheTestAndTheOptionsOfTheCommandJoinTheSettings(t *testing.T) {
+	view := queryView(t,
+		queryLine("//pkg/sub:sub", "go_library", attrs{"importpath": "example.com/sub"}),
+		queryLine("//dep:dep", "go_library", attrs{"importpath": "example.com/dep", "x_defs": map[string]string{"example.com/dep.V": "2"}}),
+		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"embed": []string{"//pkg/sub:sub"}, "x_defs": map[string]string{"example.com/sub.V": "1"},
+			"args": []string{"-test.v", "-test.short"}, "env": map[string]string{"MODE": "ci"}}))
+	if want := []string{"argument 0 -test.v", "argument 1 -test.short", "test env MODE=ci", "x_def example.com/dep.V=2", "x_def example.com/sub.V=1"}; !slices.Equal(view.settings, want) {
+		t.Errorf("the settings from the rules are %v, want %v", view.settings, want)
+	}
+	options := func(extra ...string) []string {
+		line, _ := json.Marshal(map[string]any{"id": map[string]any{"optionsParsed": map[string]any{}}, "optionsParsed": map[string]any{"cmdLine": append([]string{
+			"--repo_env=LEGION_BASE_SHA=abc", "--symlink_prefix=/", "--nosandbox_default_allow_network", "--run_under=//bazel/sh:test_path_ci", "--config=ci", "--jobs=64",
+			"--build_metadata=COMMIT_SHA=abc", "--build_event_json_file=/tmp/bep.json", "--remote_download_minimal", "--test_timeout=60,300,900,4200"}, extra...)}})
+		bep := filepath.Join(t.TempDir(), "bep.json")
+		if err := os.WriteFile(bep, append(line, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, got, err := readBEP(bep, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	want := []string{"bazel option 0 --nosandbox_default_allow_network", "bazel option 1 --run_under=//bazel/sh:test_path_ci", "bazel option 2 --test_timeout=60,300,900,4200"}
+	if got := options(); !slices.Equal(got, want) {
+		t.Errorf("the command's options are %v, want %v", got, want)
+	}
+	for _, o := range []string{"--config=race", "--jobs=1", "--build_event_publish_all_actions", "--noremote_upload_local_results"} {
+		if got := options(o); !slices.Equal(got, want) {
+			t.Errorf("%s changed the settings to %v: Bazel lists what a configuration expands to", o, got)
+		}
+	}
+	for _, o := range []string{"--@rules_go//go/config:race", "--@rules_go//go/config:tags=e2e", "--compilation_mode=dbg", "--test_env=MODE=x", "--an_option_of_a_later_bazel"} {
+		if got := options(o); len(got) != len(want)+1 {
+			t.Errorf("%s left the settings as they were", o)
+		}
+	}
+}
+
+func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T) {
+	files := map[string]string{
+		"MODULE.bazel":                 "include(\"//bazel:more.MODULE.bazel\")\n",
+		"MODULE.bazel.lock":            "{}\n",
+		".bazelrc":                     "test --test_env=PATH\n",
+		".bazelversion":                "8.9.0\n",
+		"bazel/more.MODULE.bazel":      "\n",
+		"bazel/go/defs.bzl":            "load(\n    \"//bazel/tools:checks.bzl\",\n    \"check\",\n)\nload(\":srcs.bzl\", \"srcs\")\nload(\"//lint:lint.bzl\", \"lint\")\n",
+		"bazel/go/srcs.bzl":            "\n",
+		"bazel/go/wrapper.sh":          "exec \"$@\"\n",
+		"bazel/sh/test-path.sh":        "exec \"$@\"\n",
+		"bazel/patches/runner.patch":   "a\n",
+		"patches/a-module.patch":       "a\n",
+		"bazel/tools/checks.bzl":       "load(\"//bazel/deep:deep.bzl\", \"deep\")\n",
+		"bazel/deep/deep.bzl":          "\n",
+		"bazel/unrelated.bzl":          "\n",
+		"lint/lint.bzl":                "\n",
+		"packages/app/BUILD.bazel":     "\n",
+		"packages/app/fixtures/x.json": "{}\n",
+	}
+	dir := t.TempDir()
+	write := func(name, body string) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range files {
+		write(name, body)
+	}
+	before, err := buildInputs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := map[string]bool{"bazel/unrelated.bzl": true, "lint/lint.bzl": true, "packages/app/BUILD.bazel": true, "packages/app/fixtures/x.json": true}
+	for name, body := range files {
+		write(name, body+"# edited\n")
+		after, err := buildInputs(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed := !slices.Equal(before, after); changed == unread[name] {
+			t.Errorf("an edit to %s changed the settings: %t", name, changed)
+		}
+		write(name, body)
 	}
 }
 
@@ -243,9 +396,7 @@ func TestTheReportCountsTestsThatShareAWrittenVariable(t *testing.T) {
 	bep, dir := writeRun(t, shard{number: 1, cases: map[string]string{"TestA": "passed", "TestC": "passed"}},
 		shard{number: 2, cached: true, cases: map[string]string{"TestB": "passed"}})
 	r := &report{target: target, keys: res}
-	if err := r.outcomes(bep, dir, target); err != nil {
-		t.Fatal(err)
-	}
+	readRun(t, r, bep, dir)
 	r.compare(context.Background(), store.NewMemory(), target, "abc123")
 	if r.written != 2 {
 		t.Fatalf("wrote %d passes, want TestA and TestC: a group is a report and holds back no pass", r.written)
@@ -268,14 +419,37 @@ func TestOnlyACutLastLineOfTheBuildEventFileIsSkipped(t *testing.T) {
 	if err := os.WriteFile(cut, append(raw, []byte(`{"id":{"testRes`)...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if attempts, err := readBEP(cut, target); err != nil || len(attempts) != 1 {
+	if attempts, _, err := readBEP(cut, target); err != nil || len(attempts) != 1 {
 		t.Fatalf("a cut last line gave %d attempts and %v, want the one attempt before it", len(attempts), err)
 	}
 	broken := filepath.Join(t.TempDir(), "broken.json")
 	if err := os.WriteFile(broken, append([]byte("not json\n"), raw...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readBEP(broken, target); err == nil {
+	if _, _, err := readBEP(broken, target); err == nil {
 		t.Fatal("a line that is not JSON before the last was read without an error")
+	}
+}
+
+func TestKeysWithoutThePlatformAreLocalAndNeverCompared(t *testing.T) {
+	t.Setenv("LEGION_PLATFORM", "")
+	if platform() != localPlatform {
+		t.Fatalf("with no LEGION_PLATFORM the platform is %q, want %q", platform(), localPlatform)
+	}
+	st := store.NewMemory()
+	tests := []keys.TestKey{{Name: "TestRan", Key: "k1"}}
+	bep, dir := writeRun(t, shard{number: 1, cases: map[string]string{"TestRan": "passed"}})
+	r := &report{target: target, keys: &keys.Result{Tests: tests}, local: true}
+	readRun(t, r, bep, dir)
+	r.compare(context.Background(), st, target, "abc123")
+	if _, ok, _ := st.Get(context.Background(), passKey(target, "TestRan", "k1")); ok || r.written != 0 {
+		t.Fatal("a job with local keys stored a pass")
+	}
+	if text := r.markdown(); !strings.Contains(text, "local, as the job has no LEGION_PLATFORM") {
+		t.Fatalf("the report does not say its keys are local:\n%s", text)
+	}
+	t.Setenv("LEGION_PLATFORM", "digest")
+	if platform() != "digest" {
+		t.Fatalf("the platform is %q, want the LEGION_PLATFORM digest", platform())
 	}
 }
