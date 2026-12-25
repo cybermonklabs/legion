@@ -102,18 +102,51 @@ func (c *Client) LastBySubject(ctx context.Context, stream, subject string) (Sub
 // next_by_subj, never a direct get (this file's header says why). A sequence below the stream's
 // first reads from the first message it still holds. It answers the message as LastBySubject does.
 //
-// A filter that matches no message at or after seq is ErrNoMessage; its other errors are
-// LastBySubject's. An empty filter is refused too, before anything is sent: the stream would answer
-// it with the message at seq, whatever its subject, where seq is not 0.
+// ErrNoMessage says that the filter matches no message at or after seq, which the leader shows
+// (holdsFrom): nats-server answers "no message" for a read that failed too, as for a block of the
+// stream's store that it cannot open (v2.15.4 server/jetstream_api.go, jsMsgGetRequest). A "no
+// message" where the leader holds one is read once more, and a second one is ErrUnreadableSubject,
+// so a caller never takes a part of a subject for the whole of it. An error of the reads that show
+// the end is the call's own. Its other errors are LastBySubject's. An empty filter is refused too,
+// before anything is sent: the stream would answer it with the message at seq, whatever its
+// subject, where seq is not 0.
 func (c *Client) NextBySubject(ctx context.Context, stream, filter string, seq uint64) (SubjectMessage, error) {
-	message, err := c.streamMessageGet(ctx, StreamRead{Stream: stream, Subject: filter, Seq: seq}, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{Seq: seq, NextFor: filter}, filter)
-	if err != nil {
-		return SubjectMessage{}, fmt.Errorf("bus: read the first message at or after sequence %d on %s of stream %s from its leader: %w", seq, filter, stream, err)
+	named := func(err error) error {
+		return fmt.Errorf("bus: read the first message at or after sequence %d on %s of stream %s from its leader: %w", seq, filter, stream, err)
 	}
-	return message, nil
+	for missed := false; ; missed = true {
+		message, err := c.streamMessageGet(ctx, StreamRead{Stream: stream, Subject: filter, Seq: seq}, struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{Seq: seq, NextFor: filter}, filter)
+		if err == nil {
+			return message, nil
+		}
+		if !errors.Is(err, ErrNoMessage) {
+			return SubjectMessage{}, named(err)
+		}
+		held, heldErr := c.holdsFrom(ctx, stream, filter, seq)
+		switch {
+		case heldErr != nil:
+			return SubjectMessage{}, named(heldErr)
+		case !held:
+			return SubjectMessage{}, named(err)
+		case missed:
+			return SubjectMessage{}, named(&UnreadableSubjectError{Stream: stream, Subject: filter})
+		}
+	}
+}
+
+// holdsFrom reports whether stream's leader shows a message at or after sequence seq on a subject
+// filter matches: the newest message on the filter is one, or, where that read answers "no message"
+// too, the leader's index, which reads no stored message, lists a subject under the filter.
+func (c *Client) holdsFrom(ctx context.Context, stream, filter string, seq uint64) (bool, error) {
+	newest, err := c.LastBySubject(ctx, stream, filter)
+	if !errors.Is(err, ErrNoMessage) {
+		return newest.Sequence >= seq, err
+	}
+	status, err := c.StreamStatus(ctx, stream, filter)
+	return len(status.Subjects) > 0, err
 }
 
 // MessageAt reads the message stream holds at sequence seq from the stream's leader: one stream
