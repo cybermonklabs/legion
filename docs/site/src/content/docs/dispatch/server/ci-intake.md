@@ -59,7 +59,7 @@ It compares the stored age of the oldest uncommitted CI message against the stre
 A gap is a row of `ci_event_gaps`.
 A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
 A prefix that left the stream before the intake read it is a finding too, less every part of it that rows of the same stream epoch already hold: an open row, or the row of a purge that `envoy-dispatch ci-purge` marked once its purge succeeded.
-The intake writes a row for each part left, and none, so no gap's end moves, where those rows hold the whole prefix; a part extends the open row only where it meets that row.
+The intake writes a row for each part left, and none, so no gap's end moves, where those rows hold the whole prefix; a part extends the open row only where it meets that row, so no row spans messages a purge's row already holds.
 A closed row the intake wrote holds no later loss: a consumer re-creation or an oldest-uncommitted finding writes a one-sequence row for the next sequence, and the loss of that message after the row closed is a new finding.
 Nor does the row of a purge that failed: its messages stayed in the stream, and their later loss is a new finding.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:

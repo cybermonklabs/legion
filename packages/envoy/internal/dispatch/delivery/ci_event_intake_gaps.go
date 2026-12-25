@@ -272,8 +272,6 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	return inserted, counted, changed, nil
 }
 
-// A closed row the intake wrote, and a purge's row left unmarked because its purge failed, hold
-// nothing: the messages they name may still have been in the stream until this loss.
 func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap) ([]ciGap, error) {
 	rows, err := tx.Query(ctx, `select first_seq, last_seq from ci_event_gaps
 		where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2 and (closed_at is null or operator_purge)
@@ -307,9 +305,7 @@ func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap) ([]ciGap, error)
 	return parts, nil
 }
 
-// A part of a lost prefix extends the open row only where it meets that row: extended across a
-// range between them, the row would span messages a purge's row already holds.
-func writeCIGap(ctx context.Context, tx pgx.Tx, gap ciGap, meeting bool) (id int64, inserted bool, err error) {
+func writeCIGap(ctx context.Context, tx pgx.Tx, gap ciGap, extendOnlyWhereItMeets bool) (id int64, inserted bool, err error) {
 	err = tx.QueryRow(ctx, `with prior as materialized (
 		select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
 			and (not $6 or (first_seq <= $3 + 1 and last_seq + 1 >= $2))
@@ -319,7 +315,7 @@ func writeCIGap(ctx context.Context, tx pgx.Tx, gap ciGap, meeting bool) (id int
 		first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
 		gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
 	where id = (select id from prior) returning id`,
-		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, meeting).Scan(&id)
+		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, extendOnlyWhereItMeets).Scan(&id)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return id, false, err
 	}

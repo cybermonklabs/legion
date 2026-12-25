@@ -124,11 +124,9 @@ const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coale
 		and d.raw_stream=$2
 		and d.raw_seq > d.claimed_through and d.raw_seq > d.answered_through and not d.recovery_checked)`
 
-// ci-purge records a gap before it issues the purge and marks it operator_purge only once the
-// purge succeeded; a gap whose purge failed is no purge here, and the intake records its loss if
-// the messages later leave the stream. Only use a recorded range after the copy stream confirms
-// the entire range has left its prefix. This also finds purges committed before this intake
-// created its checkpoint.
+// The operator records a gap before issuing the purge. Only use a recorded
+// range after the copy stream confirms the entire range has left its prefix.
+// This also finds purges committed before this intake created its checkpoint.
 const uncapturedPurgeGaps = `from ci_event_gaps g
 	where g.operator_purge and g.first_seq > 0 and g.last_seq >= g.first_seq
 	and not exists (select 1 from ci_loss_recovery l where
