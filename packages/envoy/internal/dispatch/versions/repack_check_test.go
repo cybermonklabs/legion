@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -36,6 +37,22 @@ func passDone(t *testing.T, scratch *store.Store) bool {
 	return done
 }
 
+// repackScratchLimits are the session limits a setting of the role can give the scratch session,
+// each with the value the test sets on the role in the scratch database.
+var repackScratchLimits = []struct {
+	name string
+	set  time.Duration
+}{{"statement_timeout", 29 * time.Second}, {"lock_timeout", 7 * time.Second}, {"idle_in_transaction_session_timeout", 9 * time.Second}}
+
+func sessionLimit(t *testing.T, conn *pgx.Conn, name, where string) time.Duration {
+	t.Helper()
+	var milliseconds int64
+	if err := conn.QueryRow(context.Background(), `select setting::bigint from pg_settings where name = $1`, name).Scan(&milliseconds); err != nil {
+		t.Fatalf("read %s %s: %v", name, where, err)
+	}
+	return time.Duration(milliseconds) * time.Millisecond
+}
+
 // TestTheRepackCheckNamesWhatAPassBreaks: RepackCheck copies the documents with the most versions
 // from a source, read on a connection of its own outside any transaction in batches of a few
 // versions, into a scratch database, records a manifest of every version, runs the pass it is
@@ -45,9 +62,10 @@ func passDone(t *testing.T, scratch *store.Store) bool {
 // whose bases a later batch reads. A pass that writes nothing leaves old-form rows, which
 // OldFormAfter counts, and the stalled loop is an error; a pass that deletes a version is named
 // in Differing by its artifact and number. A selection of fewer versions than MinVersions is
-// refused before any pass. No report or error holds a version's text. The scratch session starts
-// at the role's 30 s statement_timeout, as a migrated scratch database's does, and RepackCheck
-// leaves it at none.
+// refused before any pass. No report or error holds a version's text. The scratch session connects
+// while the role in the scratch database sets statement_timeout, lock_timeout and
+// idle_in_transaction_session_timeout, so it starts at each of them, and RepackCheck leaves each
+// at none.
 func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,20 +88,35 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	check := func(t *testing.T, source *store.Store, options versions.RepackCheckOptions, pass func(scratch *store.Store) func(context.Context) (versions.PassReport, error)) (versions.RepackCheckReport, error) {
 		t.Helper()
 		scratch := storetest.Open(t)
+		database := scratch.Pool.Config().ConnConfig.Database
+		onRole := func(setting string) {
+			t.Helper()
+			if _, err := scratch.Pool.Exec(ctx, "alter role current_user in database "+pgx.Identifier{database}.Sanitize()+" "+setting); err != nil {
+				t.Fatalf("alter role current_user in database %s %s: %v", database, setting, err)
+			}
+		}
+		for _, limit := range repackScratchLimits {
+			onRole(fmt.Sprintf("set %s = '%dms'", limit.name, limit.set.Milliseconds()))
+		}
 		conn, err := pgx.Connect(ctx, scratch.Pool.Config().ConnString())
 		if err != nil {
 			t.Fatalf("connect to the scratch database: %v", err)
 		}
 		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		onRole("reset all")
 		connect := func(ctx context.Context) (*pgx.Conn, error) {
 			return pgx.Connect(ctx, source.Pool.Config().ConnString())
 		}
-		if before := storetest.StatementTimeoutIn(t, conn, "on the scratch session before RepackCheck"); before != store.RoleStatementTimeout {
-			t.Fatalf("statement_timeout = %s on the scratch session before RepackCheck, want the role's default %s, or this test reads nothing", before, store.RoleStatementTimeout)
+		for _, limit := range repackScratchLimits {
+			if before := sessionLimit(t, conn, limit.name, "on the scratch session before RepackCheck"); before != limit.set {
+				t.Fatalf("%s = %s on the scratch session before RepackCheck, want %s, which the role in the scratch database sets, or this test reads nothing", limit.name, before, limit.set)
+			}
 		}
 		report, err := versions.RepackCheck(ctx, connect, conn, options, pass(scratch))
-		if after := storetest.StatementTimeoutIn(t, conn, "on the scratch session after RepackCheck"); after != 0 {
-			t.Errorf("statement_timeout = %s on the scratch session after RepackCheck, want 0, so no statement of the copy or its VACUUM FULL is cut at the role's default", after)
+		for _, limit := range repackScratchLimits {
+			if after := sessionLimit(t, conn, limit.name, "on the scratch session after RepackCheck"); after != 0 {
+				t.Errorf("%s = %s on the scratch session after RepackCheck, want 0, so the role's setting cuts no statement of the copy or its VACUUM FULL", limit.name, after)
+			}
 		}
 		printed := fmt.Sprintf("%+v; error: %v", report, err)
 		if strings.Contains(printed, repackMarker) {

@@ -75,16 +75,19 @@ const manifestChunk = 64
 //  7. the oldest version of the longest run is read longestRunReads times;
 //  8. each reading of the text's bytes follows a VACUUM FULL of the three tables.
 //
-// Every statement on scratch runs with no statement_timeout: its first statement clears the
-// session's, which the role's default of migration 20261224031500_role_statement_timeout would
-// otherwise set, so the copy and the VACUUM FULL of a production-size copy are not cut at it.
-// The pass keeps its own sessions' bounds.
+// Every statement on scratch runs with no statement_timeout, lock_timeout or
+// idle_in_transaction_session_timeout: its first statement clears each of them, which a setting of
+// the role or the database would otherwise give the session (migration
+// 20261224031500_role_statement_timeout gives the role a statement_timeout), so neither the copy
+// nor the VACUUM FULL of a production-size copy is cut at one. The pass keeps its own sessions'
+// bounds.
 //
 // It answers the loop's error after the report of every step, and any other error at once.
 func RepackCheck(ctx context.Context, connect func(context.Context) (*pgx.Conn, error), scratch *pgx.Conn, options RepackCheckOptions, pass func(context.Context) (PassReport, error)) (RepackCheckReport, error) {
 	var report RepackCheckReport
-	if _, err := scratch.Exec(ctx, "select set_config('statement_timeout', '0', false)"); err != nil {
-		return report, fmt.Errorf("clear the scratch session's statement_timeout: %w", err)
+	if _, err := scratch.Exec(ctx, `select set_config('statement_timeout', '0', false),
+		set_config('lock_timeout', '0', false), set_config('idle_in_transaction_session_timeout', '0', false)`); err != nil {
+		return report, fmt.Errorf("clear the scratch session's statement_timeout, lock_timeout and idle_in_transaction_session_timeout: %w", err)
 	}
 	selected, err := copyFromSource(ctx, connect, scratch, options, &report)
 	if err != nil {
