@@ -157,7 +157,7 @@ var jobs = [...]struct {
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
 	jobMergeStateReads:                {"merge-state reads", workerRole, nil, nil},
-	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
+	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
@@ -219,7 +219,11 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 		case jobCIIntake:
 			leases.ciIntake, err = delivery.ReserveCIIntakeLeases(callers)
 		default:
-			leases.jobs[id], err = callers.For(job.callers[0])
+			for _, name := range job.callers {
+				if leases.jobs[id], err = callers.For(name); err != nil {
+					break
+				}
+			}
 		}
 		if err != nil {
 			return bootLeases{}, fmt.Errorf("reserve lease callers for %s: %w", job.name, err)

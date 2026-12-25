@@ -1,9 +1,8 @@
 kind: Changed
 body: |-
-  The worker image's test PostgreSQL allows 1127 connections: each Dispatch server process opens
-  two more lease connections, for the delivery resume's own lease and the BM25 counts fill's own
-  caller, so eight server processes at production's pool sizes, the suite's own clients and the
-  superuser reserve need 1127.
+  The worker image's test PostgreSQL allows 1143 connections, the need of eight Dispatch server
+  processes at production's pool sizes (140 connections each, 48 of them lease connections), the
+  suite's own 20 clients and the 3 connections reserved for superusers.
 time: 2026-12-23T00:15:00Z
 custom:
   Issue: INFRA-7369

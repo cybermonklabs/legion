@@ -1186,6 +1186,8 @@ var workerTakeovers = []workerTakeover{
 	{name: cireconcile.Lease},
 	{name: cireconcile.VerifyLease},
 	{name: "merge-window-reconcile", unitTest: "TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused"},
+	{name: "merge-window-github-readiness-repair", unitTest: "TestGitHubReadinessRepairsWhileCensusWaits"},
+	{name: "merge-window-github-readiness-sweep", unitTest: "TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
