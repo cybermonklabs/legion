@@ -324,8 +324,7 @@ type NewStep struct {
 	Frames []Frame
 	// PrepareFrames can edit frames under the same lease and transaction as the step.
 	PrepareFrames func(context.Context, pgx.Tx, []Frame) error
-	// Confirm checks authority after appending frames and before committing.
-	Confirm func(context.Context, pgx.Tx) error
+	Confirm       func(context.Context, pgx.Tx) error
 }
 
 // Step persists the step and its frames atomically. A retry of a saved step returns the latest

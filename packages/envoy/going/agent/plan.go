@@ -111,8 +111,6 @@ func (w *worker) planDecision(ctx context.Context, req agentloop.DecideRequest) 
 	if answer.Status != http.StatusOK || answer.Decision == nil {
 		return agentloop.DecideResult{}, errors.New("Dispatch did not return a typed decision")
 	}
-	// The server has already charged this batch. Keep the live count for
-	// subsequent prose, but do not report it as worker usage a second time.
 	w.used.Calls = answer.Decision.CallsUsed
 	return agentloop.DecideResult{Answers: answer.Decision.Answers, Fault: answer.Decision.Fault}, nil
 }

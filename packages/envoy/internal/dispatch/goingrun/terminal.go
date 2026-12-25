@@ -94,9 +94,6 @@ func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {
 	return nil
 }
 
-// addBudgetUsed is shared by terminal results and drafts that park for review.
-// Its arguments follow the run id: calls, working milliseconds, tokens,
-// model milliseconds, pace milliseconds and tool milliseconds.
 const addBudgetUsed = `budget_used = budget_used || jsonb_build_object(
 	'calls', coalesce((budget_used->>'calls')::int, 0) + $2,
 	'working_ms', coalesce((budget_used->>'working_ms')::bigint, 0) + $3,

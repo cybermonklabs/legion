@@ -87,8 +87,6 @@ var errNoIssueEvidence = errors.New("issue read did not return usable current ev
 // ErrIncompleteChildren means the read could not attest the entire current set.
 var ErrIncompleteChildren = errors.New("cannot establish a complete current list of children for the split")
 
-// candidateError keeps the transport or lease cause for the worker without
-// putting a route error's record data in the diagnostic.
 type candidateError struct {
 	message string
 	cause   error
@@ -105,7 +103,6 @@ func (p planningRun) issueByKey(key string) (issueCandidate, error) {
 		}
 		return issueCandidate{}, candidateError{"issue candidate adapter failed", err}
 	}
-	// The person-bound read uses 404 for both missing and hidden issues.
 	switch answer.Status {
 	case http.StatusNotFound:
 		return issueCandidate{}, errNoIssueEvidence
