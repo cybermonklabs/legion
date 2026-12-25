@@ -64,7 +64,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
 
-- The private `/healthz` roster reads only the indexed live registrations when it answers a request.
+- The `/healthz` roster reads only the indexed live registrations when it answers a request.
   A cached list can match the expected count while still omitting a newly registered pod.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).

@@ -56,7 +56,8 @@
 // announcement's insert wakes every process's announcer, which reads it then.
 //
 // fleet_pods reads live registrations for each response, independently of fleet_commit.
-// fleet_pods_age_ms measures the roster read. Both fields are null if the roster cannot be read.
+// fleet_pods_age_ms measures from the start of that read to the response. Both fields are null
+// if the roster cannot be read.
 // An individual document_delete value is null if the pod's report is missing or has expired.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe

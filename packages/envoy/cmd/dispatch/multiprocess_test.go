@@ -4345,6 +4345,7 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 		}
 		return waiting
 	})
+	releaseFileProbe()
 	const minimumAge = 50 * time.Millisecond
 	timer := time.NewTimer(minimumAge)
 	defer timer.Stop()
@@ -4356,11 +4357,13 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	releaseFileProbe()
 	delayed := decode(testwait.Receive(t, "the roster reply after the registry lock clears", answer))
 	check(delayed, c)
-	if delayed.Age == nil || *delayed.Age < minimumAge.Milliseconds() {
-		t.Fatalf("the delayed roster has age %v, want at least %s", delayed.Age, minimumAge)
+	if delayed.Age == nil {
+		t.Fatal("the delayed roster has no age")
+	}
+	if *delayed.Age < minimumAge.Milliseconds() {
+		t.Fatalf("the delayed roster has age %d ms, want at least %s", *delayed.Age, minimumAge)
 	}
 	t.Logf("roster age after a deliberately held registry read: %d ms", *delayed.Age)
 }

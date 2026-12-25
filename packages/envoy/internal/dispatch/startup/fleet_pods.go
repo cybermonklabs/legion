@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -56,11 +57,15 @@ type podReport struct {
 }
 
 // FleetPods reads the live registry independently of the build announcement and joins each
-// registration to its signed flag report.
+// registration to the signed report it held before the registry query began.
 func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, error) {
 	if a == nil || a.pods == nil {
 		return nil, nil
 	}
+	p := a.pods
+	p.mu.RLock()
+	reports := maps.Clone(p.reports)
+	p.mu.RUnlock()
 	rows, err := a.deps.Pool.Query(ctx, `
 		select now(), instance::text, commit, started_at from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)`, processes.LiveWindow.Seconds())
@@ -75,7 +80,6 @@ func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, error) {
 		startedAt time.Time
 	}
 	byName := make(map[string]namedPod)
-	p := a.pods
 	for rows.Next() {
 		var now time.Time
 		var member namedPod
@@ -83,9 +87,7 @@ func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, error) {
 			return nil, err
 		}
 		member.Pod = member.id
-		p.mu.RLock()
-		report := p.reports[member.id]
-		p.mu.RUnlock()
+		report := reports[member.id]
 		if report != nil && !report.At.Before(member.startedAt) &&
 			!report.At.After(now) && report.At.After(now.Add(-processes.LiveWindow)) {
 			if report.Pod != "" {

@@ -575,10 +575,10 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
   is down too. It can trail by a few seconds.
 - `fleet_pods` lists the live Dispatch pods with their `pod` name, `commit`, and
   `document_delete` value, even while the fleet runs more than one commit.
-  The private production `/healthz` reads the live registry for each response.
+  The server reads the live registry for each response. The public Dispatch route is disabled in production.
   The registry counts a pod as live until its last heartbeat expires (15 seconds by default).
   If the roster read fails, the list is `null`, not `[]`.
-  An entry uses the process registration ID if the answering process has not learned its pod name.
+  An entry uses the process registration ID if its pod report is missing or expired.
   An unstamped build has an empty `commit` in its entry.
   A missing or stale flag report reads `null`, not `off`.
 - `fleet_pods_age_ms` is the number of milliseconds from the start of the roster read to the

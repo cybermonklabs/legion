@@ -234,11 +234,9 @@ func (a *Announcer) wake(ctx context.Context) <-chan struct{} {
 	return duty.MergeWakes(ctx, a.deps.MembershipWake, a.deps.AnnouncedWake)
 }
 
-// loop is Run's woken loop on wake, so a test runs it on a wake it signals itself, and reads its
-// waits. A pass runs whole (pass) at the first pass, where a wake came since the pass before, and
-// where that pass left something to retry; otherwise it is a pass at a lapse, which runs whole
-// only where a heartbeat lapsed or its read failed. The goroutine that tells a wake apart
-// (duty.FlagOnWake) ends with ctx.
+// loop lets a test supply its own wakes and observe the announcer's waits. A build check runs
+// a whole pass at boot, on notification, or on retry. A lapse check runs a whole pass only if a
+// heartbeat expired or its read failed. A flag report alone does not run a build check.
 func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLoop {
 	var notified atomic.Bool
 	woken := duty.FlagOnWake(ctx, wake, &notified)
