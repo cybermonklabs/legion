@@ -31,7 +31,7 @@ here=$(dirname "$(realpath "${BASH_SOURCE[0]}")") || exit 2
 repo=/legion/repos/github.com/cybermonklabs/legion
 head12=${head:0:12}
 runner=${LEGION_REMOTE_TEST:?the pod names the remote runner in LEGION_REMOTE_TEST}
-runner_sha256=f137c29d3632946d20bc0fa25a41b6c7988156e3ae95960e42ca2b076fb2b78c
+runner_sha256=a5bf66eefa30a6d55ccea93bbc28fed5039d6d3abc23b3ac9174f60561c533f5
 [[ $(sha256sum "$runner" | cut -d' ' -f1) == "$runner_sha256" ]] ||
 	refuse "$runner is not the runner reviewed for this script (sha256 $runner_sha256); review it first"
 
