@@ -29,7 +29,7 @@ EOF
 Repeat `timeout 900 sh -c 'until [ -f "$LEGION_E2E_RUN/own-worktree-b-release" ]; do sleep 5; done'` until that file exists. Then add `runs/{{ISSUE}}/b.txt` holding `b {{ISSUE}}` on your task branch, push it and report its commit.
 :::
 
-:::plan_task{#c role="tester" workspace="issue" attests="b"}
+:::plan_task{#c role="tester" workspace="issue" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-b"}
 If `$LEGION_E2E_RUN/own-worktree-c-pass` does not exist, report fail for task b with the reason "the first attempt is failed on purpose". If it exists, check that b's commit holds `runs/{{ISSUE}}/b.txt` and report pass.
 :::
 
@@ -43,7 +43,7 @@ Add `runs/{{ISSUE}}/d.txt` holding `d {{ISSUE}}` on your task branch, push it an
 EOF
   fi
   cat <<'EOF'
-:::plan_task{#j role="joiner" needs="a t r b c" merges="true"}
+:::plan_task{#j role="joiner" needs="dispatch://{{ISSUE}}/artifact/plan-md#b-a dispatch://{{ISSUE}}/artifact/plan-md#b-t dispatch://{{ISSUE}}/artifact/plan-md#b-r dispatch://{{ISSUE}}/artifact/plan-md#b-b dispatch://{{ISSUE}}/artifact/plan-md#b-c" merges="true"}
 Join the work of a and b into one pull request against the default branch, titled `test: own worktree {{ISSUE}}`, with `Dispatch: {{ISSUE}}` in its body.
 :::
 EOF
