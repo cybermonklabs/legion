@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
@@ -699,14 +700,9 @@ export const ConversationTab = memo(function ConversationTab({
                   {olderKind === "comment" ? "Loading older comments…" : "Loading older questions…"}
                 </p>
               ) : null}
-              <button
-                className={`min-h-11 px-3 text-sm ${textMutedOnCanvas}`}
-                disabled={olderBusy}
-                onClick={loadOlder}
-                type="button"
-              >
+              <Button onClick={loadOlder} pending={olderBusy} variant="ghost">
                 Load older conversations
-              </button>
+              </Button>
             </div>
           ) : null}
           {}

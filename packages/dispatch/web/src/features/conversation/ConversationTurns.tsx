@@ -80,20 +80,24 @@ function sameTurn(previous: DrawnTurnProps, next: DrawnTurnProps): boolean {
 }
 
 const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): ReactNode {
-  const offscreen = props.current ? undefined : <StaticConversationTurn item={props.item} />;
   return (
     <HeldUntilNear
       cards={props.cards}
+      deferrable={!props.current}
       deferred={props.deferred}
       first={props.first}
       id={props.item.id}
-      offscreen={offscreen}
       soon={props.eager}
     >
-      {}
-      <TurnFirstScreen.Provider value={props.firstScreen ? "issue-panel-content" : undefined}>
-        {turnBody(props)}
-      </TurnFirstScreen.Provider>
+      {(drawn) =>
+        drawn ? (
+          <TurnFirstScreen.Provider value={props.firstScreen ? "issue-panel-content" : undefined}>
+            {turnBody(props)}
+          </TurnFirstScreen.Provider>
+        ) : (
+          <StaticConversationTurn item={props.item} />
+        )
+      }
     </HeldUntilNear>
   );
 }, sameTurn);
@@ -238,7 +242,7 @@ export function DrawnTurns({
     onFocusDrawn(focusDrawn ? focusId : undefined);
   }, [focusDrawn, focusId, onFocusDrawn]);
   const elements = useMemo(
-    () => new Map<string, { item: Conversation; index: number; node: ReactNode }>(),
+    () => new Map<string, readonly [item: Conversation, index: number, turn: ReactNode]>(),
     [cards, deferred, resetKey, turnProps]
   );
   const turns: ReactNode[] = [];
@@ -246,15 +250,17 @@ export function DrawnTurns({
     const item = shown[index];
     if (item === undefined) break;
     const kept = elements.get(item.id);
-    if (
-      kept !== undefined &&
-      kept.index < FIRST_CARDS === index < FIRST_CARDS &&
-      kept.index < EAGER_TURNS === index < EAGER_TURNS &&
-      (kept.index === 0) === (index === 0) &&
-      sameConversation(kept.item, item)
-    ) {
-      turns.push(kept.node);
-      continue;
+    if (kept !== undefined) {
+      const [keptItem, keptIndex, keptTurn] = kept;
+      if (
+        keptIndex < FIRST_CARDS === index < FIRST_CARDS &&
+        keptIndex < EAGER_TURNS === index < EAGER_TURNS &&
+        (keptIndex === 0) === (index === 0) &&
+        sameConversation(keptItem, item)
+      ) {
+        turns.push(keptTurn);
+        continue;
+      }
     }
     const node = (
       <ConversationTurn
@@ -267,7 +273,7 @@ export function DrawnTurns({
         key={item.id}
       />
     );
-    elements.set(item.id, { item, index, node });
+    elements.set(item.id, [item, index, node]);
     turns.push(node);
   }
   return turns;

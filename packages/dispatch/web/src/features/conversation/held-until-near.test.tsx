@@ -43,20 +43,22 @@ function List({
       {ids.map((id, index) => (
         <HeldUntilNear
           cards={cards}
+          deferrable={deferBodies}
           deferred={deferred}
           first={index < FIRST_CARDS}
           id={id}
           key={id}
-          offscreen={
-            deferBodies ? (
+          soon={soon.includes(id)}
+        >
+          {(drawn) =>
+            drawn ? (
+              <Card id={id} />
+            ) : (
               <li data-turn={id} data-turn-deferred="">
                 {id}
               </li>
-            ) : undefined
+            )
           }
-          soon={soon.includes(id)}
-        >
-          <Card id={id} />
         </HeldUntilNear>
       ))}
     </ol>
