@@ -169,7 +169,7 @@ const (
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 4383
 	FanoutNonceMaxBytes          = 299
-	FanoutContextStateMaxBytes   = 36005
+	FanoutContextStateMaxBytes   = 37038
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
 )
@@ -609,13 +609,17 @@ type FanoutContextState struct {
 	// The restore boundary of a rebuild whose end phase this context's held session still owes. Its
 	// release writes, in source order, the held copies up to the boundary, the registration marker
 	// that cut_stream_id, cut, registration_origin and registration_revision name, which the core does
-	// not change while the session is held, the rebuild_complete marker of rebuild_end_recovery_id,
-	// then the later copies. Present, with rebuild_end_stream_id and rebuild_end_recovery_id, only
-	// while the end phase is owed: the batch that records the stored rebuild_complete removes it, a
-	// later restore's rebuild replaces it, and its absence owes nothing.
+	// not change while the session is held, a rebuild_complete marker of each of
+	// rebuild_end_recovery_ids in their order, then the later copies. Present, with
+	// rebuild_end_stream_id and rebuild_end_recovery_ids, only while the end phase is owed: the batch
+	// that records the stored rebuild_complete markers removes it, a later restore's rebuild moves it
+	// to its own boundary, and its absence owes nothing.
 	RebuildEndSeq *uint64 `json:"rebuild_end_seq,omitempty"`
-	// The recovery id of the latest restore, which the owed rebuild_complete marker names.
-	RebuildEndRecoveryID string `json:"rebuild_end_recovery_id,omitempty"`
+	// The recovery id of each restore whose rebuild_complete marker the owed end phase writes, the
+	// newest of each restored stream's chain, as a mailbox not held gets them: each once, in the order
+	// the rebuild stores them, at most FanoutRebuildRestoresMax. A later restore of a stream replaces
+	// its chain's id, and a restore of another stream adds its own.
+	RebuildEndRecoveryIDs []string `json:"rebuild_end_recovery_ids,omitempty"`
 	// The writer whose range the record names: drain, the session's writes again from its hold
 	// position, or backfill, the registration's copies of the sources before it. Absent, with the rest
 	// of the record, before such a writer stored a write into this context's mailbox, and once a key
@@ -840,7 +844,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "cursor_phase", optional: true},
 		{json: "mailbox_hash", goName: "MailboxHash", kind: fanoutDigest, optional: true},
 	}},
-	"FanoutContextState": {together: [][]string{{"cut_stream_id", "registration_origin", "registration_revision"}, {"hold_stream_id", "hold_seq"}, {"rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_id"}, {"writer_kind", "writer_stream_id", "writer_start_seq", "writer_mailbox_stream_id", "writer_first_seq", "writer_last_seq"}}, requiredUnless: []fanoutRequiredUnless{{held: "hold_seq", lacks: "cut", fields: []string{"status", "change", "revision", "epoch", "parts"}}}, fields: []fanoutField{
+	"FanoutContextState": {together: [][]string{{"cut_stream_id", "registration_origin", "registration_revision"}, {"hold_stream_id", "hold_seq"}, {"rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_ids"}, {"writer_kind", "writer_stream_id", "writer_start_seq", "writer_mailbox_stream_id", "writer_first_seq", "writer_last_seq"}}, requiredUnless: []fanoutRequiredUnless{{held: "hold_seq", lacks: "cut", fields: []string{"status", "change", "revision", "epoch", "parts"}}}, fields: []fanoutField{
 		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status", optional: true},
 		{json: "change", goName: "Change", kind: fanoutRandomID, optional: true},
 		{json: "cut", goName: "Cut", kind: fanoutSeq, min: 1, optional: true},
@@ -860,7 +864,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "hold_at", goName: "HoldAt", kind: fanoutTime, optional: true},
 		{json: "rebuild_end_stream_id", goName: "RebuildEndStreamID", kind: fanoutStreamID, optional: true},
 		{json: "rebuild_end_seq", goName: "RebuildEndSeq", kind: fanoutSeq, min: 1, optional: true},
-		{json: "rebuild_end_recovery_id", goName: "RebuildEndRecoveryID", kind: fanoutText, maxBytes: 256, optional: true},
+		{json: "rebuild_end_recovery_ids", goName: "RebuildEndRecoveryIDs", kind: fanoutList, item: &fanoutField{kind: fanoutText, maxBytes: 256}, minItems: 1, maxItems: 3, optional: true},
 		{json: "writer_kind", goName: "WriterKind", kind: fanoutEnum, list: "writer_kind", optional: true},
 		{json: "writer_stream_id", goName: "WriterStreamID", kind: fanoutStreamID, optional: true},
 		{json: "writer_start_seq", goName: "WriterStartSeq", kind: fanoutSeq, min: 1, optional: true},

@@ -4,11 +4,12 @@ body: |-
   knows the marker exactly, what its registration marker names: `cut_stream_id` beside the cut,
   `registration_origin` and `registration_revision`, so a rebuild can store that marker again
   without the registration's record; a value written before these fields decodes with all three
-  absent. The value can also carry the end phase a held session still owes a rebuild
-  (`rebuild_end_stream_id`, `rebuild_end_seq`, `rebuild_end_recovery_id`), a writer record
-  (`writer_kind` and the range a drain or backfill wrote into the context's mailbox), and a held
-  context whose head the owner could not read is stored with its hold position alone.
-  `FanoutContextStateMaxBytes` grows from 34,760 to 36,005 bytes.
+  absent and resumes as written. The value can also carry the end phase a held session still owes
+  a rebuild (`rebuild_end_stream_id`, `rebuild_end_seq` and `rebuild_end_recovery_ids`, one
+  recovery id for each restored stream's chain, at most three), a writer record (`writer_kind` and
+  the range a drain or backfill wrote into the context's mailbox), and a held context whose head
+  the owner could not read is stored with its hold position alone.
+  `FanoutContextStateMaxBytes` grows from 34,760 to 37,038 bytes.
 time: 2026-12-25T13:00:00Z
 custom:
     Issue: INFRA-8633

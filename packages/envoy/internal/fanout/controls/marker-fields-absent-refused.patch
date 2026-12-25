@@ -1,0 +1,18 @@
+Control marker-fields-absent-refused: an owner refuses to resume a registered context's value that
+does not name its registration marker (no cut_stream_id, registration_origin or registration_revision),
+as a value written before these fields holds it, so its takeover fails.
+It must fail TestARegisteredContextsValueWithoutItsMarkerFieldsResumesAsWritten:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARegisteredContextsValueWithoutItsMarkerFieldsResumesAsWritten$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -695,6 +695,9 @@
+ 		Follows:            slices.Clone(value.Follows),
+ 		Absence:            time.Duration(value.AbsenceMs) * time.Millisecond,
+ 	}
++	if value.Status == listenerwire.FanoutContextStatusRegistered && value.Cut != nil && value.CutStreamID == "" {
++		return protocol.ContextState{}, fmt.Errorf("store: the registered context %s/%s names no registration marker", sid, cid)
++	}
+ 	if value.Cut != nil {
+ 		st.Cut = *value.Cut
+ 	}

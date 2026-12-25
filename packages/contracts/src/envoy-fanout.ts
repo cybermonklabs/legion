@@ -167,9 +167,10 @@ export const FANOUT_LIMITS = {
    *  lists, which the settings refuse past and envoy_fanout's wake-key capacity row is sized with.
    *  A wake for a project outside that list is counted, not kept. */
   wake_projects: 25,
-  /** The restores whose rebuild_complete one rebuild owes (FanoutOpenRebuild): the newest restore
-   *  of each of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and envoy_fanout's stream. An earlier restore
-   *  on a stream's path owes none: the later one's rebuild takes its place. */
+  /** The restores whose rebuild_complete one rebuild owes (FanoutOpenRebuild), and a held session's
+   *  owed end phase (FanoutContextState): the newest restore of each of ENVOY_NOTIFICATIONS,
+   *  ENVOY_MAILBOXES and envoy_fanout's stream. An earlier restore on a stream's path owes none:
+   *  the later one's rebuild takes its place. */
   rebuild_restores: 3,
   /** The gap markers one rebuild owes before any later copy (FanoutOpenRebuild): at most a
    *  stream_replaced marker for each of ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS and a retention
@@ -214,10 +215,11 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   FANOUT_LIMITS.context_topics accepted and as many followed topic digests of 64 characters each,
  *   a presence time, an absence clock, a hold position of a stream identity of STREAM_ID_MAX_BYTES
  *   and a sequence with its hold time, an owed end phase of a stream identity of
- *   STREAM_ID_MAX_BYTES, a sequence and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each
- *   one JSON writes as two, and a writer record of the kind `backfill`, two stream identities of
- *   STREAM_ID_MAX_BYTES, three sequences and a settled time. It holds digests, never a topic's text
- *   or the authority's bytes, which an owner reads again from `envoy_context_records`.
+ *   STREAM_ID_MAX_BYTES, a sequence and FANOUT_LIMITS.rebuild_restores recovery ids of
+ *   FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two, and a writer record of the
+ *   kind `backfill`, two stream identities of STREAM_ID_MAX_BYTES, three sequences and a settled
+ *   time. It holds digests, never a topic's text or the authority's bytes, which an owner reads
+ *   again from `envoy_context_records`.
  * - FanoutWake: a session id of ENVOY_NATIVE_SESSION_ID_MAX_BYTES, a stream identity of
  *   STREAM_ID_MAX_BYTES and FANOUT_LIMITS.wake_projects owed wakes, each a project key of
  *   PROJECT_KEY_MAX_BYTES, the kind `followed_topic` and a sequence. It stays within the 4,099 value
@@ -228,7 +230,7 @@ export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 4383;
 export const FANOUT_NONCE_MAX_BYTES = 299;
-export const FANOUT_CONTEXT_STATE_MAX_BYTES = 36005;
+export const FANOUT_CONTEXT_STATE_MAX_BYTES = 37038;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
 
 /**
@@ -836,7 +838,7 @@ export const FANOUT_SHAPES = {
     together: [
       ["cut_stream_id", "registration_origin", "registration_revision"],
       ["hold_stream_id", "hold_seq"],
-      ["rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_id"],
+      ["rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_ids"],
       [
         "writer_kind",
         "writer_stream_id",
@@ -995,14 +997,19 @@ export const FANOUT_SHAPES = {
         go: "RebuildEndSeq",
         type: seq(1),
         optional: true,
-        doc: "The restore boundary of a rebuild whose end phase this context's held session still owes. Its release writes, in source order, the held copies up to the boundary, the registration marker that cut_stream_id, cut, registration_origin and registration_revision name, which the core does not change while the session is held, the rebuild_complete marker of rebuild_end_recovery_id, then the later copies. Present, with rebuild_end_stream_id and rebuild_end_recovery_id, only while the end phase is owed: the batch that records the stored rebuild_complete removes it, a later restore's rebuild replaces it, and its absence owes nothing.",
+        doc: "The restore boundary of a rebuild whose end phase this context's held session still owes. Its release writes, in source order, the held copies up to the boundary, the registration marker that cut_stream_id, cut, registration_origin and registration_revision name, which the core does not change while the session is held, a rebuild_complete marker of each of rebuild_end_recovery_ids in their order, then the later copies. Present, with rebuild_end_stream_id and rebuild_end_recovery_ids, only while the end phase is owed: the batch that records the stored rebuild_complete markers removes it, a later restore's rebuild moves it to its own boundary, and its absence owes nothing.",
       },
       {
-        name: "rebuild_end_recovery_id",
-        go: "RebuildEndRecoveryID",
-        type: { of: "text", maxBytes: FANOUT_LIMITS.recovery_id_bytes },
+        name: "rebuild_end_recovery_ids",
+        go: "RebuildEndRecoveryIDs",
+        type: {
+          of: "list",
+          item: { of: "text", maxBytes: FANOUT_LIMITS.recovery_id_bytes },
+          minItems: 1,
+          maxItems: FANOUT_LIMITS.rebuild_restores,
+        },
         optional: true,
-        doc: "The recovery id of the latest restore, which the owed rebuild_complete marker names.",
+        doc: "The recovery id of each restore whose rebuild_complete marker the owed end phase writes, the newest of each restored stream's chain, as a mailbox not held gets them: each once, in the order the rebuild stores them, at most FanoutRebuildRestoresMax. A later restore of a stream replaces its chain's id, and a restore of another stream adds its own.",
       },
       {
         name: "writer_kind",
@@ -1324,7 +1331,7 @@ export interface FanoutContextState extends Kept {
   readonly hold_at?: string;
   readonly rebuild_end_stream_id?: string;
   readonly rebuild_end_seq?: number;
-  readonly rebuild_end_recovery_id?: string;
+  readonly rebuild_end_recovery_ids?: readonly string[];
   readonly writer_kind?: FanoutWriterKind;
   readonly writer_stream_id?: string;
   readonly writer_start_seq?: number;
