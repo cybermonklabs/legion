@@ -16,11 +16,13 @@ import {
   assertOffer,
   asyncMessage,
   asyncQuestion,
+  emptyShellExit,
   liteModel,
   planQuestion,
   refusal,
   result,
   shellAskArgs,
+  type Turn,
 } from "./no-native-ask-codex-model";
 import { cloudPolicy } from "./no-native-ask-codex-policy";
 import {
@@ -28,6 +30,7 @@ import {
   codexRuntime,
   runCodexCase,
   updateMarketplace,
+  type WireRow,
   waitFor,
 } from "./no-native-ask-codex-runtime";
 import { type Case, inbox, type Rig, requireCase } from "./no-native-ask-common";
@@ -39,11 +42,31 @@ const messageSetting = "[features]\nsend_message_to_user_async = true\n";
 const launcherSource = "packages/envoy-client/src/dispatch-commands/codex.ts";
 const filteredCatalog = "const filtered = codexFilteredCatalog(catalog);";
 const catalogOpenReason =
-  "Non-deterministic shell execution (observed 2 of 3 at the reviewed revisions, ownership unresolved).";
+  "Non-deterministic shell execution (one failure in four reviewed runs, ownership unresolved).";
 
 export type CodexCase = Case & { blockedDisposition?: ResumeDispositionBlock; open?: string };
 
 export class KnownCatalogShellCrash extends Error {}
+
+export function findCatalogShellCrash(rows: readonly WireRow[], thread: string, turn: Turn) {
+  if (!emptyShellExit(turn, 139)) return undefined;
+  return rows.find(({ direction, packet }) => {
+    const params = fields(packet.params);
+    const item = fields(params.item);
+    const command = text(item.command);
+    return (
+      direction === "server" &&
+      packet.method === "item/completed" &&
+      params.threadId === thread &&
+      item.type === "commandExecution" &&
+      command.startsWith("/bin/sh -c ") &&
+      command.includes(turn.ask) &&
+      item.exitCode === 139 &&
+      item.durationMs === 0 &&
+      (item.aggregatedOutput === null || item.aggregatedOutput === "")
+    );
+  });
+}
 
 export async function codexCases(rig: Rig): Promise<CodexCase[]> {
   const cases: CodexCase[] = [];
@@ -532,25 +555,9 @@ export async function codexCases(rig: Rig): Promise<CodexCase[]> {
             ["dispatch", "envoy_list"].every((tool) =>
               result(secondTurn, tool).includes(refusal)
             ) &&
-            !result(secondTurn, "shell").includes(refusal) &&
             runtime.turnThread(secondTurn.prompt) === second
           ) {
-            const crash = runtime.wire.backend.find(({ direction, packet }) => {
-              const params = fields(packet.params);
-              const item = fields(params.item);
-              const command = text(item.command);
-              return (
-                direction === "server" &&
-                packet.method === "item/completed" &&
-                params.threadId === second &&
-                item.type === "commandExecution" &&
-                command.startsWith("/bin/sh -c ") &&
-                command.includes(secondTurn.ask) &&
-                item.exitCode === 139 &&
-                item.durationMs === 0 &&
-                !text(item.aggregatedOutput)
-              );
-            });
+            const crash = findCatalogShellCrash(runtime.wire.backend, second, secondTurn);
             if (crash) {
               const firstReceipt = await inbox(rig, initial.ask, true);
               const secondReceipt = await inbox(rig, secondTurn.ask, false);

@@ -6,8 +6,107 @@ import { type CodexCase, codexCases, KnownCatalogShellCrash } from "./no-native-
 import { type Rig, report, requireCase, type Stack } from "./no-native-ask-common";
 import { piCases } from "./no-native-ask-pi";
 
+const expectedCaseNames = [
+  "codex-startup",
+  "codex-first-turn-untrusted",
+  "codex-start-plan",
+  "codex-start-top-level-tools",
+  "codex-start-async",
+  "codex-start-async-message",
+  "codex-resume",
+  "codex-fork",
+  "codex-new",
+  "codex-subagent",
+  "codex-plugin-update",
+  "codex-signed-out",
+  "codex-full-model-catalog",
+  "codex-control-catalog-one-model-omitted",
+  "codex-blocks-account-change",
+  "codex-control-account-change",
+  "codex-requirements-catalog",
+  "codex-control-requirements-catalog",
+  "codex-managed-question",
+  "codex-control-managed-question",
+  "codex-managed-message-feature",
+  "codex-control-managed-message-feature",
+  "codex-system-default-question",
+  "codex-cloud-policy-refresh",
+  "codex-control-cloud-policy-refresh",
+  "codex-refused-mark-after-managed-file-cleared",
+  "codex-control-refused-mark",
+  "codex-requirements-sqlite-home",
+  "codex-control-question-plan",
+  "codex-control-question-async",
+  "codex-control-catalog",
+  "codex-control-message-feature",
+  "codex-protected-question-dotted",
+  "codex-control-protected-question-dotted",
+  "codex-protected-question-nested",
+  "codex-control-protected-question-nested",
+  "codex-protected-feature-dotted",
+  "codex-control-protected-feature-dotted",
+  "codex-protected-feature-nested",
+  "codex-control-protected-feature-nested",
+  "codex-protected-catalog",
+  "codex-control-protected-catalog",
+  "codex-protected-sqlite-home",
+  "codex-control-protected-sqlite-home",
+  "codex-standalone-command-exec",
+  "codex-plain-shared",
+  "codex-nested-shared",
+  "codex-nested-no-daemon",
+  "codex-plain-receiver-delivery-refusal",
+  "codex-control-recognition-delivery",
+  "codex-control-recognition-mcp",
+  "codex-control-recognition-cli",
+  "codex-plain-session-start-open-ask",
+  "codex-control-recognition-session-start",
+  "codex-exec-matches-dispatch-off",
+  "codex-plain-resume-writer-lock",
+  "codex-plain-resume-after-release-native",
+  "codex-plain-resume-after-sigkill-native",
+  "codex-control-post-tool-use-admission",
+  "codex-successful-send-one-connection",
+  "codex-control-queue-second-client",
+  "codex-cold-resume-takes-back-queue",
+  "codex-control-cold-resume-keeps-queue",
+  "codex-control-private-sqlite",
+  "codex-control-sqlite-requirement",
+  "codex-host-holds-queue-for-refused-thread",
+  "codex-control-host-queue-for-refused-thread",
+  "codex-delivery-standby-admission",
+  "codex-control-standby-admission",
+  "codex-side-question",
+  "codex-control-side-catalog",
+  "codex-side-question-managed-catalog",
+  "codex-control-side-managed-catalog",
+  "codex-dispatch-ask-outside-codex",
+];
+
+const expectedBlockedNames = [
+  "codex-plain-resume-after-release",
+  "codex-plain-resume-after-sigkill",
+];
+
 export async function reportCodex(cases: CodexCase[]) {
-  requireCase(cases.length, "No Codex cases were selected");
+  const missingCases = new Set(expectedCaseNames);
+  const missingBlocks = new Set(expectedBlockedNames);
+  for (const { name, open, blockedDisposition } of cases) {
+    requireCase(missingCases.delete(name), `Unexpected or duplicate Codex case: ${name}`);
+    requireCase(
+      Boolean(open) === (name === "codex-requirements-catalog"),
+      `Unexpected open status for ${name}`
+    );
+    if (blockedDisposition) {
+      const blocked = blockedDisposition.name;
+      requireCase(
+        name === `${blocked}-native` && missingBlocks.delete(blocked),
+        `Unexpected or duplicate blocked Codex result: ${blocked} for ${name}`
+      );
+    }
+  }
+  const missing = [...missingCases, ...missingBlocks];
+  requireCase(missing.length === 0, `Missing Codex results: ${missing.join(", ")}`);
   let passed = 0;
   let failed = 0;
   let openCount = 0;

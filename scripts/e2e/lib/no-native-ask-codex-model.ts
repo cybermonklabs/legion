@@ -76,7 +76,7 @@ export function assertOffer(turn: Turn, expected: readonly string[]) {
   }
 }
 
-export function result(turn: Turn, purpose: string): string {
+function toolOutput(turn: Turn, purpose: string) {
   const callId = `proof_${turn.nonce}_${purpose}`;
   for (const request of turn.requests.toReversed()) {
     const output = request.input.findLast(
@@ -84,9 +84,36 @@ export function result(turn: Turn, purpose: string): string {
         item.call_id === callId &&
         (item.type === "function_call_output" || item.type === "custom_tool_call_output")
     );
-    if (output) return render(output.output);
+    if (output) return output;
   }
-  return "";
+}
+
+export function result(turn: Turn, purpose: string): string {
+  const output = toolOutput(turn, purpose);
+  return output ? render(output.output) : "";
+}
+
+export function emptyShellExit(turn: Turn, code: number): boolean {
+  const shell = toolOutput(turn, "shell");
+  const output = shell?.output;
+  if (shell?.type !== "custom_tool_call_output" || !Array.isArray(output) || output.length !== 2) {
+    return false;
+  }
+  const [header, result] = output.map(fields);
+  if (
+    header?.type !== "input_text" ||
+    !/^Script completed\nWall time [\d.]+ seconds\nOutput:\n$/u.test(text(header.text)) ||
+    result?.type !== "input_text" ||
+    typeof result.text !== "string"
+  ) {
+    return false;
+  }
+  try {
+    const reply = fields(JSON.parse(result.text));
+    return reply.exit_code === code && reply.output === "";
+  } catch {
+    return false;
+  }
 }
 
 function functionCall(

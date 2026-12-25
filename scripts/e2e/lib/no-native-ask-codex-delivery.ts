@@ -393,6 +393,26 @@ export function deferredResumeDisposition(mode: string): ResumeDispositionBlock 
   };
 }
 
+type ResumeReceipt = { role: "private queue" | "staged" | "fresh"; send: string; attempt: Fields };
+
+export function assertPlainResumeReceipts(
+  receipts: readonly ResumeReceipt[],
+  disposition: "control" | "blocked" | "required"
+) {
+  for (const { role, send, attempt } of receipts) {
+    const state = text(attempt.state);
+    requireCase(state, `Dispatch returned no delivery state for ${role} Send ${send}`);
+    if (disposition === "control" || state === "queued" || state === "failed") continue;
+    requireCase(
+      disposition === "blocked" &&
+        role !== "fresh" &&
+        state === "sent" &&
+        attempt.accepted_as === "user_turn",
+      `Dispatch did not record ${role} Send ${send} as undelivered after plain resume: state=${state} accepted_as=${text(attempt.accepted_as)}`
+    );
+  }
+}
+
 export function deliveryCases(rig: Rig): Case[] {
   const cases: Case[] = [];
   const add = (
@@ -1017,7 +1037,7 @@ export function deliveryCases(rig: Rig): Case[] {
             { role: "private queue", send: stored.id, attempt: storedAttempt, taken: storedTaken },
             { role: "staged", send: staged.id, attempt: stagedAttempt, taken: stagedTaken },
             { role: "fresh", send: fresh.id, attempt: freshAttempt, taken: freshTaken },
-          ];
+          ] as const;
           const ordinaryQueue = queueRows(runtime.home, thread);
           writeFileSync(
             join(runtime.evidence, "staged-send-after-resume.json"),
@@ -1057,20 +1077,10 @@ export function deliveryCases(rig: Rig): Case[] {
               !existsSync(sqlite),
               "The disconnected launcher kept its private SQLite directory"
             );
-          if (control) {
-            requireCase(
-              stagedAttempt.state && freshAttempt.state,
-              "Dispatch returned no attempt for the staged or fresh Send"
-            );
-          } else if (!deferredResumeDisposition(mode)) {
-            const wrong = receipts.filter(
-              ({ attempt }) => attempt.state !== "queued" && attempt.state !== "failed"
-            );
-            requireCase(
-              wrong.length === 0,
-              `Dispatch did not record these Sends as undelivered after plain resume: ${JSON.stringify(wrong.map(({ role, send, attempt }) => ({ role, send, state: attempt.state ?? null, accepted_as: attempt.accepted_as ?? null })))}`
-            );
-          }
+          assertPlainResumeReceipts(
+            receipts,
+            control ? "control" : deferredResumeDisposition(mode) ? "blocked" : "required"
+          );
           return `thread=${thread} send=${stored.id} queue=${id} staged=${staged.id} staged-taken=${stagedTaken} dispatch-states=${receipts.map(({ attempt }) => text(attempt.state)).join(",")} (${queueState})${killed ? "" : " thread_unload_delay_secs=1"} ${dispatchReceipt}`;
         } finally {
           heldSignal.abort();
