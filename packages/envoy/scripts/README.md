@@ -2930,7 +2930,7 @@ The shared-corpus measurements use the `cmd/dispatch-seed` database named by `DI
 
 `internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
 its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/api`,
-`internal/dispatch/refs`, `internal/dispatch/docs` and
+`internal/dispatch/refs`, `internal/dispatch/docs`, `internal/dispatch/sessionanswers` and
 `internal/dispatch/legion/metrics`, whose one run takes a database `main`'s seeder filled and migrates it itself (its doc comment says how).
 `Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
 `Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
