@@ -583,7 +583,7 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 			var parent, child scratchIssue
 			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": c.childTitle}, &child)
 			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": c.parentTitle}, &parent)
-			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": parent.Key}, nil, asPerson)
+			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": parent.Key, "labels": []string{"legion"}}, nil, asPerson)
 			opened := movedByPerson(t, board.base, child.Key, "in_progress")
 
 			cfg := config.Config{Project: mnwProject, DispatchURL: board.base, DispatchTokenBroker: true}

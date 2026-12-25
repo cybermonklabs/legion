@@ -1082,14 +1082,20 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 					t.Fatalf("%s after the backlog's end is %s on %q with process %+v and ended work %+v, want queued at once with its session kept, no process and its turn cut",
 						token, got.State, got.Session, got.Locator, got.EndedWork)
 				}
-				stops := 0
+				stops, releases := 0, 0
 				for _, call := range rt.CallsOf("Stop") {
 					if call.Locator.Claim == token {
 						stops++
 					}
 				}
-				if stops != 1 {
-					t.Fatalf("%s's process was stopped %d times, want once", token, stops)
+				for _, call := range rt.CallsOf("Release") {
+					if call.Released.Claim == token {
+						releases++
+					}
+				}
+				if stops != 0 || releases != 1 {
+					t.Fatalf("%s's process was stopped %d times and released %d times, want released once: a stop ends its agents through the release that stops their writers",
+						token, stops, releases)
 				}
 			}
 		})

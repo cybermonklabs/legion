@@ -86,7 +86,6 @@
 ["TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass"]	120
 ["TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead"]	120
 ["TestAChildMovedBackToTodoResetsItsClaims"]	120
-["TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens"]	120
 ["TestAChildsOwnerStepWaitsForItsOwnArchitect"]	120
 ["TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound"]	120
 ["TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent"]	120
@@ -460,7 +459,6 @@
 ["TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone"]	120
 ["TestAReadTakesTheLinksOfTheEventsItPassed"]	120
 ["TestAReadThatFindsAMergeRecordsIt"]	120
-["TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother"]	120
 ["TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain"]	120
 ["TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches"]	120
 ["TestAReadmissionResetsTheRootsFirstPhaseWorker"]	120

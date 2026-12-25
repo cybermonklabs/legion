@@ -45,14 +45,17 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 		ended.Session != before.Session || ended.SessionFile != before.SessionFile || ended.Issue != doorChild {
 		t.Fatalf("the child's architect after the backlog = %+v, want it queued with its session %s kept", ended, before.Session)
 	}
-	stops := 0
+	stops, releases := 0, 0
 	for _, call := range rig.rt.Calls() {
-		if call.Method == "Stop" && call.Locator.Claim == token {
+		switch {
+		case call.Method == "Stop" && call.Locator.Claim == token:
 			stops++
+		case call.Method == "Release" && call.Released.Claim == token:
+			releases++
 		}
 	}
-	if stops != 1 {
-		t.Fatalf("the backlog stopped the child's architect's process %d times, want once", stops)
+	if stops != 0 || releases != 1 {
+		t.Fatalf("the backlog stopped the child's architect's process %d times and released it %d times, want released once", stops, releases)
 	}
 
 	called := len(rig.rt.Calls())
