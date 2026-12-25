@@ -13,7 +13,7 @@ An issue's row has its merged pull requests, the newest first.
 Issues that reached done come first, then by number of merges, then by newest merge, then by key.
 **Not merged** puts each open pull request of the selection in one group, the largest group first.
 A pull request with one record that holds it is in that record's group: a failing check on its current head, a requested change, out of the merge queue (a removal from the merge queue or a stopped automatic merge), or waits for another issue (an open prerequisite of its issue).
-Else it is a draft; else, while a source is not ready, its reason is not known; else its newest review decision decides: approved, not merged yet, no approval recorded, or, for a dismissal or a requested change with no record, no recorded reason.
+Else it is a draft; else, while a source is not ready, its reason is not known; else its newest review decision decides: approved, not merged yet, or no approval recorded. A decision the Pull requests surface cannot name, because the newest review record dismissed one, also leaves the reason not known, and a requested change with no record is no recorded reason.
 The groups sum to the open pull requests.
 A row shows the record's reason, source, time, age at the cutoff and link, all from that one record.
 The Pull requests surface reads the pull request records and their review decisions.
@@ -56,12 +56,12 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Figure | Unknown when | Partial when |
 |---|---|---|
 | Issue count | Never | The Overview's own data is not current, so an issue created after the cut can be counted |
-| Session count | The session periods are not from this generation | The agent records of a host of the selection's sessions are not complete through the cutoff |
-| Hosts that can hide work | The session periods are not from this generation | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
+| Session count | The read model has no session periods for the data it shows | The agent records of a host of the selection's sessions are not complete through the cutoff |
+| Hosts that can hide work | The read model has no session periods for the data it shows | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
 | Merged pull requests | The pull request data is missing | The pull request data is older or still loading; the credit at merge shows only when the check-in data is current |
 | Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments; the Done line then says so too |
 | The read-through line of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
-| Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, or the work data is not current. A pull request keeps its own hold record; one with none is in "Reason not known" while a source is not ready, and its review decision, or "No recorded reason", decides only when every search was ready |
+| Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, or the work data is not current. A pull request keeps its own hold record; one with none is in "Reason not known" while a source is not ready, or while its newest review record dismissed a decision, and its review decision, or "No recorded reason", decides only when every search was ready |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
 | Open-work counts and list | The work data is missing | The work data is older or still loading |
