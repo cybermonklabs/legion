@@ -553,6 +553,7 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 }
 
 type relayRun struct {
+	ownLine           clock.Repeat
 	sessionID         string
 	id                string
 	cancel            context.CancelCauseFunc
@@ -2715,7 +2716,8 @@ func (m *sessionRelays) namesUnresolvedCopy(run *relayRun, delivered uint64, nex
 		// The sessions share the line and another's next try can come before this one's. Looking
 		// further ahead than half the period would write a line for each session where the tries
 		// are as far apart as the lines, as under a period cap.
-		repeat = m.missingCopies.Due(m.clk().Now(), min(next, m.missingCopies.Every/2))
+		run.ownLine.Every = m.missingCopies.Every
+		repeat = run.ownLine.Due(m.clk().Now(), min(next, m.missingCopies.Every/2))
 		m.missingCopiesMu.Unlock()
 	}
 	return run.namesUnresolvedCopy(delivered, nakErr != nil) || repeat
