@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -858,7 +859,7 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 			call := <-c.r.receiptCalls
 			call.result <- row.result
 			for c.r.held.Load() > 0 {
-				time.Sleep(time.Millisecond)
+				runtime.Gosched()
 			}
 			c.r.quiet()
 			if got := c.cellNow(); got != row.next {
