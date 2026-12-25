@@ -20,7 +20,8 @@ const (
 func TestAReadBySubjectOrStartTimeOutsideTheReadersIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), floorreads.Analyzer,
-		"github.com/sjawhar/envoy/internal/storedreads", "github.com/sjawhar/envoy/internal/lint/floorreads")
+		"github.com/sjawhar/envoy/internal/storedreads", "github.com/sjawhar/envoy/internal/dispatch/outbox",
+		"github.com/sjawhar/envoy/internal/lint/floorreads")
 }
 
 func TestTheReadersMakeOnlyTheirOwnKindOfReadAndCountIt(t *testing.T) {
