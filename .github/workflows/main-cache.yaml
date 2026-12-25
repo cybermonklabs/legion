@@ -136,6 +136,13 @@ jobs:
             printf 'LEGION_SELECT_ALL=%s\n' "$select_all"
           } >> "$GITHUB_ENV"
 
+      - name: Resolve the previous release the release-order check reads
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
+          printf 'LEGION_PREVIOUS_RELEASE_SHA=%s\n' "$previous" >> "$GITHUB_ENV"
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
@@ -153,7 +160,9 @@ jobs:
         run: |
           set -euo pipefail
           snapshots="$RUNNER_TEMP/change-base"
-          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs \
+            --commit "LEGION_PREVIOUS_RELEASE_SHA=$LEGION_PREVIOUS_RELEASE_SHA" \
+            "$LEGION_BASE_SHA" "$snapshots"
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
@@ -247,6 +256,7 @@ jobs:
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_PREVIOUS_RELEASE_SHA=$LEGION_PREVIOUS_RELEASE_SHA"
             "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
             "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
