@@ -1239,6 +1239,62 @@ test("one socket carries a delivery view, the event feed and two agent views", a
   }
 });
 
+test("a woken agent view hands what it heard, in order, to the view that takes it, on one subscription", async () => {
+  live.wakeAgent(SESSION_A);
+  live.wakeAgent(SESSION_A);
+  const socket = sockets.latest();
+  socket.open();
+  const agentA = agentSubscription(socket, SESSION_A).sub;
+  const replay = { v: 1, session_id: SESSION_A, frames: [] };
+  const first = { commands: [], kind: "commands", seq: 1, v: 1 } satisfies AgentStreamFrame;
+  const second = { commands: [], kind: "commands", seq: 2, v: 1 } satisfies AgentStreamFrame;
+  socket.receive({ type: "agent", sub: agentA, event: "replay", data: replay });
+  socket.receive({ type: "agent", sub: agentA, event: "frame", data: first });
+  const taker = agentView();
+  const stop = live.subscribeAgent(SESSION_A, taker.handlers);
+  try {
+    await settle();
+    socket.receive({ type: "agent", sub: agentA, event: "frame", data: second });
+    expect(taker.seen).toEqual([
+      ["replay", replay],
+      ["frame", first],
+      ["frame", second],
+    ]);
+    expect(socket.subscribes().filter((sent) => sent.view.kind === "agent")).toHaveLength(1);
+    stop();
+    expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: agentA }]);
+  } finally {
+    stop();
+  }
+});
+
+test("sleeping a session unsubscribes its view and what a wake held, and its next view subscribes anew", async () => {
+  const viewed = agentView();
+  const stopViewed = live.subscribeAgent(SESSION_A, viewed.handlers);
+  live.wakeAgent(SESSION_B);
+  const socket = sockets.latest();
+  socket.open();
+  const agentA = agentSubscription(socket, SESSION_A).sub;
+  const heldB = agentSubscription(socket, SESSION_B).sub;
+  live.sleepAgent(SESSION_A);
+  live.sleepAgent(SESSION_B);
+  stopViewed();
+  expect(socket.unsubscribes()).toEqual([
+    { type: "unsubscribe", sub: agentA },
+    { type: "unsubscribe", sub: heldB },
+  ]);
+  const next = agentView();
+  const stopNext = live.subscribeAgent(SESSION_B, next.handlers);
+  try {
+    await settle();
+    expect(socket.subscribes().filter((sent) => sent.view.kind === "agent")).toHaveLength(3);
+    expect(next.seen).toEqual([]);
+    expect(agentSubscription(socket, SESSION_B).sub).not.toBe(heldB);
+  } finally {
+    stopNext();
+  }
+});
+
 test("agent frames get only their socket's latest measured heartbeat round trip", () => {
   const samples: (number | undefined)[] = [];
   const agent = agentView();

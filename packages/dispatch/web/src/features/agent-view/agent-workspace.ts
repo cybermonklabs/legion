@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type RefObject,
   useCallback,
@@ -9,6 +10,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { liveSocketFor } from "../../api/live-socket";
 import { holdHandOff } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
@@ -77,6 +79,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const invalid = route !== undefined && "invalid" in route ? route.invalid : null;
   const restore = shown && invalid === null && route.left === null;
   const views = useLiveViews();
+  const live = liveSocketFor(useQueryClient());
   const opened = useSyncExternalStore(views.subscribe, () => views.opened(login));
   const share = useSyncExternalStore(views.subscribe, () => views.paneShare(login));
   const last = views.lastAssignment(login);
@@ -154,15 +157,20 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   }, [compact, pendingPaneFocus, shown]);
 
   useLayoutEffect(() => {
+    const before = views.mounted();
     views.restore(login);
-    if (settling) return;
-    if (invalid !== null) {
-      views.sleepAll();
-      return;
+    if (!settling) {
+      if (invalid === null) {
+        views.show(left, right, selected);
+        if (requestedRight !== null && right === null) views.keepOpen(requestedRight);
+      } else {
+        views.sleepAll();
+      }
     }
-    views.show(left, right, selected);
-    if (requestedRight !== null && right === null) views.keepOpen(requestedRight);
-  }, [invalid, left, login, requestedRight, right, selected, settling, views]);
+    const after = views.mounted();
+    for (const sessionId of before) if (!after.includes(sessionId)) live.sleepAgent(sessionId);
+    for (const sessionId of after) if (!before.includes(sessionId)) live.wakeAgent(sessionId);
+  }, [invalid, left, live, login, requestedRight, right, selected, settling, views]);
 
   useLayoutEffect(() => {
     if (!shown || invalid !== null || settling || left === null) return;
