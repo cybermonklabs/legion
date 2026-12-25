@@ -133,7 +133,7 @@ func TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits(t *testing.T) {
 	if got := timelineRows(t, store, summaryQuery); got != wantSummary {
 		t.Errorf("events.issue_type_summaries (type, open visits, no oldest, waiting visits): got %q, want %q", got, wantSummary)
 	}
-	restore := changedView(t, store, "issue_type_summaries", "AND NOT v.issue_done AND empty(v.wait_at)", "AND NOT v.issue_done")
+	restore := changedView(t, store, "issue_type_summaries", "AND NOT issue_done AND empty(wait_at)", "AND NOT issue_done")
 	if got := timelineRows(t, store, summaryQuery); got == wantSummary {
 		t.Errorf("control: events.issue_type_summaries that counts a waiting visit as open still gives %q", got)
 	}
