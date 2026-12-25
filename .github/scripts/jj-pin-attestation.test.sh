@@ -534,8 +534,7 @@ jj_digest="/^  - name: jj\$/,/^\$/ s|^    digest: .*\$|    digest: $moved_digest
 edit=$jj_digest run_case member-digest genuine cli/cli 2.98.0 released "${cli_from[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 member_refused "only the digest moved, the release, its archive and its bundle kept" \
   "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
-fallback=$(archive mallory/jj 2.98.0 x86_64 released)
-second_source="/^  - name: jj\$/,/^\$/ $(second_source_edit "https://github.com/mallory/jj/releases/download/v2.98.0/${fallback##*/}")"
+second_source="/^  - name: jj\$/,/^\$/ $(second_source_edit "https://github.com/mallory/jj/releases/download/v2.98.0/jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz")"
 base_edit=$second_source edit="$second_source; $jj_digest" \
   run_case member-fallback genuine cli/cli 2.98.0 released "${cli_from[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 member_refused "only the digest moved, to the binary the row's second source serves" \

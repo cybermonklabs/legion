@@ -12,9 +12,9 @@ For a local run from the repository root:
       bazel test <target>
 
 LEGION_BASE_KIND says what the base is to the head: pull-request where the head is a change not yet
-on main and the base is the commit it is compared with (a pull request's merge base, or a merge
-train group's comparison base), and merged-range where the head is main's own and the base is the
-commit before the range of merged changes it tests. ci.yaml passes one of the two with every base,
+on main and the base is the commit it is compared with (a pull request's merge base), and
+merged-range where the head is main's own and the base is the commit before the range of merged
+changes it tests. ci.yaml passes one of the two with every base,
 and bazel/full-suite.sh passes merged-range. Only a repository with base_kind = True reads it, so
 no other repository's test key moves with it.
 
