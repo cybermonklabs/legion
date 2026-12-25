@@ -1649,3 +1649,27 @@ test("the new token's one-time value stands in view once the New token dialog cl
     "the token's one-time value, once the dialog closed"
   ).toBeInViewport();
 });
+
+test("tester look: the New token and Edit dialogs at 1440 px, and the empty list, for the comparison with Design's pictures", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  const section = page.getByRole("region", { name: "Agent tokens" });
+  await expect(section).toBeVisible();
+  await section.screenshot({ path: testInfo.outputPath("tester-look-empty-1440.png") });
+  const minted = await mintSevenNames();
+  await page.reload();
+  await expect(section.getByRole("table", { name: "Agent tokens" })).toBeVisible();
+  const dialog = await openNewToken(page);
+  await dialog.screenshot({ path: testInfo.outputPath("tester-look-new-token-1440.png") });
+  await page.screenshot({ path: testInfo.outputPath("tester-look-new-token-1440-page.png") });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  const token = minted[2];
+  await section.getByRole("button", { exact: true, name: `Edit ${token.name}` }).click();
+  const edit = page.getByRole("dialog");
+  await expect(edit).toBeVisible();
+  await edit.screenshot({ path: testInfo.outputPath("tester-look-edit-1440.png") });
+  await page.screenshot({ path: testInfo.outputPath("tester-look-edit-1440-page.png") });
+});
