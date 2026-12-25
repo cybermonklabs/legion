@@ -1258,11 +1258,11 @@ func TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet(t *testing.T) {
 // appends theirs; were both to read before the other committed, the dependent's newest notice would
 // name a blocker already done, and nothing after it would say otherwise. Both writes take the owner
 // lock of the project whose committed order they can move before they write, so the second reads
-// what the first committed. Forty pairs race in one project.
+// what the first committed. Two hundred pairs race in one project.
 func TestABlockerCloseBesideALinkToItLeavesTheDependentsNewestNoticeTrue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	const pairs = 40
+	const pairs = 200
 	keys := createListedIssues(t, handler, "CORE", 2*pairs)
 	var sent sync.WaitGroup
 	for index := range pairs {
