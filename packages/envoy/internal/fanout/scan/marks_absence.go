@@ -40,6 +40,10 @@ func (p *Partition) dispatchAbsence(ctx context.Context, now time.Time, owed, ag
 			if decided := p.cfg.MarksHooks.MarkWakeDecided; decided != nil {
 				decided(w)
 			}
+			if w.MarkWake.WakeKind == protocol.WakeRewake {
+				// Control mm-vmail-wake-once: a wake is stored once only, never again each interval.
+				continue
+			}
 			wakes = append(wakes, w)
 		}
 	}
