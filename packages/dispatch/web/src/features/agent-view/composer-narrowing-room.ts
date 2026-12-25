@@ -56,7 +56,6 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
   let released = false;
   let listening: AbortController | undefined;
   let frame = 0;
-  const pointers = new Set<number>();
   const chrome = holdBesideTranscript(pane);
   const stop = () => {
     if (!released) letGo(chrome);
@@ -65,7 +64,6 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
     listening = undefined;
     cancelAnimationFrame(frame);
     frame = 0;
-    pointers.clear();
   };
   const floor = new HeldFloor({
     watchedElements: (box) => new Set<Element>([box, pane]),
@@ -95,11 +93,11 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
     stop();
     floor.release();
   };
-  const afterClick = () => {
+  const afterPress = () => {
     if (frame !== 0) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      if (pointers.size === 0) release();
+      release();
     });
   };
   floor.hold(input, height);
@@ -112,38 +110,51 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
         return;
       }
       listening = new AbortController();
-      const options = { capture: true, signal: listening.signal };
-      for (const type of ["beforeinput", "input", "paste", "drop", "submit", "wheel"] as const) {
+      const { signal } = listening;
+      const options = { capture: true, signal };
+      for (const type of [
+        "beforeinput",
+        "input",
+        "paste",
+        "drop",
+        "submit",
+        "wheel",
+        "keydown",
+      ] as const) {
         document.addEventListener(type, release, options);
       }
-      document.addEventListener(
-        "keydown",
-        () => {
-          if (pointers.size === 0) release();
-          else afterClick();
-        },
-        options
-      );
+      for (const type of [
+        "pointerup",
+        "pointercancel",
+        "click",
+        "auxclick",
+        "contextmenu",
+      ] as const) {
+        document.addEventListener(type, afterPress, options);
+      }
       document.addEventListener(
         "pointerdown",
-        (event) => {
-          pointers.add(event.pointerId);
+        () => {
           cancelAnimationFrame(frame);
           frame = 0;
         },
         options
       );
-      document.addEventListener("pointerup", (event) => pointers.delete(event.pointerId), options);
       document.addEventListener(
-        "pointercancel",
-        (event) => {
-          pointers.delete(event.pointerId);
-          afterClick();
+        "visibilitychange",
+        () => {
+          if (document.visibilityState === "hidden") release();
         },
         options
       );
-      document.addEventListener("click", afterClick, options);
-      visual?.addEventListener("resize", () => floor.check(), { signal: listening.signal });
+      window.addEventListener(
+        "blur",
+        (event) => {
+          if (!(event.target instanceof Node)) release();
+        },
+        { signal }
+      );
+      visual?.addEventListener("resize", () => floor.check(), { signal });
       floor.watch();
       floor.check();
     },
