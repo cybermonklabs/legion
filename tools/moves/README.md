@@ -20,8 +20,11 @@ A map may also set `bazel_format: true` to run native Gazelle after its kind and
 
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
 It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
+The image's `~/.bazeliskrc` sets `BAZELISK_HOME=/opt/bazelisk`, a root-owned directory that holds only the Bazel the image's own `.bazelversion` pins.
+A Bazel at another version, which a carried checkout's `.bazelversion` can name, is not there and cannot be downloaded there: set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 Workers use these binaries from their pinned image when that image's source commit includes the required operation.
 The presence of `legion-carry` alone does not prove that.
+`legion version` prints `legion (devel) commit <sha>`, where `<sha>` is the image's source commit, the one it was built from.
 Build the tools yourself when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
 Build them too when that binary refuses a map that `main` holds as `malformed-split`, with a reason that says the starts name the entries in a list that holds one path twice in a row: a build that reads one start for each entry, not one for each run of an entry, refuses a joiner whose entries hold several runs.
 Also build them when a map needs `bazel_format` and the image lacks matching buildozer or buildifier.
@@ -191,7 +194,8 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `destinations` names where the entries go, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
   A destination is a directory, which selects every file under it, or a glob beside the shared file, `<the shared file's directory>/<pattern>`, which selects each file of that one directory whose name the pattern matches as git's `:(glob)` pathspec reads `*`, `?` and `[...]`, the shared file excepted.
   A glob destination puts the entries among the directory's other files: `pkg/model/*_model.go` for `pkg/model/model.go`.
-  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that selects the shared file itself as git's glob pathspec reads it or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
+  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that selects the shared file itself as git's glob pathspec reads it, and a glob character in `sources` are refused (`bad-move-map`).
+  Git reads a pattern whose `[` no `]` closes, such as `docs/entry-[`, as the literal path of that name.
 
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
@@ -461,6 +465,7 @@ Any kind may add these fields:
 
 `patches` lists clean paths relative to the map's registry directory, in application order.
 `patches_base` is the full commit ID of the main-branch tree against whose kind-transformed tree the diffs were made.
+It must be a commit of `main`: the map test refuses a `patches_base` that `main` does not reach, such as a commit of the move's own branch, which a squash merge leaves out of `main`, and the carry refuses one that its target does not reach.
 Neither a missing base nor a base with no patch files is accepted.
 Each diff section must have exactly one full `index` line, including full zero IDs for new or deleted files.
 The carry reads the files from the target's immutable registry tree, never from the carried branch's replacement files.
@@ -553,6 +558,7 @@ The checkout must include its complete native Bazel inputs: `MODULE.bazel`, the 
 Bazel may fetch pinned repositories and toolchains on a cache miss.
 No standalone Gazelle binary or substitute repository configuration is used.
 Each carry runs Gazelle in a new scratch checkout and removes that checkout's output base afterwards.
+Each of its Bazel commands names that output base, beside the scratch checkout, with `--output_base` on its command line, which wins over a `startup --output_base` of any rc file, so the carry never removes another workspace's output base.
 A `common --disk_cache=<dir>` line in your own `~/.bazelrc`, not the checkout's, lets later carries reuse Gazelle's build instead of compiling it again.
 Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
 A missing program is a `no-bazel-tool` refusal that names it.
@@ -660,6 +666,50 @@ Run at most two build steps concurrently, through that runner's standard Bazel r
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
 
+### Native clock proof
+
+The native clock proof is the clock control of `bazel_format`'s replay proof, on the whole tree of the same commit.
+It has three parts: one build action that carries the tree and checks it in the tree's own module graph, small tests that read what that action wrote, and a build test that compiles the carried code in main's graph.
+
+The action, `//tools/moves/cmd/legion-carry:native_clock_carried` (`NativeClockCarry`), runs `TestNativeClockCarry` with the tree's own Bazel.
+It applies the compatibility patch `native_clock_compatibility.diff`, then the composed root-module map, then the move of `packages/envoy/internal/clock` with `testwait` and `logtest`, each with the built `legion-carry`.
+It records Gazelle's diff of the whole tree (`bazel run //:gazelle -- -mode=diff`) before the first map and after each, buildozer's print of the moved packages, the packages they left and untouched `packages/envoy/internal/dispatch/model`, a fresh Gazelle run's names for the moved packages, and what `bazel mod tidy` changes in the module files.
+It derives the Go targets the move reaches with that Bazel's own query: every `go_library`, `go_test` and `go_binary` rule of the moved packages with `model`, and of every importer, the packages of the moved packages' one-deep reverse dependencies and of the changed Go files, less the moved packages.
+It reads the reverse dependencies from the rule inputs that `bazel query //...` prints, which loads the tree's own packages and not their closure: the closure holds `@bun_deps`, whose install reads the network.
+It writes the trees of the clock move's map commit and of its output, with fixed commit metadata, so the same trees give the same bytes.
+Its nested Bazel reads no network: `native_clock.bzl` makes its inputs from pins, the commit, held to its tree; a repository cache of each registry file, module archive, patch and overlay that the commit's `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive that Bazel 8.9.0 itself names, and the Bun binary that the commit's `.github/ci-tools.yaml` pins; and the module tree of the commit's sums files and its Gazelle's `go.sum`, which `native_clock.bzl` downloads at fetch time (`go_module_tree`, which runs `bazel/go/module-proxy.sh` in sums mode), so no build action of the proof reads the network.
+Bazel 8.9.0, the commit's `.bazelversion`, comes from its release for each machine, held to its SHA-256.
+The action gives its nested Bazel these through a `~/.bazelrc` of its own (`tools/moves/internal/sealedbazel`, which the registry test's `bazel_format` maps also use), which also turns its downloads off.
+The carry's `go` commands run the commit's own Go SDK with the same module tree.
+At its end, the repository cache must hold the files it was given and no other.
+Bazel's cache answers the action while none of its inputs changes; a change to `legion-carry`, buildozer, buildifier, the compatibility patch or `native_clock.bzl` runs it again.
+
+The small test `:native_clock_test` reads what the action wrote.
+It requires each Gazelle diff to be empty and `bazel mod tidy` to change neither `MODULE.bazel` nor a module file it includes (the lock it also rewrites is not compared).
+It requires each moved package to keep its target names, its libraries to take the root's internal visibility and a fresh Gazelle run to give it the same names, and `model` to keep its rules.
+It requires the derived targets, and the `go_test_part` targets among them that the build test leaves out, to be the ones `native_clock_targets.bzl` lists, and the action's two trees to be the pinned carried commits', naming the first path of the output that differs.
+It requires no target of the build test's closure to carry `no-sandbox`, `requires-network` or `local`, which Bazel copies into the target's actions (`:native_clock_tagged`, a `genquery` of that closure).
+It reads the compatibility patch and fails on a changed line that names a folded module's path or a carried label, a changed `module`, `replace` or `tool` line of a module file, a changed line of a BUILD or `.bzl` file that sets or passes `name`, `visibility` or `default_visibility`, and any file that is not a BUILD, module, `.bzl` or Go file.
+
+The carried commits are pushed once to a tag of this repository, `fixtures/native-clock-carried-<n>`: the map commit on the fixture's head, and the output on it.
+`@native_clock_carried` is the output commit, fetched as GitHub's archive of it, held to its SHA-256 and its tree.
+Its packages belong to main's graph, so main's toolchain, its Go dependency versions and its Gazelle repository configuration build them, not the carried tree's own; the carried `MODULE.bazel` is checked by the action's `bazel mod tidy` alone.
+The repository rule adds to each package that holds derived targets one public, test-only `native_clock_build` filegroup of their compiled archives (rules_go's `compilation_outputs` output group), after it checks the tree, and changes no carried target; the build test `:native_clock_build_test` builds those filegroups, so it compiles every target `native_clock_targets.bzl` lists but the parts it leaves out, a `go_test`'s internal and external test archives included, as ordinary actions, each cached by its own inputs, and checks each carried dependency edge's visibility.
+It links no test binary, which would cost CI's one job most of its time limit and run nothing.
+A `go_test_part` compiles its base's sources and dependencies again under its own name, with its base's `gc_goopts` unless it gives its own, so the build test leaves out each derived part whose call sets only attributes that leave its compile as its base's (its name, base, arguments, data, environment, tags, size, timeout, flakiness, sharding, deadline, visibility and `testonly`), whose base is a derived target, which it builds, and whose base sets no compile attribute that its parts do not take, such as `gotags`; the action derives these parts from the carried tree's BUILD files.
+Any other part, such as one that sets `gc_goopts` or `gotags` of its own, is built.
+The compatibility patch removes `no-sandbox` and `requires-network` from the carried `go_test` and `go_test_part` targets the build test reaches, since nothing runs them.
+When main's dependencies move on and the fixture's code stops compiling against them, extend the patch with what that dependency change needs (an outside module's require, sum, `use_repo`, override, dependency or import added, dropped or moved, Go source, or the `go` and `toolchain` lines raised to main's), name that change in the pull request, and pin again.
+`native_clock.bzl` applies the patch to the sums whose module versions it downloads, so the carry's module source is the patched one.
+When the carry's output changes, pin again:
+
+```bash
+tools/moves/cmd/legion-carry/native-clock-pin.sh fixtures/native-clock-carried-<next n>
+```
+
+It builds the action, pushes the two commits under the tag, and writes their pins into `native_clock_carried.bzl` and the derived targets and the parts the build test leaves out into `native_clock_targets.bzl`.
+`native_clock.bzl`, whose rule makes `@native_clock_inputs`, loads neither file, so a new pin fetches `@native_clock_carried` again and not the action's inputs.
+
 ## Make a move
 
 1. Write the map, with a split's splitter and the joiner it names beside it, and commit them alone.
@@ -671,11 +721,16 @@ A verification run must supply all of them and have no FAIL or SKIP.
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
+CI runs it as three Bazel targets, and one function, `registryTargetOf` in `tools/moves/registry/declared_test.go`, sends each map to one of them.
+Each target checks the maps sent to the label that Bazel runs it as (`TEST_TARGET`), since the three run one shared test binary.
+`//tools/moves/registry:registry_format_test` checks each map that sets `bazel_format`, whose check runs a nested Bazel, and runs the `bazel_format` fixture; it declares that Bazel's inputs and the module tree of a `module_merge`.
+`//tools/moves/registry:registry_fold_test` checks each other `module_merge` map, and runs the fold's fixtures; it declares their module trees.
+`//tools/moves/registry:registry_test` checks every other map, and that no map `main` has merged was edited, and runs every other test of the package; it declares none of those tools or trees.
+`TestRegistryTargetsTestEveryMap` requires each kind of map, with and without `bazel_format`, to go to the one target that declares what its check runs.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.
-The Bazel target declares no `bazel`, buildozer or buildifier and runs without network, so a map that sets `bazel_format` fails it; only the native Go run below can check such a map.
+All three run in the sandbox with no network; for a map that sets `bazel_format`, `registry_format_test` declares the inputs of the map's nested Bazel, as the end of this section says.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
@@ -687,9 +742,23 @@ That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
 Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
-For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that names no commit the checkout holds is left out, and the test refuses the map.
+For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that the comparison's `main` (the base, or a merged-range entry's first parent) does not reach is left out, and the test refuses the map because its `patches_base` is not a commit of `main`.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
+A map that sets `bazel_format` runs the head's `//:gazelle` with a nested Bazel of the head's own module graph, which reads no network.
+`@registry_head_bazel` (`tools/moves/registry/inputs.bzl`) makes that Bazel's inputs from the checkout's pins, as the native clock proof's are made (`tools/moves/internal/sealedbazel/repository_cache.bzl`): a repository cache of each file `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive, the Bun binary that `.github/ci-tools.yaml` pins and the archives the graph's module extensions download by a digest the lock does not hold, among them the zig SDK that hermetic_cc_toolchain's own pins name for the machine; and the Bazel of `.bazelversion` for the machine, held to the digest of its `.github/ci-tools.yaml` row.
+`//tools/moves/registry:head_modules` downloads the module versions that `go.work.sum`, the `go.sum` of each module `go.work` uses and the lock's Gazelle module's `go.sum` name.
+The test gives that Bazel a `~/.bazelrc` of its own that names them, with downloads off, and puts it, with this repository's buildozer and buildifier, on `PATH` (`tools/moves/internal/sealedbazel`); it leaves out each other directory of `PATH` that holds one of the three, so a program the target does not declare is a `no-bazel-tool` refusal.
+That rc also stands rules_go's default analyzer in for the head's `go_sdk.nogo`, which builds from the head's own packages that the tree lacks, since Gazelle runs no analyzer.
+A merged-range entry whose tree pins a module version the head's lock does not fails offline, naming that repository.
+`TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph`, the `bazel_format` fixture, runs in `registry_format_test`.
+Its tree holds the head's own `MODULE.bazel`, `MODULE.bazel.lock`, `.bazelversion`, `.bazelrc`, `REPO.bazel`, `go.work` and root `BUILD.bazel`, the `go.mod` and `go.sum` of each module `go.work` uses, each file that `MODULE.bazel` or a file it includes names by a label, such as an include, a patch or the `.bzl` file of a `use_repo_rule`, each file that a `load` of those files names, and each file that an option or an `import` of `.bazelrc` names by its path, such as the downloader config, which `@registry_head_bazel` finds from them, copies and watches; any other file they come to need fails the fixture, naming it.
+On that tree a `bazel_format` map moves a package the test adds to the `tools` module, and the declared comparison regenerates the move's head with the tree's `//:gazelle`, with downloads off; the same comparison with git alone on `PATH` refuses the map with `no-bazel-tool`.
+`//tools/moves/registry:gazelle_cache`, a build action, builds the tree's `//:gazelle` once with that sealed Bazel and keeps its disk cache, and vendors hermetic_cc_toolchain's `zig_config`, whose fetch compiles its Zig launcher.
+`registry_format_test` gives its nested Bazel that cache and that vendor directory, so the nested build builds no `//:gazelle` and compiles no Zig launcher.
+The test gives no repository contents cache: a nested build with `--repo_contents_cache` waits in a repository fetch until the test times out.
+The action's inputs are that Bazel, the tree, its repository cache and its module tree alone (`tools/moves/internal/gazellefill`), so a change to the head's module graph or pins runs it again, and no other change does.
+Bazel keys each cached action on its inputs, so a tree whose module graph differs builds what the cache lacks, or fails offline.
 The test reads these declared inputs in the sandbox, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 
