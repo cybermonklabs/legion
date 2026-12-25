@@ -1,11 +1,30 @@
 import argparse
+import hashlib
 import json
+import re
 from pathlib import Path
+
+
+MAX_NAME_LENGTH = 63
+KEYED_POD_HASH_LENGTH = 24
+NAME_HASH_LENGTH = 8
+
+
+def dns_name(value, limit):
+    slug = re.sub('-+', '-', re.sub('[^a-z0-9-]', '-', value.lower())).strip('-')
+    if len(slug) <= limit:
+        return slug
+    return slug[:limit - 1 - NAME_HASH_LENGTH] + '-' + hashlib.sha256(value.encode()).hexdigest()[:NAME_HASH_LENGTH]
+
+
+def keyed_pod_name(sandbox, issue, task):
+    prefix = dns_name(sandbox, MAX_NAME_LENGTH - len('-pod-') - KEYED_POD_HASH_LENGTH) + '-pod-'
+    return prefix + hashlib.sha256(f'{issue}\0{task}'.encode()).hexdigest()[:KEYED_POD_HASH_LENGTH]
 
 
 ISSUE_COPY = '/legion/workspaces/tmux/tmux/place-1'
 ISSUE_SANDBOX = 'legion-place-place-1'
-TASK_SANDBOX = 'legion-place-place-1-pod-31a30d9d3f0bbdf070e59fdeb'
+TASK_SANDBOX = keyed_pod_name(ISSUE_SANDBOX, 'PLACE-1', 'task-d')
 WORKTREE_COPY = ISSUE_COPY + '.b'
 POD_COPY = ISSUE_COPY + '.d'
 
