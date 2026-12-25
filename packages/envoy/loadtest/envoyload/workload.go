@@ -3050,6 +3050,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 				profile.Axes.QuestionMapPerS.Value = 0
 				schedule.QuestionMaps = nil
 			}
+			schedule = risingRamp(schedule, phase.Ramp)
 			out.LoadOffered = true
 			last := phaseIndex == len(w.oc.Run.Phases)-1 && stepIndex == len(phase.Profiles)-1
 			if err := w.runStep(workCtx, phase, stepIndex, profile, schedule, last); err != nil {
