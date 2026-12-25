@@ -21,9 +21,9 @@ body: |-
   and `DISPATCH_TEST_MODEL_URL`'s says that a test model's calls carry the placeholder credential
   `stand-in`. The help of `envoy_dispatch_outbox_publish_failures_total` names its `holder`
   reason, and the help of `envoy_dispatch_outbox_role_forwards_held_total` says that it also
-  counts an expired copy's held role forward. The usage of `natstail` and of
+  counts an expired copy's held role forward. The usage of
   `envoy-dispatch redeliver-webhooks` says that `NATS_URLS` overrides `envoy.natsUrls` where it is
-  set, and names the service token each connects with, as `bus.Connect` reads it, beside the nkey
+  set, and names the service token it connects with, as `bus.Connect` reads it, beside the nkey
   seed. A pending staging half's failed read no longer attributes a database failure to GitHub.
 time: 2026-12-22T09:00:00Z
 custom:
