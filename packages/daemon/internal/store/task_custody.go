@@ -14,16 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
-
-const TaskLaunchExecutionKind = "task_launch_execution"
-
-type TaskLaunchExecution struct {
-	SourceIssue string                 `json:"sourceIssue"`
-	Attempt     string                 `json:"attempt"`
-	Launch      uint64                 `json:"launch"`
-	Execution   report.LaunchExecution `json:"execution"`
-}
 
 var ErrTaskCustodyChanged = errors.New("the saved task take or launch no longer matches")
 
@@ -545,7 +537,7 @@ func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token
 	if err != nil {
 		return err
 	}
-	return queueTaskLaunchExecution(ctx, tx, teamIssue, TaskLaunchExecution{SourceIssue: a.Issue, Attempt: a.Attempt, Launch: a.Launch,
+	return queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{SourceIssue: a.Issue, Attempt: a.Attempt, Launch: a.Launch,
 		Execution: report.LaunchExecution{BindingID: a.BindingID, TeamRun: a.TeamRun, ExecutionModel: &a.Model}})
 }
 
@@ -565,7 +557,7 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 	}
 	type queuedExecution struct {
 		teamIssue string
-		payload   TaskLaunchExecution
+		payload   workerevent.TaskLaunchExecution
 	}
 	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queuedExecution, error) {
 		var q queuedExecution
@@ -585,13 +577,13 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 	return nil
 }
 
-func queueTaskLaunchExecution(ctx context.Context, tx pgx.Tx, teamIssue string, payload TaskLaunchExecution) error {
+func queueTaskLaunchExecution(ctx context.Context, tx pgx.Tx, teamIssue string, payload workerevent.TaskLaunchExecution) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, now(), '')`, TaskLaunchExecutionKind, teamIssue, string(body))
+		values ($1, $2, $3::jsonb, 0, now(), '')`, workerevent.TaskLaunchExecutionKind, teamIssue, string(body))
 	return err
 }
 

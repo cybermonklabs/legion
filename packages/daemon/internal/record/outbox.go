@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type OutboxKind string
@@ -61,7 +61,7 @@ const (
 	OutboxKindConflictConfirm          OutboxKind = "conflict_confirm"
 	OutboxKindPlanRecord               OutboxKind = "plan_record"
 	OutboxKindAttestationRecord        OutboxKind = "attestation_record"
-	OutboxKindTaskLaunchExecution      OutboxKind = store.TaskLaunchExecutionKind
+	OutboxKindTaskLaunchExecution      OutboxKind = workerevent.TaskLaunchExecutionKind
 	OutboxKindCloseRead                OutboxKind = "close_read"
 	OutboxKindCloseWaitPublish         OutboxKind = "close_wait_publish"
 	OutboxKindMergeRead                OutboxKind = "merge_read"

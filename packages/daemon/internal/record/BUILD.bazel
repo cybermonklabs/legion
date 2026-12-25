@@ -146,7 +146,6 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/stateevent",
-        "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/noticelog",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
