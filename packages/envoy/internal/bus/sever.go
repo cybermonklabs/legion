@@ -164,11 +164,14 @@ func (c *severableConn) SetDeadline(t time.Time) error {
 	return c.Conn.SetDeadline(t)
 }
 
-// handshakeOps begin the writes of a plaintext connect's handshake: the CONNECT and the PING after
-// it (sendConnect), and the PONG to a server's PING before its own PONG (readConnectReply).
-var handshakeOps = [][]byte{[]byte("CONNECT "), []byte("PING\r\n"), []byte("PONG\r\n")}
+// handshakeOps begin the writes of a plaintext connect's handshake a server's close can refuse
+// before nats.go reads its -ERR: the CONNECT and the PING after it (sendConnect). A PONG to a
+// server's PING before its own PONG is not one: nats.go reads past a refused PONG itself
+// (readConnectReply), and a PONG reported written would let a PONG the server sent before its
+// close finish the connect on a closed socket.
+var handshakeOps = [][]byte{[]byte("CONNECT "), []byte("PING\r\n")}
 
-// Write passes b on. A write of a plaintext connect's handshake (handshakeOps) that the peer's
+// Write passes b on. A CONNECT or PING of a plaintext connect's handshake (handshakeOps) that the peer's
 // close refused (EPIPE or ECONNRESET) is reported written: a server that ends the handshake sends
 // why first, as nats-server at its own connection limit sends -ERR 'maximum connections exceeded'
 // and closes before it reads the CONNECT, and nats.go writes CONNECT and PING apart (sendConnect),

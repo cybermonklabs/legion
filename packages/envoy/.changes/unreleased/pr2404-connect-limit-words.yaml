@@ -7,9 +7,10 @@ body: |-
     `PING` and nats.go returned that write's error. So `envoy-listener` logged most tries at such a
     limit as `NATS connect failed; retrying` at WARN, naming the broken pipe, where its start names
     the limit (`NATS connect refused by a connection limit; retrying` at ERROR). A bus socket now
-    reports a write of a plaintext connect's handshake that the peer's close refused as written, so
-    nats.go reads on to the server's `-ERR`, or to the read's own error when the server sent none;
-    every other failed write is returned as before.
+    reports the `CONNECT` or `PING` of a plaintext connect's handshake that the peer's close refused
+    as written, so nats.go reads on to the server's `-ERR`, or to the read's own error when the
+    server sent none; every other failed write, the `PONG` to a server's `PING` among them, is
+    returned as before.
 time: 2026-12-25T12:07:17Z
 custom:
     Issue: pr2404
