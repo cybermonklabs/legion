@@ -135,8 +135,22 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 	releaseHead := repo.Commit(t, "release-work", map[string]string{"release.txt": "release work\n"}, "Work for the release branch")
 	unmerged := repo.Commit(t, "unmerged", map[string]string{"other.txt": "other work\n"}, "Unmerged work")
 	releaseMerge := repo.Commit(t, "release", map[string]string{"release.txt": "release work\n"}, "Squash work onto release")
+	primaryMerge := repo.Commit(t, "main", map[string]string{"prior.txt": "prior work\n"}, "Squash earlier work onto main")
 	protectedMerge := repo.Commit(t, "main", map[string]string{"work.txt": "work\n"}, "Squash work onto main")
+	mergedAt := time.Now().UTC()
 	server := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls/13":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 13, "merged": true, "merged_at": mergedAt, "merge_commit_sha": protectedMerge,
+				"head": map[string]string{"sha": authored, "ref": "work"},
+				"base": map[string]string{"ref": "main"},
+			})
+			return
+		case "/repos/acme/widgets/pulls/14":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 14, "merged": true, "merged_at": mergedAt})
+			return
+		}
 		if !repo.Handler(w, r) {
 			githubtest.Unexpected(t, w, r)
 		}
@@ -151,7 +165,9 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 	mainPasses := []unmergedHeadEvidence{authoredPass, protectedPass, unmergedPass}
 	for _, tc := range []struct {
 		name, branch, base, head, merge string
-		snapshot, unread                bool
+		snapshot                        bool
+		linkedNumber                    int
+		failure                         string
 		passed, want                    []unmergedHeadEvidence
 	}{
 		{name: "issue merge on main", branch: "work", base: "main", head: authored, merge: protectedMerge,
@@ -163,7 +179,11 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 		{name: "linked merge on main recorded without a base", branch: "work", head: authored, merge: protectedMerge,
 			passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
 		{name: "GitHub cannot compare the merge commit", branch: "work", base: "main", head: authored, merge: strings.Repeat("d", 40),
-			passed: []unmergedHeadEvidence{authoredPass}, unread: true},
+			passed: []unmergedHeadEvidence{authoredPass}, failure: "compare"},
+		{name: "GitHub supplies the missing secondary merge commit", branch: "work", base: "main", head: unmerged,
+			linkedNumber: 13, passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
+		{name: "GitHub still lacks the secondary merge commit", branch: "work", base: "main", head: authored,
+			linkedNumber: 14, passed: mainPasses, failure: "merge commit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -178,7 +198,7 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 				tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: passed.Task,
 					PlanVersion: 1, BlockText: "Task " + passed.Task + ".", State: record.TaskWaiting})
 			}
-			const number = 12
+			number := cmp.Or(tc.linkedNumber, 12)
 			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
 					return err
@@ -192,6 +212,12 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 					_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Repo: issue.Repo, Number: number,
 						Base: tc.base, Head: tc.head, SHA: tc.merge, MergedAt: since})
 					return err
+				}
+				if tc.linkedNumber != 0 {
+					if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Repo: issue.Repo, Number: 11,
+						Base: "main", Head: primaryMerge, SHA: primaryMerge, MergedAt: since}); err != nil {
+						return err
+					}
 				}
 				if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: issue.Repo, Number: number}}); err != nil {
 					return err
@@ -209,14 +235,14 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, since)
 			row.ID = 91
 			err := runner.execute(t.Context(), row)
-			if tc.unread {
+			if tc.failure != "" {
 				facts := handler.facts()
 				if err == nil || len(facts) != 1 {
 					t.Fatalf("the read returned %v with %d facts, want a failed read", err, len(facts))
 				}
 				fact, ok := facts[0].(intake.CloseChecksRead)
-				if !ok || fact.Answer != nil || !strings.Contains(fact.Failure, "compare") {
-					t.Fatalf("the read carried %+v, want an unread close with a compare failure", facts[0])
+				if !ok || fact.Answer != nil || !strings.Contains(fact.Failure, tc.failure) {
+					t.Fatalf("the read carried %+v, want an unread close with failure %q", facts[0], tc.failure)
 				}
 				return
 			}
@@ -225,6 +251,14 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 			}
 			if got := capturedUnmergedHeads(t, handler); !slices.Equal(got, tc.want) {
 				t.Errorf("the unmerged heads = %+v, want %+v", got, tc.want)
+			}
+			if tc.linkedNumber != 0 {
+				var mergeSHA, headSHA string
+				if err := pool.QueryRow(t.Context(), `select merge_sha, head_sha from pull_requests where issue = $1 and number = $2`,
+					issue.Key, number).Scan(&mergeSHA, &headSHA); err != nil || mergeSHA != protectedMerge || headSHA != authored {
+					t.Fatalf("the linked pull request's recorded merge commit/head = %q/%q, %v, want %s/%s",
+						mergeSHA, headSHA, err, protectedMerge, authored)
+				}
 			}
 		})
 	}
@@ -601,7 +635,7 @@ func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	runner := &outbox{}
 	_, _, err := runner.readUnmergedHeads(t.Context(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets"},
 		closeHeads{candidates: []record.UnmergedHead{{Task: "t", Head: "main~1"}},
-			merges: []record.Merge{{Number: 12, SHA: strings.Repeat("c", 40)}}})
+			merges: []closeMerge{{Merge: record.Merge{Number: 12, SHA: strings.Repeat("c", 40)}}}})
 	if err == nil || !strings.Contains(err.Error(), "the recorded head is not a GitHub commit ID") {
 		t.Fatalf("read of a non-commit head = %v; want refusal before contacting GitHub", err)
 	}

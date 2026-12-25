@@ -139,6 +139,33 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
+func (s *Postgres) CompletePullRequestMerge(ctx context.Context, tx pgx.Tx, issue string, merge Merge) error {
+	describe := fmt.Sprintf("complete the merge of %s#%d for %s", merge.Repo, merge.Number, issue)
+	if merge.SHA == "" {
+		return fmt.Errorf("%s: no merge commit was supplied", describe)
+	}
+	const mergedPull = `issue = $1 and lower(repo) = lower($2) and number = $3 and state = 'merged'`
+	tag, err := tx.Exec(ctx, `update pull_requests set merge_sha = $4, head_sha = $5,
+		head_run = case when $5 <> '' and head_sha = $5 then head_run end where `+mergedPull+` and merge_sha = ''`,
+		issue, merge.Repo, merge.Number, merge.SHA, merge.Head)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() != 0 {
+		noteIssueWrite(ctx, issue)
+		return nil
+	}
+	var same bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_requests where `+mergedPull+` and merge_sha = $4)`,
+		issue, merge.Repo, merge.Number, merge.SHA).Scan(&same); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if !same {
+		return fmt.Errorf("%s: the merged pull request no longer matches GitHub's answer", describe)
+	}
+	return nil
+}
+
 func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe string) error {
 	own, err := ownOnBranch(ctx, tx, issue, branch, describe, "nameRunsPullRequest")
 	if err != nil || own == nil {

@@ -259,7 +259,12 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 type closeHeads struct {
 	candidates []record.UnmergedHead
 	carried    []record.UnmergedHead
-	merges     []record.Merge
+	merges     []closeMerge
+}
+
+type closeMerge struct {
+	record.Merge
+	fromPullRequest bool
 }
 
 func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHeads, error) {
@@ -314,16 +319,16 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 		if err != nil {
 			return err
 		}
-		keepMerge := func(merge record.Merge) {
+		keepMerge := func(merge record.Merge, fromPullRequest bool) {
 			if merge.Merged() && r.sameRepository(merge.Repo, issue.Repo) {
-				heads.merges = append(heads.merges, merge)
+				heads.merges = append(heads.merges, closeMerge{Merge: merge, fromPullRequest: fromPullRequest})
 			}
 		}
-		keepMerge(issue.Merge)
+		keepMerge(issue.Merge, false)
 		pulls := sets[issue.Key]
 		for i := range pulls {
 			if record.IssueMerged(&pulls[i]) {
-				keepMerge(pulls[i].MergeSnapshot())
+				keepMerge(pulls[i].MergeSnapshot(), true)
 			}
 		}
 		return nil
@@ -426,7 +431,7 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
 			return nil, nil, err
 		}
-		if mergedHeads, err = readCloseMergedHeads(reading, github, repository, issue.DefaultBranch, heads.merges); err != nil {
+		if mergedHeads, err = r.readCloseMergedHeads(reading, github, repository, issue, heads.merges); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -457,11 +462,11 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 	return unmerged, heldCarried, nil
 }
 
-func readCloseMergedHeads(ctx context.Context, github githubrest.Client, repository ghrepo.Repository, defaultBranch string, merges []record.Merge) ([]string, error) {
-	if defaultBranch == "" {
+func (r *outbox) readCloseMergedHeads(ctx context.Context, github githubrest.Client, repository ghrepo.Repository, issue record.Issue, merges []closeMerge) ([]string, error) {
+	if issue.DefaultBranch == "" {
 		return nil, fmt.Errorf("check merge coverage for %s: the default branch is unknown", repository)
 	}
-	tip, err := ghbranch.Head(ctx, github, repository, defaultBranch)
+	tip, err := ghbranch.Head(ctx, github, repository, issue.DefaultBranch)
 	if err != nil {
 		return nil, err
 	}
@@ -471,6 +476,12 @@ func readCloseMergedHeads(ctx context.Context, github githubrest.Client, reposit
 	landed := make(map[string]bool, len(merges))
 	var heads []string
 	for _, merge := range merges {
+		if merge.SHA == "" && merge.fromPullRequest {
+			merge.Merge, err = r.completeClosePullRequestMerge(ctx, github, issue.Key, merge.Merge)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if !commitid.Valid(merge.SHA) {
 			return nil, fmt.Errorf("check merge coverage for %s#%d: the recorded merge is not a GitHub commit ID", repository, merge.Number)
 		}
@@ -498,6 +509,27 @@ func readCloseMergedHeads(ctx context.Context, github githubrest.Client, reposit
 		}
 	}
 	return heads, nil
+}
+
+func (r *outbox) completeClosePullRequestMerge(ctx context.Context, github githubrest.Client, issue string, merge record.Merge) (record.Merge, error) {
+	describe := fmt.Sprintf("read the merge commit of pull request %s#%d", merge.Repo, merge.Number)
+	var pull githubPullRequest
+	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", merge.Number), &pull); err != nil {
+		return record.Merge{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	if pull.Number != merge.Number || !pull.Merged || !commitid.Valid(pull.MergeCommitSHA) {
+		return record.Merge{}, fmt.Errorf("%s: GitHub did not confirm the merge commit", describe)
+	}
+	merge.SHA, merge.Head = pull.MergeCommitSHA, pull.Head.SHA
+	if merge.Head != "" && !commitid.Valid(merge.Head) {
+		return record.Merge{}, fmt.Errorf("%s: GitHub returned an invalid final head", describe)
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.CompletePullRequestMerge(ctx, tx, issue, merge)
+	}); err != nil {
+		return record.Merge{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	return merge, nil
 }
 
 func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {
