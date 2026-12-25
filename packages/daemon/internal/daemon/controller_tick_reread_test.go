@@ -98,8 +98,8 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
 	}
-	if unread := tickRankUnread(t, pool); unread != "" {
-		t.Fatalf("the turn's rank state is unread %q, want none: the decision read while the root was held back still ranks it", unread)
+	if unread, want := tickRankUnread(t, pool), record.RankReasonLineChanged; unread != want {
+		t.Fatalf("the turn's rank state is unread %q, want %q: the decision read while the root waited to start ranked it among the starts, and the admission the turn makes moves it to the work the line returns", unread, want)
 	}
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
