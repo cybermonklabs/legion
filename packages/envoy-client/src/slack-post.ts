@@ -10,9 +10,13 @@ const POSTER_FLUSH_MS = 5_000;
 
 const POST_TIMEOUT_MS = 30_000;
 
-const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]+$/;
+const SLACK_CHANNEL_ID = /^C[A-Z0-9]+$/;
+const SLACK_GROUP_ID = /^G[A-Z0-9]+$/;
 const SLACK_DIRECT_MESSAGE_ID = /^D[A-Z0-9]+$/;
 const SLACK_PERSON_ID = /^[UW][A-Z0-9]+$/;
+
+const CHANNELS_ONLY =
+  "Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message";
 
 const SLACK_ERROR_CODES = [
   "access_denied",
@@ -113,6 +117,46 @@ try {
     await exit();
   }
   const base = (process.env.SLACK_POST_API_URL || "https://slack.com/api").replace(/\\/+$/, "");
+  const read = await (async () => {
+    try {
+      const response = await fetch(base + "/conversations.info?channel=" + encodeURIComponent(input.channel), {
+        headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(${SLACK_ANSWER_MS}),
+      });
+      return { status: response.status, headers: response.headers, raw: await response.text() };
+    } catch {
+      return undefined;
+    }
+  })();
+  if (read === undefined) {
+    out({ unread: "Slack did not answer" });
+    await exit();
+  }
+  const limited = read.status === 403 && read.headers.get("Cipher-Proxy-Code") === "CHANNEL_NOT_ALLOWED" &&
+    read.headers.get("Cipher-Proxy-Forwarded") === "false";
+  if (!limited) {
+    let info;
+    try {
+      info = JSON.parse(read.raw);
+    } catch {}
+    if (!info || typeof info !== "object" || typeof info.ok !== "boolean") {
+      out({ unread: "HTTP " + Number(read.status) + " with a body that is not Slack's JSON" });
+      await exit();
+    }
+    if (!info.ok) {
+      out({ unread: typeof info.error === "string" && Object.hasOwn(codes, info.error) ? info.error : "an error code slack_post does not pass on" });
+      await exit();
+    }
+    const conversation = info.channel;
+    if (!conversation || typeof conversation !== "object" || typeof conversation.is_im !== "boolean" || typeof conversation.is_mpim !== "boolean") {
+      out({ unread: "an answer that does not say whether the conversation is a direct message" });
+      await exit();
+    }
+    if (conversation.is_im || conversation.is_mpim) {
+      out({ direct: conversation.is_mpim ? "mpim" : "im" });
+      await exit();
+    }
+  }
   let status = 0;
   let raw = "";
   try {
@@ -169,6 +213,8 @@ interface PosterLine {
   readonly refused?: string | null;
   readonly unanswered?: true;
   readonly invalid?: string;
+  readonly direct?: "im" | "mpim";
+  readonly unread?: string;
 }
 
 const MAY_HAVE_POSTED = "the message may have been posted, and posting it again may post it twice";
@@ -350,6 +396,16 @@ export async function postSlackReply(
       `slack_post's poster exited ${code} without an answer${detail}: ${MAY_HAVE_POSTED}`
     );
   }
+  if (line.direct !== undefined) {
+    throw new Error(
+      `Slack says ${reply.channel} is a ${line.direct === "mpim" ? "group direct message" : "direct message"}: ${CHANNELS_ONLY}; nothing was posted`
+    );
+  }
+  if (line.unread !== undefined) {
+    throw new Error(
+      `slack_post could not read from Slack's conversations.info whether ${reply.channel} is a channel (${line.unread}), and posts only to a conversation it read as one; nothing was posted`
+    );
+  }
   if (line.refused === null) {
     throw new Error(
       "Slack refused chat.postMessage with an error code slack_post does not pass on"
@@ -377,8 +433,10 @@ function notAChannel(channel: string): string | undefined {
     ? `${quoted} is a direct message conversation`
     : SLACK_PERSON_ID.test(channel)
       ? `${quoted} is a person, and Slack delivers a post to a person as a direct message`
-      : `${quoted} is not a Slack channel id`;
-  return `${what}: Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message. Name a channel by its id, which starts with C or G (a mention's channel_id); nothing was posted`;
+      : SLACK_GROUP_ID.test(channel)
+        ? `${quoted} starts with G, which Slack gives a group direct message`
+        : `${quoted} is not a Slack channel id`;
+  return `${what}: ${CHANNELS_ONLY}. Name a channel by its id, which starts with C (a mention's channel_id); nothing was posted`;
 }
 
 function posterLine(stdout: string): PosterLine | undefined {

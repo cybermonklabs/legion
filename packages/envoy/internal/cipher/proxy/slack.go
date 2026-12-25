@@ -23,14 +23,28 @@ const (
 	// channelsOnly is the words of the refusal of a direct message spent with the Legion Slack bot
 	// token (slackChannelsOnly); the rule the request broke follows them.
 	channelsOnly = "Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message"
-	// slackOpenMethod is conversations.open in lower case: it opens a direct message or a group
-	// direct message with the people it names, and opens nothing else.
+	// slackOpenMethod is conversations.open, which opens a direct message or a group direct message
+	// with the people it names, and opens nothing else.
 	slackOpenMethod = "conversations.open"
 )
 
-// slackPostingMethods are the Slack Web API methods that post a message to the conversation their
-// channel argument names, in lower case.
-var slackPostingMethods = []string{"chat.postmessage", "chat.postephemeral", "chat.schedulemessage", "chat.memessage"}
+// slackReads are the Slack Web API methods a grant of the Legion Slack bot token calls with no
+// reading of their arguments: reads, which send nobody anything, a direct message's thread among
+// them. Every other method, one Slack adds later among them, is held to slackChannelsOnly's rule.
+var slackReads = []string{"auth.test", "conversations.history", "conversations.info", "conversations.replies", "files.info", "users.info"}
+
+// slackDestinations are the names, in lower case, of the arguments by which a Slack Web API method
+// names the conversations it acts in; channels holds several, separated by commas.
+var slackDestinations = []string{"channel", "channels", "channel_id"}
+
+// slackMethodRoute is a Slack Web API route as the proxy reads one: /api/ and a method's name,
+// words of letters and digits joined by dots.
+var slackMethodRoute = regexp.MustCompile(`^/api/([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)+)$`)
+
+// slackArgumentName is a name an argument of a Slack Web API call may have under
+// slackChannelsOnly. Slack reads other names as names it knows: it took "channel%00ignored" and
+// " channel" for channel.
+var slackArgumentName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 // slackID is the shape of a Slack id: a capital letter that says what it names, then capital
 // letters and digits.
@@ -200,30 +214,41 @@ func readSlackBody(r *http.Request) ([]byte, string) {
 
 // slackChannelsOnly reads r as a request that spends the Legion Slack bot token
 // (requests.AirlockSecret.ChannelsOnly), whoever's grant it is, and answers why it may not go, or
-// "" when it may. Legion posts only in Slack channels, so it refuses the two ways the token could
-// send a person a direct message, and nothing else:
+// "" when it may. Legion posts only in Slack channels, so it decides by where a call acts, not by
+// a list of the methods that post, which a method Slack adds later would escape:
 //
-//  1. conversations.open, which opens a direct message with the people it names;
-//  2. a post (slackPostingMethods) that names no channel, or a channel that is not a channel's id
-//     (notAChannel). Slack reads a post's arguments from its query and from its body, so each
-//     channel argument of both is read: each key that reads as channel without case, once
-//     percent-decoded, in the query or a form body, or among the keys of a JSON body's one object,
-//     walked token by token with nothing after it. The body is read once, at most
-//     maxSlackPostBody and with no Content-Encoding (readSlackBody), and a body that is not empty
-//     is read only as JSON or a form (slackBodyType): any other is one whose channel cannot be
-//     read.
+//  1. a path a server may read as another path (ambiguousPath) is refused;
+//  2. a path outside /api/, a file's download among them, goes as it came, and so does a read
+//     (slackReads); a path under /api/ that is not exactly /api/ and one method's name
+//     (slackMethodRoute) is refused;
+//  3. conversations.open, which opens a direct message with the people it names, is refused;
+//  4. every other method is held to its arguments, which Slack reads from the query and from the
+//     body: each name must be one of slackArgumentName's, each destination it names
+//     (slackDestinations) must be a channel (notAChannel), a destination named twice must carry one
+//     value, and a method of the chat namespace, which posts, must name one. The body is read once,
+//     at most maxSlackPostBody and with no Content-Encoding (readSlackBody), and a body that is not
+//     empty is read only as JSON, one object walked token by token with nothing after it, or as a
+//     form (slackBodyType): any other is one whose destinations cannot be read.
 //
-// The method is read from r's path as decoded, without case and wherever it is in the path, so
-// that no spelling Slack might route to one of them goes unread. Every other request, a read, a
-// file or a thread's replies among them, goes as it came, its body unread. Where a post's body was
-// read, read is true and body is the bytes read, which the caller serves upstream in place of r's
-// own, so the post Slack receives is the post this read.
+// Where the body was read, read is true and body is the bytes read, which the caller serves
+// upstream in place of r's own, so the call Slack receives is the call this read.
 func slackChannelsOnly(r *http.Request) (body []byte, read bool, why string) {
-	path := strings.ToLower(r.URL.Path)
-	if strings.Contains(path, slackOpenMethod) {
-		return nil, false, "conversations.open opens a direct message"
+	if ambiguousPath(r.URL) {
+		return nil, false, "the path holds an escape it does not need, a %, a \\, an empty segment or a dot segment with a ; parameter, which a server may read as another path"
 	}
-	if !slices.ContainsFunc(slackPostingMethods, func(method string) bool { return strings.Contains(path, method) }) {
+	first, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if before, _, _ := strings.Cut(first, ";"); !strings.EqualFold(before, "api") {
+		return nil, false, ""
+	}
+	route := slackMethodRoute.FindStringSubmatch(r.URL.Path)
+	if route == nil {
+		return nil, false, "the path is not /api/ and one Slack method's name"
+	}
+	method := route[1]
+	switch {
+	case strings.EqualFold(method, slackOpenMethod):
+		return nil, false, "conversations.open opens a direct message"
+	case slices.Contains(slackReads, method):
 		return nil, false, ""
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
@@ -234,25 +259,66 @@ func slackChannelsOnly(r *http.Request) (body []byte, read bool, why string) {
 	if why != "" {
 		return nil, false, why
 	}
-	channels, why := bodyChannels(r, body)
+	arguments, why := bodyArguments(r, body)
 	if why != "" {
 		return nil, false, why
 	}
-	channels = append(channels, channelArguments(query)...)
-	if len(channels) == 0 {
-		return nil, false, "the post names no channel"
-	}
-	for _, channel := range channels {
-		if reason := notAChannel(channel); reason != "" {
-			return nil, false, reason
+	for name, values := range query {
+		for _, value := range values {
+			arguments = append(arguments, slackArgument{name: name, value: value})
 		}
+	}
+	destinations := map[string]string{}
+	for _, argument := range arguments {
+		if !slackArgumentName.MatchString(argument.name) {
+			return nil, false, "an argument's name holds a character other than a letter, a digit, _, . or -, which Slack may read as another name"
+		}
+		name := strings.ToLower(argument.name)
+		if !slices.Contains(slackDestinations, name) {
+			continue
+		}
+		if earlier, named := destinations[name]; named && earlier != argument.value {
+			return nil, false, "the call names its " + name + " twice, with two values"
+		}
+		destinations[name] = argument.value
+		for _, id := range strings.Split(argument.value, ",") {
+			if reason := notAChannel(id); reason != "" {
+				return nil, false, reason
+			}
+		}
+	}
+	if len(destinations) == 0 && strings.HasPrefix(strings.ToLower(method), "chat.") {
+		return nil, false, "the call names no channel, and a method of the chat namespace posts to the one it names"
 	}
 	return body, true, ""
 }
 
-// bodyChannels is each channel argument of body, the body of r, as slackChannelsOnly reads it,
-// or why it cannot be read. An empty body has none.
-func bodyChannels(r *http.Request, body []byte) ([]string, string) {
+// ambiguousPath reports whether u's path could be read as another path: one spelled with an escape
+// its decoding does not need, or holding a "%", which a second decoding reads, a "\", which a
+// reader may take for "/", an empty segment, which a reader may merge, or a dot segment with a ";"
+// parameter, which a reader may resolve. The rules refuse a plain dot segment on every host
+// (proxyrules.Admit).
+func ambiguousPath(u *url.URL) bool {
+	if u.RawPath != "" || strings.ContainsAny(u.Path, `%\`) || strings.Contains(u.Path, "//") {
+		return true
+	}
+	for _, segment := range strings.Split(u.Path, "/") {
+		if before, _, _ := strings.Cut(segment, ";"); before == "." || before == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// slackArgument is one argument of a Slack Web API call: its name as sent, and its value, read for
+// a destination alone.
+type slackArgument struct {
+	name, value string
+}
+
+// bodyArguments is each argument of body, the body of r, as slackChannelsOnly reads it, or why it
+// cannot be read. An empty body has none.
+func bodyArguments(r *http.Request, body []byte) ([]slackArgument, string) {
 	if len(body) == 0 {
 		return nil, ""
 	}
@@ -261,23 +327,29 @@ func bodyChannels(r *http.Request, body []byte) ([]string, string) {
 		return nil, why
 	}
 	if mediaType == "application/json" {
-		return jsonChannels(body)
+		return jsonArguments(body)
 	}
 	form, err := url.ParseQuery(string(body))
 	if err != nil {
 		return nil, "the form body cannot be read"
 	}
-	return channelArguments(form), ""
+	var arguments []slackArgument
+	for name, values := range form {
+		for _, value := range values {
+			arguments = append(arguments, slackArgument{name: name, value: value})
+		}
+	}
+	return arguments, ""
 }
 
-// jsonChannels is the value of each key of a JSON body's one object that reads as channel without
-// case, or why the body is not such an object or such a value is not a string.
-func jsonChannels(body []byte) ([]string, string) {
+// jsonArguments is each key of a JSON body's one object, with its value where the key names a
+// destination, or why the body is not such an object or a destination's value is not a string.
+func jsonArguments(body []byte) ([]slackArgument, string) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return nil, "the JSON body is not one object"
 	}
-	var channels []string
+	var arguments []slackArgument
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -287,14 +359,14 @@ func jsonChannels(body []byte) ([]string, string) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, "the JSON body cannot be read"
 		}
-		if key, _ := token.(string); !strings.EqualFold(key, "channel") {
-			continue
+		key, _ := token.(string)
+		argument := slackArgument{name: key}
+		if slices.Contains(slackDestinations, strings.ToLower(key)) {
+			if err := json.Unmarshal(value, &argument.value); err != nil {
+				return nil, "a destination of the JSON body is not a string"
+			}
 		}
-		var channel string
-		if err := json.Unmarshal(value, &channel); err != nil {
-			return nil, "a channel of the JSON body is not a string"
-		}
-		channels = append(channels, channel)
+		arguments = append(arguments, argument)
 	}
 	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
 		return nil, "the JSON body cannot be read"
@@ -302,32 +374,24 @@ func jsonChannels(body []byte) ([]string, string) {
 	if _, err := decoder.Token(); err != io.EOF {
 		return nil, "something follows the JSON body's object"
 	}
-	return channels, ""
+	return arguments, ""
 }
 
-// channelArguments is each value of each key of values that reads as channel without case.
-func channelArguments(values url.Values) []string {
-	var channels []string
-	for key, named := range values {
-		if strings.EqualFold(key, "channel") {
-			channels = append(channels, named...)
-		}
-	}
-	return channels
-}
-
-// notAChannel is why channel, a channel argument of a post, is not a Slack channel's id, or ""
-// when it is one: C, a public or a private channel's, or G, a private channel's older form.
-func notAChannel(channel string) string {
-	if slackID.MatchString(channel) {
-		switch channel[0] {
-		case 'C', 'G':
+// notAChannel is why id, a destination of a call, is not a Slack channel's id, or "" when it is
+// one: C, a public or a private channel's. G is refused too: Slack gives that prefix to a group
+// direct message as well as to a private channel made before 2021.
+func notAChannel(id string) string {
+	if slackID.MatchString(id) {
+		switch id[0] {
+		case 'C':
 			return ""
+		case 'G':
+			return "the channel's id starts with G, which Slack gives a group direct message"
 		case 'D':
 			return "the channel is a direct message's id, which starts with D"
 		case 'U', 'W':
 			return "the channel is a person's id, which starts with U or W, and Slack posts to a person as a direct message"
 		}
 	}
-	return "the channel is not a channel's id, which starts with C or G"
+	return "the channel is not a channel's id, which starts with C"
 }

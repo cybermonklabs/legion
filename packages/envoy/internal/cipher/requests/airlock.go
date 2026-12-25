@@ -1101,8 +1101,8 @@ type AirlockSecret struct {
 	Channels []string
 	// ChannelsOnly says the secret serves the Legion Slack bot token
 	// (policy.Secret.ServesLegionSlackBotToken), whoever's grant it is: Legion posts only in Slack
-	// channels, so the proxy refuses every post of it to anything but a channel id, and every
-	// conversations.open (proxy's slackChannelsOnly).
+	// channels, so the proxy refuses every call of it that names a conversation that is not a
+	// channel, and every conversations.open (proxy's slackChannelsOnly).
 	ChannelsOnly bool
 	// Azure is the tenant and the application an azure-login name's own document names, which
 	// the proxy holds every exchange of its federated token to, and zero for every other type.

@@ -1359,12 +1359,20 @@ ten minutes.
 `LEGION_SLACK_BOT_TOKEN`, the Legion Slack app's bot token, posts only in Slack channels: Legion
 never sends a person a direct message. Behind the airlock, every grant of it, by its own name or as
 a profile of it under any name, is held to that whoever's grant it is and whatever projects its
-credential names. The proxy refuses `conversations.open`, and refuses `chat.postMessage`,
-`chat.postEphemeral`, `chat.scheduleMessage` and `chat.meMessage` unless each `channel` they
-carry, in the query or in a JSON or form body, is a channel's id, one starting with `C` or `G`,
-each `403 DIRECT_MESSAGE_REFUSED` without calling Slack. A post that names no channel, or whose
-body it cannot read, is refused the same way. Every other call, reads, files and a thread's replies
-among them, goes as before, and a `project-channels` limit still applies beside this rule.
+credential names. The proxy decides by where a call acts, not by a list of methods. A read
+(`conversations.history`, `conversations.replies`, `conversations.info`, `users.info`,
+`files.info`, `auth.test`) and a path outside `/api/`, such as a file's download, go as before.
+`conversations.open` is refused. Every other Web API method, one Slack adds later included, must
+name each conversation it acts in (`channel`, `channels` or `channel_id`, in the query or in a JSON
+or form body) by an id starting with `C`, never twice with two values, and a method of the `chat`
+namespace must name one. An argument's name may hold only letters, digits, `_`, `.` and `-`,
+since Slack reads other names as ones it knows, and an `/api/` path must be exactly `/api/` and
+one method's name. Each refusal is `403 DIRECT_MESSAGE_REFUSED`, without calling Slack. A
+`project-channels` limit still applies beside this rule. A `G` id is refused because Slack gives
+it to a group direct message as well as to a private channel made before 2021. The prefix cannot
+tell a group direct message that has a `C` id from a channel, which Slack says only `is_mpim`
+does, and the proxy reads no conversation's type, so a call through the broker to such a
+conversation still goes; `slack_post` reads it first and refuses one.
 
 A request of a private project is the project's own: one for a secret of the project, one from a
 credential that names the project (the list above), or one whose reason names one of the

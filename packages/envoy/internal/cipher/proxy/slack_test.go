@@ -43,13 +43,13 @@ const (
 	unlisted    = "C0UNLISTED"
 	teamOnly    = "C0TEAMONLY"
 	slackThread = "1731700000.000100"
-	// privateChannel is a private channel's id in its older form, directMessage a direct
-	// message's, and person and gridPerson the ids of two people, to whom Slack posts as a direct
-	// message.
-	privateChannel = "G0PRIVATE1"
-	directMessage  = "D0DIRECT01"
-	person         = "U0PERSON01"
-	gridPerson     = "W0PERSON02"
+	// groupID is a G id, which Slack gives a private channel made before 2021 and a group direct
+	// message alike, directMessage a direct message's id, and person and gridPerson the ids of two
+	// people, to whom Slack posts as a direct message.
+	groupID       = "G0GROUP001"
+	directMessage = "D0DIRECT01"
+	person        = "U0PERSON01"
+	gridPerson    = "W0PERSON02"
 	// slackJSON is the Content-Type slack-post.ts sends (packages/envoy-client/src/slack-post.ts).
 	slackJSON = "application/json; charset=utf-8"
 	slackForm = "application/x-www-form-urlencoded"
@@ -368,45 +368,73 @@ func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 }
 
 // channelPosts are the requests a grant of the Legion Slack bot token carries, whoever's grant it
-// is: posts to a channel's id in each shape Slack reads, and every request that is no post.
+// is: calls whose destinations are channels' ids, in each shape Slack reads, calls that name none
+// outside the chat namespace, reads, a direct message's thread among them, and files' downloads
+// whose names spell a method.
 func channelPosts() []slackRow {
 	jsonType := [][2]string{{"Content-Type", slackJSON}}
 	return []slackRow{
 		{"slack-post.ts's own post to a channel", jsonPost(postTo(channelA))},
-		{"a post to a private channel's G id", jsonPost(postTo(privateChannel))},
 		{"a form post to a channel", formPost("channel=" + channelB + "&text=the+release+notes+are+out")},
 		{"a post carrying blocks, which only a Limited grant refuses", jsonPost(`{"channel":"` + channelA + `","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"x"}}]}`)},
 		{"chat.postEphemeral to a person in a channel", slackPost{method: http.MethodPost, path: "/api/chat.postEphemeral", header: jsonType, body: `{"channel":"` + channelA + `","user":"` + person + `","text":"x"}`}},
 		{"chat.scheduleMessage to a channel", slackPost{method: http.MethodPost, path: "/api/chat.scheduleMessage", header: jsonType, body: `{"channel":"` + channelA + `","post_at":"1900000000","text":"x"}`}},
-		{"chat.meMessage in a channel", slackPost{method: http.MethodPost, path: "/api/chat.meMessage", header: jsonType, body: `{"channel":"` + privateChannel + `","text":"x"}`}},
+		{"chat.startStream in a channel's thread", slackPost{method: http.MethodPost, path: "/api/chat.startStream", header: jsonType, body: `{"channel":"` + channelA + `","thread_ts":"` + slackThread + `"}`}},
 		{"a post whose arguments are its query", slackPost{method: http.MethodGet, path: slackPostPath + "?channel=" + channelA + "&text=x"}},
+		{"a channel named in the query and the body alike", slackPost{method: http.MethodPost, path: slackPostPath + "?channel=" + channelA, header: jsonType, body: postTo(channelA)}},
+		{"files.getUploadURLExternal, which names no destination", slackPost{method: http.MethodPost, path: "/api/files.getUploadURLExternal", header: [][2]string{{"Content-Type", slackForm}}, body: "filename=notes.txt&length=3"}},
+		{"files.completeUploadExternal sharing into a channel", slackPost{method: http.MethodPost, path: "/api/files.completeUploadExternal", header: jsonType, body: `{"files":[{"id":"F0FILE0001"}],"channel_id":"` + channelA + `"}`}},
 		{"a read of a direct message's history", slackPost{method: http.MethodGet, path: "/api/conversations.history?channel=" + directMessage}},
-		{"a read of a thread's replies", slackPost{method: http.MethodGet, path: "/api/conversations.replies?channel=" + channelA + "&ts=" + slackThread}},
+		{"a read of a direct message's thread", slackPost{method: http.MethodGet, path: "/api/conversations.replies?channel=" + directMessage + "&ts=" + slackThread}},
+		{"a read of a person", slackPost{method: http.MethodGet, path: "/api/users.info?user=" + person}},
 		{"a read of a file", slackPost{method: http.MethodGet, path: "/api/files.info?file=F0FILE0001"}},
+		{"auth.test", slackPost{method: http.MethodPost, path: "/api/auth.test"}},
+		{"a file's download named like a post", slackPost{method: http.MethodGet, path: "/files-pri/T0TEAM0001-F0FILE0001/chat.postMessage.txt"}},
+		{"a file's download named like conversations.open", slackPost{method: http.MethodGet, path: "/files-pri/T0TEAM0001-F0FILE0002/conversations.open.txt"}},
 	}
 }
 
-// directMessages are the requests that grant must not carry, each one a direct message or a post
-// whose channel the proxy cannot read.
+// directMessages are the requests that grant must not carry: each names a destination that is no
+// channel's id, names a destination in a way Slack may read otherwise than the proxy, posts to no
+// destination, opens a direct message, or spells its path so that a server may read another.
 func directMessages(t *testing.T) []slackRow {
 	t.Helper()
 	jsonType := [][2]string{{"Content-Type", slackJSON}}
+	call := func(method, body string) slackPost {
+		return slackPost{method: http.MethodPost, path: "/api/" + method, header: jsonType, body: body}
+	}
 	return []slackRow{
 		{"a post to a direct message", jsonPost(postTo(directMessage))},
 		{"a post to a person", jsonPost(postTo(person))},
 		{"a post to an Enterprise Grid person", jsonPost(postTo(gridPerson))},
+		{"a post to a G id, which Slack gives a group direct message", jsonPost(postTo(groupID))},
 		{"a form post to a person", formPost("channel=" + person + "&text=x")},
 		{"a channel name, which only Slack resolves", jsonPost(postTo("#general"))},
 		{"a person's name", jsonPost(postTo("@someone"))},
 		{"a channel id in lower case", jsonPost(postTo("c0allowed1"))},
-		{"chat.postEphemeral in a direct message", slackPost{method: http.MethodPost, path: "/api/chat.postEphemeral", header: jsonType, body: `{"channel":"` + directMessage + `","user":"` + person + `","text":"x"}`}},
-		{"chat.scheduleMessage to a person", slackPost{method: http.MethodPost, path: "/api/chat.scheduleMessage", header: jsonType, body: `{"channel":"` + person + `","post_at":"1900000000","text":"x"}`}},
-		{"chat.meMessage in a direct message", slackPost{method: http.MethodPost, path: "/api/chat.meMessage", header: jsonType, body: `{"channel":"` + directMessage + `","text":"x"}`}},
-		{"conversations.open", slackPost{method: http.MethodPost, path: "/api/conversations.open", header: jsonType, body: `{"users":"` + person + `"}`}},
+		{"chat.postEphemeral in a direct message", call("chat.postEphemeral", `{"channel":"`+directMessage+`","user":"`+person+`","text":"x"}`)},
+		{"chat.scheduleMessage to a person", call("chat.scheduleMessage", `{"channel":"`+person+`","post_at":"1900000000","text":"x"}`)},
+		{"chat.meMessage in a direct message", call("chat.meMessage", `{"channel":"`+directMessage+`","text":"x"}`)},
+		{"chat.startStream in a direct message", call("chat.startStream", `{"channel":"`+directMessage+`","thread_ts":"`+slackThread+`"}`)},
+		{"chat.appendStream in a direct message", call("chat.appendStream", `{"channel":"`+directMessage+`","ts":"`+slackThread+`","markdown_text":"x"}`)},
+		{"chat.stopStream in a direct message", call("chat.stopStream", `{"channel":"`+directMessage+`","ts":"`+slackThread+`"}`)},
+		{"chat.update in a direct message", call("chat.update", `{"channel":"`+directMessage+`","ts":"`+slackThread+`","text":"x"}`)},
+		{"chat.delete in a direct message", call("chat.delete", `{"channel":"`+directMessage+`","ts":"`+slackThread+`"}`)},
+		{"assistant.threads.setStatus in a direct message", call("assistant.threads.setStatus", `{"channel_id":"`+directMessage+`","thread_ts":"`+slackThread+`","status":"x"}`)},
+		{"files.completeUploadExternal sharing into a direct message", call("files.completeUploadExternal", `{"files":[{"id":"F0FILE0001"}],"channel_id":"`+directMessage+`"}`)},
+		{"files.completeUploadExternal sharing with a person among channels", call("files.completeUploadExternal", `{"files":[{"id":"F0FILE0001"}],"channels":"`+channelA+`,`+person+`"}`)},
+		{"a method Slack might add later, naming a person", call("messages.send", `{"channel":"`+person+`","text":"x"}`)},
+		{"a method of the chat namespace naming no channel", call("chat.appendStream", `{"ts":"`+slackThread+`","markdown_text":"x"}`)},
+		{"conversations.open", call("conversations.open", `{"users":"`+person+`"}`)},
 		{"conversations.open as a GET", slackPost{method: http.MethodGet, path: "/api/conversations.open?users=" + person}},
-		{"conversations.open in another case", slackPost{method: http.MethodPost, path: "/api/Conversations.Open", header: jsonType, body: `{"users":"` + person + `"}`}},
-		{"chat.postMessage in another case", slackPost{method: http.MethodPost, path: "/api/CHAT.POSTMESSAGE", header: jsonType, body: postTo(person)}},
-		{"chat.postMessage spelled with an escape", slackPost{method: http.MethodPost, path: "/api/chat%2EpostMessage", header: jsonType, body: postTo(person)}},
+		{"conversations.open in another case", call("Conversations.Open", `{"users":"`+person+`"}`)},
+		{"a query naming channel%00ignored, which Slack reads as channel", slackPost{method: http.MethodGet, path: slackPostPath + "?channel=" + channelA + "&channel%00ignored=" + person + "&text=x"}},
+		{"a query naming %20channel, which Slack reads as channel", slackPost{method: http.MethodGet, path: slackPostPath + "?channel=" + channelA + "&%20channel=" + gridPerson + "&text=x"}},
+		{"a form naming %20channel", formPost("channel=" + channelA + "&%20channel=" + gridPerson + "&text=x")},
+		{"a query naming channel[]", slackPost{method: http.MethodGet, path: slackPostPath + "?channel%5B%5D=" + person + "&text=x"}},
+		{"JSON naming channel and a key with a NUL in it", jsonPost(`{"channel":"` + channelA + `","channel\u0000x":"` + person + `","text":"x"}`)},
+		{"JSON naming channel and a key with a space before it", jsonPost(`{"channel":"` + channelA + `"," channel":"` + person + `","text":"x"}`)},
+		{"a channel named in the query and the body with two values", slackPost{method: http.MethodPost, path: slackPostPath + "?channel=" + channelB, header: jsonType, body: postTo(channelA)}},
 		{"a person in the query of a post to a channel", slackPost{method: http.MethodPost, path: slackPostPath + "?channel=" + person, header: jsonType, body: postTo(channelA)}},
 		{"a person as CHANNEL in the query", slackPost{method: http.MethodPost, path: slackPostPath + "?CHANNEL=" + person, header: jsonType, body: postTo(channelA)}},
 		{"a GET whose query names a person", slackPost{method: http.MethodGet, path: slackPostPath + "?channel=" + person + "&text=x"}},
@@ -426,15 +454,26 @@ func directMessages(t *testing.T) []slackRow {
 		{"two Content-Type headers", slackPost{method: http.MethodPost, path: slackPostPath,
 			header: [][2]string{{"Content-Type", slackJSON}, {"Content-Type", slackForm}}, body: postTo(channelA)}},
 		{"a body over 1 MiB", jsonPost(paddedTo(maxSlackPostBody + 1))},
+		{"chat.postMessage spelled with an escape", slackPost{method: http.MethodPost, path: "/api/chat%2EpostMessage", header: jsonType, body: postTo(channelA)}},
+		{"chat.postMessage after a doubled slash", slackPost{method: http.MethodPost, path: "//api/chat.postMessage", header: jsonType, body: postTo(channelA)}},
+		{"chat.postMessage with a trailing slash", slackPost{method: http.MethodPost, path: "/api/chat.postMessage/", header: jsonType, body: postTo(channelA)}},
+		{"chat.postMessage under /API/", slackPost{method: http.MethodPost, path: "/API/chat.postMessage", header: jsonType, body: postTo(channelA)}},
+		{"chat.postMessage under /api;x/", slackPost{method: http.MethodPost, path: "/api;x/chat.postMessage", header: jsonType, body: postTo(channelA)}},
+		{"a read with a trailing slash", slackPost{method: http.MethodGet, path: "/api/conversations.replies/?channel=" + directMessage + "&ts=" + slackThread}},
+		{"a path with a dot segment carrying a parameter", slackPost{method: http.MethodPost, path: "/files-pri/..;/api/chat.postMessage", header: jsonType, body: postTo(person)}},
+		{"a path holding a % once decoded", slackPost{method: http.MethodGet, path: "/files-pri/T0TEAM0001-F0FILE0001/a%2525b.txt"}},
 	}
 }
 
 // TestTheLegionSlackBotTokenPostsOnlyInChannels: a grant of the Legion Slack bot token
-// (requests.AirlockSecret.ChannelsOnly) carries a post to a channel's id, and every read, and
-// refuses 403 DIRECT_MESSAGE_REFUSED, before any of it reaches Slack, a post to a direct message
-// or to a person, a post whose channel it cannot read, and conversations.open. A grant of any
-// other secret carries every one of those requests as before. A Limited grant of the token is held
-// to both rules, and a binding of the token that is no header swap carries nothing.
+// (requests.AirlockSecret.ChannelsOnly) carries a call whose destinations are C ids, a call
+// outside the chat namespace that names none, every read and a file's download, and refuses 403
+// DIRECT_MESSAGE_REFUSED, before any of it reaches Slack, a call of any method naming a direct
+// message, a person or a G id, a destination named under a name Slack may read otherwise or twice
+// with two values, a chat call naming none, conversations.open, and an API path spelled so that a
+// server may read another. A grant of any other secret carries every one of those requests as
+// before. A Limited grant of the token is held to both rules, and a binding of the token that is no
+// header swap carries nothing.
 // If this test fails because it is brittle, delete it.
 func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 	t.Parallel()

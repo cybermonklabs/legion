@@ -231,7 +231,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// makes in the broker's memory before it could be forwarded, and the proxy streams
 		// instead. The Slack bodies this function reads are a Limited name's, which
 		// slackPostAllowed below reads, bounded, to tell which Slack channel it posts to, and a
-		// post of the Legion Slack bot token's, which slackChannelsOnly reads so.
+		// call of the Legion Slack bot token's, which slackChannelsOnly reads for the
+		// conversations it names.
 		Body: "",
 	}
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
@@ -542,9 +543,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		if secret.ChannelsOnly {
 			// The Legion Slack bot token, whoever's grant it is
-			// (requests.AirlockSecret.ChannelsOnly): slackChannelsOnly refuses a post to anything
-			// but a channel, and conversations.open. A post's body it read is what goes upstream,
-			// byte for byte, so the post Slack reads is the one checked.
+			// (requests.AirlockSecret.ChannelsOnly): slackChannelsOnly refuses a call that names a
+			// conversation that is not a channel, and conversations.open. A body it read is what
+			// goes upstream, byte for byte, so the call Slack reads is the one checked.
 			body, read, why := slackChannelsOnly(r)
 			if why != "" {
 				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelsOnly, channelsOnly+": "+why)
