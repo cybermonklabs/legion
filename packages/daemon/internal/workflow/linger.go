@@ -899,40 +899,23 @@ func (e *Engine) stopBeneath(ctx context.Context, tx pgx.Tx, issue, root record.
 }
 
 func (e *Engine) stopTreesBeneath(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
-	issues, err := e.store.Issues(ctx, tx)
+	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
 	if err != nil {
 		return err
 	}
-	byKey := make(map[string]record.Issue, len(issues))
-	for _, recorded := range issues {
-		byKey[recorded.Key] = recorded
-	}
-	for _, root := range issues {
-		if !claim.IsTreeRoot(root.Key, root.Tree) || root.Tree == issue.Tree || !record.InWorkflow(root) || root.Lingers() ||
-			!standsBeneath(root, issue.Key, byKey) {
+	for _, found := range roots {
+		root, err := e.store.Issue(ctx, tx, found.Key)
+		if err != nil {
+			return err
+		}
+		if root == nil || root.Tree == issue.Tree || !record.InWorkflow(*root) || root.Lingers() {
 			continue
 		}
-		if err := e.leaveCutting(ctx, tx, root, status, by, cutsTurn); err != nil {
+		if err := e.leaveCutting(ctx, tx, *root, status, by, cutsTurn); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func standsBeneath(issue record.Issue, above string, byKey map[string]record.Issue) bool {
-	seen := map[string]bool{issue.Key: true}
-	for key := issue.Parent; key != nil && !seen[*key]; {
-		if *key == above {
-			return true
-		}
-		seen[*key] = true
-		parent, recorded := byKey[*key]
-		if !recorded {
-			return false
-		}
-		key = parent.Parent
-	}
-	return false
 }
 
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
