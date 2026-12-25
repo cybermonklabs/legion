@@ -152,6 +152,9 @@ func runsNextChange(issue record.Issue) bool {
 }
 
 func labelRemoved(issue record.Issue, fact intake.DispatchIssue) bool {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Admitted {
+		return false
+	}
 	return issue.HandedOver && !fact.HandedOver && record.InWorkflow(issue) && !record.OutOfWorkflow(fact.Status)
 }
 

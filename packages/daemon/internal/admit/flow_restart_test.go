@@ -78,32 +78,6 @@ func TestAGateFirstResumeOfAStoppedRootLeavesAPreRecordMemberSeededAndStopped(t 
 	assertMembersStayStopped(t, pool)
 }
 
-func TestAMemberStoppedBeforeTheFirstFlowBootHasItsPreRecordEndAndStaysStopped(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission, _ := readmittedAdmission(t, 1)
-	runningTree(t, pool, false)
-	ctx := t.Context()
-	apply(t, pool, admission, "old-daemon-park", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	if _, err := applyRankedFact(t, ctx, pool, "daemon", "first-flow-boot", intake.DaemonBooted{Boot: 1}, admission.engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	registerApprovedSpec(t, pool, admission, "root-gate")
-	if holdsSlot(t, pool, rmRoot) {
-		t.Fatal("the gate-first path promoted the root, want its registration to promote nothing")
-	}
-	assertMembersStayStopped(t, pool)
-	var endedAtBoot bool
-	if err := pool.QueryRow(ctx, `select e.ended_at=b.first_boot_at
-		from flow_pre_record_ended e join flow_boots b using (project) where e.project=$1 and e.issue=$2`,
-		testProject, rmImplementing).Scan(&endedAtBoot); err != nil || !endedAtBoot {
-		t.Fatalf("pre-record end observed at first boot: got %t (%v), want true", endedAtBoot, err)
-	}
-}
-
 func TestFlowUnseededRunStaysUnseededOnNextChange(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

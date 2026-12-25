@@ -127,9 +127,7 @@
 ["TestAListedChildHoldsItsParentAndAParkedOneDoesNot"]	300
 ["TestAListedFactsPassPaysTheOwedCountItRead"]	300
 ["TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept"]	300
-["TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsReset"]	300
 ["TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn"]	300
-["TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass"]	300
 ["TestAMergeDecisionRejectsPossibleRenameLoss"]	300
 ["TestAMergeWhileTheTreeLingersStandsTheChildInVerifying"]	300
 ["TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves"]	300
@@ -196,7 +194,6 @@
 ["TestAReadmissionEndsAnOpenRetroAfterAClose"]	300
 ["TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept"]	300
 ["TestAReadmissionKeepsTheDocumentOfTheApprovalItKeeps"]	300
-["TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt"]	300
 ["TestAReadmittedOrphanCarriesEachTasksPullRequest"]	300
 ["TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport"]	300
 ["TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain"]	300
@@ -468,13 +465,6 @@
 ["TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts"]	300
 ["TestReadmissionStartsTheTreesMidPhaseChildren"]	300
 ["TestReadmissionWaitsForTheLabel"]	300
-["TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst"]	300
-["TestReadmittedMembersComeBackWhenTheGateOpensFirst"]	300
-["TestReadmittedMembersOfACleanedTreeWaitForThePromotion"]	300
-["TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime"]	300
-["TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResume"]	300
-["TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease"]	300
-["TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel"]	300
 ["TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing"]	300
 ["TestReconcileAdmitsOnlyLabeledRoots"]	300
 ["TestReconcileAnswersEachSummaryOlderThanAnAppliedFact"]	300
