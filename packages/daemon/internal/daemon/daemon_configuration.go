@@ -10,12 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -65,6 +65,7 @@ type overrides struct {
 	bootClaimClock          legionclock.Clock
 	bootCallBegan           func(call string, began, deadline time.Time)
 	appCalls                *appCallBounds
+	refreshClock            legionclock.Clock
 	entrySweep              time.Duration
 	owedRest                time.Duration
 	owedPasses              func(*owedPassTimer)

@@ -14,8 +14,8 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
@@ -35,7 +35,7 @@ go_library(
 go_test(
     name = "mergewindowtest_test",
     srcs = ["origin_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindowtest/mergewindowtest_test.tsv",
     tools = ["git"],
     deps = [":mergewindowtest"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindowtest/mergewindowtest_test.tsv",
 )

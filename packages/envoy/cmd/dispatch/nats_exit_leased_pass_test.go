@@ -76,7 +76,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		default:
 		}
 		waiting := traceOf(goroutinetest.Traces(), pass)
-		return waiting, strings.Contains(waiting, "bus.(*Client).NotificationStreamInfo")
+		return waiting, strings.Contains(waiting, "bus.(*Client).CIStreamInfo")
 	})
 	testnats.RequireLockHeld(t, publisher.Connection())
 	if held, err := duty.LeaseHeld(t.Context(), database.Pool, deliveryReconcileLeaseName); err != nil || !held {

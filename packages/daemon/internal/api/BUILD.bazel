@@ -62,6 +62,7 @@ go_test(
     name = "api_test",
     size = "medium",
     srcs = glob(["*_test.go"]),  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
@@ -91,7 +92,6 @@ go_test(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core/daemon",
         "//packages/daemon/internal/core/workflow",
@@ -138,6 +138,7 @@ go_test(
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/githubrate",
@@ -147,7 +148,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = {"api_test": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv", "api_test_shard_10": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_10.tsv", "api_test_shard_11": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_11.tsv", "api_test_shard_12": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_12.tsv", "api_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_2.tsv", "api_test_shard_3": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_3.tsv", "api_test_shard_4": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_4.tsv", "api_test_shard_5": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_5.tsv", "api_test_shard_6": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_6.tsv", "api_test_shard_7": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_7.tsv", "api_test_shard_8": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_8.tsv", "api_test_shard_9": "//bazel/casecap/fragments:packages/daemon/internal/api/api_test_shard_9.tsv"},
 )
 
 go_tagged_inner(

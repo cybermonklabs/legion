@@ -66,7 +66,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -202,8 +202,8 @@ go_test(
     # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",

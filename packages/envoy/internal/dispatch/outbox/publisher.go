@@ -3,11 +3,13 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -15,8 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1495,6 +1497,11 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if event.Type == model.ControllerFeedEventType {
+		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
+		d.addRole(role, "controller feed", role)
+		return d, nil
+	}
 	var err error
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
@@ -2149,10 +2156,55 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.Type == model.ControllerFeedEventType {
+		return nil
+	}
+	if event.Type == model.RoleUndeliveredEventType {
+		sourceType := payloadString(event.Payload, "event_type")
+		if payload, ok := event.Payload.(model.RoleUndeliveredEventPayload); ok {
+			sourceType = payload.EventType
+		}
+		if sourceType == model.ControllerFeedEventType {
+			return nil
+		}
+	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
+}
+
+func topicPayload(payload any) (any, error) {
+	const key = "thread_logins"
+	if fields, object := payload.(map[string]any); object {
+		if _, present := fields[key]; !present {
+			return payload, nil
+		}
+		kept := maps.Clone(fields)
+		delete(kept, key)
+		return kept, nil
+	}
+	raw, encoded := payload.(json.RawMessage)
+	if !encoded {
+		var err error
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return payload, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if _, present := fields[key]; !present {
+		return payload, nil
+	}
+	delete(fields, key)
+	return fields, nil
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
@@ -2172,6 +2224,11 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 // (destinations.addSession, roleFallbackKey, destination.dedupeKey).
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
+	var err error
+	carried.Payload, err = topicPayload(event.Payload)
+	if err != nil {
+		return contracts.Envelope{}, fmt.Errorf("encode the topic event payload: %w", err)
+	}
 	if record != nil {
 		carried.IssueKey, carried.Project = &record.key, record.project
 	}
@@ -2253,6 +2310,17 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
 
 func payloadSummary(event model.Event, slug string) string {
+	if event.Type == model.ControllerFeedEventType {
+		body := payloadString(event.Payload, "text")
+		if payload, ok := event.Payload.(model.ControllerFeedEventPayload); ok {
+			body = payload.Text
+		}
+		first, _, _ := strings.Cut(body, "\n")
+		if first == "" {
+			return contracts.DispatchPayloadSummary(event.Project, event.Type+":", "")
+		}
+		return contracts.DispatchPayloadSummary(event.Project, event.Type, first)
+	}
 	detail := ""
 	switch {
 	case event.Type == "ask.answered":

@@ -107,5 +107,5 @@ Nothing reaches github.com or a deployed Dispatch.
 `TASK_COPIES_EVIDENCE_DIR` names the evidence directory.
 By default, the run makes a fresh directory under `TMPDIR`, keeps it and prints its path.
 It holds the files that [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) lists, and Dispatch's `dispatch.log`.
-[A GitHub-hosted runner](./github-hosted-runner.md) runs the script with no `TASK_COPIES_CONTROL`.
-A run with a control is made by hand.
+Run the proof normally with no `TASK_COPIES_CONTROL`.
+Set it explicitly to exercise a control.

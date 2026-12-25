@@ -14,8 +14,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -852,11 +852,6 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	} else if finding.recoveryUnknown != "" {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
-	}
-	if !finding.coverageUnknownSince.IsZero() {
-		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "reason", cievents.CIReceiptWindowIncomplete,
-			"stream_epoch", checked.epoch, "coverage_unknown_since", finding.coverageUnknownSince,
-			"receipt_cutoff", checked.ruleNow.Add(-contracts.GitHubCIReceiptTTL))
 	}
 	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
 		c.open.forgetLostHandbacks()

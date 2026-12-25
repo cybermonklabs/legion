@@ -1145,8 +1145,11 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 	return body, nil
 }
 
+var beforeForwardExec = func() {}
+
 func main() {
 	if route := forwardAtStartup(os.Args[1:]); route != "" {
+		beforeForwardExec()
 		err := clikit.ExecSibling("legiond", os.Args[1:]...)
 		_, _ = fmt.Fprintf(redact.Writer(os.Stderr), "legion %s: %v\n", route, err)
 		os.Exit(1)

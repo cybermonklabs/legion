@@ -34,8 +34,6 @@ func decodeListenerFixture[T any](t *testing.T, name string) T {
 	return answer
 }
 
-// TestTheListenerFixturesDecodeIntoTheWireTypes checks that clients can read the real listener's
-// answers and that the fixtures still demonstrate filtering, a timed keep and its refusal.
 func TestTheListenerFixturesDecodeIntoTheWireTypes(t *testing.T) {
 	t.Parallel()
 	const (

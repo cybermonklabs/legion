@@ -33,9 +33,13 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
+	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
+	if err != nil {
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
+	}
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, pending.frame, false,
+		pending.urgency, wanted, frame, false,
 	))
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil

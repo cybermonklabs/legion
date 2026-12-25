@@ -1113,6 +1113,124 @@ it makes only an absent bucket, leaves a bucket that is there as it is, and need
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
 
+### Moving the hub's nats-server
+
+nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an
+empty subject can be stored over a live one
+([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)). Each service on
+the hub serves only while `bus.HubGate` passes the hub's build against `natsversion`'s hub rule
+(`packages/envoy/README.md`, "The hub's nats-server build"), so the pull request that moves a hub's
+`natsImage` to another nats-server carries or follows these, and its author and reviewer check
+them against this section, as for any other pinned dependency. No workflow or deploy check
+enforces the order; the services' own check does, and fails closed: a move in the wrong order
+stops the services at their next reconnect, until releases that pass the image deploy, and loses
+no write.
+
+Whether a NATS release carries the fix is decided by the test that each service's go-live read
+applies to NATS's published releases, the go-live read's test: "NATS says so of that release or
+of an earlier published release of its line, where its notes name the closing or a backport pull
+request, or its tag holds the closing pull request's merge commit". The merge group's judge reads
+no release notes and checks the records below only against each other, so each statement that
+this test decides is checked by a reviewer.
+
+- The order: each service's release whose rule passes the new image is deployed first, and the
+  hub moves after, so no service is refused by its hub mid-move.
+- The module move, for every pin move to another NATS release, a rollback included. Envoy's tests
+  run the nats-server release that production runs, a listed patched build counting as its base
+  release, so a cybermonklabs/legion pull request moves the module to that release first, back as
+  well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
+  nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
+  `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
+  it links. No test holds those images to the module's release, so the
+  moving pull request makes these edits together and its reviewer checks them. It also ports the
+  hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
+  the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
+  release, while build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a
+  NATS release with no `replace`, the moving pull request's reviewer also checks that release by
+  the go-live read's test. The one exception to the module going first is an incident rollback to
+  the hub's previous pin, whose release's fault cases already ran: it may go first, with the module
+  pull request following, and the gap between the two is a residual risk. Where the rule holds a
+  service on a list of patched builds that names only the patched build, a rollback to a stock
+  release fails closed for that service, which refuses the hub until a release it passes runs
+  again.
+- The regression run: the module pull request's merge-group run of the `lastseqfault_*` and
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`). The reviewer reads
+  their reports. Approve the pin pull request only after the module pull request merges with a
+  clean regression run. Where the run's linked nats-server is at or above the rule's minimum, or,
+  with no minimum set, at or above a release that a shipped-fix record in
+  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
+  a varying trial's included, since a fixed release has none to declare. On harm there, the pin
+  does not move: the release goes on the rule's refused list instead, and that refused version
+  reaches each service's release from `main` before any later pin move, so a running check
+  refuses it before the hub can run it. Below the minimum, or with none set and no shipped-fix
+  record naming a release at or below the run's, every release still has the fault, so the
+  regression judge does not apply and the person's answer governs: on "decline a patch" a pin move
+  passes, and on "patch" only a move to a listed patched build passes.
+- A move to a later cut of the same base release. The release line's pull request that moves the
+  module's `replace` to the cut moves with it the stamp's value (the one value the repository's Go
+  build stamps as the linked nats-server's `gitCommit`), `testnats.HubImage` and its row, and the
+  `services:` NATS image. While the rule has a value, a hold or `General`, and no minimum is set,
+  that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
+  unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
+  release line writes that cut's record,
+  `packages/envoy/internal/testnats/testdata/hooked/cuts/<the cut's 7-character commit>`, with two
+  statements, both of which the cut's reviewer checks: whether the cut carries the fix's member, a
+  statement that matches the knives series' member list, and whether its base carries the fix, a
+  statement that matches the go-live read's test for the cut's `VERSION`. The record does not state
+  the base release, which is `VERSION` in nats-server's `server/const.go` at the cut's commit, in
+  the linked module's copy. A cut is listed only once it carries the fix and is confirmed: its whole
+  diff from the stock release reviewed, the fix's member under these conditions and each other
+  member cited to its own review; the fix shown on the cut's build with no test hooks, under real
+  file-system and compressed-store failures, on a lone server and a replicated stream; the guarded
+  writers themselves run against the stock and the patched server; and the original record kept, not
+  only an error or a timeout given to the second writer. The hub's pin moves to the cut only once
+  the cut is listed and each service has released with that list.
+- The record and the hold, in the pull request that first lists a cut carrying the fix: it writes
+  or completes the answered ask's record in `asks` and the rule's hold, both naming each service
+  whose declarations on build (2) the answered ask covers. A listed patched build checks no
+  service by itself (`HubRule.SetFor`), so without the hold the listing holds no service on it.
+  The hold stays until `General` or the minimum is set, and no release drops it before then; a
+  service whose rows land on `main` later declares its harm on build (2), and its declaring pull
+  request adds that service to the record and to the hold.
+- Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
+  carrying the fix's member or a NATS release at or above the first fixed release that the
+  shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
+  minimum is set. In that window the merge group runs the fault cases on two hooked builds: the
+  linked release, where no trial of Envoy's own code may show harm, and build (2), the build without
+  the fix, where the declarations apply. Each such pull request makes its release's build (2): for a
+  cut on a release without the fix, the cut with the fix's member reverted by the fix's own diff,
+  kept beside the hooks as `v<base>/loadlastseq-fix.patch`, with its hooks; for a fixed NATS release
+  or a cut on one, NATS's last release without the fix. The pull request that first moves Envoy's
+  nats-server, or its `replace`, to a release of a line that NATS says carries the fix, or to a cut
+  on such a release's base, writes that line's shipped-fix record in `asks` where the line has none:
+  `asks.AnswerMinimum`, `Build` (the release's `version` and `git_commit`), the line (its major and
+  minor version) and `FirstFixed`, the first published release of the line that carries the fix,
+  which the record's reviewer checks by the go-live read's test.
+- Any edit to the rule: its minimum, its patched builds or its refused list. An edit that a
+  running check must hold first reaches each service's release before the pin moves. A patched
+  build leaves the list only by a reviewed pull request, because the build must not serve again,
+  and the list keeps it until then, so a rollback to that build is not refused.
+- The pinned list of fixed hub image digests that the deployment repository keeps beside each
+  stack's `natsImage`, a missing list reading as one that lists none. It stays: the deploy reads
+  it to know when every hub image digest is listed, and once every one is listed after a "patch"
+  answer, a cybermonklabs/legion pull request sets the rule's `General`. The hub's upgrade pull
+  request changes it, and that pull request's review checks the claim that the image carries the
+  fix against the release notes or the patch, with a link. The first entry, the digest of the
+  release line's first cut that carries the fix, goes in with the hub's upgrade pull request to
+  that cut, if no earlier change wrote it.
+
+A cybermonklabs/legion pull request sets the minimum, since the pin and the rule live in different
+repositories. Where the rule is unset, with no hold, `General` or minimum, it follows the pull
+request that moves every stack's hub to the NATS release that carries the fix, once every stack's
+hub runs it, so the rule never refuses the hub's current image before it has a value. Where the
+rule has a value, the minimum comes before the pin moves, by the order above. Where NATS ships the
+fix before the pull request that adds the hub check (#11358) merges, the module move has no fault
+cases to run, so its clean run is no regression run: the pin's review reads #11358's recorded
+fault run at its pushed head, rebased on the module move, with the hooks ported, and #11358 adds
+the minimum in a later push. Once the minimum is set, a hub upgrade to any later NATS release
+passes with no release of the services, and a rollback below the minimum is refused unless it is
+to a listed patched build.
+
 ## What a first Google Cloud deployment proves
 
 The unit tests run the hub under Pulumi's mocks, check its cloud-config against the golden, and
@@ -2149,6 +2267,45 @@ listener serves without, one WARN instead), and in its `envoy_kv_buckets_missing
 gauge; the AWS listener's `bucket-missing` alarm pages on that line
 ([the module README](../README.md#the-aws-components)). This module renders no alerting policy for
 Google Cloud: the deployment repository's companion change installs this query for its hubs.
+
+The deployment that scrapes the session listener's `/metrics` (9020, no credential; this module
+renders no scrape of it) reads there the mail the listener held rather than drop, the lines the
+AWS listener's `interest-row-held` and `handover-pending` alarms page on.
+`envoy_listener_interest_rows_held` is the number of sessions the listener holds now: sessions
+whose consumer filter a rebuild left as it was because the session's interest row is missing
+while the session is not gone. Such a consumer starts no pull and skips no followed-topic
+message. The hold ends within two heartbeats, or when the session is gone; for a held session, read
+the session's registration errors and the interest bucket's health.
+`envoy_listener_interest_row_held_total`, labelled `writer` and `cause`, counts the held rebuilds.
+Many sessions held at once mean `envoy_interests` lost rows (a restore, an expiry, damage). During
+a rolling release a listener of the earlier build still deletes a session's row at a
+deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
+session such a listener deregistered holds its rebuilds on a listener of this build until its next
+registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
+`envoy_listener_handovers_pending_total` counts the handover passes that copied nothing because the
+replaced session has no known-session record while its subject holds unread messages, or while the
+check for them did not finish in time: those messages wait until the handover record ends after the
+stream's retention or the replaced session registers again as the successor's principal, the
+successor was told once, and each five-minute pass counts it again; a subject too long to read in
+time counts at every pass until the handover record ends, whether or not it holds mail. On a rise,
+find why `envoy_known_sessions` lost the replaced session's record, and write no known-session
+record by hand: nothing verifies that a written copy is the session's last registration. The
+listener logs an ERROR at each held rebuild, each minute for each session it still holds and at
+each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the
+handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record
+ends, and `mail_check`, `found mail` or `did not finish`). Alert, with no hold, while any session
+is held, and on each rise of the pending count over three passes:
+
+```promql
+sum(envoy_listener_interest_rows_held) > 0
+```
+
+```promql
+sum(increase(envoy_listener_handovers_pending_total[15m])) > 0
+```
+
+The deployment that scrapes the listener installs these two rules in its own alerting
+configuration; this module renders neither.
 
 A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet host
 (`<n>-tailnet-…`, container `tailscale`) or the session listener (`<n>-listener-…`, container

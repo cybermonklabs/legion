@@ -11,9 +11,9 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/cipher",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/wakepace",
+        "//packages/envoy/clock",
         "//packages/envoy/fileerr",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
@@ -33,6 +33,7 @@ go_test(
         "registration_pacing_test.go",
         "registration_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/cipher/cipher_test.tsv",
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":cipher"],
     services = ["postgres"],
@@ -40,14 +41,13 @@ go_test(
         "x86_64",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/clock/clocktest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/cipher/cipher_test.tsv",
 )

@@ -11,65 +11,31 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// ServiceUser selects an account's default BROKER_NATS_SERVICES entry when the client presents
-// its platform identity token as the CONNECT password.
 const ServiceUser = "service"
 
-// StepDownUser selects an account's stepdown entry and its natsgrant.StepDown grant, separately
-// from the default entry.
 const StepDownUser = "stepdown"
 
-// ClickHouseUser is the CONNECT user ClickHouse's NATS reader, Redpanda Connect, presents beside
-// its NATS user JWT as the password, the issuer-signed credential BROKER_NATS_CLICKHOUSE_ISSUER
-// admits, a bearer as every service's platform token is: a hub in config mode drops a user JWT a
-// client sends in its CONNECT's own field (nats-server server/client.go, processConnect), and the
-// password reaches the auth service.
 const ClickHouseUser = "clickhouse"
 
-// ServiceRenewBefore is how long before the token it connected with lapses a service's connection
-// moves to a later one: the auth service answers a service's user with its token's expiry, and a
-// projected Kubernetes token is rewritten by the kubelet at 80% of its life, a Google identity
-// token minted fresh on each read, so a later one is there to read well before then.
 const ServiceRenewBefore = 10 * time.Minute
 
 const servicePoll = time.Second
 
 const serviceProbeCutoff = 30 * time.Second
 
-// TokenReader reads a service's platform identity token as it is now, for each CONNECT.
 type TokenReader interface {
 	Read() (string, error)
 }
 
-// Service is the credential of a service: user ServiceUser and, as the password, the platform
-// identity token reader answers at each CONNECT, the auth service verifying it and answering the
-// grant BROKER_NATS_SERVICES lists its account for. The option sets IgnoreAuthErrorAbort: a
-// refused token is retried, not given up on, so a service whose token the hub refused while the
-// broker was down connects again once it answers. A token reader cannot read is sent as no
-// password, which the auth service refuses and the client retries.
-//
-// The Keeper reads the expiry of the token the connection presented (unverified, its 'exp') and,
-// ServiceRenewBefore ahead of it, waits for reader to answer a token that lapses later. It then
-// dials a throwaway connection (a probe) with that token, and reconnects the connection only once
-// a probe is admitted: while the auth service is down, a reconnect would be refused and the
-// connection cut until the service answers again, though its user has minutes left to live. A
-// probe refused or failing is tried again every servicePoll until serviceProbeCutoff before the
-// presented token lapses; past that, the connection is left as it is until the server drops it
-// at expiry. Once it has reconnected, the Keeper waits for that reconnect to present a token
-// before it reads the next expiry.
 func Service(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, ServiceUser)
 }
 
-// StepDown is the credential of the leader step-down service: Service's, its option and its
-// Keeper alike, presenting user StepDownUser at each CONNECT and at each probe, so the auth
-// service answers the account's stepdown entry of BROKER_NATS_SERVICES, with natsgrant.StepDown,
-// and never another entry the account holds.
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
 }
@@ -109,10 +75,6 @@ func (c *serviceCredential) clk() clock.Clock {
 	return cmp.Or[clock.Clock](c.clock, clock.Real())
 }
 
-// Keep moves nc to a later token ServiceRenewBefore ahead of each one it presented, reconnecting
-// it only once a probe with that token is admitted, until ctx ends or nc closes. Past
-// serviceProbeCutoff before the presented token lapses it stops trying for that token, and waits
-// for the reconnect nats.go makes when the server drops the connection at expiry.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
@@ -194,12 +156,6 @@ func (c *serviceCredential) sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// ServiceFile is the token in the file at path, read afresh at every Read: a projected Kubernetes
-// ServiceAccount token, which the kubelet rewrites in place. setting is what the caller read path
-// from (a variable or a flag), which a failed Read names: a file that could not be read is named
-// by setting and the system's reason alone (redact.File), never by path or by the error's own
-// text, which repeats it, since path is where a person who pasted the token itself put it. A file
-// that was read, and is empty, is named by its path too.
 func ServiceFile(path, setting string) TokenReader {
 	return serviceFile{path: path, setting: setting}
 }
@@ -222,11 +178,6 @@ func (f serviceFile) Read() (string, error) {
 
 const googleReadTimeout = 10 * time.Second
 
-// ServiceGoogle is this VM's Google identity token for audience, minted by its metadata server at
-// every Read (googleidentity.Token). setting is what the caller read audience from (a variable or
-// a flag), which a failed Read names: the audience is a value a person can paste a credential
-// into, so it prints whole only where internal/redact's allow-list prints it, a plain http(s) URL,
-// and by setting alone otherwise.
 func ServiceGoogle(audience, setting string) TokenReader {
 	return serviceGoogle{audience: audience, setting: setting}
 }

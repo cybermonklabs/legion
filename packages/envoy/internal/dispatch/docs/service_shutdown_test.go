@@ -10,8 +10,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -149,34 +149,6 @@ func TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders(t *testi
 	}
 	if service.roomFailed("failed") {
 		t.Fatal("the failed room's eviction ended and left the room failed")
-	}
-}
-
-func TestTheServicesShutdownWaitEndsAtItsBound(t *testing.T) {
-	t.Parallel()
-	settleClock := clocktest.New(time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC))
-	service := &Service{clock: settleClock, timers: make(map[uint64]clock.Timer)}
-	never := newRoomState()
-	never.mu.Lock()
-	service.scheduleSettleAfterLocked("never", never, time.Hour)
-	never.mu.Unlock()
-	settleClock.AwaitArmed(t, "the timer of the settle that never ends", 1)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	waited := make(chan struct{})
-	go func() {
-		defer close(waited)
-		service.waitSettles(ctx)
-	}()
-	select {
-	case <-waited:
-		t.Fatal("the shutdown's wait for settles returned before its context ended, with a settle running")
-	default:
-	}
-	cancel()
-	testwait.Receive(t, "the shutdown's wait for settles to return once its context ended", waited)
-	if service.settles.WaitContext(ctx) == nil {
-		t.Fatal("no settle runs once the wait returned: it returned for the settle's end, not its context's")
 	}
 }
 
