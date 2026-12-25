@@ -239,6 +239,7 @@ type authoredPlanDispatch struct {
 	requests    []planSelection
 	snapshotErr error
 	selectPlan  func(planSelection, *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error)
+	replyPlan   func(dispatch.WorkflowPlan) dispatch.WorkflowPlan
 }
 
 func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -264,7 +265,11 @@ func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error
 		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
 			return nil, err
 		}
-		answer, err = d.selectTaskPlan(issue, strings.TrimPrefix(operation, "plans/"), write)
+		selected, putErr := d.selectTaskPlan(issue, strings.TrimPrefix(operation, "plans/"), write)
+		if putErr == nil && d.replyPlan != nil {
+			selected = d.replyPlan(selected)
+		}
+		answer, err = selected, putErr
 	default:
 		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 	}

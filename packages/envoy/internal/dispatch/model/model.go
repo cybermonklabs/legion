@@ -4201,20 +4201,28 @@ type PlanAttester struct {
 // (both null for the source default, the default steps of an issue whose owner gave none, or
 // whose experiment's group takes none from its owner), and its tasks.
 type PlanRecord struct {
-	ID                  string     `json:"id"`
-	Issue               string     `json:"issue"`
-	Generation          int64      `json:"generation"`
-	Source              string     `json:"source" enum:"default,owner"`
-	PlanGroup           string     `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	ProductionCheckRole string     `json:"production_check_role,omitempty"`
-	ArtifactID          *string    `json:"artifact_id"`
-	Version             *int       `json:"version"`
-	TextEditBaseVersion *int       `json:"text_edit_base_version,omitempty"`
-	Tasks               []PlanTask `json:"tasks"`
+	ID                  string               `json:"id"`
+	Issue               string               `json:"issue"`
+	Generation          int64                `json:"generation"`
+	Source              string               `json:"source" enum:"default,owner"`
+	PlanGroup           string               `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	ProductionCheckRole string               `json:"production_check_role,omitempty"`
+	ArtifactID          *string              `json:"artifact_id"`
+	Version             *int                 `json:"version"`
+	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
+	Tasks               []PlanTask           `json:"tasks"`
+	Attempts            []PlanAttemptSummary `json:"attempts,omitempty"`
+}
+
+type PlanAttemptSummary struct {
+	Task    string `json:"task"`
+	TaskKey string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	State   string `json:"state" enum:"running,waiting"`
 }
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
-// carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
+// carries the recorded plan fields (PlanRecord), and Changed, each field of the
 // plan that write set, named as the plan names it and in the order the store states them; the
 // first write of a plan names `issue` among them. A write that sets no field of the plan appends
 // no event, so a write sent again, or one of a version at or below the one the plan holds, is none.

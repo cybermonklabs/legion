@@ -198,7 +198,7 @@ func (s *server) writeImportedPlanText(w http.ResponseWriter, r *http.Request, c
 	if attempt != "" {
 		session = grant.Session
 	}
-	_, ok := s.putRegisteredTaskPlan(w, r, client, current.Issue, selected.ID, dispatch.TaskPlanWrite{
+	receipt, ok := s.putRegisteredTaskPlan(w, r, client, current.Issue, selected.ID, dispatch.TaskPlanWrite{
 		Generation: uint64(selected.Generation), Source: selected.Source, Group: selected.Group,
 		PlanAttempt: attempt, ArchitectSession: session, Tasks: []dispatch.WorkflowTask{},
 		PlanDocument:    &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
@@ -207,48 +207,11 @@ func (s *server) writeImportedPlanText(w http.ResponseWriter, r *http.Request, c
 	if !ok {
 		return
 	}
-	confirmed, err := client.WorkflowSnapshot(r.Context(), current.Issue)
-	if err != nil {
-		s.refuseDispatchRead(w, r, current.Issue, registerPlanRoute)
-		return
-	}
 	registered := registeredPlan(given, nil, []string{})
-	registered.Attempts = registeredPlanAttempts(confirmed, selected.ID)
+	for _, attempt := range receipt.Attempts {
+		registered.Attempts = append(registered.Attempts, RegisteredAttempt(attempt))
+	}
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registered})
-}
-
-func registeredPlanAttempts(snapshot dispatch.WorkflowSnapshot, planID string) []RegisteredAttempt {
-	attempts := make(map[string]dispatch.WorkflowAttempt, len(snapshot.Attempts))
-	for _, attempt := range snapshot.Attempts {
-		if attempt.Current && attempt.PlanID == planID && attempt.Report == nil {
-			attempts[attempt.ID] = attempt
-		}
-	}
-	var waits []dispatch.WorkflowWait
-	if snapshot.People != nil {
-		waits = snapshot.People.Waits
-	}
-	var listed []RegisteredAttempt
-	for _, slot := range snapshot.Tasks {
-		attempt, found := attempts[slot.Attempt]
-		if !found || slot.ClosedAt != nil || slot.Cancelled || attempt.TaskKey != slot.Key {
-			continue
-		}
-		state := "waiting"
-		if at := len(attempt.Launches) - 1; at >= 0 {
-			launch := attempt.Launches[at]
-			if launch.Session != "" && !launch.Retired && launch.EndedAt == nil && !slices.ContainsFunc(waits, func(wait dispatch.WorkflowWait) bool {
-				taskWait := wait.TaskWait
-				return wait.Current && taskWait != nil && taskWait.Current && taskWait.EndedAt == nil &&
-					taskWait.Task == attempt.TaskKey && taskWait.Attempt == attempt.ID &&
-					taskWait.Launch == launch.Number && taskWait.Session == launch.Session
-			}) {
-				state = "running"
-			}
-		}
-		listed = append(listed, RegisteredAttempt{Task: slot.ID, TaskKey: slot.Key, Attempt: attempt.ID, State: state})
-	}
-	return listed
 }
 
 func importedPlanTextChanged(before, after []dispatch.DocumentBlock) bool {

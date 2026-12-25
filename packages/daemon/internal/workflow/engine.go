@@ -74,6 +74,7 @@ type Engine struct {
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
+	taskSynchronize       bool
 	coreEvents            CoreEvents
 }
 
@@ -103,6 +104,10 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
 	e.coreEvents = core(store, e)
 	return e
+}
+
+func (e *Engine) UseTaskSynchronize() {
+	e.taskSynchronize = true
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }

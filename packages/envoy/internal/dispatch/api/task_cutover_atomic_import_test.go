@@ -335,7 +335,21 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 	if got := read(); !reflect.DeepEqual(got, before) {
 		t.Fatalf("a refusal changed the imported workflow: before %+v, after %+v", before, got)
 	}
-	wantStatus(t, "prose edit selected", put(1, 3, rig.daemon), http.StatusOK)
+	type custody struct {
+		Task    string `json:"task"`
+		TaskKey string `json:"task_key"`
+		Attempt string `json:"attempt"`
+		State   string `json:"state"`
+	}
+	type receipt struct {
+		model.PlanRecord
+		Attempts []custody `json:"attempts"`
+	}
+	first := decodeBody[receipt](t, wantStatus(t, "prose edit selected", put(1, 3, rig.daemon), http.StatusOK))
+	running := custody{Task: reviewID, TaskKey: "default/" + reviewID, Attempt: attemptID, State: "running"}
+	if !reflect.DeepEqual(first.Attempts, []custody{running}) {
+		t.Errorf("authorized selection receipt attempts = %+v, want %+v", first.Attempts, running)
+	}
 	after := read()
 	want := before.Plan
 	want.Tasks = append([]model.PlanTask(nil), before.Plan.Tasks...)
@@ -358,13 +372,25 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 	if err != nil || !cancelled || reason != "already cancelled" {
 		t.Fatalf("the prose edit reopened or changed the cancelled slot: cancelled %t, reason %q, error %v", cancelled, reason, err)
 	}
-	replayed := decodeBody[model.PlanRecord](t, wantStatus(t, "same edit can be retried", put(1, 3, rig.daemon), http.StatusOK))
-	if !reflect.DeepEqual(replayed, want) {
-		t.Fatalf("replay returned %+v, want the plan receipt %+v", replayed, want)
+	replayed := decodeBody[receipt](t, wantStatus(t, "same edit can be retried", put(1, 3, rig.daemon), http.StatusOK))
+	if !reflect.DeepEqual(replayed.PlanRecord, want) || !reflect.DeepEqual(replayed.Attempts, []custody{running}) {
+		t.Errorf("authorized replay returned %+v, want the exact selection and running attempt %+v", replayed, running)
 	}
+	wantStatus(t, "an unauthorized replay cannot read custody", put(1, 3, tourPerson("alice")), http.StatusForbidden)
 	wantStatus(t, "the unselected material version did not write this receipt", put(2, 3, rig.daemon), http.StatusConflict)
 	wantStatus(t, "older basis cannot replace the selected version", put(1, 4, rig.daemon), http.StatusConflict)
 	if got := read(); !reflect.DeepEqual(got, after) {
 		t.Fatalf("retry or stale edit changed the selected workflow: before %+v, after %+v", after, got)
+	}
+	retired, err := rig.database.Pool.Exec(t.Context(), `update workflow_run_launches set retired = true
+		where issue_key = $1 and run_id = $2::uuid and launch = 1 and not retired`, issue, attemptID)
+	if err != nil || retired.RowsAffected() != 1 {
+		t.Fatalf("retire the launch before replay: %v (%v)", retired, err)
+	}
+	waiting := running
+	waiting.State = "waiting"
+	reply := decodeBody[receipt](t, wantStatus(t, "replay after retiring the launch", put(1, 3, rig.daemon), http.StatusOK))
+	if !reflect.DeepEqual(reply.PlanRecord, want) || !reflect.DeepEqual(reply.Attempts, []custody{waiting}) {
+		t.Errorf("replay after retiring the launch = %+v, want the exact selection and waiting attempt %+v", reply, waiting)
 	}
 }

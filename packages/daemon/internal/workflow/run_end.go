@@ -19,18 +19,18 @@ type runAt struct {
 }
 
 type factRuns struct {
-	ends                 map[runAt]StepEnd
-	closed               map[string]bool
-	handOffs             []handOff
-	after                []afterStart
-	settled              bool
-	owesSlot             bool
-	parentChanged        bool
-	endedRuns            map[string]bool
-	carried              map[string][]record.Defect
-	slotStarts           []string
-	backward             map[string]string
-	taskMergeObservation string
+	ends                map[runAt]StepEnd
+	closed              map[string]bool
+	handOffs            []handOff
+	after               []afterStart
+	settled             bool
+	owesSlot            bool
+	parentChanged       bool
+	endedRuns           map[string]bool
+	carried             map[string][]record.Defect
+	slotStarts          []string
+	backward            map[string]string
+	taskPullObservation string
 }
 
 type afterStart struct {
@@ -102,7 +102,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
 			// The pull request source wrote the issue's mirror, and Dispatch owns its advancement.
-			if key != runs.taskMergeObservation && !settled[key] && !slices.Contains(own, key) {
+			if key != runs.taskPullObservation && !settled[key] && !slices.Contains(own, key) {
 				own = append(own, key)
 			}
 		}

@@ -191,11 +191,16 @@ func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 		return selected, nil
 	}
 
-	type attemptReply struct {
-		Task    string `json:"task"`
-		TaskKey string `json:"task_key"`
-		Attempt string `json:"attempt"`
-		State   string `json:"state"`
+	type attemptReply = dispatch.PlanAttemptSummary
+	wantAttempts := []attemptReply{{Task: "a", TaskKey: buildKey, Attempt: buildID, State: "running"},
+		{Task: "c", TaskKey: waitKey, Attempt: waitID, State: "waiting"}}
+	var afterAuthorizedReply func()
+	d.replyPlan = func(selected dispatch.WorkflowPlan) dispatch.WorkflowPlan {
+		selected.Attempts = wantAttempts
+		if afterAuthorizedReply != nil {
+			afterAuthorizedReply()
+		}
+		return selected
 	}
 	readAttempts := func(t *testing.T, body []byte) {
 		t.Helper()
@@ -207,10 +212,8 @@ func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 		if err := json.Unmarshal(body, &got); err != nil {
 			t.Fatal(err)
 		}
-		want := []attemptReply{{Task: "a", TaskKey: buildKey, Attempt: buildID, State: "running"},
-			{Task: "c", TaskKey: waitKey, Attempt: waitID, State: "waiting"}}
-		if !reflect.DeepEqual(got.Plan.Attempts, want) {
-			t.Fatalf("selection reply attempts = %+v, want the original running and waiting attempts %+v", got.Plan.Attempts, want)
+		if !reflect.DeepEqual(got.Plan.Attempts, wantAttempts) {
+			t.Fatalf("selection reply attempts = %+v, want the original running and waiting attempts %+v", got.Plan.Attempts, wantAttempts)
 		}
 	}
 	requireRegisteredPlan(t, registerPlan(h, grant, issue, planDoc, 1), 1)
@@ -254,6 +257,43 @@ func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 		after.Tasks[1].Key != reviewKey || after.Tasks[1].Attempt != reviewID || after.Tasks[1].ClosedAt == nil || after.Tasks[1].Cancelled {
 		t.Fatalf("the edit disturbed the running attempt or the completed reader: %+v (%v)", after, err)
 	}
+	t.Run("authorized reply survives later custody change", func(t *testing.T) {
+		const nextWork = "4c5aab70-1ec4-463e-9637-9555d293272f"
+		const nextHolder = "bb7a0d60-4451-42e6-b79b-dd288ec899a2"
+		originalHolder := d.workflow.PlanTask.Attempt
+		originalPlanning := d.workflow.Attempts[3]
+		originalAttempt := d.workflow.Attempts[0]
+		t.Cleanup(func() {
+			afterAuthorizedReply = nil
+			d.snapshots[issue] = selected
+			d.workflow.PlanTask.Attempt = originalHolder
+			d.workflow.Tasks[0].Attempt = originalAttempt.ID
+			d.workflow.Attempts[0] = originalAttempt
+			d.workflow.Attempts[3] = originalPlanning
+			holderSession = architect.session
+		})
+		afterAuthorizedReply = func() {
+			next := *selected
+			next.Version = new(3)
+			d.snapshots[issue] = &next
+			d.workflow.PlanTask.Attempt = nextHolder
+			d.workflow.Tasks[0].Attempt = nextWork
+			d.workflow.Attempts[3].ID = nextHolder
+			holderSession = "later-architect"
+			d.workflow.Attempts[3].Launches = []dispatch.WorkflowLaunch{{Number: 1, Session: holderSession}}
+			d.workflow.Attempts[0].ID = nextWork
+			d.workflow.Attempts[0].PlanVersion = 3
+		}
+		reply := registerPlan(h, grant, issue, planDoc, 2)
+		if *d.snapshots[issue].Version != 3 || d.workflow.PlanTask.Attempt == originalHolder || d.workflow.Tasks[0].Attempt == originalAttempt.ID {
+			t.Fatal("the fixture did not change both the holder and the attempt after the authorized replay")
+		}
+		if reply.Code != http.StatusOK {
+			t.Fatalf("replay under the original holder = %d %s, want 200", reply.Code, reply.Body)
+		}
+		readAttempts(t, reply.Body.Bytes())
+		requireRegisteredPlan(t, reply, 2)
+	})
 	t.Run("replay refuses a replaced architect", func(t *testing.T) {
 		holderSession = "replacement-architect"
 		const replacement = "cdf29d4a-5859-4321-84a5-157676255a69"

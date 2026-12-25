@@ -137,15 +137,23 @@ type WorkflowAdmission struct {
 }
 
 type WorkflowPlan struct {
-	ID                  string         `json:"id"`
-	Generation          int64          `json:"generation"`
-	Source              string         `json:"source"`
-	Group               string         `json:"plan_group"`
-	ProductionCheckRole string         `json:"production_check_role,omitempty"`
-	ArtifactID          *string        `json:"artifact_id"`
-	Version             *int           `json:"version"`
-	TextEditBaseVersion *int           `json:"text_edit_base_version,omitempty"`
-	Tasks               []WorkflowTask `json:"tasks"`
+	ID                  string               `json:"id"`
+	Generation          int64                `json:"generation"`
+	Source              string               `json:"source"`
+	Group               string               `json:"plan_group"`
+	ProductionCheckRole string               `json:"production_check_role,omitempty"`
+	ArtifactID          *string              `json:"artifact_id"`
+	Version             *int                 `json:"version"`
+	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
+	Tasks               []WorkflowTask       `json:"tasks"`
+	Attempts            []PlanAttemptSummary `json:"attempts,omitempty"`
+}
+
+type PlanAttemptSummary struct {
+	Task    string `json:"task"`
+	TaskKey string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	State   string `json:"state"`
 }
 
 type WorkflowTask struct {

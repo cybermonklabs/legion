@@ -255,7 +255,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 		if textEdit {
-			s.putImportedPlanText(w, r, tx, key, project, planID, input, actor)
+			s.putImportedPlanText(w, r.WithContext(taskDependencyContext(ctx, writer.callerProject)), tx, key, project, planID, input, actor)
 			return
 		}
 		if cancellationWrite != nil && s.answerPlanCancellationReplay(w, r, tx, cancellationWrite, func() { _ = tx.Rollback(ctx) }) {
@@ -650,7 +650,16 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 			s.writeHandlerError(w, r, errReportStale)
 			return
 		}
-		WriteJSON(w, http.StatusOK, planRecord(*held))
+		reply, err := importedPlanTextReply(ctx, tx, *held)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, reply)
 		return
 	}
 	if held.Document.Version != *input.PreviousVersion {
@@ -682,9 +691,50 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		return
 	}
 	record := planRecord(written)
+	reply, err := importedPlanTextReply(ctx, tx, written)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	s.commitRecordWrite(w, r, tx, &issue, actor, set, model.PlanRecordedEventType, func(fields []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: fields}
-	}, record)
+	}, reply)
+}
+
+func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
+	if err != nil {
+		return model.PlanRecord{}, err
+	}
+	if workflow.Plan == nil || workflow.Plan.ID != selected.ID || workflow.Plan.Document == nil || *workflow.Plan.Document != *selected.Document {
+		return model.PlanRecord{}, errReportStale
+	}
+	waits, err := workflow.TaskWaits(ctx, tx)
+	if err != nil {
+		return model.PlanRecord{}, err
+	}
+	waiting := make(map[string]bool)
+	for _, wait := range waits {
+		if wait.Current {
+			waiting[wait.Attempt] = true
+		}
+	}
+	record := planRecord(selected)
+	for _, slot := range workflow.Tasks {
+		if slot.ClosedAt != nil || slot.Cancelled {
+			continue
+		}
+		attempt := workflow.Attempt(slot.Attempt)
+		if attempt == nil || !attempt.Current || attempt.PlanID != selected.ID || attempt.TaskKey != slot.Key || attempt.Report != nil {
+			continue
+		}
+		state := "waiting"
+		if launch := attempt.LatestLaunch(); launch != nil && launch.Session != "" && !launch.Retired && launch.EndedAt == nil && !waiting[attempt.ID] {
+			state = "running"
+		}
+		record.Attempts = append(record.Attempts, model.PlanAttemptSummary{Task: slot.ID, TaskKey: slot.Key, Attempt: attempt.ID, State: state})
+	}
+	return record, nil
 }
 
 func (input planRecordInput) document() workflowstore.PlanDocument {

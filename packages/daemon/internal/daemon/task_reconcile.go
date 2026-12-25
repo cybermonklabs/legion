@@ -190,6 +190,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 }
 
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
+	q.work.engine.UseTaskSynchronize()
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
 	spec.DispatchGap = q.requestRoster
