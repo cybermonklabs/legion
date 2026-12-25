@@ -460,6 +460,18 @@ func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
 }
 
+// LockMergeWindowReadinessPolicy takes the lock of repo's GitHub readiness policy in mode,
+// exclusive for a policy write and shared for a readiness write.
+func LockMergeWindowReadinessPolicy(repo string, mode Mode) Take {
+	return take(&MergeWindowReadinessPolicy, mode, Transaction, repo, repo)
+}
+
+// LockMergeWindowReadinessCheck takes the lock of the recorded GitHub readiness check runs of
+// commit sha of repo.
+func LockMergeWindowReadinessCheck(repo, sha string) Take {
+	return take(&MergeWindowReadinessCheck, Exclusive, Transaction, repo+":"+sha, repo, sha)
+}
+
 // LockPushWaits takes the lock of the push waits, as the sender's comparison and an enrollment do
 // first in their transactions.
 func LockPushWaits() Take { return take(&PushWaits, Exclusive, Transaction, "") }

@@ -298,6 +298,10 @@ var Exemptions = map[string]map[string][]exemption{
 		"recordLegacyWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_event_checks.go": {
 		"recordWindowObservation": {{"from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_github_readiness_events.go": {
+		"invalidateWindowReadiness": {{"order by f.number for update of f", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_github_readiness_sweep.go": {
+		"storeReadinessSubject": {{"where f.repo = $1 and f.number = $2 for update of f", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_mergeable.go": {
 		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_reconcile.go": {

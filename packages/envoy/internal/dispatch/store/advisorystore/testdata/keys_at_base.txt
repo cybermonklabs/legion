@@ -122,3 +122,9 @@ merge-window-base|exclusive|transaction|repo=example/acme|advisory|1962471318|37
 push-waits|exclusive|transaction||advisory|3993070878|3940365140|1|ExclusiveLock
 # captured at 26dd3ca8 (internal/dispatch/store/storetest/runs.go:108)
 storetest-run|tried|session|key=-81985529216486896|advisory|4275878552|1985229328|1|ExclusiveLock
+# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_policy.go:24)
+merge-window-readiness-policy|exclusive|transaction|repo=example/acme|advisory|2418382050|2900011435|1|ExclusiveLock
+# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_policy.go:28)
+merge-window-readiness-policy|shared|transaction|repo=example/acme|advisory|2418382050|2900011435|1|ShareLock
+# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_events.go:117)
+merge-window-readiness-check|exclusive|transaction|repo=example/acme;sha=0123456789abcdef0123456789abcdef01234567|advisory|3816916279|700336084|1|ExclusiveLock

@@ -25,6 +25,8 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/dashboard/dashboard_test.go
   internal/dispatch/delivery/deploys_test.go
   internal/dispatch/delivery/intake_push_test.go
+  internal/dispatch/delivery/window_github_readiness_fence_test.go
+  internal/dispatch/delivery/window_github_readiness_test.go
   internal/dispatch/events/broker_test.go
   internal/dispatch/goingrun/goingrun_test.go
   internal/dispatch/mergewindow/stack_lending_test.go

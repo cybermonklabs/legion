@@ -619,4 +619,28 @@ select pg_try_advisory_lock(:run_key) \g /dev/null
 \echo '# captured at 26dd3ca8 (internal/dispatch/store/storetest/runs.go:108)'
 select 'storetest-run', 'tried', 'session', 'key=' || :run_key, * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
+
+-- 5a587ea0 internal/dispatch/delivery/window_github_readiness_policy.go:21-28, the lock of a
+-- repository's GitHub readiness policy, which a policy write (:45) holds exclusive and a readiness
+-- write (window_github_readiness_events.go:438, window_github_readiness_sweep.go:317) holds shared
+begin;
+select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || :'repo', 0)) \g /dev/null
+\echo '# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_policy.go:24)'
+select 'merge-window-readiness-policy', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || :'repo', 0)) \g /dev/null
+\echo '# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_policy.go:28)'
+select 'merge-window-readiness-policy', 'shared', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+
+-- 5a587ea0 internal/dispatch/delivery/window_github_readiness_events.go:116-118, the lock of the
+-- recorded readiness check runs of one commit, which a status's write (:134) and a subject's read
+-- of its head and merge commit (:156,160) take
+\set sha 0123456789abcdef0123456789abcdef01234567
+begin;
+select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || :'repo' || ':' || :'sha', 0)) \g /dev/null
+\echo '# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_events.go:117)'
+select 'merge-window-readiness-check', 'exclusive', 'transaction', 'repo=' || :'repo' || ';sha=' || :'sha', * from fixture_advisory_locks;
+rollback;
 \endif
