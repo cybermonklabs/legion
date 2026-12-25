@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `envoy` skill's `references/sources.md` says how an agent reads a file that a person posted in
+  a Slack thread: it takes the file's `url_private` from the delivery's `files`, or from the thread
+  that `conversations.replies` answers, checks that it is on `files.slack.com`, and fetches it to
+  `/tmp/<file id>` with `curl` under `agent-secrets LEGION_SLACK_BOT_TOKEN`, so the session never
+  holds the token. It names Slack's refusal and the airlock's `CHANNEL_NOT_ALLOWED`.
+time: 2026-12-24T18:29:06Z
+custom:
+    Issue: INFRA-9936
