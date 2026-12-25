@@ -32,6 +32,7 @@ export interface NearCardsWatch {
   readonly attribute: string;
   readonly root: Element | null;
   readonly release?: string;
+  readonly skip?: string;
 }
 
 export interface NearCardsStore extends NearCards {
@@ -72,13 +73,13 @@ export function nearCardsStore(): NearCardsStore {
     subscribe: listeners.subscribe,
     cameNear,
     wentFar,
-    watch: (list, { attribute, release, root }) => {
+    watch: (list, { attribute, release, root, skip }) => {
       if (!watches) return () => {};
       let screen: IntersectionObserver | null = null;
       let band: IntersectionObserver | null = null;
       const drawnCards = new Map<string, Element>();
       const observe = (card: Node) => {
-        if (!(card instanceof Element)) return;
+        if (!(card instanceof Element) || (skip !== undefined && card.hasAttribute(skip))) return;
         const id = card.getAttribute(attribute);
         if (id === null) return;
         drawnCards.set(id, card);
@@ -167,10 +168,10 @@ export function nearCardsStore(): NearCardsStore {
 
 export function useNearCards(list: HTMLElement | null, cards: NearCardsWatch): NearCards {
   const [store] = useState(nearCardsStore);
-  const { attribute, release, root } = cards;
+  const { attribute, release, root, skip } = cards;
   useEffect(
-    () => (list === null ? undefined : store.watch(list, { attribute, release, root })),
-    [attribute, list, release, root, store]
+    () => (list === null ? undefined : store.watch(list, { attribute, release, root, skip })),
+    [attribute, list, release, root, skip, store]
   );
   return store;
 }
