@@ -103,19 +103,10 @@ func (o *ownership) checkEffects(state *schemaState, effect catalogstore.Migrati
 
 func refusedShape(node *pg.Node) error {
 	return sqltree.Walk(node.ProtoReflect(), func(message protoreflect.Message) error {
-		switch n := message.Interface().(type) {
-		case *pg.RuleStmt:
+		if _, rule := message.Interface().(*pg.RuleStmt); rule {
 			return errors.New("create rule is not allowed")
-		case *pg.DropStmt:
-			if n.Behavior == pg.DropBehavior_DROP_CASCADE {
-				return errors.New("a drop with cascade is not allowed: name each object")
-			}
-		case *pg.AlterTableCmd:
-			if n.Behavior == pg.DropBehavior_DROP_CASCADE {
-				return errors.New("a drop with cascade is not allowed: name each object")
-			}
 		}
-		return nil
+		return sqltree.CheckDropBehavior(message)
 	})
 }
 

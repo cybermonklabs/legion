@@ -27,6 +27,11 @@ type Use struct {
 
 var psqlParameter = regexp.MustCompile(`:'[A-Za-z_][A-Za-z0-9_]*'`)
 var sqlStart = regexp.MustCompile(`(?i)\b(select|values|table|with|insert|update|delete|merge|copy|truncate)\b`)
+var sqlFormat = regexp.MustCompile(`%(?:\[[0-9]+\])?[-+# 0-9.]*[a-zA-Z]`)
+var sqlFragmentToken = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?(?:\*/|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|[A-Za-z_][A-Za-z_0-9$]*|[^\s]`)
+var sqlIdentifier = regexp.MustCompile(`^(?:"(?:[^"]|"")*"|[a-z_][a-z_0-9$]*)$`)
+
+const dynamicSQL = "__dispatch_contract_dynamic__"
 
 func Uses(sql string, change Change) (bool, error) {
 	sql = psqlParameter.ReplaceAllString(sql, "'contract_value'")
@@ -220,16 +225,29 @@ func SourceUses(repo fs.FS, changes []Change) ([]Use, error) {
 		return nil, err
 	}
 	slices.Sort(dirs)
+	var readErr error
 	check := func(source, sql string) {
 		if !sqlStart.MatchString(sql) {
 			return
 		}
+		var fragments []string
+		fragmented := false
 		for _, change := range changes {
 			used, err := Uses(sql, change)
-			if err != nil {
+			if used && seedMark(source, sql, change) {
 				continue
 			}
-			if used && !seedMark(source, sql, change) {
+			if err != nil || strings.Contains(sql, dynamicSQL) {
+				if !fragmented {
+					fragments = sourceSQLTokens(sqlFormat.ReplaceAllString(sql, dynamicSQL))
+					fragmented = true
+				}
+				if unreadableQueryUses(fragments, change) && readErr == nil {
+					readErr = fmt.Errorf("%s: cannot verify %s because an operational query is incomplete or dynamic. Make the full query statically readable before contracting this target", source, change.Target())
+				}
+				continue
+			}
+			if used {
 				uses = append(uses, Use{Source: source, Change: change})
 			}
 		}
@@ -240,13 +258,16 @@ func SourceUses(repo fs.FS, changes []Change) ([]Use, error) {
 		for _, parsed := range files {
 			ast.Inspect(parsed.file, func(node ast.Node) bool {
 				if expr, ok := node.(ast.Expr); ok {
-					if sql, ok := stringConstant(expr, consts, 0); ok {
+					if sql, complete := stringConstant(expr, consts, 0); complete || sqlStart.MatchString(sql) {
 						check(parsed.name, sql)
 						return false
 					}
 				}
 				return true
 			})
+			if readErr != nil {
+				return nil, readErr
+			}
 			for _, comments := range parsed.file.Comments {
 				for _, comment := range comments.List {
 					patterns, ok := strings.CutPrefix(comment.Text, "//go:embed ")
@@ -269,6 +290,9 @@ func SourceUses(repo fs.FS, changes []Change) ([]Use, error) {
 						}
 					}
 				}
+			}
+			if readErr != nil {
+				return nil, readErr
 			}
 		}
 	}
@@ -346,7 +370,7 @@ func packageStringConsts(files []parsedGo) map[string]ast.Expr {
 
 func stringConstant(expr ast.Expr, consts map[string]ast.Expr, depth int) (string, bool) {
 	if depth > 16 {
-		return "", false
+		return dynamicSQL, false
 	}
 	switch n := expr.(type) {
 	case *ast.BasicLit:
@@ -366,8 +390,116 @@ func stringConstant(expr ast.Expr, consts map[string]ast.Expr, depth int) (strin
 		}
 	case *ast.ParenExpr:
 		return stringConstant(n.X, consts, depth+1)
+	case *ast.CallExpr:
+		if called, ok := n.Fun.(*ast.SelectorExpr); ok && called.Sel.Name == "Sprintf" && len(n.Args) > 0 {
+			if format, ok := stringConstant(n.Args[0], consts, depth+1); ok {
+				return sqlFormat.ReplaceAllString(format, dynamicSQL), false
+			}
+		}
 	}
-	return "", false
+	return dynamicSQL, false
+}
+
+func sourceSQLTokens(sql string) []string {
+	var tokens []string
+	scan, err := pgquery.Scan(sql)
+	if err == nil {
+		for _, token := range scan.Tokens {
+			switch token.Token {
+			case pg.Token_SCONST, pg.Token_USCONST, pg.Token_BCONST, pg.Token_XCONST,
+				pg.Token_C_COMMENT, pg.Token_SQL_COMMENT:
+				continue
+			}
+			tokens = append(tokens, sql[token.Start:token.End])
+		}
+	} else {
+		for _, token := range sqlFragmentToken.FindAllString(sql, -1) {
+			if strings.HasPrefix(token, "'") || strings.HasPrefix(token, "--") || strings.HasPrefix(token, "/*") {
+				continue
+			}
+			tokens = append(tokens, token)
+		}
+	}
+	for i, token := range tokens {
+		if !strings.HasPrefix(token, `"`) {
+			tokens[i] = strings.ToLower(token)
+		}
+	}
+	return tokens
+}
+
+func unreadableQueryUses(tokens []string, change Change) bool {
+	start := 0
+	for start < len(tokens) && tokens[start] == "(" {
+		start++
+	}
+	if start == len(tokens) {
+		return false
+	}
+	switch tokens[start] {
+	case "select", "values", "table", "with", "insert", "update", "delete", "merge", "copy", "truncate":
+	default:
+		return false
+	}
+	name := func(token string) string {
+		if len(token) > 1 && strings.HasPrefix(token, `"`) && strings.HasSuffix(token, `"`) {
+			return strings.ReplaceAll(token[1:len(token)-1], `""`, `"`)
+		}
+		return token
+	}
+	tableUsed, dynamicTable := false, false
+	columnUsed, star, dynamic := change.Column == "", false, false
+	fromList := false
+	relationEnd := -1
+	for i, token := range tokens {
+		if i <= relationEnd {
+			continue
+		}
+		columnUsed = columnUsed || name(token) == change.Column
+		dynamic = dynamic || strings.Contains(token, dynamicSQL)
+		if token == "*" && i > 0 {
+			switch tokens[i-1] {
+			case "select", "distinct", "all", ",", ".":
+				star = true
+			}
+		}
+		relation := false
+		switch token {
+		case "from", "join":
+			relation, fromList = true, true
+		case "update", "into", "copy", "truncate", "table":
+			relation, fromList = true, false
+		case ",":
+			relation = fromList
+		case "where", "on", "using", "group", "having", "order", "limit", "offset", "returning", "union", "intersect", "except", ";":
+			fromList = false
+		}
+		if !relation {
+			continue
+		}
+		at := i + 1
+		for at < len(tokens) && (tokens[at] == "only" || tokens[at] == "lateral") {
+			at++
+		}
+		if at == len(tokens) || !sqlIdentifier.MatchString(tokens[at]) {
+			continue
+		}
+		schema, table := "", name(tokens[at])
+		for at+2 < len(tokens) && tokens[at+1] == "." && sqlIdentifier.MatchString(tokens[at+2]) {
+			schema, table = table, name(tokens[at+2])
+			at += 2
+		}
+		relationEnd = at
+		if schema != "" && schema != "public" && !strings.Contains(schema, dynamicSQL) {
+			continue
+		}
+		if strings.Contains(table, dynamicSQL) {
+			dynamicTable = true
+		} else if table == change.Table {
+			tableUsed = true
+		}
+	}
+	return (tableUsed || dynamicTable) && (columnUsed || star || dynamic)
 }
 
 func seedMark(source, sql string, change Change) bool {
