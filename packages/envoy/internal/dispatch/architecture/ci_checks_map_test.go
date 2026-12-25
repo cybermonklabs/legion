@@ -423,7 +423,9 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 }
 
 // A sync whose notes notes.Parse refuses still writes the map it read: its failure record moves
-// the head row to the commit's version, though the projection stays at the commit before.
+// the head row to the commit's version, though the projection stays at the commit before. A later
+// sync, by another process, of a commit with a new map and the same notes reads the map and none
+// of the notes.
 func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -452,7 +454,7 @@ func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
 	fake.commit = commitTwo
 	fake.ciChecks = new(v3)
 	trees, blobs := fake.reads()
-	source, err = importer.Sync(ctx, "CORE", archRepo)
+	source, err = restartedImporter(t, importer).Sync(ctx, "CORE", archRepo)
 	if err == nil || source.LastError == nil || !strings.Contains(*source.LastError, "duplicate component id") {
 		t.Fatalf("the sync of %s, whose notes are unchanged and do not parse: %+v, %v; want duplicate component id", commitTwo, source, err)
 	}
