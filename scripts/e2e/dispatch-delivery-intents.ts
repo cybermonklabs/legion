@@ -1063,12 +1063,43 @@ await runCase("broadcast-killed", async () => {
 // each message's Envoy-Stream-Seq is higher than the one before it, so no message is stored
 // before an earlier one. The plain burst runs with the server relaying as it writes.
 const orderBurstSize = 10;
-const orderBurst = async (name: string): Promise<string[]> => {
-  const markers = Array.from({ length: orderBurstSize }, (_, index) =>
+const burstMarkers = (name: string): string[] =>
+  Array.from({ length: orderBurstSize }, (_, index) =>
     markerFor(`${name}-${String(index).padStart(2, "0")}`)
   );
+const orderBurst = async (name: string): Promise<string[]> => {
+  const markers = burstMarkers(name);
   for (const marker of markers) await agentMessage(sessionA, marker);
   return markers;
+};
+
+/** The burst paced by commits: each create is sent once the one before it has committed, which
+ *  its delivery intent row shows, so the run still knows the order they committed in without
+ *  waiting out each create's one-second wait for the relay's outcome. Answers each create's
+ *  delivery state, in the order they were sent. */
+const commitPacedBurst = async (name: string): Promise<{ markers: string[]; states: string[] }> => {
+  const markers = burstMarkers(name);
+  const before = intentsHeld();
+  const answers: Promise<unknown>[] = [];
+  for (const [index, marker] of markers.entries()) {
+    let failure: unknown;
+    const answer = agentMessage(sessionA, marker);
+    answer.catch((error: unknown) => {
+      failure = error ?? new Error(`the create of ${marker} failed`);
+    });
+    answers.push(answer);
+    const deadline = Date.now() + requestTimeoutMs;
+    while (intentsHeld() < before + index + 1) {
+      if (failure !== undefined) throw failure;
+      if (Date.now() > deadline) {
+        throw new Error(
+          `the create of ${marker} committed no delivery intent within ${requestTimeoutMs / 1000}s`
+        );
+      }
+      await Bun.sleep(20);
+    }
+  }
+  return { markers, states: (await Promise.all(answers)).map(deliveryState) };
 };
 
 await runCase("order-burst", async () => {
@@ -1094,17 +1125,19 @@ await runCase("order-burst", async () => {
 // The same burst with the process SIGKILLed once its last create has answered, before it relayed
 // any of them: the run holds the outbox's publisher hold while it writes, so the server relays
 // nothing and every create answers pending, and the next process relays the whole burst, its
-// intent pass and its event batches side by side.
+// intent pass and its event batches side by side. The burst is paced by commits, since each
+// create answers pending only after the relay's one-second wait.
 await runCase("order-burst-killed", async () => {
   takeOutboxHold();
   let markers: string[];
+  let states: string[];
   try {
     await awaitPublisher(false);
     note(`the run holds ${publisherHold}, so this server relays nothing it writes`);
-    markers = await orderBurst("order-burst-killed");
+    ({ markers, states } = await commitPacedBurst("order-burst-killed"));
     await killDispatch();
     note(
-      `the person sent ${markers.length} direct messages to ${sessionA}, one after another; envoy-dispatch was SIGKILLed on the last answer`
+      `the person sent ${markers.length} direct messages to ${sessionA}, each once the one before it committed; they answered ${[...new Set(states)].join(", ")}; envoy-dispatch was SIGKILLed on the last answer`
     );
   } finally {
     releaseOutboxHold();
@@ -1125,6 +1158,10 @@ await runCase("order-burst-killed", async () => {
       )
       .join(", ")}`
   );
+  const early = states.findIndex((state) => state !== "pending");
+  if (early !== -1) {
+    return `create ${early + 1} of the burst answered ${states[early]}, want pending while the run holds ${publisherHold}`;
+  }
   return orderFault(sessionA, markers);
 });
 

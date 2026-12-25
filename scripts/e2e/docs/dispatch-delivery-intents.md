@@ -113,10 +113,10 @@ Each item below names a case and how it is driven, then what each session's cons
   each message stored once in `dintents-a`'s stream, in the order they were written:
   each one's `Envoy-Stream-Seq` is higher than the one before it
 
-- `order-burst-killed` — the same burst with the run holding the outbox's publisher hold while the person writes, so every create answers pending, and the server `SIGKILL`ed on the last answer and started again
+- `order-burst-killed` — 10 direct messages to `dintents-a` with the run holding the outbox's publisher hold while the person writes, each sent once the one before it has committed its delivery intent (read in `delivery_intents`) rather than once it has answered, and the server `SIGKILL`ed on the last answer and started again
 
-  the same:
-  the next process relays the whole burst, its intent pass and its event batches side by side, and the stream still holds each message once, in order
+  every create answers `pending`, and, as in `order-burst`, the stream holds each message once, in the order they were written:
+  the next process relays the whole burst, its intent pass and its event batches side by side
 
 - `rolled-back` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=rollback`, which fails every delivery write inside its own transaction, and the person's comment is written there; the server is then restarted with no hook
 
