@@ -9,32 +9,19 @@ import {
   messageFields,
   versionFields,
 } from "@legion/contracts";
+import { WriteRecipientsSchema } from "@legion/contracts/dispatch-api-v2";
 import { z } from "zod";
 
-export const writeRecipientsRow = z.looseObject({
-  known: z.boolean(),
+const writeRecipient = WriteRecipientsSchema.shape.items.unwrap().element;
+export const writeRecipientsRow = WriteRecipientsSchema.loose().extend({
   items: z.array(
-    z.looseObject({
-      kind: z.string(),
-      id: z.string(),
-      state: z.string(),
-      session_id: z.string().optional(),
+    writeRecipient.loose().extend({
       attempts: z
-        .array(
-          z.looseObject({
-            item_id: z.string().optional(),
-            target: z.string(),
-            session_id: z.string().optional(),
-            state: z.string(),
-            kept: z.boolean(),
-            attempt: z.number().int(),
-            delivery: z.string(),
-          })
-        )
+        .array(writeRecipient.shape.attempts.unwrap().element.partial({ item_id: true }).loose())
         .optional(),
     })
   ),
-  event_ids: z.array(z.number().int()),
+  event_ids: WriteRecipientsSchema.shape.event_ids.unwrap(),
 });
 
 export type WriteRecipientRow = z.output<typeof writeRecipientsRow>["items"][number];
