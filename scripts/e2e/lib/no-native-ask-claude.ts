@@ -297,7 +297,7 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
       await submit(
         direct
           ? prompt
-          : JSON.stringify({ type: "user", message: { role: "user", content: prompt } })
+          : JSON.stringify({ type: "prompt", id: crypto.randomUUID(), message: prompt })
       );
       let dialog = false;
       const records = await waitFor(
@@ -320,7 +320,12 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
             return screen.includes(finished) ? [] : undefined;
           }
           const rows = await journal.read();
-          return rows.some((row) => row.type === "result") ? rows : undefined;
+          const done = rows.findIndex(
+            (row) => row.type === "assistant" && JSON.stringify(row).includes(finished)
+          );
+          return done >= 0 && rows.slice(done).some((row) => row.type === "result")
+            ? rows
+            : undefined;
         },
         120_000
       );
