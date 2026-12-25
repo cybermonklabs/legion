@@ -685,12 +685,23 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 	}
 	r.model.enqueue(answer)
 	r.requestUpdate(s)
+	var deadline time.Time
+	s.await(4*upgradeTick, "the update round to open on the stored claim", func() (bool, string) {
+		c := r.storedWorker(s)
+		if c.UpdateRound == round && c.UpdateOpenedAt != nil {
+			deadline = c.UpdateOpenedAt.Add(time.Duration(upgradeRoundGraceMinutes) * time.Minute)
+			return true, fmt.Sprintf("round %q opened at %s, deadline %s", round, c.UpdateOpenedAt, deadline)
+		}
+		if r.podGone(s, r.pod1) {
+			s.fail("pod %s was removed before its update round %s opened", r.pod1.UID, round)
+		}
+		return false, fmt.Sprintf("round %q, opened at %v", c.UpdateRound, c.UpdateOpenedAt)
+	})
 	s.await(4*upgradeTick, "the worker's answer to the actual update request", func() (bool, string) {
 		c := r.storedWorker(s)
 		if r.podGone(s, r.pod1) {
 			if r.fixture == "turn" && c.UpdateSignalledAt != nil && r.model.holding() != 0 {
-				r.requireKubeReplacement(s, firstOp, r.pod1)
-				r.requireReplacedBeforeTheBound(s, round)
+				r.requireReplacedBeforeTheBound(s, round, r.requireKubeReplacement(s, firstOp, r.pod1), deadline)
 				s.fail("Kubernetes removed pod %s with its active turn still running", r.pod1.UID)
 			}
 			s.fail("pod %s was removed before its worker answered %s", r.pod1.UID, round)
@@ -704,7 +715,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 	var writerStoppedAt time.Time
 	switch r.fixture {
 	case "turn":
-		r.holdActivity(s, firstOp, "active turn", func() bool {
+		r.holdActivity(s, firstOp, deadline, "active turn", func() bool {
 			return r.model.holding() != 0 && r.listed(r.implementer)["inTurn"] == true
 		})
 		r.model.let()
@@ -712,15 +723,14 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 		s.await(3*upgradeTick, "the writer the answering turn started after its answer to be reported running", func() (bool, string) {
 			c := r.storedWorker(s)
 			if r.podGone(s, r.pod1) && c.ActivityBackground && !c.ActivityAt.Before(c.LastTurnStart) {
-				r.requireKubeReplacement(s, firstOp, r.pod1)
-				r.requireReplacedBeforeTheBound(s, round)
+				r.requireReplacedBeforeTheBound(s, round, r.requireKubeReplacement(s, firstOp, r.pod1), deadline)
 				s.fail("Kubernetes removed pod %s with its background writer still running", r.pod1.UID)
 			}
 			return r.listed(r.implementer)["inTurn"] == false && c.ActivityBackground &&
 				!c.ActivityAt.Before(c.LastTurnStart), fmt.Sprintf("activity at %s after turn start %s", c.ActivityAt, c.LastTurnStart)
 		})
 		heartbeat := r.podExec(s, r.pod1, `cat `+upgradeWriterHeartbeat)
-		r.holdActivity(s, firstOp, "background writer", func() bool {
+		r.holdActivity(s, firstOp, deadline, "background writer", func() bool {
 			c := r.storedWorker(s)
 			return r.listed(r.implementer)["inTurn"] == false && c.ActivityBackground &&
 				slices.Contains(c.ActivityKinds, "async-job") && !c.ActivityAt.Before(c.LastTurnStart)
@@ -776,7 +786,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 			s.fail("the daemon suspended pod %s at %s with no report after the writer's stop at %s that no background work runs (first such report: %s)",
 				r.pod1.UID, suspendedAt, writerStoppedAt, quietAt)
 		}
-		r.requireReplacedBeforeTheBound(s, round)
+		r.requireReplacedBeforeTheBound(s, round, suspendedAt, deadline)
 	}
 	if r.fault == "replacement-dirty-old-hold" && r.fixture == "published" {
 		if r.kubeCalls.count("exec") == 0 {
@@ -800,7 +810,7 @@ func (r *upgradeRun) storedWorker(s *upgradeStep) supervise.Claim {
 	return c
 }
 
-func (r *upgradeRun) holdActivity(s *upgradeStep, firstOp int, name string, active func() bool) {
+func (r *upgradeRun) holdActivity(s *upgradeStep, firstOp int, deadline time.Time, name string, active func() bool) {
 	marker := "supervise: every worker of this update round has answered; the replacement waits for the turns still running, or for the round's bound"
 	if r.fixture == "background" {
 		marker = "supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound"
@@ -808,8 +818,7 @@ func (r *upgradeRun) holdActivity(s *upgradeStep, firstOp int, name string, acti
 	round := supervise.PodRound(r.pod1.UID)
 	s.await(3*upgradeTick, "two update sweeps while the acknowledged round still has an "+name, func() (bool, string) {
 		if r.podGone(s, r.pod1) {
-			r.requireKubeReplacement(s, firstOp, r.pod1)
-			r.requireReplacedBeforeTheBound(s, round)
+			r.requireReplacedBeforeTheBound(s, round, r.requireKubeReplacement(s, firstOp, r.pod1), deadline)
 			s.fail("Kubernetes removed pod %s with its %s still running", r.pod1.UID, name)
 		}
 		if !active() {
@@ -1548,7 +1557,7 @@ func (r *upgradeRun) requireKubeReplacement(s *upgradeStep, first int, pod upgra
 	return time.Time{}
 }
 
-func (r *upgradeRun) requireReplacedBeforeTheBound(s *upgradeStep, round string) {
+func (r *upgradeRun) requireReplacedBeforeTheBound(s *upgradeStep, round string, suspendedAt, deadline time.Time) {
 	early := false
 	s.await(2*upgradeTick, "the daemon's record that it replaced the pod of "+round, func() (bool, string) {
 		raw, err := os.ReadFile(filepath.Join(r.evidence, "boot-2", "daemon.log"))
@@ -1556,11 +1565,12 @@ func (r *upgradeRun) requireReplacedBeforeTheBound(s *upgradeStep, round string)
 			s.fail("read the daemon's record of the round: %v", err)
 		}
 		var ended bool
-		ended, early = roundReplacedBeforeItsBound(r.t, string(raw[:bytes.LastIndexByte(raw, '\n')+1]), r.issue, round)
+		ended, early = roundReplacedBeforeItsBound(r.t, string(raw[:bytes.LastIndexByte(raw, '\n')+1]), r.issue, round, suspendedAt, deadline)
 		return ended, round
 	})
 	if !early {
-		s.fail("the daemon replaced the pod of %s at the round's bound, not once its roles had finished", round)
+		s.fail("the daemon replaced the pod of %s at the round's bound, not once its roles had finished: Kubernetes accepted its suspension at %s, and the round's deadline is %s",
+			round, suspendedAt, deadline)
 	}
 }
 
