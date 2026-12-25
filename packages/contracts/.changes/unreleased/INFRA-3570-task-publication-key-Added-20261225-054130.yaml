@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+    Export the parser for the key on a listener-stamped Legion task card so hosts and delivery tracking read the same format.
+time: 2026-12-25T05:41:30Z
+custom:
+    Issue: INFRA-3570

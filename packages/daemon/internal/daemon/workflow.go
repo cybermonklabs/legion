@@ -335,6 +335,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.RoleGranted = w.roleGranted
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source

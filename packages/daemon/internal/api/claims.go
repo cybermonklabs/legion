@@ -352,6 +352,10 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		HTTPStatus: status, Unprompted: req.Unprompted, Code: code, Carried: req.Carried,
 	})
 	if err != nil {
+		if s.stopping.Err() != nil {
+			s.writeUnparsedAnswer(w, r, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
+			return
+		}
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
 			s.refuseRetiredReport(w, r)

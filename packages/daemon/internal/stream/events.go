@@ -46,6 +46,23 @@ type CardTaken struct {
 	EventID string
 }
 
+type LegacyPrompt struct {
+	Claim        claim.Token
+	Generation   uint64
+	ConnSequence uint64
+	Delivery     string
+	Send         string
+	Worked       bool
+}
+
+type TaskIdle struct {
+	Claim        claim.Token
+	Generation   uint64
+	ConnSequence uint64
+	Delivery     string
+	Key          string
+}
+
 type ToolStep struct {
 	Claim        claim.Token
 	Tool         string
@@ -82,16 +99,18 @@ type Passed struct {
 	Done chan<- struct{}
 }
 
-func (Hello) isEvent()       {}
-func (TurnStart) isEvent()   {}
-func (TurnEnd) isEvent()     {}
-func (CardTaken) isEvent()   {}
-func (ToolStep) isEvent()    {}
-func (Answered) isEvent()    {}
-func (FinalTotals) isEvent() {}
-func (Closed) isEvent()      {}
-func (Drained) isEvent()     {}
-func (Passed) isEvent()      {}
+func (Hello) isEvent()        {}
+func (TurnStart) isEvent()    {}
+func (TurnEnd) isEvent()      {}
+func (CardTaken) isEvent()    {}
+func (LegacyPrompt) isEvent() {}
+func (TaskIdle) isEvent()     {}
+func (ToolStep) isEvent()     {}
+func (Answered) isEvent()     {}
+func (FinalTotals) isEvent()  {}
+func (Closed) isEvent()       {}
+func (Drained) isEvent()      {}
+func (Passed) isEvent()       {}
 
 type eventQueue struct {
 	mu     sync.Mutex

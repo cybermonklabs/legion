@@ -28,6 +28,27 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 45
+    services: &task-proof-services
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_INITDB_ARGS: >-
+            --auth-host=scram-sha-256
+            -c fsync=off
+            -c full_page_writes=off
+            -c synchronous_commit=off
+            -c max_prepared_transactions=10
+            -c pg_textsearch.compress_segments=off
+        ports: ["5432/tcp"]
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps: &affected-checks
       - name: Free disk space
         run: |
@@ -245,7 +266,56 @@ jobs:
           fi
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
 
+      - name: Approved version news (part one)
+        timeout-minutes: 8
+        env:
+          LEGION_TEST_PG_DSN: postgres://postgres:ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+          APPROVED_VERSION_NEWS_EVIDENCE_DIR: ${{ runner.temp }}/bazel-bep/approved-version-news
+        run: |
+          set -euo pipefail
+          mkdir -p "$APPROVED_VERSION_NEWS_EVIDENCE_DIR" "$RUNNER_TEMP/task-proof-bin"
+          . .github/scripts/ci-tools.sh
+          ci_tools_fetch jj "$RUNNER_TEMP/task-proof-bin/jj"
+          chmod +x "$RUNNER_TEMP/task-proof-bin/jj"
+          PATH="$RUNNER_TEMP/task-proof-bin:$PATH" bash scripts/e2e/approved-version-news.sh --part one
+          set -- "$APPROVED_VERSION_NEWS_EVIDENCE_DIR"/part-one.*/proof.log
+          if [[ $# != 1 || ! -s "$1" ]]; then
+            echo '::error::Expected one nonempty approval proof log.'
+            exit 1
+          fi
+          awk '/^   assert / {count++} END {
+            printf "Approved version news assertions: %d/53\n", count
+            exit count != 53
+          }' "$1"
+
+      - name: Oh My Pi pane claim order
+        if: ${{ !cancelled() && steps.test-docker.outcome == 'success' }}
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          mkdir -p "$BEP_DIR"
+          status=0
+          bazel test --config=ci --test_output=all --nocache_test_results \
+            //packages/pi-legion:pane_claim_order_test || status=$?
+          report="$(<"$RUNNER_TEMP/testlogs-path")/packages/pi-legion/pane_claim_order_test/test.xml"
+          if [[ -s "$report" ]]; then
+            cp "$report" "$BEP_DIR/pane-claim-order.xml"
+          fi
+          if [[ $status != 0 ]]; then exit "$status"; fi
+          python3 - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = [case for case in ET.parse(sys.argv[1]).iter("testcase") if case.find("skipped") is None]
+          expected = "the role is claimed after ready and its waiting message starts the pane's first turn"
+          if (len(cases) != 1 or cases[0].get("name") != expected
+                  or list(cases[0]) or int(cases[0].get("assertions", "0")) == 0):
+              sys.exit("Expected the named pane claim-order case to pass with assertions.")
+          print(f"{expected}: PASS ({cases[0].get('time')} s)")
+          PY
+
       - name: Build and test
+        if: ${{ !cancelled() && steps.test-docker.outcome == 'success' }}
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
         timeout-minutes: 20
         run: |
@@ -431,4 +501,5 @@ jobs:
       contents: read
       actions: read
     timeout-minutes: 45
+    services: *task-proof-services
     steps: *affected-checks

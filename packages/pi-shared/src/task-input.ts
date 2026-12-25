@@ -1,3 +1,4 @@
+import { legionTaskKey } from "@legion/contracts";
 import { z } from "zod";
 
 const taskCard = z.object({
@@ -35,15 +36,20 @@ export function taskCardDeliveryID(envelope: TaskEnvelope): string | undefined {
 }
 
 type Route = "envoy" | "recovery";
-type Reservation = { readonly route: Route };
+type TaskCopy = { readonly event_id?: string | undefined; readonly dedupe_key?: string | undefined };
+type Reservation = { readonly route: Route; readonly eventID: string | undefined };
 const gateKey = Symbol.for("legion.pi-shared.task-input");
 const slots = globalThis as typeof globalThis & {
   [key: symbol]: Map<string, Map<string, Reservation>> | undefined;
 };
 const sessions = (slots[gateKey] ??= new Map());
-const keepEnvoyReservation = (): void => {};
 
-export function takeTaskInput(session: string, id: string, route: Route): (() => void) | undefined {
+export function takeTaskInput(
+  session: string,
+  id: string,
+  route: Route,
+  copy?: TaskCopy
+): (() => void) | undefined {
   let deliveries = sessions.get(session);
   if (deliveries === undefined) {
     deliveries = new Map();
@@ -51,13 +57,23 @@ export function takeTaskInput(session: string, id: string, route: Route): (() =>
   }
   const previous = deliveries.get(id);
   if (previous !== undefined) {
-    return route === "envoy" && previous.route === "envoy" ? keepEnvoyReservation : undefined;
+    const retry =
+      route === "envoy" &&
+      previous.route === "envoy" &&
+      previous.eventID !== undefined &&
+      copy?.event_id !== undefined &&
+      legionTaskKey(copy.dedupe_key) === `${id}.${previous.eventID}`;
+    if (!retry) return undefined;
   }
-  const reservation: Reservation = { route };
+  const reservation: Reservation = { route, eventID: copy?.event_id };
   const held = deliveries;
   held.set(id, reservation);
   return () => {
     if (held.get(id) !== reservation) return;
+    if (previous !== undefined) {
+      held.set(id, previous);
+      return;
+    }
     held.delete(id);
     if (held.size === 0 && sessions.get(session) === held) sessions.delete(session);
   };

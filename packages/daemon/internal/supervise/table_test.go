@@ -20,7 +20,10 @@ func samples() map[string][]Event {
 		"StreamHello":           {StreamHello{}},
 		"StreamTurnStart":       {StreamTurnStart{}},
 		"StreamTurnEnd":         {StreamTurnEnd{}},
+		"StreamLegacyPrompt":    {StreamLegacyPrompt{}},
+		"StreamTaskIdle":        {StreamTaskIdle{}},
 		"ProjectReleaseCleared": {ProjectReleaseCleared{}},
+		"RoleGranted":           {RoleGranted{}},
 		"StreamToolStep":        {StreamToolStep{}},
 		"StreamAnswered":        {StreamAnswered{}},
 		"StreamCardTaken":       {StreamCardTaken{}},
@@ -218,6 +221,10 @@ func fenced(ev Event, c Claim) Event {
 		return StreamTurnStart{Claim: c.Token}
 	case StreamTurnEnd:
 		return StreamTurnEnd{Claim: c.Token}
+	case StreamLegacyPrompt:
+		return StreamLegacyPrompt{Claim: c.Token, Generation: c.Generation}
+	case StreamTaskIdle:
+		return StreamTaskIdle{Claim: c.Token, Generation: c.Generation}
 	case StreamCardTaken:
 		return StreamCardTaken{Claim: c.Token, EventID: "event-1"}
 	case StreamClosed:
@@ -288,6 +295,8 @@ func fenced(ev Event, c Claim) Event {
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
 	case ProjectReleaseCleared:
 		return ProjectReleaseCleared{Claim: c.Token}
+	case RoleGranted:
+		return RoleGranted{Claim: c.Token, Session: session, Epoch: 1}
 	}
 	panic("unhandled sample")
 }

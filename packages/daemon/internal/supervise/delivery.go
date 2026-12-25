@@ -123,6 +123,7 @@ type Delivery struct {
 	EarlierCarried          []byte
 	PublishedGeneration     uint64
 	AckedPromptGeneration   uint64
+	AckedPromptSend         string
 	Replaces                string
 	ConfirmedAt             time.Time
 	Interrupted             bool
@@ -261,7 +262,10 @@ func (d Delivery) message(c Claim) (string, string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
-	if d.Replaces != "" {
+	switch {
+	case d.Replaces == d.ID && d.Replaces != "":
+		prefix += copyTask(d.ID)
+	case d.Replaces != "":
 		prefix += replacesTask(d.Replaces)
 	}
 	if d.HasBranchStart(c.Role) {
@@ -424,6 +428,12 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	} else if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
 		return err
 	}
+	if old := m.claim.Pending; old != nil && old.ID != d.ID {
+		m.forgetTaskRefusals()
+	}
+	if m.retiredTask != nil && m.retiredTask.delivery.ID != d.ID {
+		m.retiredTask = nil
+	}
 	m.claim.Pending, m.unsaved = &d, false
 	return nil
 }
@@ -496,10 +506,20 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.gatePluginTask(*p) {
 		return nil
 	}
-	if asking && ((m.recoverable != p.ID && !m.ackedPromptStands(p)) || m.asked.carried || m.publishOutcomeUnknown(*p)) {
+	if m.ackedPromptStands(p) {
+		if !asking {
+			m.checkTaskState(*p)
+		}
 		return nil
 	}
-	if !asking && m.ackedPromptStands(p) {
+	if !asking && p.AckedPromptGeneration != 0 {
+		return m.reofferLegacyPrompt(ctx, p)
+	}
+	if !asking && m.readRestoredTask(p) {
+		m.checkTaskState(*p)
+		return nil
+	}
+	if asking && (m.recoverable != p.ID || m.asked.carried || m.publishOutcomeUnknown(*p)) {
 		return nil
 	}
 	if m.staleRefusesClaim() {
@@ -981,7 +1001,8 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
-	retired := m.stored()
+	before := m.stored()
+	retired := before
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
@@ -1022,20 +1043,19 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.recorded(ctx, err)
 		return err
 	}
+	m.retiredTask = nil
+	if p.ID == m.askConfirmed || p.Ran {
+		m.retiredTask = &taskRetirement{delivery: *p, asked: m.askConfirmed, before: before, after: retired, owed: err != nil}
+		m.askConfirmed = ""
+	}
 	if err != nil {
 		retired.CompletedPhase = m.claim.CompletedPhase
 	}
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
-	if p.ID == m.askConfirmed || p.Ran {
-		kept := *p
-		m.askRetired, m.askConfirmed = &kept, ""
-	}
 	m.claim, m.unsaved = retired, false
-	if m.deps.DeliveryHoldEnds != nil {
-		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
-	}
+	m.forgetTaskRefusals()
 	if err == nil {
 		m.confirmWork(writtenWork)
 	}
@@ -1062,6 +1082,12 @@ func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
 	m.rowState = state
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
+	}
+	if m.retiredTask != nil {
+		m.retiredTask.owed = false
+	}
+	if m.deps.DeliveryHoldEnds != nil {
+		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
 	}
 	m.settleOwedWrite(ctx, "RetireDelivery")
 	m.recorded(ctx, nil)
@@ -1120,11 +1146,13 @@ func (m *Machine) startSend(ctx context.Context) error {
 		intent = m.taskWorkerEvent(d.ID, key)
 		intent.Kind, intent.Reason = workerevent.Prompt, d.promptReason(m.claim.Role)
 	}
-	send := &sending{id: d.ID, generation: generation}
-	m.send, m.lastSend, m.helloDuringSend = send, send, false
+	publishing, stop := context.WithCancel(m.worker())
+	send := &sending{id: d.ID, generation: generation, holderEpoch: m.holderEpoch, first: m.lastSend == nil, stopPublish: stop}
+	m.send, m.lastSend = send, send
 	m.goroutines++
 	go func() {
 		working := m.worker()
+		defer stop()
 		var err error
 		if records {
 			if written := m.writePromptEvent(working, intent, d, message); written != nil {
@@ -1134,7 +1162,7 @@ func (m *Machine) startSend(ctx context.Context) error {
 		var stored notify.Stored
 		var result *owedEvent
 		if err == nil {
-			stored, err = publishTask(working, m.deps.Tasks, session, key, payload)
+			stored, err = publishTask(publishing, m.deps.Tasks, session, key, payload)
 			if records && errors.Is(err, context.DeadlineExceeded) {
 				result = m.recordTaskPublishTimeout(working, intent)
 			}
@@ -1220,7 +1248,7 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	p := m.claim.Pending
-	p.ConfirmedAt, p.AckedPromptGeneration = m.deps.Clock.Now(), 0
+	p.ConfirmedAt, p.AckedPromptGeneration, p.AckedPromptSend = m.deps.Clock.Now(), 0, ""
 	m.recoverable, m.asked = "", askedTask{}
 	m.unknownPublishKey = ""
 	p.credit(news)

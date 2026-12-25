@@ -299,8 +299,13 @@ func TestAToolStepEventRecordsACallsEndAndAnUnmodelledFrameIsDropped(t *testing.
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v", got, want)
 	}
+	wantResult := LegacyPrompt{Claim: testClaim, Generation: testGeneration, ConnSequence: conn.Sequence(),
+		Delivery: "delivery-1", Send: "delivery-1.x", Worked: true}
+	if got := h.next(); got != wantResult {
+		t.Fatalf("event after the unmodelled frame = %#v, want the keyed legacy result %#v", got, wantResult)
+	}
 	if got := h.next(); got != (Closed{Claim: testClaim}) {
-		t.Fatalf("event after the unmodelled frames = %#v, want the close: those frames are no event", got)
+		t.Fatalf("event after the keyed legacy result = %#v, want the close", got)
 	}
 	if rest := h.stop(); len(rest) != 0 {
 		t.Fatalf("further events = %#v, want none", rest)

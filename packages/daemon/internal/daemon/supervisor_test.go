@@ -671,13 +671,22 @@ func (r *issueRig) take(token claim.Token, m *supervise.Machine, delivery string
 // roles share a working copy. The send must not ask the runtime to change it.
 func TestAPhaseTaskGoesAtOnceBesideAnotherClaimsTurnOrSend(t *testing.T) {
 	t.Parallel()
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
+	for _, pair := range []struct {
+		first     claim.Role
+		recipient claim.Role
+		phase     phase.Phase
+		task      string
+	}{
+		{claim.RoleImplementer, claim.RoleTester, phase.Testing, "test the branch"},
+		{claim.RoleArchitect, claim.RoleTester, phase.Testing, "test the branch"},
+		{claim.RoleArchitect, claim.RolePlanner, phase.Planning, "plan the change"},
+	} {
 		for _, inTurn := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/inTurn=%t", role, inTurn), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s-to-%s/inTurn=%t", pair.first, pair.recipient, inTurn), func(t *testing.T) {
 				t.Parallel()
 				rig := newIssueRig(t)
-				first, running := rig.ready(role, fake.NewConn())
-				tester, waiting := rig.ready(claim.RoleTester, fake.NewConn())
+				first, running := rig.ready(pair.first, fake.NewConn())
+				recipient, waiting := rig.ready(pair.recipient, fake.NewConn())
 				gate := tasksOf(rig.sup).holdPublishesTo(first)
 				release := sync.OnceFunc(func() { close(gate.release) })
 				t.Cleanup(release)
@@ -693,16 +702,16 @@ func TestAPhaseTaskGoesAtOnceBesideAnotherClaimsTurnOrSend(t *testing.T) {
 				}
 				before := rig.rt.Methods()
 
-				if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
-					Phase: phase.Testing, Generation: 1}); err != nil {
-					t.Fatalf("deliver the tester's task: %v", err)
+				if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: recipient, Task: pair.task, ID: "outbox:2",
+					Phase: pair.phase, Generation: 1}); err != nil {
+					t.Fatalf("deliver the %s's task: %v", pair.recipient, err)
 				}
-				testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
-				if sent := rig.sent(tester); len(sent) != 1 || sent[0].Message != "test the branch" {
-					t.Fatalf("the tester was published %+v, want its task once without waiting", sent)
+				testwait.Returns(t, "the receiving claim's decisions in flight to end", waiting.Wait)
+				if sent := rig.sent(recipient); len(sent) != 1 || sent[0].Message != pair.task {
+					t.Fatalf("the %s was published %+v, want its task once without waiting", pair.recipient, sent)
 				}
 				if after := rig.rt.Methods(); !slices.Equal(before, after) {
-					t.Fatalf("the tester's publish asked the runtime %v, want no calls", after[len(before):])
+					t.Fatalf("the %s's publish asked the runtime %v, want no calls", pair.recipient, after[len(before):])
 				}
 				if inTurn && running.View().State != supervise.StateWorking {
 					t.Fatal("the first claim's turn should still be open")

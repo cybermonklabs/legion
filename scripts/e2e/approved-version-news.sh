@@ -39,7 +39,7 @@ gateway_mint_seconds=30
 # shellcheck source-path=SCRIPTDIR source=lib/copy-checkout.sh
 . "$root/scripts/e2e/lib/copy-checkout.sh"
 
-version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-${TEST_UNDECLARED_OUTPUTS_DIR:-}}
+version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-}
 if [ -z "$version_news_evidence" ]; then
   version_news_evidence=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-evidence.XXXXXXXX")
 fi
@@ -390,14 +390,7 @@ pick_step=${APPROVED_VERSION_NEWS_STEP:-} pick_arm=${APPROVED_VERSION_NEWS_ARM:-
 pick=$pick_step$pick_arm$pick_runs
 [ -z "$pick" ] || [ "$parts" = both ] ||
   refuse "APPROVED_VERSION_NEWS_STEP, APPROVED_VERSION_NEWS_ARM and APPROVED_VERSION_NEWS_RUNS pick part two's runs, and --part one and --control run part one alone"
-tools=(git awk python3)
-if [ -n "${LEGION_E2E_DRIVER:-}" ] || [ -n "${LEGION_TEST_BUILD_BAZEL:-}" ]; then
-  [ "$parts" = one ] && [ -z "$control" ] ||
-    refuse "the sealed Bazel driver runs unmodified part one only; run both parts or --control from a checkout without the Bazel driver"
-else
-  tools+=(go tar)
-fi
-for tool in "${tools[@]}"; do
+for tool in go git tar awk python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 check_jj

@@ -299,17 +299,22 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 }
 
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, state string, err error) {
+	answer, err := p.ReadRoleHolder(ctx, role)
+	return answer.Holder, string(answer.HolderState), err
+}
+
+func (p *HTTPPublisher) ReadRoleHolder(ctx context.Context, role string) (listenerwire.RoleHolder, error) {
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return "", "", fmt.Errorf("build the role lookup for %s: %w", role, redact.RequestError(listenerServer, target, err))
+		return listenerwire.RoleHolder{}, fmt.Errorf("build the role lookup for %s: %w", role, redact.RequestError(listenerServer, target, err))
 	}
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, redact.RequestError(listenerServer, target, err))
+		return listenerwire.RoleHolder{}, fmt.Errorf("look up the holder of role %s: %w", role, redact.RequestError(listenerServer, target, err))
 	}
 	defer response.Body.Close()
 	refused := func(reason string) error {
@@ -319,37 +324,38 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 	if answerKind == fault.EnvoyWithBody {
 		body, cut, readErr := redact.ReadBounded(response.Body, answerBodyLimit)
 		if readErr != nil {
-			return "", "", unreadAnswer("look up the holder of role "+role, response.Status, readErr)
+			return listenerwire.RoleHolder{}, unreadAnswer("look up the holder of role "+role, response.Status, readErr)
 		}
 		var answer listenerwire.RoleHolder
 		if json.Unmarshal(body, &answer) != nil || answer.Holder == "" {
-			return "", "", refused("the listener's answer names no holder: " + excerpt(body, cut))
+			return listenerwire.RoleHolder{}, refused("the listener's answer names no holder: " + excerpt(body, cut))
 		}
-		return answer.Holder, cmp.Or(string(answer.HolderState), StateLive), nil
+		answer.HolderState = cmp.Or(answer.HolderState, listenerwire.SessionState(StateLive))
+		return answer, nil
 	}
 	body, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if answerKind == fault.EnvoyRoleRefusal {
 		refusal, bodyFailure := fault.EnvoyRoleRefusalBody(fault.EnvoyRoleLookup, body, cut, readErr)
 		if bodyFailure.Class == fault.Transient {
 			if readErr != nil {
-				return "", "", unreadAnswer("look up the holder of role "+role, response.Status, &bodyFailure)
+				return listenerwire.RoleHolder{}, unreadAnswer("look up the holder of role "+role, response.Status, &bodyFailure)
 			}
 			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable: %s", excerpt(body, cut))
-			return "", "", fmt.Errorf("look up the holder of role %s: %w", role,
+			return listenerwire.RoleHolder{}, fmt.Errorf("look up the holder of role %s: %w", role,
 				&UnreadableRoleLookup{Status: response.StatusCode, Err: &bodyFailure})
 		}
 		switch {
 		case refusal.Holder != "":
-			return refusal.Holder, cmp.Or(string(refusal.HolderState), "lapsed"), nil
+			return listenerwire.RoleHolder{Holder: refusal.Holder, HolderState: listenerwire.SessionState(cmp.Or(string(refusal.HolderState), "lapsed"))}, nil
 		case refusal.Reason == roleholder.Unclaimed:
-			return "", "", nil
+			return listenerwire.RoleHolder{}, nil
 		}
-		return "", "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
+		return listenerwire.RoleHolder{}, refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
 	}
 	if failure.Class == fault.Transient {
-		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: response.Status + ": " + excerpt(body, cut)})
+		return listenerwire.RoleHolder{}, fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: response.Status + ": " + excerpt(body, cut)})
 	}
-	return "", "", refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
+	return listenerwire.RoleHolder{}, refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
 }
 
 type RoleLookupRefused struct {

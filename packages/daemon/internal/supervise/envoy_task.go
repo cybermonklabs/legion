@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,6 +20,26 @@ func taskKey(d Delivery) string {
 		return d.PublishKey
 	}
 	return d.ID
+}
+
+func (c Claim) CompletedPhaseOwns(key string) bool {
+	done := c.CompletedPhase
+	if !done.Matches(c.Session, done.Generation, done.Phase, done.PlanTask, done.Entry, c.WorkRevision) {
+		return false
+	}
+	id, ok := strings.CutPrefix(c.WorkRevisionOp, fmt.Sprintf("assignment:%d:", done.Generation))
+	if !ok || id == "" {
+		return false
+	}
+	if key == id {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(key, id+".")
+	if !ok || (len(suffix) != 16 && len(suffix) != 32) {
+		return false
+	}
+	_, err := hex.DecodeString(suffix)
+	return err == nil
 }
 
 func (d *Delivery) renewPublishKey() {
@@ -71,6 +92,151 @@ func textHash(text string) string {
 
 func copyTask(id string) string {
 	return "This message replaces the earlier copy of task " + id + ". If you see both copies, do this task one time only.\n\n"
+}
+
+func (m *Machine) ReadRestoredRole(ctx context.Context) {
+	if m.claim.Pending != nil {
+		m.holderEpoch = m.readRoleEpoch(ctx)
+	}
+}
+
+func (m *Machine) readRoleEpoch(ctx context.Context) uint64 {
+	if m.deps.CurrentRoleGrant == nil || m.claim.Session == "" {
+		return 0
+	}
+	asking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	holder, epoch, err := m.deps.CurrentRoleGrant(asking, string(m.claim.Token))
+	if err != nil {
+		m.log.Warn("supervise: the listener did not answer which session holds the task's role", "error", err)
+		return 0
+	}
+	if holder != m.claim.Session {
+		return 0
+	}
+	return epoch
+}
+
+func roleGranted(m *Machine, ctx context.Context, ev Event) error {
+	grant := ev.(RoleGranted)
+	if grant.Session != m.claim.Session || grant.Epoch <= m.holderEpoch {
+		return nil
+	}
+	epoch := m.readRoleEpoch(ctx)
+	if epoch < grant.Epoch {
+		return nil
+	}
+	m.holderEpoch = epoch
+	return m.sendPending(ctx)
+}
+
+func (m *Machine) checkTaskState(p Delivery) {
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return
+	}
+	checker, ok := conn.(interface {
+		ReadTaskState(context.Context, string, string) error
+	})
+	if !ok {
+		return
+	}
+	id, key := p.ID, taskKey(p)
+	m.goroutines++
+	go func() {
+		defer m.finishGoroutine()
+		ctx, cancel := context.WithTimeout(m.worker(), m.deps.Timeouts.RPC)
+		defer cancel()
+		if err := checker.ReadTaskState(ctx, id, key); err != nil {
+			m.log.Warn("supervise: the worker did not answer the state read for a pending task", "delivery", id, "error", err)
+		}
+	}()
+}
+
+func legacyPrompt(m *Machine, ctx context.Context, ev Event) error {
+	read := ev.(StreamLegacyPrompt)
+	p := m.claim.Pending
+	if p == nil || p.ID != read.Delivery || !m.ackedPromptStands(p) || read.Generation != m.claim.Generation {
+		return nil
+	}
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok || conn.Sequence() != read.ConnSequence {
+		return nil
+	}
+	if p.AckedPromptSend != p.ID && read.Send != p.AckedPromptSend {
+		return nil
+	}
+	if read.Worked {
+		if err := m.confirmCarrying(ctx, p.Carried); err != nil {
+			return err
+		}
+		if err := m.endTaskTurn(ctx, taskTurnCompleted); err != nil {
+			return err
+		}
+		return m.retirePendingWithCompletion(ctx, !m.claim.answeredOpenRound())
+	}
+	return m.reofferLegacyPrompt(ctx, p)
+}
+
+func (m *Machine) reofferLegacyPrompt(ctx context.Context, p *Delivery) error {
+	key := p.AckedPromptSend
+	p.AckedPromptGeneration, p.AckedPromptSend = 0, ""
+	p.DeliveredAt, p.Replaces = time.Time{}, p.ID
+	if err := m.putPending(ctx); err != nil {
+		return err
+	}
+	m.log.Warn("supervise: re-offering a legacy task without a successful keyed result",
+		"claim", m.claim.Token, "delivery", p.ID, "key", key)
+	return m.sendPending(ctx)
+}
+
+func (m *Machine) readRestoredTask(p *Delivery) bool {
+	if !p.ConfirmedAt.IsZero() || p.EventID == "" || p.PublishedGeneration != m.claim.Generation ||
+		m.lapsed == p.ID || m.asked.delivery == p.ID || m.send != nil {
+		return false
+	}
+	if m.lastSend != nil && (m.lastSend.id != p.ID || m.lastSend.duplicateKey != taskKey(*p)) {
+		return false
+	}
+	return len(m.taskRefusals) != 0 || slices.ContainsFunc(m.claim.TurnOutcomes, func(outcome TurnOutcome) bool {
+		return outcome.Generation == m.claim.Generation && outcome.Refused && outcome.carried == ""
+	})
+}
+
+func taskIdle(m *Machine, ctx context.Context, ev Event) error {
+	read := ev.(StreamTaskIdle)
+	p := m.claim.Pending
+	if p == nil || p.ID != read.Delivery || taskKey(*p) != read.Key || read.Generation != m.claim.Generation ||
+		m.claim.State == StateWorking || !p.ConfirmedAt.IsZero() {
+		return nil
+	}
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok || conn.Sequence() != read.ConnSequence {
+		return nil
+	}
+	if m.ackedPromptStands(p) {
+		return m.reofferLegacyPrompt(ctx, p)
+	}
+	if !m.readRestoredTask(p) {
+		return nil
+	}
+	p.Replaces = p.ID
+	if applied, err := m.applyTaskRefusal(ctx, p, read.Key, p.EventID); applied {
+		if err == nil {
+			m.log.Info("supervise: re-offering the task whose refusal reached the restarted daemon",
+				"claim", m.claim.Token, "delivery", p.ID, "key", read.Key)
+		}
+		return err
+	}
+	p.renewPublishKey()
+	p.DeliveredAt = time.Time{}
+	m.lapsed = p.ID
+	if err := m.putPending(ctx); err != nil {
+		return err
+	}
+	m.log.Warn("supervise: re-offering an unconfirmed task after restarting without its receipt",
+		"claim", m.claim.Token, "delivery", p.ID, "key", read.Key)
+	return m.sendPending(ctx)
 }
 
 type taskTurnResult uint8
@@ -142,7 +308,6 @@ func publishRetryDue(m *Machine, ctx context.Context, _ Event) error {
 
 func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 	pub := ev.(TaskPublished)
-	m.helloDuringSend = false
 	m.resetPublishRetry()
 	p := m.claim.Pending
 	if pub.Key != taskKey(*p) {
@@ -158,6 +323,9 @@ func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 		m.recoverable = ""
 		p.PublishedHash = pub.Hash
 		if p.ConfirmedAt.IsZero() {
+			if p.EventID != "" && p.EventID != pub.Stored.EventID {
+				p.EarlierEventID, p.EarlierPublishKey, p.EarlierCarried = p.EventID, pub.Key, p.Carried
+			}
 			p.EventID = pub.Stored.EventID
 			p.credit(pub.News)
 		}
@@ -165,7 +333,11 @@ func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 		if p.EventID == "" && p.ConfirmedAt.IsZero() {
 			p.EventID = pub.Stored.EventID
 		}
+		if pub.send != nil && pub.send.first {
+			pub.send.duplicateKey = pub.Key
+		}
 	}
+	m.discardUnmatchedTaskRefusals(p)
 	m.log.Info("supervise: the task was published to the claim's role", "delivery", p.ID, "key", pub.Key,
 		"eventID", p.EventID, "holder", pub.Stored.Holder, "repeat", pub.Stored.Duplicate)
 	recorded, err := m.recordSessionAgent(ctx, p)
@@ -176,6 +348,9 @@ func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 		if card, seen := m.cardOfTask(p); seen {
 			return m.takeTask(ctx, card)
 		}
+	}
+	if m.readRestoredTask(p) {
+		m.checkTaskState(*p)
 	}
 	if recorded {
 		return nil
@@ -203,18 +378,29 @@ func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 	ctx = context.WithoutCancel(ctx)
 	p := m.claim.Pending
+	if send := m.send; send != nil && send.id == p.ID && p.cardNamesIt(card.eventID) {
+		send.superseded = true
+		m.send = nil
+		send.stopPublish()
+	}
 	m.recordTaskTaken(ctx, p, card.eventID)
 	m.resetPublishRetry()
 	m.cards = nil
 	m.log.Info("supervise: the agent took the task from its Envoy card", "delivery", p.ID, "eventID", card.eventID, "state", string(m.claim.State))
-	confirm := func(ctx context.Context) error {
-		news := p.Carried
-		if card.eventID == p.EarlierEventID {
-			news = p.EarlierCarried
+	news := p.Carried
+	if card.eventID == p.EarlierEventID {
+		news = p.EarlierCarried
+		p.PublishKey = p.EarlierPublishKey
+		if p.PublishKey == p.ID {
+			p.PublishKey = ""
 		}
-		p.EventID, p.EarlierEventID, p.EarlierPublishKey, p.EarlierCarried = card.eventID, "", "", nil
-		return m.confirmCarrying(ctx, news)
 	}
+	p.EventID, p.EarlierEventID, p.EarlierPublishKey, p.EarlierCarried = card.eventID, "", "", nil
+	if applied, err := m.applyTaskRefusal(ctx, p, taskKey(*p), card.eventID); applied {
+		return err
+	}
+	m.forgetTaskRefusals()
+	confirm := func(ctx context.Context) error { return m.confirmCarrying(ctx, news) }
 	switch {
 	case card.result != taskTurnOpen:
 		if err := confirm(ctx); err != nil {

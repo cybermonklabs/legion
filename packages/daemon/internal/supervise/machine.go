@@ -122,8 +122,9 @@ type Claim struct {
 	WorkRevisionOp               string
 	WorkAdvance                  WorkAdvance
 	CompletionWrite              PhaseCompletion
-	RetirementMark               int64 `json:"-"`
-	RetireNoStop                 bool  `json:"-"`
+	RetirementRestore            *RetirementRestore `json:"-"`
+	RetirementMark               int64              `json:"-"`
+	RetireNoStop                 bool               `json:"-"`
 	SessionAgent                 plan.AgentID
 	StepSuspended                bool
 	Abandoned                    AbandonedSession
@@ -525,6 +526,8 @@ type Deps struct {
 	SessionStoreFault       func(c Claim, detail string)
 	SessionGone             func(session string)
 	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
+	CurrentRoleGrant        func(ctx context.Context, role string) (holder string, epoch uint64, err error)
+	ReofferCompletedTask    func(context.Context, Claim, string) error
 	StallBackstopped        func(c Claim, stop StallBackstopStop)
 	ProviderErrorRunReached func(c Claim, reason string)
 	ClaimWriteRefused       func(WriteRefusal)
@@ -635,7 +638,7 @@ type Machine struct {
 	seq                   uint64
 	send                  *sending
 	lastSend              *sending
-	helloDuringSend       bool
+	holderEpoch           uint64
 	publishRetry          taskPublishRetry
 	published, lapsed     string
 	unknownPublishKey     string
@@ -643,9 +646,10 @@ type Machine struct {
 	runStopReason         string
 	runEnded              bool
 	recoverable           string
+	taskRefusals          map[string]*taskRefusal
 	asked                 askedTask
 	askConfirmed          string
-	askRetired            *Delivery
+	retiredTask           *taskRetirement
 	unsaved               bool
 	owedWrite             *owedClaimWrite
 	rowState              ClaimState
@@ -738,8 +742,13 @@ type answering struct {
 }
 
 type sending struct {
-	id         string
-	generation uint64
+	id           string
+	generation   uint64
+	holderEpoch  uint64
+	first        bool
+	duplicateKey string
+	stopPublish  context.CancelFunc
+	superseded   bool
 }
 
 type armed struct {
@@ -776,10 +785,11 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 }
 
 func (m *Machine) build(c Claim) {
+	m.forgetTaskRefusals()
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
-	m.send, m.helloDuringSend, m.unsaved, m.owedWrite = nil, false, false, nil
+	m.send, m.holderEpoch, m.unsaved, m.owedWrite = nil, 0, false, nil
 	m.publishRetry = taskPublishRetry{}
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.carryPending = false
@@ -788,7 +798,7 @@ func (m *Machine) build(c Claim) {
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.restoredTurn, m.unansweredAsks = false, 0
-	m.asked, m.askConfirmed, m.askRetired = askedTask{}, "", nil
+	m.asked, m.askConfirmed, m.retiredTask = askedTask{}, "", nil
 	m.recoverable = ""
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint = nil, false, nil, nil
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried = "", false, "", sentences{}
@@ -831,6 +841,8 @@ type TurnOutcomeAnswer struct {
 // claim, as a read of the claim after Handle returned could.
 func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (TurnOutcomeAnswer, error) {
 	var answer TurnOutcomeAnswer
+	var waiting *taskRefusal
+	r.waiting = &waiting
 	err := m.handle(ctx, r, func() {
 		c := &m.claim
 		if m.rereadOwed != "" {
@@ -842,6 +854,16 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 	}, nil, nil, nil)
 	if m.turnOutcomeDecided != nil {
 		m.turnOutcomeDecided()
+	}
+	if err == nil && waiting != nil {
+		select {
+		case <-waiting.done:
+			return waiting.answer, waiting.err
+		case <-ctx.Done():
+			return TurnOutcomeAnswer{}, context.Cause(ctx)
+		case <-m.ctx.Done():
+			return TurnOutcomeAnswer{}, context.Cause(m.ctx)
+		}
 	}
 	return answer, err
 }
@@ -1703,6 +1725,9 @@ func timesADelivery(kind TimerKind) bool {
 }
 
 func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, send *sending) (bool, error) {
+	if send != nil && send.superseded {
+		return false, nil
+	}
 	current := m.send
 	if current == nil {
 		current = m.lastSend
@@ -1720,7 +1745,6 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		return true, nil
 	}
 	if own {
-		m.helloDuringSend = false
 		return false, m.sendPending(ctx)
 	}
 	switch {
@@ -3349,8 +3373,9 @@ func (m *Machine) disarmAll() {
 }
 
 func (m *Machine) forgetSend() {
-	m.send, m.helloDuringSend, m.restoredTurn = nil, false, false
-	m.asked, m.askConfirmed, m.askRetired = askedTask{}, "", nil
+	m.forgetTaskRefusals()
+	m.send, m.holderEpoch, m.restoredTurn = nil, 0, false
+	m.asked, m.askConfirmed, m.retiredTask = askedTask{}, "", nil
 	m.unknownPublishKey = ""
 	m.recoverable = ""
 	m.resetPublishRetry()
@@ -3687,9 +3712,15 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case StreamTurnStart:
 		return ev.Claim
+	case StreamLegacyPrompt:
+		return ev.Claim
+	case StreamTaskIdle:
+		return ev.Claim
 	case StreamTurnEnd:
 		return ev.Claim
 	case ProjectReleaseCleared:
+		return ev.Claim
+	case RoleGranted:
 		return ev.Claim
 	case StreamToolStep:
 		return ev.Claim

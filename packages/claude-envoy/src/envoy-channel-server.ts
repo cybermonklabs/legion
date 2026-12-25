@@ -970,7 +970,7 @@ export function createChannelDelivery(input: {
                 const envelope = shown.envelope
                 const taskID = envelope === undefined ? undefined : taskCardDeliveryID(envelope)
                 const release =
-                  taskID === undefined ? undefined : takeTaskInput(recipient, taskID, "envoy")
+                  taskID === undefined ? undefined : takeTaskInput(recipient, taskID, "envoy", envelope)
                 if (taskID !== undefined && release === undefined) return "passed over" as const
                 const card = notification(shown, shown.content)
                 let offered = false

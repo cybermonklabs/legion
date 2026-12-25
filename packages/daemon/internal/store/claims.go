@@ -67,7 +67,8 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
 	c.wake_place, c.answered_model, c.start_obligation, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''),
-	coalesce(case when d.marked_by <> '' and d.shim_record->>'delivery' = d.delivery_id then (d.shim_record->>'generation')::bigint end, 0)`
+	coalesce(case when d.marked_by <> '' and d.shim_record->>'delivery' = d.delivery_id then (d.shim_record->>'generation')::bigint end, 0),
+	coalesce(d.marked_by, '')`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -1183,6 +1184,14 @@ func (s *Store) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d su
 }
 
 func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) error {
+	if c.RetirementRestore != nil {
+		if err := restoreRetiredCompletion(ctx, tx, c, d.ID); err != nil {
+			return err
+		}
+		if err := restoreRetiredKeptDecisions(ctx, tx, c.Token, d.ID, keptDecisions(d.Kept)); err != nil {
+			return err
+		}
+	}
 	if err := s.putClaim(ctx, tx, c); err != nil {
 		return err
 	}
@@ -1289,6 +1298,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		deliveryID, task                                     *string
 		eventID, replaces, publishKey                        *string
 		publishedGeneration, ackedPromptGeneration           *int64
+		ackedPromptSend                                      string
 		publishedHash, earlierEventID, earlierPublishKey     *string
 		deliveryPhase                                        *string
 		deliveryGeneration                                   *int64
@@ -1391,7 +1401,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &pluginContractFloor,
-		&ownerStep, &promptReason, &ackedPromptGeneration)
+		&ownerStep, &promptReason, &ackedPromptGeneration, &ackedPromptSend)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1547,6 +1557,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			PublishKey:              *publishKey,
 			PublishedGeneration:     uint64(*publishedGeneration),
 			AckedPromptGeneration:   uint64(*ackedPromptGeneration),
+			AckedPromptSend:         ackedPromptSend,
 			PublishedHash:           *publishedHash,
 			EarlierEventID:          *earlierEventID,
 			EarlierPublishKey:       *earlierPublishKey,

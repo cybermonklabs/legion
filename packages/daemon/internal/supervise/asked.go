@@ -3,6 +3,7 @@ package supervise
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -19,6 +20,22 @@ type askedTask struct {
 	news     []byte
 	carried  bool
 }
+
+type taskRetirement struct {
+	delivery Delivery
+	asked    string
+	before   Claim
+	after    Claim
+	owed     bool
+}
+
+type RetirementRestore struct {
+	Before PhaseCompletion
+	After  PhaseCompletion
+	Owed   bool
+}
+
+var ErrRetirementMoved = errors.New("the claim has moved since the task retired")
 
 func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, at phase.Phase, askerGone func() bool) (AskedTask, error) {
 	m.mu.Lock()
@@ -111,6 +128,10 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 
 func (m *Machine) confirmAsked(ctx context.Context) error {
 	p := m.claim.Pending
+	if applied, err := m.applyTaskRefusal(ctx, p, p.ID, ""); applied {
+		return err
+	}
+	m.forgetTaskRefusals()
 	news := m.asked.news
 	m.asked = askedTask{}
 	m.askConfirmed = p.ID
@@ -125,19 +146,31 @@ func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {
 		return askBackNone
 	}
 	if p := m.claim.Pending; p != nil {
-		if carriesTask(*p, r.Carried) && !p.ConfirmedAt.IsZero() && (p.ID == m.askConfirmed || p.ID == m.turnsDelivery) {
+		if takenTaskNames(*p, m.askConfirmed, r.Carried) && !p.ConfirmedAt.IsZero() &&
+			(p.ID == m.askConfirmed || p.ID == m.turnsDelivery) && !m.cleanTaskTurnAfter(*p, r) {
 			return askBackPending
 		}
 		return askBackNone
 	}
-	if m.askRetired != nil && carriesTask(*m.askRetired, r.Carried) {
+	if t := m.retiredTask; t != nil && takenTaskNames(t.delivery, t.asked, r.Carried) && !m.cleanTaskTurnAfter(t.delivery, r) {
 		return askBackRetired
 	}
 	return askBackNone
 }
 
 func carriesTask(d Delivery, carried string) bool {
-	return carried == d.ID || carried == taskKey(d) || (d.EarlierPublishKey != "" && carried == d.EarlierPublishKey)
+	return carried != "" && (carried == d.ID || carried == taskKey(d) || carried == d.EarlierPublishKey ||
+		carried == d.EventID || carried == d.EarlierEventID)
+}
+
+func takenTaskNames(d Delivery, asked, carried string) bool {
+	if carried == "" {
+		return false
+	}
+	if d.ID == asked {
+		return carried == d.ID
+	}
+	return carried == taskKey(d) || carried == d.EventID
 }
 
 type askBack int
@@ -148,25 +181,74 @@ const (
 	askBackRetired
 )
 
-func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
+func (m *Machine) takeBackAsked(ctx context.Context, back askBack, cause string) error {
 	switch back {
 	case askBackPending:
 		m.askConfirmed = ""
 		m.reopenAskedDelivery(m.claim.Pending)
 		return m.takeBackPending(ctx, taskRead)
 	case askBackRetired:
-		restored := *m.askRetired
-		m.askRetired = nil
-		if m.owedWrite != nil && m.owedWrite.retire == restored.ID {
-			m.owedWrite.retire, m.owedWrite.completion = "", PhaseCompletion{}
-		}
-		restored.ConfirmedAt = time.Time{}
-		restored.Ran = false
-		m.reopenAskedDelivery(&restored)
-		m.claim.Pending = &restored
-		return m.saved(m.writeFailed("PutClaimAndDelivery", m.putClaimAndPending(ctx)))
+		return m.restoreRetiredTask(ctx, cause)
 	}
 	return nil
+}
+
+func (m *Machine) restoreRetiredTask(ctx context.Context, cause string) error {
+	retired := m.retiredTask
+	if retired == nil {
+		return nil
+	}
+	c := m.stored()
+	before, after := retired.before, retired.after
+	if c.Session != after.Session || c.Generation != after.Generation ||
+		c.WorkRevision != after.WorkRevision || c.WorkRevisionOp != after.WorkRevisionOp {
+		m.retiredTask = nil
+		return nil
+	}
+	d := retired.delivery
+	d.ConfirmedAt, d.Ran = time.Time{}, false
+	d.renewPublishKey()
+	d.ProviderErrorRetries++
+	d.ProviderErrorNote = providerErrorTask(cause)
+	c.GivenEntry = restoreRetiredValue(c.GivenEntry, before.GivenEntry, after.GivenEntry)
+	c.ServedEntry = restoreRetiredValue(c.ServedEntry, before.ServedEntry, after.ServedEntry)
+	c.ServingGeneration = restoreRetiredValue(c.ServingGeneration, before.ServingGeneration, after.ServingGeneration)
+	c.ServingCheckLook = restoreRetiredValue(c.ServingCheckLook, before.ServingCheckLook, after.ServingCheckLook)
+	c.ServingRetroRun = restoreRetiredValue(c.ServingRetroRun, before.ServingRetroRun, after.ServingRetroRun)
+	c.Budgets.Deaths = restoreRetiredValue(c.Budgets.Deaths, before.Budgets.Deaths, after.Budgets.Deaths)
+	c.EndedWork.SentAgain = restoreRetiredValue(c.EndedWork.SentAgain, before.EndedWork.SentAgain, after.EndedWork.SentAgain)
+	if role := d.Role; role != "" && c.RoleEntries[role] == after.RoleEntries[role] && after.RoleEntries[role] != before.RoleEntries[role] {
+		c.RoleEntries = c.RoleEntries.with(role, before.RoleEntries[role])
+	}
+	c.CompletedPhase = before.CompletedPhase
+	c.RetirementRestore = &RetirementRestore{Before: before.CompletedPhase, After: after.CompletedPhase, Owed: retired.owed}
+	err := m.putClaimAndDelivery(ctx, c, d)
+	if errors.Is(err, ErrRetirementMoved) {
+		m.retiredTask = nil
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	c.RetirementRestore = nil
+	c.Pending = &d
+	c.WorkAdvance = WorkAdvance{}
+	m.claim, m.retiredTask, m.unsaved = c, nil, false
+	m.lapsed, m.recoverable = d.ID, ""
+	m.cards = nil
+	m.resetPublishRetry()
+	if m.owedWrite != nil && m.owedWrite.retire == d.ID {
+		m.owedWrite.retire, m.owedWrite.completion = "", PhaseCompletion{}
+	}
+	m.arm(TimerPromptRetry, promptRetryDelay(d.ProviderErrorRetries), d.ID)
+	return nil
+}
+
+func restoreRetiredValue[T comparable](current, before, after T) T {
+	if current == after {
+		return before
+	}
+	return current
 }
 
 func askerMoved(live, asker Claim) bool {

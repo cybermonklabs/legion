@@ -27,6 +27,11 @@ import (
 
 func queueMidTurnPhaseTask(t *testing.T, r *liveAgentProof, issue, task string) string {
 	t.Helper()
+	return queueMidTurnPhaseTaskWithKept(t, r, issue, task, nil)
+}
+
+func queueMidTurnPhaseTaskWithKept(t *testing.T, r *liveAgentProof, issue, task string, kept *record.KeptDecisions) string {
+	t.Helper()
 	var id int64
 	err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		runs, err := r.records.OpenRuns(ctx, tx, []string{issue})
@@ -47,9 +52,20 @@ func queueMidTurnPhaseTask(t *testing.T, r *liveAgentProof, issue, task string) 
 		if _, err := recordtest.SeedEntry(ctx, tx, r.records, issue, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: task}, now); err != nil {
 			return err
 		}
+		if kept != nil {
+			for _, mark := range kept.Decisions {
+				if err := r.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: mark.Issue, Ref: mark.Ref,
+					Decision: mark.Decision, Actor: mark.Actor, At: mark.At, Seq: mark.Seq}); err != nil {
+					return err
+				}
+			}
+			if err := r.records.KeepReadmittedApproval(ctx, tx, issue, kept.KeptApproval); err != nil {
+				return err
+			}
+		}
 		row, err := record.NewOutboxRow(issue, record.SuperviseRequest{
 			Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing,
-			PlanTask: stepplan.DefaultTask, Task: task, Entry: entry,
+			PlanTask: stepplan.DefaultTask, Task: task, Entry: entry, Kept: kept,
 		}, now)
 		if err != nil {
 			return err

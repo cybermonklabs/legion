@@ -28,7 +28,7 @@ LEGION_TEST_PG_DSN="$pg_dsn" LEGION_OMP_PATH=/opt/omp/bin/omp \
 Both parts also run if `--part` is omitted.
 Part two needs Bun and tmux, and the checkout must contain the Git history of its prompt baseline.
 `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM`, and `APPROVED_VERSION_NEWS_RUNS` select a measurement of part two; a measurement reports `MEASURED`, not `PASS`.
-On a direct run, the `arguments` check refuses an unset or non-loopback `LEGION_TEST_PG_DSN` before building.
+The `arguments` check refuses an unset or non-loopback `LEGION_TEST_PG_DSN` before building.
 
 Part two also needs `LEGION_OMP_PATH` (an executable), `ANTHROPIC_BASE_URL` (the model gateway) and a model key, each refused with exit 2 when it is missing; part one needs none of them.
 The model credential comes from `APPROVED_VERSION_NEWS_MODEL_KEY_FILE` (default `/var/run/operator/token`, the Legion role pod's projected gateway token).
@@ -51,11 +51,11 @@ A refusal inside the lib, exit 2, is the script's exit 2 too.
 
 | check | what it holds |
 | :--- | :--- |
-| `arguments` | valid flags and a loopback PostgreSQL connection; the sealed driver runs only unmodified part one; the checkout control checks its patch before copying or building; part two needs the pinned Git prompt baseline and model inputs above |
+| `arguments` | the script checks the flags and a loopback PostgreSQL connection, and checks the control patch before copying or building. Part two also checks the pinned Git prompt baseline and model inputs |
 | `gateway-token` | for part two with a pod's identity token: mint a token with more than 40 minutes left, write it to a mode-600 file, renew it at that threshold, retry a failed renewal after 30 seconds, and stop the refresher when the script exits |
 | `plan` | when part two runs, before part one: part two's driver, built from this checkout with `-tags e2e` (`build_daemon_driver`), the one build both parts then run, prints its plan under `-part-two-plan` and makes no run, with no `LEGION_TEST_PG_DSN`, so it makes no database (`driver_plan`): a `plan step <word> <name> <arm>…` line for each step, in order, and `plan runs <n>`; it is read once with no pick, the plan of a full run, and, for a run that picks, once more with the run's pick; a pick the driver refuses (`plan refused: …`, a value that names no step, no arm or no count) is refused with exit 2, in the driver's words; a driver that prints no plan, or a plan of no step, a step of no arm or of an arm other than `head` and `base`, or no count, fails the run; `head_only` holds the measurement that retired each base arm, which the driver does not know, and the plan of a full run must agree with it (`check_plan`): a step the plan makes in the head arm alone that `head_only` holds no measurement for, a step it makes in both arms that `head_only` holds one for, and an entry of `head_only` for a step the plan does not make each fail the run, naming the step |
 | `control-tree` | with `--control`: [`copy_checkout`](./lib/copy-checkout.md) copies the working files into a scratch tree under `TMPDIR`, removed on any exit; the script applies the control's patch there with `git apply` and notes its SHA-256 checksum |
-| `prerequisites`, `broker`, `driver`, `proof` | [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) uses the supplied Bazel driver or builds it with `-tags e2e` from a checkout, using the patched copy for the control; the same build runs `TestAnApprovedVersionReachesItsHolderLive` for part one and `TestRealSessionsTellAndAnswerANewVersionLive` for part two; part two has 20 minutes plus 9 minutes for each planned run |
+| `prerequisites`, `broker`, `driver`, `proof` | [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) builds the driver with `-tags e2e`, using the patched checkout for the control. It runs `TestAnApprovedVersionReachesItsHolderLive` for part one and `TestRealSessionsTellAndAnswerANewVersionLive` for part two. Part two has 20 minutes plus 9 minutes for each planned run |
 | `assertions` | each step of part one printed its `ok` line and as many `   assert <step>: …` lines as the script's `part_one_checks` says it makes, 53 in all; the count is made before the run's status is read, so the last line of a failed run names it too |
 | `control` | part one reaches six passing checks, then fails at `a2-the-reviewer-is-told-the-changed-sections` with the changed-section assertion's own words; a pass, build failure, missing output, timeout before the assertion or any other failed assertion does not count |
 | `key-leak` | once part two ran: nothing of the model key occurs in the evidence directory, counted with `grep` reading what it looks for from a pipe or a file, so only the count is printed: a key file's first 8 characters, or, for a key file's key that is a JWT, its header, the part before its first dot (`key_leaks`, [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s), or, for the identity token, the header of each token the run minted, which names the key Google signed it with and opens every token signed with that key, since a JWT's first 8 characters are those of every JWT whose header names its algorithm first; a key file it can no longer read, or that holds nothing, fails the check, naming the file |
@@ -235,6 +235,6 @@ APPROVED_VERSION_NEWS_STEP=a4 APPROVED_VERSION_NEWS_ARM=base APPROVED_VERSION_NE
 ```
 
 `APPROVED_VERSION_NEWS_EVIDENCE_DIR` sets the evidence directory.
-It defaults to a fresh directory under `TMPDIR` on a direct run and to `TEST_UNDECLARED_OUTPUTS_DIR` in Bazel.
+It defaults to a fresh directory under `TMPDIR`.
 Each `part-one.*` and `part-two.*` subdirectory keeps the transcript, `nats.log`, `daemon.log`, `dispatch.log`, and `proof.log`.
 Part two also keeps `natsd.log`, `listener.log`, the pane output in `panes/`, and the individual session transcripts in `transcripts/`.

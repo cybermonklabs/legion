@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -115,9 +116,13 @@ func TestLaterCardsDoNotLoseTheTasksCardBeforeTheRetryIsAnswered(t *testing.T) {
 	}
 }
 
-func TestAReadyDuringTheFirstPublishDeliversTheTaskWhenThatPublishIsRefused(t *testing.T) {
+func TestARoleGrantDuringTheFirstPublishDeliversTheTaskWhenThatPublishIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	var epoch atomic.Uint64
+	h.m.deps.CurrentRoleGrant = func(context.Context, string) (string, uint64, error) {
+		return session, epoch.Load(), nil
+	}
 	h.reach(StateReady)
 	var calls atomic.Int32
 	h.tasks.answerWith(func(taskPublish) (string, error) {
@@ -131,11 +136,12 @@ func TestAReadyDuringTheFirstPublishDeliversTheTaskWhenThatPublishIsRefused(t *t
 		t.Fatal(err)
 	}
 	waitFor(t, "the first publish", gate.entered)
-	if err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); err != nil {
-		t.Fatalf("the ready after the role claim: %v", err)
+	epoch.Store(1)
+	if err := h.m.Handle(h.ctx, RoleGranted{Claim: h.token, Session: session, Epoch: 1}); err != nil {
+		t.Fatal(err)
 	}
 	gate.release <- struct{}{}
-	waitFor(t, "the publish the ready during the refused one owes", gate.entered)
+	waitFor(t, "the publish after the granted role's first refusal", gate.entered)
 	gate.release <- struct{}{}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if sent := h.tasks.all(); len(sent) != 2 || sent[1].EventID == "" {

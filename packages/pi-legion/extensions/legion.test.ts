@@ -3376,7 +3376,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     test.each([
       ["envoy.role.forward.legion-task:outbox:42", "outbox:42"],
       ["legion-task:outbox:42.a1b2c3d4e5f60718", "outbox:42.a1b2c3d4e5f60718"],
-      ["agent:ses_peer:7f3c2a", undefined],
+      ["agent.ses_peer.0123456789abcdef0123456789abcdef", undefined],
+      ["envoy.role.forward.publish.0123456789abcdef0123456789abcdef", undefined],
     ] as const)(
       "a run that read the task card stamped %s and ended before its first request names %s as carried",
       async (dedupeKey, carried) => {

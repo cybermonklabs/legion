@@ -1331,10 +1331,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
-    dispatchMessageId: string | undefined
+    dispatchMessageId: string | undefined,
+    taskEventId?: string
   ): void => {
     const known = {
       ...(identity === undefined ? {} : ledgerIdentity(identity)),
+      ...(taskEventId === undefined ? {} : { legionTaskEventId: taskEventId }),
       ...(dispatchMessageId === undefined
         ? {}
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
@@ -2808,7 +2810,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           const destination = cardSession();
           const releaseTask =
-            taskID === undefined ? undefined : takeTaskInput(destination, taskID, "envoy");
+            taskID === undefined ? undefined : takeTaskInput(destination, taskID, "envoy", envelope);
           if (taskID !== undefined && releaseTask === undefined) {
             await taken();
             return;
@@ -2822,7 +2824,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 rendered.delivery?.mode === "aside" ? "aside" : "card",
                 identity,
                 claim,
-                deliveredMessage
+                deliveredMessage,
+                taskID === undefined ? undefined : identity?.event_id
               ) !== "closed";
           } catch (error) {
             releaseTask?.();

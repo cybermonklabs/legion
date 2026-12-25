@@ -113,19 +113,19 @@ test(
   inRow(async () => {
     const session = await bootConsumer("task-input-resend");
     const deliveryID = "task-input-resend-delivery";
-    const dedupeKey = "original-task-send";
-    const frame = taskFrame("original-task-card", deliveryID, { dedupeKey });
+    const firstEvent = "f2e3bf540fc0699116f038a69ff8d51a";
+    const frame = taskFrame(firstEvent, deliveryID, { dedupeKey: deliveryID });
     await done(session, session.relay(1, frame));
     await done(session, session.relay(2, frame));
-    const duplicate = taskFrame("duplicate-key-card", deliveryID, { dedupeKey });
+    const duplicate = taskFrame("duplicate-key-card", deliveryID, { dedupeKey: deliveryID });
     await done(session, session.relay(3, duplicate));
     const resend = taskFrame("resend-task-card", deliveryID, {
-      dedupeKey: "deliberate-task-resend",
+      dedupeKey: `${deliveryID}.${firstEvent}`,
     });
     await done(session, session.relay(4, resend));
 
     expect(session.cards("duplicate-key-card")).toHaveLength(0);
-    expect(session.cards("original-task-card")).toHaveLength(1);
+    expect(session.cards(firstEvent)).toHaveLength(1);
     expect(session.cards("resend-task-card")).toHaveLength(1);
   })
 );

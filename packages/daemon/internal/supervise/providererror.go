@@ -24,6 +24,10 @@ func promptRetryDelay(attempt int) time.Duration {
 }
 
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
+	return m.applyUnpromptedTurnOutcome(ctx, r, m.askTakeBack(r))
+}
+
+func (m *Machine) applyUnpromptedTurnOutcome(ctx context.Context, r RequestTurnOutcome, back askBack) error {
 	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
 	turn := providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
@@ -33,20 +37,21 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 		next: "a task the last of them took goes to the agent again after the ladder's wait; " +
 			"nothing else is sent again for it",
 	}
-	back := askBackNone
-	if !beforeClean {
-		back = m.askTakeBack(r)
-	}
 	if back != askBackNone {
 		turn.line = "supervise: a turn that carried a task the plugin was answered ended in a provider error; the task is kept and published again"
-		turn.before = func(ctx context.Context) error { return m.takeBackAsked(ctx, back) }
+		turn.before = func(ctx context.Context) error {
+			return m.takeBackAsked(ctx, back, classifyProviderError(r.HTTPStatus, r.Code).cause)
+		}
 	}
 	cause, failed, err := m.providerErrorTurnEnded(ctx, turn)
 	m.turnOutcomeFailed = failed
 	if err != nil || failed {
 		return err
 	}
-	if back != askBackNone {
+	if back == askBackRetired && m.claim.Pending != nil {
+		return nil
+	}
+	if back == askBackPending {
 		return m.providerErrorClears(ctx, cause)
 	}
 	return m.persist(ctx)

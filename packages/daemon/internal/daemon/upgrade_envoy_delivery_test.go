@@ -43,12 +43,12 @@ func TestAnOldStyleSendOutstandingAtTheUpgradeIsDeliveredOnce(t *testing.T) {
 	for _, tc := range []oldStyleSend{
 		{name: "a first send no acknowledgement reached", state: supervise.StateIdle},
 		{name: "a send again after a cleared mark, no acknowledgement reached", state: supervise.StateIdle, prompted: true, shimKnown: true},
-		{name: "an acknowledged send the prompt marked whose turn never starts is answered to the plugin's ask", state: supervise.StateIdle,
+		{name: "an acknowledged send the prompt marked without a result is offered after an idle read", state: supervise.StateIdle,
 			delivered: true, markedBy: id, prompted: true, shimKnown: true},
-		{name: "an acknowledged send its request marked whose turn never starts is answered to the plugin's ask", state: supervise.StateIdle,
+		{name: "an acknowledged send its request marked without a result is offered after an idle read", state: supervise.StateIdle,
 			delivered: true, markedBy: id + ".R4Q2TBFZ6XKJ3NWM", prompted: true, shimKnown: true},
 		{name: "an acknowledged send whose turn starts after the upgrade", state: supervise.StateIdle,
-			delivered: true, markedBy: id, prompted: true, shimKnown: true, oldTurn: true},
+			delivered: true, markedBy: id + ".R4Q2TBFZ6XKJ3NWM", prompted: true, shimKnown: true, oldTurn: true},
 		{name: "an acknowledged send whose turn runs across the upgrade with its start unrecorded", state: supervise.StateIdle,
 			delivered: true, markedBy: id, prompted: true, shimKnown: true, turnAcross: true},
 		{name: "a turn the send started before the upgrade", state: supervise.StateWorking,
@@ -177,40 +177,48 @@ func assertEnvoyDeliveryMigrated(t *testing.T, r *pauseDaemonRig) {
 
 func workAcknowledgedOldPrompt(t *testing.T, r *pauseDaemonRig, c supervise.Claim, sh *shim, id, task, secret string, tc oldStyleSend) {
 	t.Helper()
-	r.streamHandled(c.Token)
-	switch {
-	case tc.oldTurn:
-		sh.send(shimwire.AgentStart{})
-		r.awaitState(c.Token, supervise.StateWorking, "the turn the old prompt started")
-		sh.send(workedAnswer())
-		sh.send(shimwire.AgentEnd{})
-		r.awaitState(c.Token, supervise.StateIdle, "the turn the old prompt started has ended")
-	case tc.turnAcross:
-		sh.send(workedAnswer())
-		sh.send(shimwire.AgentEnd{})
-	default:
-		asked := askClaimTask(t, r, c, secret, "")
-		if asked.DeliveryID != id || !strings.Contains(asked.Task, task) {
-			t.Fatalf("the plugin's ask, with no turn of the old prompt begun, was answered %+v, want %s carrying %q", asked, id, task)
+	r.drainStream(c.Token)
+	wantPublishes := 0
+	if tc.oldTurn || tc.turnAcross {
+		if tc.oldTurn {
+			sh.send(shimwire.AgentStart{})
+			r.awaitState(c.Token, supervise.StateWorking, "the turn the old prompt started")
 		}
-		askClaimTask(t, r, c, secret, id)
-		sh.send(shimwire.AgentStart{})
-		r.awaitState(c.Token, supervise.StateWorking, "the turn the answered ask started")
+		answerTurnAsk(t, sh, true)
 		sh.send(workedAnswer())
 		sh.send(shimwire.AgentEnd{})
-		r.awaitState(c.Token, supervise.StateIdle, "the turn the answered ask started has ended")
+		sh.send(shimwire.Raw{Type: "prompt_result", JSON: []byte(`{"type":"prompt_result","id":"outbox:other.SEND","agentInvoked":true,"status":"completed"}`)})
+		r.drainStream(c.Token)
+		if pending := r.claim(c.Token).Pending; pending == nil || pending.ID != id || !pending.ConfirmedAt.IsZero() {
+			t.Fatalf("the turn end and another prompt's result left %+v, want the old prompt still owed", pending)
+		}
+		sendID := tc.markedBy
+		if sendID == id {
+			sendID = id + ".LEGACY"
+		}
+		sh.send(shimwire.Raw{Type: "prompt_result", JSON: fmt.Appendf(nil,
+			`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"completed"}`, sendID)})
+	} else {
+		if asked := askClaimTask(t, r, c, secret, ""); asked.DeliveryID != "" || asked.Task != "" {
+			t.Fatalf("the claim answered its ask before reading the old worker's state: %+v", asked)
+		}
+		published := sh.task(r.envoy.queueOf(c.Token))
+		if published.DeliveryID != id || published.Holder != c.Session || !strings.Contains(published.Message, task) {
+			t.Fatalf("the idle old worker received %+v, want %s in %s with the original task", published, id, c.Session)
+		}
+		sh.send(envoyCard(published.EventID))
+		sh.send(shimwire.AgentStart{})
+		r.awaitState(c.Token, supervise.StateWorking, "the card's turn started")
+		sh.send(workedAnswer())
+		sh.send(shimwire.AgentEnd{})
+		wantPublishes = 1
 	}
-	r.streamHandled(c.Token)
-	cards := takePublishedCards(t, r, sh, c.Token, id)
-	if turns := 1 + cards; turns != 1 {
-		t.Fatalf("the agent worked %s in %d turns, the turn of the old prompt or of the ask and %d turns that took its Envoy cards, want one", id, turns, cards)
-	}
-	awaitOldSendSettled(t, r, c.Token, id, "the one turn that worked it")
-	wantOldSendPublishes(t, r, c.Token, id, 0, "the one turn that worked it")
+	awaitOldSendSettled(t, r, c.Token, id, "the keyed result or card's turn has settled it")
+	wantOldSendPublishes(t, r, c.Token, id, wantPublishes, "after the task settled")
 	r.restart()
 	r.dialShim(pauseRigBootToken(c.Token))
 	r.streamHandled(c.Token)
-	wantOldSendPublishes(t, r, c.Token, id, 0, "a restart after the task settled")
+	wantOldSendPublishes(t, r, c.Token, id, wantPublishes, "a restart after the task settled")
 }
 
 func askClaimTask(t *testing.T, r *pauseDaemonRig, c supervise.Claim, secret, carried string) api.ClaimTaskResponse {
@@ -225,33 +233,6 @@ func askClaimTask(t *testing.T, r *pauseDaemonRig, c supervise.Claim, secret, ca
 		t.Fatalf("decode the answer %s to the plugin's ask: %v", body, err)
 	}
 	return answer
-}
-
-func takePublishedCards(t *testing.T, r *pauseDaemonRig, sh *shim, token claim.Token, id string) int {
-	t.Helper()
-	queue := r.envoy.queueOf(token)
-	taken := 0
-	for {
-		select {
-		case card, held := <-queue:
-			if !held {
-				t.Fatal("another session took the role while the agent took its cards")
-			}
-			if card.DeliveryID != id {
-				continue
-			}
-			sh.send(envoyCard(card.EventID))
-			sh.send(shimwire.AgentStart{})
-			r.awaitState(token, supervise.StateWorking, "the agent took the card of "+id)
-			sh.send(workedAnswer())
-			sh.send(shimwire.AgentEnd{})
-			r.awaitState(token, supervise.StateIdle, "the turn that took the card of "+id+" has ended")
-			r.streamHandled(token)
-			taken++
-		default:
-			return taken
-		}
-	}
 }
 
 func answerTurnAsk(t *testing.T, sh *shim, streaming bool) {
@@ -297,13 +278,18 @@ func wantOldSendPublishes(t *testing.T, r *pauseDaemonRig, token claim.Token, id
 	}
 }
 
-func (r *pauseDaemonRig) streamHandled(token claim.Token) {
+func (r *pauseDaemonRig) drainStream(token claim.Token) {
 	r.t.Helper()
 	listener, ok := r.supervisor().deps.Conns.(*stream.Listener)
 	if !ok {
 		r.t.Fatalf("the daemon's connection directory is %T, want the worker stream listener", r.supervisor().deps.Conns)
 	}
 	testwait.Receive(r.t, "the frames the stream read for "+string(token)+" handled by its machine", listener.Drain(token))
+}
+
+func (r *pauseDaemonRig) streamHandled(token claim.Token) {
+	r.t.Helper()
+	r.drainStream(token)
 	m := r.machine(token)
 	waited := make(chan struct{})
 	go func() {

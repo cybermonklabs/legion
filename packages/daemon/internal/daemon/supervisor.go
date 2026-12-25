@@ -303,6 +303,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if err != nil {
 			return nil, err
 		}
+		m.ReadRestoredRole(ctx)
 		s.mu.Lock()
 		s.add(c.Token, m)
 		s.mu.Unlock()
@@ -656,6 +657,10 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		return supervise.StreamTurnStart{Claim: ev.Claim}, nil
 	case stream.TurnEnd:
 		return supervise.StreamTurnEnd{Claim: ev.Claim, Continues: !ev.Terminal}, nil
+	case stream.LegacyPrompt:
+		return supervise.StreamLegacyPrompt(ev), nil
+	case stream.TaskIdle:
+		return supervise.StreamTaskIdle(ev), nil
 	case stream.CardTaken:
 		return supervise.StreamCardTaken{Claim: ev.Claim, EventID: ev.EventID}, nil
 	case stream.ToolStep:
@@ -677,6 +682,10 @@ func claimOf(ev supervise.Event) claim.Token {
 	case supervise.StreamTurnStart:
 		return ev.Claim
 	case supervise.StreamTurnEnd:
+		return ev.Claim
+	case supervise.StreamLegacyPrompt:
+		return ev.Claim
+	case supervise.StreamTaskIdle:
 		return ev.Claim
 	case supervise.StreamToolStep:
 		return ev.Claim
