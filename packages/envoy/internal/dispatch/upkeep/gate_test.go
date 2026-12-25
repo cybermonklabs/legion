@@ -450,72 +450,80 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 // A keyword mark survives every delete of search upkeep's own marks. With the kept triggers dropped,
 // a live process of the release before closes no gate, so GateOff deletes nothing there: a real
 // write's marks stay for the next batch. A synthetic count mark stands in for them only where
-// GateOff discards it, since a batch would apply it and break the counts.
+// GateOff discards it, since a batch would apply it and break the counts. Each schema has a test of
+// its own, so that the two halves' dispatch-seed runs fall in different shards.
 func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
-	for _, dropped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openFixture(t, dropped)
-			f.api(t)
-			w, _ := f.worker(t)
-			exec(t, f.Pool, `insert into search_upkeep_marks(source) values ('keyword')`)
-			check := func() {
-				t.Helper()
-				if n := number(t, f, `select count(*) from search_upkeep_marks where source = 'keyword'`); n != 1 {
-					t.Fatalf("%d keyword marks, want 1", n)
-				}
-			}
-			addMarks(t, f, 1)
-			must(t, w.Activate(t.Context()))
-			requireNoMarkLeft(t, f)
-			check()
-			issue := f.create(t, "Worker batch", "")
-			drain(t, w, f)
-			check()
-			requireItemState(t, f, nil)
-			requireHeadCounts(t, f)
-			requireCoverageRoutes(t, f, "")
-			if !dropped {
-				addMarks(t, f, 1)
-			}
-			older := registerOlder(t, f)
-			if dropped {
-				f.title(t, issue.Key, "Written beside the release before's process")
-			}
-			must(t, w.GateOff(t.Context()))
-			if left := number(t, f, ownMarks, upkeep.OwnSources); dropped == (left == 0) {
-				t.Fatalf("GateOff beside the release before's process left %d own marks; want them kept %t", left, dropped)
-			}
-			check()
-			g, err := upkeep.ReadGate(t.Context(), f.Pool)
-			must(t, err)
-			if g.On == !dropped {
-				t.Fatalf("after GateOff beside the release before's process the gate is on %t; want %t", g.On, dropped)
-			}
-			olderGone(t, f, older)
-			if !dropped {
-				requireHeadCounts(t, f)
-				must(t, w.Activate(t.Context()))
-			}
-			drain(t, w, f)
-			check()
-			requireItemState(t, f, nil)
-			requireHeadCounts(t, f)
-			requireCoverageRoutes(t, f, "")
-			requireNoMarkLeft(t, f)
+	keywordMarkSurvivesEveryDelete(t, false)
+}
 
-			seed := openFixture(t, dropped)
-			exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
-			bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
-			cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", seed.Pool.Config().ConnString())
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("run dispatch-seed: %v\n%s", err, output)
+func TestAKeywordMarkSurvivesEveryDeleteOfThisIssueWithoutTheKeptTriggers(t *testing.T) {
+	keywordMarkSurvivesEveryDelete(t, true)
+}
+
+func keywordMarkSurvivesEveryDelete(t *testing.T, dropped bool) {
+	t.Helper()
+	t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
+		f := openFixture(t, dropped)
+		f.api(t)
+		w, _ := f.worker(t)
+		exec(t, f.Pool, `insert into search_upkeep_marks(source) values ('keyword')`)
+		check := func() {
+			t.Helper()
+			if n := number(t, f, `select count(*) from search_upkeep_marks where source = 'keyword'`); n != 1 {
+				t.Fatalf("%d keyword marks, want 1", n)
 			}
-			requireNoMarkLeft(t, seed)
-			if n := number(t, seed, `select count(*) from search_upkeep_marks where source='keyword' and key='seed sentinel'`); n != 1 {
-				t.Fatalf("dispatch-seed left %d keyword sentinel marks, want 1", n)
-			}
-		})
-	}
+		}
+		addMarks(t, f, 1)
+		must(t, w.Activate(t.Context()))
+		requireNoMarkLeft(t, f)
+		check()
+		issue := f.create(t, "Worker batch", "")
+		drain(t, w, f)
+		check()
+		requireItemState(t, f, nil)
+		requireHeadCounts(t, f)
+		requireCoverageRoutes(t, f, "")
+		if !dropped {
+			addMarks(t, f, 1)
+		}
+		older := registerOlder(t, f)
+		if dropped {
+			f.title(t, issue.Key, "Written beside the release before's process")
+		}
+		must(t, w.GateOff(t.Context()))
+		if left := number(t, f, ownMarks, upkeep.OwnSources); dropped == (left == 0) {
+			t.Fatalf("GateOff beside the release before's process left %d own marks; want them kept %t", left, dropped)
+		}
+		check()
+		g, err := upkeep.ReadGate(t.Context(), f.Pool)
+		must(t, err)
+		if g.On == !dropped {
+			t.Fatalf("after GateOff beside the release before's process the gate is on %t; want %t", g.On, dropped)
+		}
+		olderGone(t, f, older)
+		if !dropped {
+			requireHeadCounts(t, f)
+			must(t, w.Activate(t.Context()))
+		}
+		drain(t, w, f)
+		check()
+		requireItemState(t, f, nil)
+		requireHeadCounts(t, f)
+		requireCoverageRoutes(t, f, "")
+		requireNoMarkLeft(t, f)
+
+		seed := openFixture(t, dropped)
+		exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
+		bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
+		cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", seed.Pool.Config().ConnString())
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("run dispatch-seed: %v\n%s", err, output)
+		}
+		requireNoMarkLeft(t, seed)
+		if n := number(t, seed, `select count(*) from search_upkeep_marks where source='keyword' and key='seed sentinel'`); n != 1 {
+			t.Fatalf("dispatch-seed left %d keyword sentinel marks, want 1", n)
+		}
+	})
 }
 
 func TestTheWorkersReleaseBoundIsTwoSecondsUnlessShorter(t *testing.T) {
