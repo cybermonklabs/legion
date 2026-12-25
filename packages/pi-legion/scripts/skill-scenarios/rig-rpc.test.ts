@@ -1,20 +1,27 @@
-import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { hostTool, hostToolsBin } from "@legion/test-fixtures/host-tools";
-import { fileLimit, ROW_MARGIN_MS } from "@legion/test-fixtures/row-clock";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { fileLimit } from "@legion/test-fixtures/row-clock";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptFunctions, shellQuote } from "../../../../scripts/e2e/lib/script-functions";
-import { natsWithToken, useRigShell } from "./rig-test-fixtures";
+import { bunBinLine, natsWithToken, useRigShell } from "./rig-test-fixtures";
 import { sha256 } from "./scored-run-fixtures";
-import { RIG_STEP, rowLimit } from "./test-limit";
 
-rowWaits(fileLimit(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP)));
+const ROW_LIMIT_MS = 60_000;
+const PACK_OMP_MS = 5_000;
+const RPC_CHILD_MS = 16_000;
+const RPC_READY_MS = 5_000;
+const RPC_PHASE_SECONDS = 4;
+
+fileLimit(ROW_LIMIT_MS);
+rowWaits(ROW_LIMIT_MS);
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
 const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
 const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
-const { callerPath, bash, childSpawn, freshDir } = useRigShell(import.meta.file);
+const { callerPath, childSpawn, freshDir } = useRigShell(import.meta.file);
 
 interface FakeRelease {
   base: string;
@@ -30,7 +37,7 @@ function fakeRelease(omp: string, version: string): FakeRelease {
   const dir = path.join(base, "example/oh-my-pi/releases/download", `v${version}`);
   mkdirSync(dir, { recursive: true });
   const archive = path.join(dir, `${name}.tar.gz`);
-  const packed = childSpawn({ ...RIG_STEP, part: "pack the OMP fixture" }, [
+  const packed = childSpawn({ part: "pack the OMP fixture", boundMs: PACK_OMP_MS }, [
     "tar",
     "-czf",
     archive,
@@ -166,7 +173,8 @@ notice() {
 }
 (sleep 0.5 &&
   { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
-  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
+  { jq -e '.omitReady' "$plan" >/dev/null ||
+    jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log"; } &&
   if jq -e .notice "$plan" >/dev/null; then notice; fi) &
 turn_before_prompt_reply=$(jq -r '.turnBeforePromptReply // false' "$plan")
 while IFS= read -r line; do
@@ -214,12 +222,17 @@ interface FakeOmpPlan {
       | "other-task-error";
     text?: string;
   };
+  omitReady?: boolean;
   notice?: { acts?: number; ends: number; held?: boolean };
 }
 
 let fakeOmpRelease: FakeRelease | undefined;
 
-const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
+const paneTools = temporaryDirectory("rig-pane-tools");
+const paneJq = hostTool("jq");
+beforeAll(() => {
+  if (paneJq !== null) symlinkSync(paneJq, path.join(paneTools, "jq"));
+});
 
 function rpcRun(
   name: string,
@@ -229,7 +242,7 @@ function rpcRun(
   {
     thens = [],
     check,
-    bound = 30,
+    bound = RPC_PHASE_SECONDS,
     poll = 0.3,
     sessions,
     notice,
@@ -336,18 +349,30 @@ function rpcRun(
     "shift 3",
     'launch_rpc "$bound" "$@"',
   ].join("\n");
-  const result = bash(
-    script,
-    [root, R, String(bound), ...files("start", starts), "--", ...files("then", thens)],
+  const result = childSpawn(
+    { part: "rig.sh launch_rpc", boundMs: RPC_CHILD_MS },
+    [
+      "bash",
+      "-c",
+      `${bunBinLine()}\n${script}`,
+      "-",
+      root,
+      R,
+      String(bound),
+      ...files("start", starts),
+      "--",
+      ...files("then", thens),
+    ],
     {
-      LEGION_PROOF_DEADLINE_MS: String(Date.now() + RIG_STEP.boundMs - ROW_MARGIN_MS),
+      LEGION_PROOF_DEADLINE_MS: String(Date.now() + RPC_READY_MS),
       SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
       SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
       ...(pane.bin === undefined ? {} : { PATH: panePath }),
     }
   );
   return {
-    ...result,
+    code: result.exitCode,
+    stderr: result.stderr.toString(),
     R,
     evidence,
     out: existsSync(path.join(R, "out.txt")) ? readFileSync(path.join(R, "out.txt"), "utf8") : "",
@@ -355,6 +380,13 @@ function rpcRun(
 }
 
 describe("launch_rpc", () => {
+  test("a child that never reports ready fails naming claims/ready", () => {
+    const run = rpcRun("rpc-not-ready", { omitReady: true }, [], {});
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("the session's claim was not ready by LEGION_PROOF_DEADLINE_MS");
+    expect(run.stderr).toContain("holds no claims/ready");
+  });
+
   test("the pane's variables reach Oh My Pi in its environment alone, never in an argument", () => {
     const bin = freshDir("rpc-env-bin");
     const argvLog = path.join(bin, "argv.log");
@@ -419,7 +451,6 @@ describe("launch_rpc", () => {
       .map((line) => JSON.parse(line) as { ms: number; got: unknown })
       .find((line) => (line.got as { type?: string } | null)?.type === "agent_end")?.ms;
 
-  // If this test fails because it is brittle, delete it.
   test("the question comes after the planning part: the abort and part-ended.txt before its prompt when the acts are made mid-turn, and the turn's end before it when they are not", () => {
     const question = "The question.\n";
     const check = 'test -e "$R/acts-made"';
@@ -473,7 +504,6 @@ describe("launch_rpc", () => {
     expect(endMs <= turnEnded.ms && turnEnded.ms <= (sent[0]?.ms ?? Number.NaN)).toBe(true);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("part-end.json holds what the look that ended the planning part printed: the look that saw the acts made while the turn ran, or the first look once the turn settled, which reads acts made within its last poll as made", () => {
     const counter = path.join(freshDir("rpc-part-mark-check"), "check.sh");
     writeFileSync(
@@ -828,7 +858,6 @@ describe("launch_rpc", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a turn's agent_end wakes the look at the run's end at once, and rpc_poll only bounds it", () => {
     const poll = 20;
     const run = rpcRun("rpc-wake", { turnSeconds: 2 }, ["Do the work.\n"], {}, { poll });
@@ -849,7 +878,6 @@ describe("launch_rpc", () => {
     expect(look.ms - end.ms).toBeLessThan((poll / 2) * 1000);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a catch-up publisher that fails fails the run at once, naming its log", () => {
     const started = Date.now();
     const run = rpcRun(
@@ -857,7 +885,7 @@ describe("launch_rpc", () => {
       {},
       [],
       {},
-      { notice: "echo 'the listener answered HTTP 403'; exit 3" }
+      { notice: "echo 'the listener answered HTTP 403'; exit 3", bound: 10 }
     );
     const notice = path.join(run.evidence, "logs/notice.log");
     expect({ code: run.code, out: run.out, log: readFileSync(notice, "utf8") }).toEqual({
@@ -866,6 +894,6 @@ describe("launch_rpc", () => {
       log: "the listener answered HTTP 403\n",
     });
     expect(run.stderr).toContain(`the owner's catch-up publisher exited 3; see ${notice}`);
-    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });

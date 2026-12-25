@@ -77,7 +77,7 @@ import {
   reachOf,
   readJson,
 } from "./run-files";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 import { panelsClause, panelVerdicts } from "./scored-panels";
 import {
   APPROVAL_PATHS,

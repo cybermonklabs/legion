@@ -4,6 +4,7 @@ body: |-
     Its daemon stand-in authenticates wait requests and reports that it cannot record a wait without a workflow, instead of returning an unsupported route.
     Judge evidence lists only commands recorded as GitHub calls, not wrapped Bun commands from the same log.
     The seed files the existing follow-up unassigned and records its starting state, and the reuse check counts only what the session added to it.
+    The controller credential judge reads question text submitted through the v1 Going request route, as it does through v2.
 time: 2026-12-25T22:35:00Z
 custom:
     Issue: INFRA-9601

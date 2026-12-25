@@ -43,6 +43,13 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
+export const goingCapabilityQuery = () =>
+  queryOptions({
+    queryKey: ["going-capability"],
+    queryFn: () => api.getGoingCapability(),
+    staleTime: 60_000,
+  });
+
 const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
 const inboxRowTimes = new WeakMap<InboxRow, number>();
 
@@ -141,16 +148,33 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     },
   });
 
-export const issueCoverageQuery = (key: string) =>
+export const issueCoverageQuery = (key: string, trees = true) =>
   queryOptions({
-    queryKey: ["issue", key, "coverage"],
-    queryFn: () => api.getIssueCoverage(key),
+    queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
+    queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
   });
 
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+  });
+
+export const standingResultsQuery = (key: string, trees: boolean) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "standing", trees],
+    queryFn: () =>
+      api.getIssueResults(
+        key,
+        trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
+        trees
+      ),
+  });
+
+export const checkHistoryQuery = (key: string, check: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "check", check],
+    queryFn: () => api.getIssueResults(key, { check }),
   });
 
 export const issueCollaboratorsQuery = (key: string | undefined) =>
@@ -168,11 +192,18 @@ export const issueStepsQuery = (key: string) =>
     queryFn: () => api.listSteps(key),
   });
 
+export const issueCommentsKey = (key: string) => ["comments", key] as const;
+
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],
     queryFn: () => api.listIssueAsks(key, "all"),
   });
+
+export const issueOpenAsksQuery = (key: string) => ({
+  queryKey: ["asks", key, "open"],
+  queryFn: () => api.listIssueAsks(key, "open"),
+});
 
 export const issueDocumentAsksQuery = (key: string, document: string) => ({
   queryKey: ["asks", key, "document", document, "include-open"],

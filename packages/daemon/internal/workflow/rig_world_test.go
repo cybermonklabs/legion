@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -631,7 +633,7 @@ func rigWorldRequestFault(req rigWorldRequest) string {
 		switch {
 		case req.Moment != "step" || req.Role != string(claim.RoleReviewer):
 			return fmt.Sprintf("the world request names reviewedAt for the %s at the %s moment: only a reviewer's step takes it", req.Role, req.Moment)
-		case !reviewround.IsHead(*reviewed):
+		case !commitid.Valid(*reviewed):
 			return fmt.Sprintf("the world request's reviewedAt %q is no full commit id", *reviewed)
 		case req.PullRequest == nil || req.PullRequest.Head == *reviewed:
 			return "the world request's reviewedAt is no head before its pull request's: the second round reviews a later head than the first"
@@ -884,7 +886,7 @@ func (w rigWalk) reviewHead() string {
 // head: the recorded head goes just before the sentence that ends a reviewer's task, or at the end
 // of a task that has no such sentence.
 func rigRecordedHead(task, head string) string {
-	if !reviewround.IsHead(head) {
+	if !commitid.Valid(head) {
 		return task
 	}
 	body, round, _ := reviewround.Split(task)

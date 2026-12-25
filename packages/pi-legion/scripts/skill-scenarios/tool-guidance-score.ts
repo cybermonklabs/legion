@@ -14,7 +14,7 @@ import {
   requiredRunFile,
   transcriptsOf,
 } from "./run-files";
-import { runFields } from "./run-names";
+import { runFields } from "./run-names/run-names";
 import {
   type Panel,
   type PanelLayout,
