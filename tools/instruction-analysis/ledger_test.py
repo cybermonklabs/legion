@@ -1,5 +1,7 @@
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+import gzip
 import hashlib
+import io
 import json
 import os
 from datetime import datetime, timedelta
@@ -37,7 +39,7 @@ def planted():
                                     retained_instruction_text='The assistant read an instruction.'))
             events.append(event(turn * 10, 'turn'))
         yield dict(host='fixture-host', session_id=name, raw_file=f'{name}.jsonl',
-                   source='fixture-journal', complete=True, events=events)
+                   source='local-journal', complete=True, events=events)
 
 
 def rows(path):
@@ -297,6 +299,86 @@ class LoadedLedgerTest(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
+    def test_load_writes_each_turn_to_its_journal_line_after_its_passages(self):
+        ledger = module(self)
+        seen = []
+
+        class Writer(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                payload = self.rfile.read(int(self.headers['Content-Length']))
+                seen.append((parse_qs(urlsplit(self.path).query)['query'][0], self.headers.get('Content-Encoding'),
+                             payload))
+                self.send_response(200)
+                self.end_headers()
+
+        def load(*options):
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                status = instruction_analysis.main(['ledger', 'load', *options, '--endpoint', endpoint,
+                                                    '--token-file', str(token_file)])
+            return status, out.getvalue(), err.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                import instruction_analysis
+
+                root = Path(tmp)
+                endpoint = f'http://127.0.0.1:{server.server_port}/v2/passages-write/'
+                token_file = root / 'transcript-store-token'
+                token_file.write_text('fixture-job-token\n')
+                ledger.build_ledger(planted(), root / 'build', start='2026-01-01', end='2026-01-02', compress=True)
+                passages, turns = root / 'build' / 'passages.jsonl.gz', root / 'build' / 'turns.jsonl.gz'
+                status, out, _ = load('--passages', str(passages), '--turns', str(turns))
+                self.assertEqual(status, 0)
+                self.assertEqual([query for query, _, _ in seen],
+                                 ['INSERT INTO transcripts.passages FORMAT JSONEachRow',
+                                  'INSERT INTO transcripts.passage_turns FORMAT JSONEachRow'])
+                self.assertEqual(seen[1][1], 'gzip')
+                sent = [json.loads(line) for line in gzip.decompress(seen[1][2]).splitlines()]
+                with gzip.open(turns, 'rt') as stream:
+                    built = [json.loads(line) for line in stream]
+                self.assertEqual(json.loads(out), {'inserted_bytes': passages.stat().st_size,
+                                                   'inserted_turn_rows': len(built),
+                                                   'inserted_turn_bytes': len(seen[1][2])})
+                self.assertEqual([list(row) for row in sent], [list(ledger.TURN_COLUMNS)] * len(built))
+                sample = 'reads'
+                self.assertEqual({row['turn']: row['raw_line'] for row in sent if row['session_id'] == sample},
+                                 {row['turn']: row['raw_line'] for row in built if row['session_id'] == sample})
+                self.assertEqual({row['source'] for row in sent}, {'local-journal'})
+
+                # A planted turn-number shift: two numbers for one line, or one number for two lines.
+                shifted = root / 'shifted'
+                shifted.mkdir()
+                for case, edit in (('repeated number', lambda rows: rows[1].update(turn=rows[0]['turn'])),
+                                   ('number ahead of its line', lambda rows: rows[1].update(raw_line=rows[0]['raw_line'])),
+                                   ('no write time', lambda rows: rows[0].pop('written_at'))):
+                    with self.subTest(case=case):
+                        rows = [dict(row) for row in built]
+                        edit(rows)
+                        path = shifted / 'turns.jsonl'
+                        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                        (shifted / 'receipt.json').write_text(json.dumps(
+                            {'files': {'turns.jsonl': ledger.artifact_digest(path)}}))
+                        before = len(seen)
+                        status, _, err = load('--turns', str(path))
+                        self.assertEqual((status, len(seen)), (1, before))
+                        self.assertIn('ledger: ', err)
+                        path.unlink()
+                path = shifted / 'turns.jsonl'
+                path.write_text(''.join(json.dumps(row) + '\n' for row in built))
+                status, _, err = load('--turns', str(path))
+                self.assertEqual(status, 1)
+                self.assertIn('does not match its completion receipt: turns.jsonl', err)
+                status, _, err = load()
+                self.assertEqual((status, err), (1, 'ledger: ledger load needs --passages, --turns or both\n'))
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_git_provenance_matches_exact_observed_text_not_current_file(self):
         ledger = module(self)
         with tempfile.TemporaryDirectory() as tmp:
@@ -428,7 +510,7 @@ class LoadedLedgerTest(unittest.TestCase):
 
     def test_unresolved_parent_does_not_inherit_prompt_from_known_other_branch(self):
         ledger = module(self)
-        for source in ('local-journal', 'transcript-store'):
+        for source in ('local-journal', 'legion-postgres'):
             with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 one = dict(next(planted()), source=source, complete=False)
@@ -446,39 +528,22 @@ class LoadedLedgerTest(unittest.TestCase):
                                  [('unknown', False), ('unknown', True)])
                 self.assertEqual({r['turn'] for r in rows(root / 'observations.jsonl')}, {2})
 
-    def test_store_prompt_requires_a_proven_active_chain(self):
+    def test_store_only_session_gets_no_numbered_rows(self):
         ledger = module(self)
-        one = dict(next(planted()), source='transcript-store', complete=False)
-        one['events'] = [
-            event(4, 'turn', entry_id='sparse-turn', parent_id='unrepresented-user'),
-            event(6, 'link', entry_id='known-child', parent_id='stored-prompt'),
-            event(8, 'turn', entry_id='linked-turn', parent_id='known-child'),
-        ]
-        stored = dict(event(2, 'prompt', blocks=[PROMPT], entry_id='stored-prompt', parent_id=None),
-                      **{key: one[key] for key in ('host', 'session_id', 'raw_file')})
+        journal = next(planted())
+        store = dict(next(planted()), session_id='store-only', raw_file='store-only.jsonl',
+                     source='transcript-store', complete=False,
+                     source_stats={'raw_error': 'inventoried local journal is missing'})
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02', recorded_prompts=[stored])
-            turns = rows(root / 'turns.jsonl')
-            self.assertEqual([(t['prompt_default'], t['prompt_text_observed']) for t in turns],
-                             [('unknown', False), ('unknown', True)])
-            self.assertEqual({r['turn'] for r in rows(root / 'observations.jsonl')}, {2})
-
-    def test_store_prompt_is_unknown_when_missing_parent_cannot_descend_from_it(self):
-        ledger = module(self)
-        cases = (('same omitted parent', 'missing', 5), ('no intervening line', 'earlier', 3))
-        for case, prompt_parent, turn_line in cases:
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                one = dict(next(planted()), source='transcript-store', complete=False)
-                one['events'] = [
-                    event(2, 'prompt', blocks=[PROMPT], entry_id='prompt', parent_id=prompt_parent),
-                    event(turn_line, 'turn', entry_id='turn', parent_id='missing'),
-                ]
-                ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02')
-                [turn] = rows(root / 'turns.jsonl')
-                self.assertEqual((turn['prompt_default'], turn['prompt_text_observed']), ('unknown', False))
-                self.assertEqual(rows(root / 'observations.jsonl'), [])
+            receipt = ledger.build_ledger([journal, store], root / 'mixed', start='2026-01-01', end='2026-01-02')
+            self.assertEqual({t['session_id'] for t in rows(root / 'mixed' / 'turns.jsonl')}, {journal['session_id']})
+            self.assertEqual({p['session_id'] for p in rows(root / 'mixed' / 'passages.jsonl')}, {journal['session_id']})
+            self.assertEqual((receipt['sessions'], receipt['sessions_without_journal'],
+                              receipt['sessions_without_output_turns']), (2, 1, 1))
+            self.assertEqual(receipt['source_gaps']['raw_error'], {'inventoried local journal is missing': 1})
+            with self.assertRaisesRegex(ledger.SourceError, 'No eligible assistant turns'):
+                ledger.build_ledger([store], root / 'store', start='2026-01-01', end='2026-01-02')
 
     def test_git_revert_keeps_latest_matching_edit_before_observation(self):
         ledger = module(self)
@@ -507,26 +572,19 @@ class LoadedLedgerTest(unittest.TestCase):
             self.assertEqual((turns[1]['skill_text_observed'], turns[1]['skill_default'],
                               turns[1]['prompt_text_observed']), (False, 'not_loaded', True))
 
-    def test_sparse_delivery_requires_positive_ancestry_for_prompt_and_skill(self):
+    def test_turn_rows_carry_the_ledger_write_time_and_their_journal_line(self):
         ledger = module(self)
-        one = dict(next(planted()), source='transcript-store', complete=False)
-        one['events'] = [
-            event(1, 'prompt', blocks=[PROMPT], entry_id='p', parent_id=None),
-            event(2, 'prompt', blocks=['# Unlinked prompt']),
-            event(3, 'skill', file=SKILL_FILE, text=SKILL),
-            event(4, 'turn', entry_id='t', parent_id='p'),
-            event(5, 'skill', file=SKILL_FILE, text=SKILL, entry_id='s', parent_id='t'),
-            event(6, 'turn', entry_id='u', parent_id='s'),
-        ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02')
+            ledger.build_ledger(planted(), root, start='2026-01-01', end='2026-01-02')
+            stamps = {p['written_at'] for p in rows(root / 'passages.jsonl')}
             turns = rows(root / 'turns.jsonl')
-            self.assertEqual([t['skill_text_observed'] for t in turns], [False, True])
-            self.assertEqual([t['skill_default'] for t in turns], ['unknown', 'unknown'])
-            catalog = {row['passage_id']: row['text'] for row in rows(root / 'catalog.jsonl')}
-            actual = {catalog[r['passage_id']] for r in rows(root / 'observations.jsonl') if r['turn'] == 1}
-            self.assertEqual(actual, {'# Work', '- Read the actual result.'})
+            self.assertEqual({t['written_at'] for t in turns}, stamps)
+            self.assertEqual(len(stamps), 1)
+            projected = list(ledger.turn_rows(turns))
+            self.assertEqual([tuple(r) for r in projected], [ledger.TURN_COLUMNS] * len(turns))
+            self.assertEqual([(r['session_id'], r['turn'], r['raw_line']) for r in projected],
+                             [(t['session_id'], t['turn'], t['raw_line']) for t in turns])
 
     def test_shake_invalidates_only_the_named_skill_on_later_branches(self):
         ledger = module(self)
