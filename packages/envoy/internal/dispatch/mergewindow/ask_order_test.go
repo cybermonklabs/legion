@@ -451,12 +451,14 @@ func runAskCase(t *testing.T, c askCase) {
 	cutAnswers := make(mergewindow.Answers, len(whole))
 	s := c.s
 	base := 0
+	var prepared mergewindow.PreparedAsk
 	lastJudged, firstJudged := map[int]int{}, map[int]int{}
 	sentAt := map[conflicts.Question]int{}
 	for pass := 1; pass <= c.passes; pass++ {
 		if pass == 1 || c.moveEvery > 0 && (pass-1)%c.moveEvery == 0 {
 			base++
 			s.BaseSHA = fmt.Sprintf("base %d", base)
+			prepared = mergewindow.PrepareAsk(s)
 			clear(memo)
 			clear(cutAnswers)
 			for k, a := range whole {
@@ -464,7 +466,7 @@ func runAskCase(t *testing.T, c askCase) {
 				cutAnswers[k] = deadlineError(a.Question)
 			}
 		}
-		order := mergewindow.AskSequence(e, s.Repo, s, memo)
+		order := prepared.Sequence(e, s.Repo, memo)
 		sent := order[:min(len(order), c.budget+c.cut)]
 		reached := map[int]bool{}
 		if c.random {
@@ -493,7 +495,7 @@ func runAskCase(t *testing.T, c askCase) {
 				sentAt[q] = pass
 			}
 		}
-		mergewindow.Served(e, s.Repo, s, held, sent, len(order))
+		prepared.Served(e, s.Repo, held, sent, len(order))
 		cutEval := mergewindow.Evaluate(s, cutAnswers)
 		requireCutVerdicts(t, fmt.Sprintf("%s, pass %d", c.name, pass), s, wholeEval, cutEval, func(n int) bool {
 			return slices.ContainsFunc(sets[n], func(q conflicts.Question) bool {

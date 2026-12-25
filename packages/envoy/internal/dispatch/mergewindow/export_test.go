@@ -30,13 +30,30 @@ const (
 	CreateHeld  = createHeld
 )
 
+type PreparedAsk struct {
+	base string
+	sets []subjectQuestions
+}
+
+func PrepareAsk(s Snapshot) PreparedAsk {
+	return PreparedAsk{base: s.BaseSHA, sets: newWindow(s).subjectSets()}
+}
+
+func (p PreparedAsk) Sequence(e *Evaluator, repo string, known Answers) []conflicts.Question {
+	return e.askSequence(repo, p.sets, func(q conflicts.Question) bool {
+		_, ok := known[ConflictKey{Base: p.base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok
+	})
+}
+
+func (p PreparedAsk) Served(e *Evaluator, repo string, answers Answers, sent []conflicts.Question, planned int) {
+	e.served(repo, p.base, p.sets, answers, sent, len(sent) < planned)
+}
+
 // AskSequence is the questions a pass of repo by e sends for s, in the order it sends them
 // (askSequence), known being the answers the pass already holds at s.BaseSHA, for those tests.
 func AskSequence(e *Evaluator, repo string, s Snapshot, known Answers) []conflicts.Question {
-	return e.askSequence(repo, newWindow(s).subjectSets(), func(q conflicts.Question) bool {
-		_, ok := known[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-		return ok
-	})
+	return PrepareAsk(s).Sequence(e, repo, known)
 }
 
 // FirstTier is the numbers of the subjects of s in a pass's first tier (askSequence), in the order
@@ -56,7 +73,7 @@ func FirstTier(s Snapshot) []int {
 // (served), as the pass that sent AskSequence's questions does, for those tests. A pass that sent
 // fewer than it planned is one its send-stop cut, as the deadline cuts a pass (ask).
 func Served(e *Evaluator, repo string, s Snapshot, answers Answers, sent []conflicts.Question, planned int) {
-	e.served(repo, s.BaseSHA, newWindow(s).subjectSets(), answers, sent, len(sent) < planned)
+	PrepareAsk(s).Served(e, repo, answers, sent, planned)
 }
 
 // Ask is a pass of e asking the conflict worker (ask) every question s needs, with token and the
