@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { Selection } from "../../../../shared/contract";
-import { issueTimeSchema } from "../../../../shared/issue-time";
+import { type IssueTime, issueTimeSchema } from "../../../../shared/issue-time";
 import { isStaleGeneration, readActivity } from "../../api";
 import { cellHours, hours } from "../../format-hours";
 import { CoverageNotice, LoadError } from "../../receipt";
@@ -9,7 +9,21 @@ const whole = new Intl.NumberFormat();
 
 function omittedSessions(sessions: number, reconciled: number) {
   const omitted = sessions - reconciled;
-  return `${whole.format(omitted)} of ${whole.format(sessions)} ${sessions === 1 ? "session" : "sessions"} ${omitted === 1 ? "is" : "are"} left out of the split.`;
+  return `${whole.format(omitted)} of ${whole.format(sessions)} ${sessions === 1 ? "session" : "sessions"} ${omitted === 1 ? "is" : "are"} omitted.`;
+}
+
+function omittedHours(time: Extract<IssueTime, { state: "available" }>) {
+  const { omittedActiveMs } = time;
+  if (omittedActiveMs === null || time.reconciledSessions === time.sessions) return null;
+  if (
+    omittedActiveMs === 0 &&
+    time.omissions.some(
+      ({ reason }) => reason === "pending_certification" || reason === "unsupported_classifier"
+    )
+  ) {
+    return "Hours left out of the split are unknown.";
+  }
+  return `${cellHours(omittedActiveMs)} left out of the split.`;
 }
 
 export default function TimelineRoles({
@@ -48,7 +62,7 @@ export default function TimelineRoles({
           {result.time.state === "unavailable" ? (
             <>
               <p role="status">
-                {result.time.reason === "before_observed_days"
+                {result.time.reason === "before_observed_days" && storeCoverage?.state === "unknown"
                   ? "Issue hours not yet available."
                   : "Issue hours are not available."}{" "}
                 {result.time.detail}
@@ -61,8 +75,9 @@ export default function TimelineRoles({
             <p>
               {result.time.totalActiveMs === null
                 ? "Split: Active effort is unknown."
-                : `Split: ${cellHours(result.time.splitActiveMs)} of ${cellHours(result.time.totalActiveMs)} active effort.`}{" "}
-              {omittedSessions(result.time.sessions, result.time.reconciledSessions)}
+                : `Split: ${cellHours(result.time.splitActiveMs)} of ${cellHours(result.time.totalActiveMs)} measured active effort.`}{" "}
+              {omittedSessions(result.time.sessions, result.time.reconciledSessions)}{" "}
+              {omittedHours(result.time)}
             </p>
           )}
           {time?.state === "available" && time.totalActiveMs !== null && (
