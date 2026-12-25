@@ -870,6 +870,10 @@ func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
 			where repo = 'acme/widgets' and number = 7`, offset); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := r.pool.Exec(ctx, `update merge_window_mergeable_attempts set attempted_at = clock_timestamp() + $1::interval
+			where repo = 'acme/widgets' and number = 7`, offset); err != nil {
+			t.Fatal(err)
+		}
 	}
 	refresh := func(step string, wantReads int, wantConflict string) time.Duration {
 		t.Helper()
@@ -915,12 +919,18 @@ func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
 	}
+	readAt("-1 minute")
 	fake.mu.Lock()
 	fake.omitDirect = map[int]bool{7: true}
 	fake.mu.Unlock()
 	before := reads()
 	if next, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || reads()-before != 1 || next <= 0 || next > windowReadinessUnknownRetry {
 		t.Fatalf("an unanswered read of a staged member at an older main: err %v, reads %d, next pass in %v; want it read and retried within %v",
+			err, reads()-before, next, windowReadinessUnknownRetry)
+	}
+	before = reads()
+	if next, err := r.refreshGitHubReadiness(ctx); err != nil || reads()-before != 0 || next <= 0 || next > windowReadinessUnknownRetry {
+		t.Fatalf("a wake right after an unanswered read: err %v, reads %d, next pass in %v; want no read and the next pass within %v",
 			err, reads()-before, next, windowReadinessUnknownRetry)
 	}
 }
@@ -982,5 +992,34 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 	}
 	if got := windowFactsOf(t, r, 7).Facts.GitHubReadiness; got == nil || !got.ReadAt.Equal(first) {
 		t.Fatalf("the stale read replaced the previous observation: %+v", got)
+	}
+}
+
+// TestGitHubReadinessPushToMainWakesTheRepairForAStagingInCI wakes the readiness repair when main
+// moves while a staging is still in CI, so its members are read at the new main before the run ends.
+func TestGitHubReadinessPushToMainWakesTheRepairForAStagingInCI(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits)
+		values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]')`); err != nil {
+		t.Fatal(err)
+	}
+	wakes := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	push := windowBodyEnvelope(t, "staging-in-ci-base", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
+	if _, err := in.route(ctx, nil, push); err != nil {
+		t.Fatal(err)
+	}
+	woke := false
+	notified := notificationsBeforeMarker(t, ctx, r.pool, wakes, MergeWindowRefreshChannel)
+	for _, n := range notified {
+		woke = woke || n.Payload == "acme/widgets"
+	}
+	if !woke {
+		t.Fatalf("a push to main woke %d refreshes, none of acme/widgets, while a staging was in CI", len(notified))
 	}
 }

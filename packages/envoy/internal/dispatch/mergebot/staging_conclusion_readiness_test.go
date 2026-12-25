@@ -394,6 +394,43 @@ func TestStagingConclusionStallsAMemberWhoseMergeabilityStaysUnread(t *testing.T
 	}
 }
 
+// While the window waits for another pull request's facts (GitHubReadBound), it keeps the group and
+// its run, so that wait does not end the staging at the stall bound: a gap that starts 29 minutes
+// after the run completed and clears at minute 31 passes the same run.
+func TestStagingConclusionKeepsItsRunThroughAPeerReadPastTheStallBound(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	started := r.first(t)
+	completed := func(ago string) {
+		t.Helper()
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-$2::interval where staging=$1`, started.ID, ago); err != nil {
+			t.Fatal(err)
+		}
+	}
+	judged := r.readiness.Evaluation
+	r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(judged.Admissions), func(a mergewindow.Admission) bool { return a.Number == 1 })
+	r.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{
+		Number: 1, Kind: mergewindow.NotJudged, PeerReadUntil: time.Now().Add(mergewindow.GitHubReadBound),
+	}}}}
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	completed("29 minutes")
+	r.step(t)
+	completed("31 minutes")
+	r.step(t)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 {
+		t.Fatalf("a wait for another pull request's read ended the staging at the stall bound: %+v", st)
+	}
+	r.readiness.Evaluation = judged
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || st.ID != started.ID || len(st.Pushes) != 1 || st.Pushes[0].Run != 100 {
+		t.Fatalf("the staging did not pass on its run once the other read cleared: %+v", st)
+	}
+}
+
 // A failed requirement GitHub's mergeability does not decide still drops the member while that
 // mergeability is unread, so the staging does not wait on a member that cannot pass.
 func TestStagingConclusionDropsAMemberWithAnUnreadMergeabilityAndAFailedRequirement(t *testing.T) {
