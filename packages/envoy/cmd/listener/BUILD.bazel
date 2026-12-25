@@ -42,6 +42,7 @@ go_library(
         "edge_repositories.go",
         "followed_wake.go",
         "gap_notice.go",
+        "i8446_forced_1755_hookvars.go",
         "issuer_health.go",
         "legacy_subjects_log.go",
         "legion_agents.go",
