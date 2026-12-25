@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -668,12 +669,14 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 		work    []string
 		count   int
 		changed bool
+		refusal string
 		clean   bool
 	}{
 		{name: "every commit an origin tip", work: []string{published, other}, count: 2, clean: true},
 		{name: "control: one commit origin lacks", work: []string{published, unpushed}, count: 2},
 		{name: "control: a changed working copy", work: []string{published}, count: 1, changed: true},
 		{name: "control: a list cut short of its count", work: []string{published}, count: 2},
+		{name: "control: a read again that fails for another reason", work: []string{published, other}, count: 2, refusal: "jj: the workspace is locked by another operation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -686,7 +689,8 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 				withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
 					for _, merged := range request.MergedHeads {
 						if len(merged) != 40 {
-							return shimwire.WorkspaceWorkResult{ID: request.ID, Error: "malformed frame: workspace-work mergedHeads 0, " + strconv.Quote(merged) + ", is not a commit id"}
+							refusal := cmp.Or(tc.refusal, "shimwire: malformed frame: workspace-work mergedHeads 0, "+strconv.Quote(merged)+", is not a commit id")
+							return shimwire.WorkspaceWorkResult{ID: request.ID, Error: refusal}
 						}
 					}
 					return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head, Changed: tc.changed, Count: tc.count, Commits: tc.work, SideHeads: true}
