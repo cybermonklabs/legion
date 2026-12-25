@@ -432,24 +432,35 @@ func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, serv
 		})
 		return queued
 	}
+	firstBefore := time.Now()
 	keystroke(from, "typed in time")
 	queuedOnRoom(1)
+	firstAfter := time.Now()
+	secondBefore := time.Now()
 	keystroke("typed in time", "typed after the close")
 	queued := queuedOnRoom(2)
+	secondAfter := time.Now()
 	state := service.lockExistingState(artifactID)
 	if state == nil {
 		t.Fatal("the room keeps no state while its appends are held, so it queued its two keystrokes on none")
 	}
 	inTime, late := queued[0].observed, queued[1].observed
 	inOrder := !inTime.IsZero() && !late.IsZero() && !inTime.After(late)
-	if inOrder {
-		queued[0].observed = late.Add(-time.Hour)
+	inBrackets := !inTime.Before(firstBefore) && !inTime.After(firstAfter) &&
+		!late.Before(secondBefore) && !late.After(secondAfter)
+	early := late.Add(-time.Hour)
+	if inOrder && inBrackets {
+		queued[0].observed = early
 	}
 	service.unlockState(artifactID, state)
 	if !inOrder {
 		t.Fatalf("the room observed its two keystrokes at %v and %v, want both set and in order: the gate compares those times with the close", inTime, late)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = $2 where key = $1`, "DOC-1", queued[0].observed.Add(-margin/2)); err != nil {
+	if !inBrackets {
+		t.Fatalf("the room observed its keystrokes at %v and %v, want within their send-to-queue intervals [%v, %v] and [%v, %v]",
+			inTime, late, firstBefore, firstAfter, secondBefore, secondAfter)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = $2 where key = $1`, "DOC-1", early.Add(-margin/2)); err != nil {
 		t.Fatalf("close issue DOC-1 half a close margin before the room observed its first keystroke: %v", err)
 	}
 	return queued

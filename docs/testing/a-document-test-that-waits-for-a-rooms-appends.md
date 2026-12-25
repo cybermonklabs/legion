@@ -26,7 +26,10 @@ For any other update on a browser's socket, a deletion among them, the wait is t
 A test that must not ask the room, or has no socket to ask on, delivers the room's update log itself (`observeRoomDoc`), which counts every update committed by then.
 
 A test of the close margin sets the times the append gate compares, never waits on the wall clock around them.
-`queueAKeystrokeEachSideOfTheClose` (`issue_open_test.go`), which `past-the-close-cut` (`dropped_update_answer_test.go`) also calls, holds the room's appends until the flush, types the second keystroke only once the room has counted the first, checks that the room observed both and in order, and moves the first keystroke's observed time an hour back.
+`queueAKeystrokeEachSideOfTheClose` (`issue_open_test.go`), which `past-the-close-cut` (`dropped_update_answer_test.go`) also calls, holds the room's appends until the flush and types the second keystroke only once the room has counted the first.
+Before moving either observation, it checks each original timestamp against Go-clock readings taken before its send and after the room has counted it, and checks that the observations are set and ordered.
+These inclusive brackets add no duration limit: scheduling delays widen them, so they may contain a small timestamp offset.
+The helper then moves the first keystroke's observed time an hour back.
 These four close-cut cases configure a one-hour margin through `Deps.CloseMargin` and close the issue half that margin before the first observation; other fixtures keep the default margin.
 The append gate admits an update while its age on Go's clock plus the margin is at least the time since the close on the database's clock (`observedBeforeClose`, `append_gate.go`), and it reads those two clocks a moment apart.
 The first keystroke stands 30 minutes after the close and needs the configured margin; the second stands 90 minutes after the close and is refused.
