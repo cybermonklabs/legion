@@ -3750,9 +3750,12 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	client := &http.Client{
 		Timeout:   time.Second,
 		Transport: dispatchTestClient.Transport.(*http.Transport).Clone(),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 	defer client.CloseIdleConnections()
-	ctx, cancel := context.WithCancel(testwait.Context(t))
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 	if err != nil {
@@ -3796,8 +3799,10 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 		}
 		return p.Output, false
 	})
+	if testwait.Receive(t, name+"'s last health probe to end", probe) {
+		t.Errorf("%s answered /healthz before it was stopped", name)
+	}
 	cancel()
-	answered := testwait.Receive(t, name+"'s last health probe to end", probe)
 	stopped := p.Cmd.Process.Signal(syscall.SIGTERM)
 	if stopped != nil && !errors.Is(stopped, os.ErrProcessDone) {
 		t.Fatalf("SIGTERM %s: %v", name, stopped)
@@ -3806,9 +3811,6 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	output := p.Output.String()
 	if code := p.Cmd.ProcessState.ExitCode(); stopped != nil && code != 1 {
 		t.Errorf("%s ended its wait for admission on its own and exited %d, want 1:\n%s", name, code, output)
-	}
-	if answered {
-		t.Errorf("%s answered /healthz before it was stopped", name)
 	}
 	if p.logged(`msg="dispatch: listening"`) {
 		t.Errorf("%s logged that it serves:\n%s", name, output)
@@ -4025,21 +4027,46 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 			NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary,
 		})
 	}
+	instanceID := func(p *dispatchProcess) string {
+		t.Helper()
+		lines := p.logLines(registeredLine)
+		if len(lines) != 1 {
+			t.Fatalf("Dispatch logged %d successful registrations, want 1:\n%s", len(lines), p.Output.String())
+		}
+		id := logAttributes(lines[0])["instance"]
+		if id == "" {
+			t.Fatalf("the registration names no instance: %s", lines[0])
+		}
+		return id
+	}
+	registryCtx := testwait.Context(t)
+	requireRegistry := func(want ...string) {
+		t.Helper()
+		var got []string
+		if err := pair.database.Pool.QueryRow(registryCtx,
+			`select array(select instance::text from server_processes order by server_processes.instance)`).Scan(&got); err != nil {
+			t.Fatalf("read the server process registry: %v", err)
+		}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("server_processes holds instances %v, want %v", got, want)
+		}
+	}
 	replace := func(process, peer *dispatchProcess, name, binary string) *dispatchProcess {
 		t.Helper()
 		process.Terminate(t)
 		process.WaitExit(t, "SIGTERM to "+name)
-		before := len(peer.Output.String())
+		survivor := instanceID(peer)
+		requireRegistry(survivor)
 		next := start(binary)
 		next.waitHealthy(t)
+		requireRegistry(survivor, instanceID(next))
 		both := outputs{{name, next}, {"the surviving process", peer}}
-		testwait.Until(t, "a build announcement pass to see both live processes", func() (fmt.Stringer, bool) {
-			for _, output := range [2]string{peer.Output.String()[before:], next.Output.String()} {
-				for line := range strings.Lines(output) {
-					if strings.Contains(line, "dispatch: read whether every live server process serves one build") &&
-						strings.Contains(line, "processes=2") {
-						return both, true
-					}
+		testwait.Until(t, "the replacement's build announcement pass to see both live processes", func() (fmt.Stringer, bool) {
+			const decision = `msg="dispatch: read whether every live server process serves one build"`
+			for line := range strings.Lines(next.Output.String()) {
+				if strings.HasSuffix(line, "\n") && strings.Contains(line, decision) && logAttributes(line)["processes"] == "2" {
+					return both, true
 				}
 			}
 			return both, false

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -580,6 +581,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		testwait.Receive(t, stage+": the initial document answer on the obsolete editor's socket", peer.Answers)
 		before := storedHead(t, pair, document)
 		update := writeLegacyTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
+		observeUntil := time.Now().Add(3 * time.Second)
 		probe := checkedPageCopy(t, storedState, checkedPageControlClient)
 		outcome, err := crdt.ApplyUpdateV1Outcome(probe, update, nil)
 		if err != nil || outcome.Parked || len(outcome.Integrated) == 0 {
@@ -596,6 +598,12 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		}
 		if pending := got.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
 			t.Errorf("%s: the room answered with parked content after the obsolete editor's edit: %+v", stage, pending)
+		}
+		testwait.Span(t, time.Until(observeUntil), "the ordered room answer only covers state already applied, "+
+			"and the server process runs outside synctest; a deferred write can reach the store after the answer")
+		head = storedHead(t, pair, document)
+		if head != before {
+			t.Errorf("%s: accepted incompatible task metadata from obsolete editor during the three-second observation (stored head %d before, %d after)", stage, before, head)
 		}
 		t.Logf("%s: editor=%s; stored head %d before the write, %d after", stage, scope, before, head)
 	}
