@@ -36,9 +36,13 @@ import (
 // the target (record.Target.String) and the profile's accounts and repositories: Create answers
 // that refusal before anybody is asked (checkTarget), and a release mints nothing for it. A
 // profile served from a github-installations secret (policy.TypeGitHubInstallations) hands over
-// tokens a minter made ahead of the request, which cannot be cut once they are minted, so a
-// target of it names its account alone, and one naming repositories is refused
-// (ErrTargetRepositoriesRefused).
+// tokens a minter made ahead of the request, which cannot be cut once they are minted, and the
+// release serves such a profile only a token whose own list is the profile's repositories. So a
+// target of it names its account alone, or exactly the repositories the profile names of that
+// account, which asks for no cut: a client that always names a repository, such as agent-secrets
+// github-session, can then use a profile of one repository. A target naming fewer of them, or any
+// repository of a profile that names none, is refused (ErrTargetRepositoriesRefused), and a target
+// naming a repository outside the profile is refused as any target outside a profile is.
 func gitHubScope(name string, served policy.Secret, target record.Target) (*secrets.GitHubScope, error) {
 	profile := served.Profile
 	if profile == nil || profile.GitHub == nil {
@@ -81,10 +85,7 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 	if len(target.Repositories) == 0 {
 		return scope, nil
 	}
-	if minted {
-		return nil, fmt.Errorf("%w: %s: name the account alone, --target %s", ErrTargetRepositoriesRefused, name, target.Account)
-	}
-	scope.Repositories = make([]string, 0, len(target.Repositories))
+	named := make([]string, 0, len(target.Repositories))
 	for _, entry := range target.Entries() {
 		if block.Repositories != nil {
 			at := slices.IndexFunc(reached, func(r string) bool { return strings.EqualFold(r, entry) })
@@ -93,10 +94,21 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 			}
 			entry = reached[at]
 		}
-		scope.Repositories = append(scope.Repositories, entry)
+		named = append(named, entry)
 	}
-	slices.Sort(scope.Repositories)
-	scope.Repositories = slices.Compact(scope.Repositories)
+	slices.Sort(named)
+	named = slices.Compact(named)
+	if minted {
+		if block.Repositories == nil {
+			return nil, fmt.Errorf("%w: %s: name the account alone, --target %s", ErrTargetRepositoriesRefused, name, target.Account)
+		}
+		if !slices.Equal(named, slices.Compact(slices.Sorted(slices.Values(reached)))) {
+			return nil, fmt.Errorf("%w: %s: name the account alone, --target %s, or every repository the profile names of it, %s",
+				ErrTargetRepositoriesRefused, name, target.Account, strings.Join(reached, ", "))
+		}
+		return scope, nil
+	}
+	scope.Repositories = named
 	return scope, nil
 }
 
