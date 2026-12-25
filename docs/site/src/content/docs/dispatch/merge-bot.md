@@ -219,8 +219,7 @@ admits current ready members or re-read beyond-size heads, not a head excluded b
 ### Where the bot's CI evidence comes from
 
 The bot reads a pull request's issue results only after Ready passed at the head its checks were read at.
-In legacy serving, the bot uses the merge window's snapshot of that head's checks, not a separate GitHub listing.
-After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, each `before_merge` check that CI proves (`ci_check`) instead reads Dispatch's CI record of that head.
+Each `before_merge` check that CI proves (`ci_check`) reads Dispatch's CI record of that head.
 It uses the same selection as the results routes and the stored check states and makes no GitHub check-run listing.
 Only the [CI intake](/legion/dispatch/server/ci-intake/) writes that record, from CI deliveries, repairs and backfill:
 
@@ -269,7 +268,7 @@ A fork's claim decides the fork's own issue, rank and readiness, and an unlinked
 For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
 If neither supplies a fact, the stored branch stays eligible.
 All three treat a pull request they know comes from a fork as having no branch.
-In event serving the results routes, `?at=` included, read the same record and answer a name it cannot decide `read_failed`.
+The results routes, `?at=` included, read the same record and answer a name it cannot decide `read_failed`.
 
 ## Mergeability freshness
 

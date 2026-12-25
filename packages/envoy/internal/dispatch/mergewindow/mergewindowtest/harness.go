@@ -636,7 +636,7 @@ func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
 // evaluator for Repo on a held fake clock.
 func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness {
 	t.Helper()
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)

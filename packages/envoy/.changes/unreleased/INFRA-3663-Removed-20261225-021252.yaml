@@ -1,0 +1,34 @@
+kind: Removed
+body: |-
+  Dispatch no longer runs the CI reconcile pass or the CI verify loop, and it always serves CI as
+  it did after `ci-lane serve`: the results routes, the check-state settler, the merge bot's gate
+  and the merge window read CI from Dispatch's CI record and list no check runs at GitHub for it.
+  `envoy-dispatch ci-lane serve` and `envoy-dispatch ci-lane legacy` are gone. In their place, after
+  each activation of the CI lane no head reads whole until a full `envoy-dispatch ci-backfill` run of
+  that activation records its completion (gap `lane_not_backfilled`, which touches every name); that
+  record marks owed the check states of every issue with an open pull request and wakes the merge
+  window. A run records it though some heads stay not whole, and its last line ends
+  `full backfill of activation <N> recorded`, `... recorded; <k> heads of <m> repositories it could
+  not read held` or `... not recorded: <why>`; a head whose status list a run stopped at 10 pages,
+  a head of a repository the run could not read (its token, a list read, or its installation
+  refused or stopped), and a head whose read stopped before its status list ended stay held on
+  their own (`head_before_activation`, kept by kind in `ci_lane_head_kind_holds`) until a later
+  run's cover, which ends only holds made before it. The run exits 1 for a repository it could not
+  read; a cut status list alone leaves its exit code 0. Every full read holds its head before its
+  first answer, reads the status list to its end and covers the head; the run counts only the
+  covers the CI intake recorded and exits 1 for any other. A run that met a failure of no one
+  repository (the database, the stream, a rate limit), or that the lane changed under, records
+  nothing and exits 1. Run no backfill while a Dispatch release rolls. A results read no
+  longer answers the case `github_unreadable`, and `/healthz` no longer lists
+  `github.ci_reconcile`. The `ci-reconcile` and `ci-verify` leases are gone, so the lease pool
+  holds 44 connections and a Dispatch process opens at most 136 (`store.LeasePoolSize`,
+  `store.ConnectionsPerProcess`). A listener with `ENVOY_CI_VERIFY=on` waits for a verification
+  no Dispatch process now answers, so run every listener with it off. The `ci_lane_serving` view,
+  its `serving` column, the `ci_reconcile_passes` table and the routes
+  `GET /api/v1/ci-reconcile/passes`, `GET /api/v2/ci-reconcile-passes` and the `ci-verification`
+  route stay for the release a rolling deploy runs beside; no process of
+  this build writes a pass. Deploy this release only after `ci-lane serve` has run for the
+  activation a full backfill covered and every listener runs with `ENVOY_CI_VERIFY` off.
+time: 2026-12-25T02:12:52Z
+custom:
+  Issue: INFRA-3663

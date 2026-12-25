@@ -225,8 +225,8 @@ the work that added it, and each runs that check's `run` and asserts its `negati
   `read_failed`, never the old head's pass), and a head the fake GitHub serves that Dispatch's own
   head record does not hold yet.
 
-When Dispatch serves event evidence, it reads a check CI proves from its own CI record, which its
-CI intake fills from the listener's copies of GitHub CI deliveries. The script
+Dispatch reads a check CI proves from its own CI record, which its CI intake fills from the
+listener's copies of GitHub CI deliveries. The script
 builds this checkout's listener and `fixturebuckets`, starts the listener on the server's bus with
 the copies on (`e2e/run-github-listener.sh`, `ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret of
 the run's own, and posts each head whole, signed: each run's `check_run`, its check suite's
@@ -236,11 +236,12 @@ as GitHub's do. A re-run adds the next attempt's `workflow_run` and each run's `
 waits until the server's CI intake has bound `dispatch-ci` (`ci_event_positions`) before the first
 post, and after each head until the intake has applied each delivery (`applied_deliveries`).
 
-Before the first post, the script seeds an already-serving generation in a test database with no
-CI lane controls. It sets the activation before the recorded GitHub times in the fixtures. This
-sets up a results-read test; it does not exercise the operator command or full backfill. If a
-control already exists, the script leaves it unchanged and fails unless it selects event evidence
-and predates the earliest GitHub fixture by more than five minutes.
+Before the first post, the script seeds an activation of the CI lane with its full backfill
+recorded, in a test database with no CI lane controls. It sets the activation before the recorded
+GitHub times in the fixtures. This sets up a results-read test; it does not exercise the operator
+command or the full backfill. If a control already exists, the script leaves it unchanged and fails
+unless it is an activation that has its full backfill recorded and predates the earliest GitHub
+fixture by more than five minutes.
 
 Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake
 GitHub the server reads), `DATABASE_URL` (the server's disposable test database),

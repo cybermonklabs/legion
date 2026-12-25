@@ -266,7 +266,7 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			var calls []githubrate.Call
 			counter.SetRecorder(func(call githubrate.Call) { calls = append(calls, call) })
 			sentBefore := len(fake.sent())
-			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(t.Context(), githubreads.DeliveryReconcile)
 			spent := errors.New("the local allowance is spent")
 			denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
 			if _, err := row.read(denied); !errors.Is(err, spent) {
@@ -551,7 +551,7 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 		t.Fatalf("control: Read was sent while the ledger held the installation: %v", sent)
 	}
 
-	attempted, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
+	attempted, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	body, status, header, err := client.ReadPastHold(attempted, token, "/repos/acme/web/actions/workflows?per_page=1")
 	if err != nil || status != http.StatusForbidden {
 		t.Fatalf("ReadPastHold = %d %q %v, want GitHub's 403 answered", status, body, err)

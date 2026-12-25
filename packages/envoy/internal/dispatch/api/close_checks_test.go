@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -83,79 +85,95 @@ func closeCheckStatus(t *testing.T, database *store.Store, issue, wantStatus str
 	}
 }
 
-type checkRunsFake struct {
-	mu    sync.Mutex
-	runs  map[string][]map[string]any
-	fault int
-	asked map[string]int
+type closeCheckCI struct {
+	record  *ciRecordRig
+	mu      sync.Mutex
+	inner   cievents.Reader
+	failAll bool
+	failing map[string]bool
+	asked   map[string]int
+	hold    func(context.Context)
 }
 
-func newCheckRunsFake() *checkRunsFake {
-	return &checkRunsFake{runs: map[string][]map[string]any{}, asked: map[string]int{}}
+func newCloseCheckCI(t *testing.T) *closeCheckCI {
+	return &closeCheckCI{record: newCIRecordRig(t), failing: map[string]bool{}, asked: map[string]int{}}
 }
 
-func (f *checkRunsFake) set(sha string, runs ...map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.runs[sha] = runs
+func (c *closeCheckCI) serve(t *testing.T, options testServerOptions) testServerOptions {
+	t.Helper()
+	if options.store == nil {
+		options.store = storetest.Open(t)
+	}
+	c.inner = cievents.StoreReader{Queryer: options.store.Pool}
+	options.ciRecord, options.ciEvidence = c.record, c
+	return options
 }
 
-func (f *checkRunsFake) failWith(status int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fault = status
+func (c *closeCheckCI) set(t *testing.T, sha string, runs ...map[string]any) {
+	t.Helper()
+	deliverCIRuns(t, c.record, closeCheckRepo, sha, runs)
 }
 
-func (f *checkRunsFake) reads(sha string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.asked[sha]
+func (c *closeCheckCI) fail(shas ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(shas) == 0 {
+		c.failAll = true
+	}
+	for _, sha := range shas {
+		c.failing[sha] = true
+	}
 }
 
-func (f *checkRunsFake) allReads() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (c *closeCheckCI) heal() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failAll, c.failing = false, map[string]bool{}
+}
+
+func (c *closeCheckCI) reads(sha string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.asked[sha]
+}
+
+func (c *closeCheckCI) allReads() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	total := 0
-	for _, asked := range f.asked {
+	for _, asked := range c.asked {
 		total += asked
 	}
 	return total
 }
 
-func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
-	sha := r.PathValue("sha")
-	f.mu.Lock()
-	f.asked[sha]++
-	fault, runs := f.fault, f.runs[sha]
-	f.mu.Unlock()
-	if fault != 0 {
-		w.WriteHeader(fault)
-		fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
-		return
+func (c *closeCheckCI) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	c.mu.Lock()
+	c.asked[sha]++
+	failed, hold, inner := c.failAll || c.failing[sha], c.hold, c.inner
+	c.mu.Unlock()
+	if hold != nil {
+		hold(ctx)
 	}
-	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
+	if failed {
+		return cievents.Head{}, errors.New("the database did not answer")
 	}
-	_, _ = w.Write(body)
+	return inner.Read(ctx, repo, sha)
 }
 
-func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc) (http.Handler, *store.Store, *server) {
+func closeCheckCIServed(t *testing.T, ci *closeCheckCI) (http.Handler, *store.Store) {
 	t.Helper()
 	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: serve})
-	options.stagedCI = true
-	handler, database, _, served := newRegisteredTestServer(t, options)
-	return handler, database, served
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	handler, database, _, _ := newRegisteredTestServer(t, ci.serve(t, options))
+	return handler, database
 }
 
-func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
+func resultsCloseCheckCI(t *testing.T) (http.Handler, *store.Store, *closeCheckCI) {
 	t.Helper()
-	fake := newCheckRunsFake()
-	handler, database, _ := closeCheckRunsServed(t, fake.serve)
-	return handler, database, fake
+	ci := newCloseCheckCI(t)
+	handler, database := closeCheckCIServed(t, ci)
+	return handler, database, ci
 }
 
 func TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks(t *testing.T) {
@@ -182,22 +200,25 @@ func TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks(t *testi
 
 func TestAnIssueWithNoMergedPullRequestReadsNoCheck(t *testing.T) {
 	t.Parallel()
-	github := &linkedGitHub{}
-	handler, database, _ := linkedRepositoriesGitHubWith(t, github, testServerOptions{stagedCI: true})
+	github, ci := &linkedGitHub{}, newCloseCheckCI(t)
+	handler, database, _ := linkedRepositoriesGitHubWith(t, github, ci.serve(t, testServerOptions{}))
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Open pull request with a CI check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 12, state: "open", issue: issue})
 
-	before := len(github.requests())
+	head := fmt.Sprintf("%040d", 12)
+	before := ci.reads(head)
 	readResults(t, handler, issue)
-	requests := github.requests()
-	want := "GET /repos/" + closeCheckRepo + "/commits/" + fmt.Sprintf("%040d", 12) + "/check-runs"
-	if !slices.Contains(requests[before:], want) {
-		t.Fatalf("results asked GitHub for %v, want %s", requests[before:], want)
+	if ci.reads(head) == before {
+		t.Fatalf("results read no CI record of %s", head)
 	}
 
+	reads, requests := ci.allReads(), len(github.requests())
 	requireTaken(t, "close with only an open pull request", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
-	if got := github.requests()[len(requests):]; len(got) != 0 {
+	if got := ci.allReads() - reads; got != 0 {
+		t.Errorf("close read the CI record %d times, want none", got)
+	}
+	if got := github.requests()[requests:]; len(got) != 0 {
 		t.Errorf("close asked GitHub for %v, want no request", got)
 	}
 	closeCheckStatus(t, database, issue, "done", true)
@@ -343,14 +364,14 @@ func TestAStatusChangeDryRunCarryingTheRequestsLinkAnswersTheBasisRefusal(t *tes
 
 func TestAChangedCloseBasisTakesPrecedenceOverAnUnreadableCurrentCheck(t *testing.T) {
 	t.Parallel()
-	handler, database, github := resultsGitHubCheckRuns(t)
+	handler, database, ci := resultsCloseCheckCI(t)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Change a basis with an unreadable CI check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	head := closeCheckStoredMerge(t, database, issue)
 	writePullRequestHeads(t, database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
-	github.failWith(http.StatusBadGateway)
+	ci.fail()
 	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusServiceUnavailable, closeCheckUnreadable, "k1 (unknown, read_failed)")
-	before := github.reads(head)
+	before := ci.reads(head)
 	stored := parityStored(t, database)
 
 	for _, route := range []struct {
@@ -373,7 +394,7 @@ func TestAChangedCloseBasisTakesPrecedenceOverAnUnreadableCurrentCheck(t *testin
 			}
 		})
 	}
-	if got := github.reads(head); got != before {
+	if got := ci.reads(head); got != before {
 		t.Errorf("basis refusals read current CI check %d times, want none", got-before)
 	}
 	if got := parityStored(t, database); got != stored {
@@ -515,22 +536,22 @@ func TestAReopenIsNotJudgedByTheChecks(t *testing.T) {
 
 func TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks(t *testing.T) {
 	t.Parallel()
-	handler, database, github := resultsGitHubCheckRuns(t)
+	handler, database, ci := resultsCloseCheckCI(t)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Closed before the merge and pending job were known").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	requireTaken(t, "close before learning the merge or check", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	head := closeCheckStoredMerge(t, database, issue)
-	github.set(head, pendingRun(12, ciCheckRun, "in_progress"))
+	ci.set(t, head, pendingRun(12, ciCheckRun, "in_progress"))
 
-	before := github.allReads()
+	before := ci.allReads()
 	answer := closeCheckPatch(t, handler, issue, "done")
-	if got := github.allReads() - before; got != 0 {
-		t.Errorf("repeat close read %d GitHub check-run pages, want none", got)
+	if got := ci.allReads() - before; got != 0 {
+		t.Errorf("repeat close read the CI record %d times, want none", got)
 	}
-	beforeHead := github.reads(head)
+	beforeHead := ci.reads(head)
 	check := checkOf(t, readResults(t, handler, issue), "k1")
-	if github.reads(head) == beforeHead {
-		t.Fatalf("control: results did not ask GitHub for check runs at %s", head)
+	if ci.reads(head) == beforeHead {
+		t.Fatalf("control: results did not read the CI record at %s", head)
 	}
 	assertCI(t, check, ciCheckRun, model.CIStateNoResult, "not_completed", ciUnconcludedLineOf("k1", ciCheckRun, "not_completed"))
 
@@ -559,29 +580,29 @@ func TestTheOutageEndClosesAnIssueWithNoChecks(t *testing.T) {
 
 func TestACloseIsRefusedWhileACICheckCannotBeRead(t *testing.T) {
 	t.Parallel()
-	handler, database, github := resultsGitHubCheckRuns(t)
+	handler, database, ci := resultsCloseCheckCI(t)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with an unreadable CI check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	head := closeCheckStoredMerge(t, database, issue)
-	github.failWith(http.StatusBadGateway)
+	ci.fail()
 
-	before := github.reads(head)
+	before := ci.reads(head)
 	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusServiceUnavailable, closeCheckUnreadable,
 		"k1 (unknown, read_failed)", "Retry the close", "dispatch results --issue "+issue, "remove from its Verification document")
-	if github.reads(head) == before {
-		t.Errorf("close did not ask GitHub for check runs at %s", head)
+	if ci.reads(head) == before {
+		t.Errorf("close did not read the CI record at %s", head)
 	}
 	closeCheckStatus(t, database, issue, "triage", false)
 }
 
 func TestACloseWithAnUnreadableAndAFailingCheckIsRefused409(t *testing.T) {
 	t.Parallel()
-	handler, database, github := resultsGitHubCheckRuns(t)
+	handler, database, ci := resultsCloseCheckCI(t)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with unreadable and failing checks").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept)+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
 	head := closeCheckStoredMerge(t, database, issue)
 	closeCheckResult(t, handler, issue, "k2", "fail", head)
-	github.failWith(http.StatusBadGateway)
+	ci.fail()
 
 	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing,
 		"k1 (unknown, read_failed)", "k2 (no, fail)")
@@ -599,24 +620,12 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 		{"one read fails and the other reports failure", "no", "fail", "k1 (no)", closeCheckNotPassing, http.StatusConflict},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			unread, other := newCheckRunsFake(), newCheckRunsFake()
-			unread.failWith(http.StatusBadGateway)
+			ci := newCloseCheckCI(t)
+			ci.fail(unreadHead)
 			if row.otherReason == "read_failed" {
-				other.failWith(http.StatusBadGateway)
-			} else {
-				other.set(otherHead, completedRun(14, ciCheckRun, "failure"))
+				ci.fail(otherHead)
 			}
-			handler, database, _ := closeCheckRunsServed(t,
-				func(w http.ResponseWriter, r *http.Request) {
-					switch r.PathValue("sha") {
-					case unreadHead:
-						unread.serve(w, r)
-					case otherHead:
-						other.serve(w, r)
-					default:
-						http.NotFound(w, r)
-					}
-				})
+			handler, database := closeCheckCIServed(t, ci)
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, row.name).Key
 			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 			closeCheckStoredMerge(t, database, issue)
@@ -624,6 +633,9 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 				pullRequestHead{repo: closeCheckRepo, number: 13, state: "open", issue: issue},
 				pullRequestHead{repo: closeCheckRepo, number: 14, state: "open", issue: issue},
 			)
+			if row.otherReason != "read_failed" {
+				ci.set(t, otherHead, completedRun(14, ciCheckRun, "failure"))
+			}
 
 			stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands
 			if stands.Answer != row.otherAnswer || stands.Reason != "" || len(stands.Subjects) != 2 {
@@ -659,7 +671,7 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 		{"503", ciCheckKept, closeCheckUnreadable, "unknown, read_failed", http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			handler, database, github := resultsGitHubCheckRuns(t)
+			handler, database, ci := resultsCloseCheckCI(t)
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with twelve unpassed checks").Key
 			var doc strings.Builder
 			order := []string{"k4", "k12", "k2", "k5", "k1", "k7", "k8", "k10", "k3", "k6", "k9", "k11"}
@@ -670,7 +682,7 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 			closeCheckDocument(t, handler, issue, doc.String())
 			closeCheckStoredMerge(t, database, issue)
 			if row.status == http.StatusServiceUnavailable {
-				github.failWith(http.StatusBadGateway)
+				ci.fail()
 			}
 
 			message := closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), row.status, row.code,
@@ -881,31 +893,28 @@ func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 	closeCheckStatus(t, database, issue, "triage", false)
 }
 
-func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
+func TestCloseRechecksResultChangedWhileReadingCI(t *testing.T) {
 	t.Parallel()
-	fake := newCheckRunsFake()
+	ci := newCloseCheckCI(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var armed atomic.Bool
-	handler, database, served := closeCheckRunsServed(t,
-		func(w http.ResponseWriter, r *http.Request) {
-			if armed.CompareAndSwap(true, false) {
-				close(entered)
-				select {
-				case <-release:
-				case <-r.Context().Done():
-					return
-				}
+	ci.hold = func(ctx context.Context) {
+		if armed.CompareAndSwap(true, false) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
 			}
-			fake.serve(w, r)
-		})
-	holdCIReadBounds(t, served)
+		}
+	}
+	handler, database := closeCheckCIServed(t, ci)
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
 
-	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Result changes during the GitHub read").Key
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Result changes during the CI read").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("job", ciCheckKept)+"\n"+ciCheckBlock("manual", ciCheckOrdinary))
 	head := closeCheckStoredMerge(t, database, issue)
-	fake.set(head, completedRun(91, ciCheckRun, "success"))
+	ci.set(t, head, completedRun(91, ciCheckRun, "success"))
 	closeCheckResult(t, handler, issue, "manual", "pass", head)
 	initial := readResults(t, handler, issue)
 	for _, id := range []string{"job", "manual"} {
@@ -920,9 +929,9 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 	select {
 	case <-entered:
 	case response := <-closes:
-		t.Fatalf("close did not reach GitHub: %d %s", response.Code, response.Body.String())
+		t.Fatalf("close did not reach its CI read: %d %s", response.Code, response.Body.String())
 	case <-ctx.Done():
-		t.Fatal("close did not reach the held GitHub read")
+		t.Fatal("close did not reach the held CI read")
 	}
 
 	closeCheckResult(t, handler, issue, "manual", "fail", head)
@@ -933,7 +942,7 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 	closeCheckStatus(t, database, issue, "triage", false)
 	resume()
 
-	answer := testwait.Receive(t, "the close to answer after its GitHub read was released", closes)
+	answer := testwait.Receive(t, "the close to answer after its CI read was released", closes)
 	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "manual (unknown, pass_and_fail)")
 	closeCheckStatus(t, database, issue, "triage", false)
 }

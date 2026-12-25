@@ -327,7 +327,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/store.go": {
 		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
-	"internal/dispatch/delivery/window_checks.go": {
+	"internal/dispatch/delivery/window_checks.go": { // kept for one release: ci-polling-loops
 		"recordLegacyWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_event_checks.go": {
 		"recordWindowObservation": {{"from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},

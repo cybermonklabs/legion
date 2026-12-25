@@ -46,7 +46,13 @@ func init() { Register(CheckSuiteHandler()) }
 //
 // Version 2 adds the stub rows, which it derives from no stored row.
 func CheckSuiteHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 2, Apply: applyCheckSuite, Lock: lockCheckSuites}
+	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 2, Apply: applyCheckSuite, Lock: lockCheckSuites,
+		Head: checkSuiteHead}
+}
+
+func checkSuiteHead(msg Message) (Target, bool) {
+	in, err := incomingSuiteOf(msg)
+	return Target{Repo: in.repo, RepoID: in.repoID, SHA: in.sha, Object: in.id}, err == nil
 }
 
 func lockCheckSuites(ctx context.Context, tx pgx.Tx, msgs []Message) error {
@@ -54,6 +60,9 @@ func lockCheckSuites(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	for _, msg := range msgs {
 		if in, err := incomingSuiteOf(msg); err == nil {
 			ids = append(ids, in.id)
+		}
+		if r, ok := parkedRead(msg); ok && r.Kind == contracts.GithubCheckSuite {
+			ids = append(ids, r.ObjectID)
 		}
 	}
 	if len(ids) == 0 {
@@ -286,6 +295,7 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 			return incomingSuite{}, fmt.Errorf("the marker names check suite %q of %q", marker.ObjectID, marker.Repository)
 		}
 		in.id, in.repo, in.sha, in.marker = id, clean(marker.Repository), clean(marker.HeadSHA), true
+		in.repoID = markerRepositoryID(marker.RepositoryID)
 		return in, nil
 	}
 	suite, ok, err := top.object("check_suite")

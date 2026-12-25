@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -61,13 +62,76 @@ type Applied struct {
 func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged }
 
 // Handler applies one kind; several may register on a kind, each under its own effect name, the
-// claim of a message's apply in applied_deliveries (delivery_id, effect).
+// claim of a message's apply in applied_deliveries (delivery_id, effect). Head, where set, answers
+// what a message of the kind writes (Target). The intake takes the locks of each object and then of
+// each head a transaction's messages name before any row lock (lockHeads).
 type Handler struct {
 	Kind, Effect string
 	Version      int
 	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 	Rederive     func(ctx context.Context, pool *store.Pool) error
 	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
+	Head         func(msg Message) (Target, bool)
+}
+
+// A Target is what a message writes: the head whose CI rows or holds it writes, its repository's
+// name (Repo), GitHub's id of the repository where the message names it (RepoID, 0 where it does
+// not) and its commit (SHA), and GitHub's id of the object of the handler's kind whose row it
+// writes (Object, 0 for a status, whose row its head and context key).
+type Target struct {
+	Repo   string
+	RepoID int64
+	SHA    string
+	Object int64
+}
+
+type headKey struct {
+	repo   string
+	repoID int64
+	sha    string
+}
+
+func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Message) error {
+	var heads []headKey
+	var objects []objectKey
+	add := func(repo string, repoID int64, sha string) {
+		if repo = clean(repo); repo != "" && clean(sha) != "" {
+			heads = append(heads, headKey{repo: repo, repoID: repoID, sha: clean(sha)})
+		}
+	}
+	write := func(kind string, id int64, repo string, repoID int64, sha string) {
+		objects = append(objects, objectKey{kind: kind, id: id, repo: clean(repo), repoID: repoID, sha: clean(sha)})
+	}
+	for _, msg := range msgs {
+		if r := msg.Receipt; r != nil {
+			id := int64(0)
+			if r.Repository.ID <= math.MaxInt64 {
+				id = int64(r.Repository.ID)
+			}
+			add(r.Repository.FullName, id, r.HeadSHA)
+		}
+		if r := msg.Repair; r != nil {
+			add(r.Repo, 0, r.HeadSHA)
+			if r.ObjectID > 0 {
+				write(r.Kind, r.ObjectID, r.Repo, 0, r.HeadSHA)
+			}
+		}
+		for _, handler := range registry.Handlers(msg.Kind) {
+			if handler.Head == nil {
+				continue
+			}
+			if target, ok := handler.Head(msg); ok {
+				add(target.Repo, target.RepoID, target.SHA)
+				if target.Object > 0 {
+					write(handler.Kind, target.Object, target.Repo, target.RepoID, target.SHA)
+				}
+			}
+		}
+	}
+	if err := lockObjectKeys(ctx, tx, objects); err != nil {
+		return err
+	}
+	return lockHeadKeys(ctx, tx, heads, objects, true)
 }
 
 func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {
@@ -286,9 +350,13 @@ type parkedRow struct {
 }
 
 // Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, and marks owed in
-// it the check states of the issues at each head the rows changed (MarkOwed). An error other than a
-// row's own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch
-// back, leaving every row as it was.
+// it the check states of the issues at each head the rows changed (MarkOwed). Once it has claimed
+// its parked rows, which only a replay locks and every other replay skips, and before any row of
+// the CI record, it takes the hold locks of each head its rows name as ApplyBatch takes them
+// (lockHeads), and then each kind's Lock over its rows, so it locks the record's rows in the order a
+// live batch does and never deadlocks with a batch, a retry or a hold. An error other than a row's
+// own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch back,
+// leaving every row as it was.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (ReplayOutcome, error) {
 	outcome := ReplayOutcome{Applied: map[string]int{}}
 	kinds := r.registry.Kinds()
@@ -305,6 +373,18 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
+	messages := make([]decoded, len(parked))
+	msgs := make([]Message, len(parked))
+	for i, row := range parked {
+		messages[i] = decodeRaw(row.raw())
+		msgs[i] = messages[i].msg
+	}
+	if err := lockHeads(ctx, tx, r.registry, msgs); err != nil {
+		return outcome, err
+	}
+	if err := lockBatch(ctx, tx, r.registry, messages); err != nil {
+		return outcome, err
+	}
 	var applied []Applied
 	for _, row := range parked {
 		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &applied); err != nil {
@@ -341,12 +421,16 @@ func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]p
 	return parked, rows.Err()
 }
 
-func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied) (waiting bool, err error) {
-	msg, err := Decode(Raw{
+func (row parkedRow) raw() Raw {
+	return Raw{
 		Stream:  parkedStream(row.subject),
 		Subject: row.subject, Data: []byte(row.payload), StreamEpoch: row.key.epoch, StreamSeq: row.key.seq,
 		PublishedAt: row.published,
-	})
+	}
+}
+
+func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied) (waiting bool, err error) {
+	msg, err := Decode(row.raw())
 	if err != nil {
 		outcome.Poisoned++
 		return false, setParked(ctx, tx, row.key, ParkedUndecodable, err)

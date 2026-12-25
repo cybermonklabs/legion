@@ -43,17 +43,22 @@ func (r backfillRequest) String() string {
 }
 
 type fakeInstallation struct {
-	id      int64
-	limit   int
-	answers int
-	omit    map[int]string
-	low     map[int]time.Duration
+	id          int64
+	limit       int
+	answers     int
+	omit        map[int]string
+	low         map[int]time.Duration
+	mint        int
+	limitStatus int
+	lost        map[string]bool
 }
 
 type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
 	statuses                   []map[string]any
 	failPage                   int
+	failList                   string
+	failStatus                 int
 }
 
 type backfillGitHub struct {
@@ -120,7 +125,7 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
 		owned := g.installations[parts[1]]
-		if owned == nil {
+		if owned == nil || owned.lost[parts[2]] {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -128,6 +133,10 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "app" && parts[3] == "access_tokens":
 		for owner, owned := range g.installations {
 			if strconv.FormatInt(owned.id, 10) == parts[2] {
+				if owned.mint != 0 {
+					writeBackfillFailure(w, owned.mint)
+					return
+				}
 				w.WriteHeader(http.StatusCreated)
 				fmt.Fprintf(w, `{"token":"ghs_%s","expires_at":%q}`, owner, time.Now().Add(time.Hour).Format(time.RFC3339))
 				return
@@ -136,12 +145,18 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	case inst == nil:
 		githubtest.Unexpected(g.t, w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit" && inst.limitStatus != 0:
+		writeBackfillFailure(w, inst.limitStatus)
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
 		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":1,"remaining":%d}}}`, inst.limit, inst.limit-1)
 	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits":
 		head := g.heads[parts[4]]
 		if head == nil {
 			head = &fakeHead{}
+		}
+		if head.failList != "" && parts[5] == head.failList {
+			writeBackfillFailure(w, head.failStatus)
+			return
 		}
 		switch parts[5] {
 		case "check-runs":
@@ -162,6 +177,15 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
+}
+
+func writeBackfillFailure(w http.ResponseWriter, status int) {
+	message := "Server Error"
+	if status == http.StatusForbidden {
+		message = "API rate limit exceeded for installation ID 7."
+	}
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `{"message":%q}`, message)
 }
 
 func (g *backfillGitHub) rateHeaders(header http.Header, inst *fakeInstallation, request backfillRequest) {
@@ -327,8 +351,8 @@ func (r *backfillRig) startIntake() {
 func (r *backfillRig) activateLongAgo() {
 	r.t.Helper()
 	if _, err := r.db.Pool.Exec(context.Background(), `insert into ci_lane_controls
-		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (1, 'activate', 'rig-long-ago', 'rig', '2000-01-01T00:00:00Z', 0, 0, 'lane-control:1:rig-long-ago', '{}')`); err != nil {
+		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
+		values (1, 'activate', 'rig-long-ago', 'rig', '2000-01-01T00:00:00Z', 0, 0, 'lane-control:1:rig-long-ago', '{}', clock_timestamp())`); err != nil {
 		r.t.Fatalf("record the lane's activation: %v", err)
 	}
 }
@@ -393,12 +417,12 @@ func (r *backfillRig) run(args ...string) (int, string) {
 	return code, out.String()
 }
 
-var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*)`)
+var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) covers the CI intake did not record, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*?); (full backfill of activation \d+ (?:recorded(?:; \d+ heads of \d+ repositories it could not read held)?|not recorded: .*))`)
 
 type backfillLastLine struct {
-	started, lastCall                                                                                      string
-	listed, read, wholeBefore, covered, held, published, calls, notWhole, running, noCI, unreached, capped int
-	window, installations                                                                                  string
+	started, lastCall                                                                                                  string
+	listed, read, wholeBefore, covered, unrecorded, held, published, calls, notWhole, running, noCI, unreached, capped int
+	window, installations, completion                                                                                  string
 }
 
 func lastLine(t *testing.T, out string) backfillLastLine {
@@ -412,9 +436,9 @@ func lastLine(t *testing.T, out string) backfillLastLine {
 		return v
 	}
 	return backfillLastLine{
-		started: match[1], lastCall: match[2], listed: n(3), read: n(4), wholeBefore: n(5), covered: n(6), held: n(7), published: n(8),
-		calls: n(9), notWhole: n(10), running: n(11), noCI: n(12), unreached: n(13), capped: n(14), window: strings.TrimSpace(match[15]),
-		installations: match[16],
+		started: match[1], lastCall: match[2], listed: n(3), read: n(4), wholeBefore: n(5), covered: n(6), unrecorded: n(7), held: n(8),
+		published: n(9), calls: n(10), notWhole: n(11), running: n(12), noCI: n(13), unreached: n(14), capped: n(15),
+		window: strings.TrimSpace(match[16]), installations: match[17], completion: match[18],
 	}
 }
 

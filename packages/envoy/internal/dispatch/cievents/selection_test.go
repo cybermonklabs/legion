@@ -338,7 +338,7 @@ func TestEachGapReasonIsWorded(t *testing.T) {
 		{SuiteID: 9001, Reason: GapNoWorkflowRun}, {SuiteID: 9001, Reason: GapAttemptMissing},
 		{SuiteID: 9001, Reason: GapSuiteShort}, {SuiteID: 9001, Reason: GapRepairGaveUp},
 		{Name: "ci/lint", Reason: GapStatusBeforeLaneGap}, {Name: "ci/lint", Reason: GapBodyOmitted},
-		{Reason: GapLaneNotActive}, {Reason: GapLaneSuspended}, {Reason: GapHeadBeforeActivation},
+		{Reason: GapLaneNotActive}, {Reason: GapLaneSuspended}, {Reason: GapLaneNotBackfilled}, {Reason: GapHeadBeforeActivation},
 		{SuiteID: 9001, Reason: GapBeforeActivation}, {SuiteID: 9001, Name: "lint", Reason: GapBeforeActivation},
 		{Name: "ci/lint", Reason: GapBeforeActivation},
 	} {

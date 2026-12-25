@@ -280,10 +280,9 @@ const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
 export async function activateCILane(): Promise<void> {
   await sql(
     `insert into ci_lane_controls
-       (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+       (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
      values (1, 'activate', 'e2e-long-ago', 'e2e', '${ciLaneActivatedAt}', 0, 0,
-       'lane-control:1:e2e-long-ago', '{}', clock_timestamp(), true)`,
-    `select pg_notify('dispatch_ci_serving', '')`
+       'lane-control:1:e2e-long-ago', '{}', clock_timestamp())`
   );
 }
 

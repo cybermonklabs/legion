@@ -198,22 +198,6 @@ type CIHead struct {
 	SHA    string `json:"sha"`
 }
 
-// CIVerifyRequest identifies the exact listener claim and bucket revision Dispatch must answer.
-type CIVerifyRequest struct {
-	Head     CIHead
-	Revision uint64
-	Episode  uint64
-	Stream   int64
-	ClaimID  string
-}
-
-// CIReadRequest names a quiet head the listener asks Dispatch to read again.
-type CIReadRequest struct {
-	Head     CIHead
-	Revision uint64
-	Created  time.Time
-}
-
 // RepositoryIDs is GitHub's ids of the repository a delivery names (githubRepositoryIDs): its
 // numeric id in decimal and its GraphQL node id, each empty where the delivery gives none. A
 // renamed repository keeps both under its new name, and a repository made later under an old name

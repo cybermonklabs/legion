@@ -89,7 +89,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the head it was read at. One selection decides each check at each head, as the check-state settler " +
 			"and the merge bot gate decide it from the same record, which only the CI lane's events write " +
 			"(GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs of " +
-			"them and the backfill) when event serving is enabled. In that mode the read sends GitHub no request for CI; legacy mode can still read CI from GitHub. A run Dispatch writes itself is " +
+			"them and the backfill). The read sends GitHub no request for CI. A run Dispatch writes itself is " +
 			"never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the server " +
 			"names one, and the merge window's approval check by its App where the server names both. A run " +
 			"of a name counts only by the CI App of that name: " +
@@ -130,8 +130,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"record touches (two completed states of a run that no read of GitHub settled, a delivery the CI lane " +
 			"carried without its body, an expired copy whose repair is unreadable, a check suite whose completion, " +
 			"workflow run, attempts or runs the record lacks, a fact made before the CI lane's latest activation " +
-			"that no backfill read since covered, or no activation of the lane, or its suspension, which touches " +
-			"every name) reads unread for read_failed whatever its runs say, " +
+			"that no backfill read since covered, or no activation of the lane, its suspension, or a latest " +
+			"activation with no recorded full backfill, which touches every name) reads unread for read_failed " +
+			"whatever its runs say, " +
 			"and its detail names the gap, where a gap of a suite the record knows touches only a name whose CI " +
 			"App is that suite's App; so does every name at a head the record holds no row of, or only commit " +
 			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. A name the record " +

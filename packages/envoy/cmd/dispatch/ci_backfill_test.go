@@ -63,22 +63,29 @@ func (r *backfillRig) heldStatus(sha, name string) heldStatus {
 	return status
 }
 
-func (r *backfillRig) whole(sha string) bool {
+func (r *backfillRig) record(sha string) cievents.Head {
 	r.t.Helper()
 	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
 	if err != nil {
 		r.t.Fatalf("read the record of %s: %v", sha, err)
 	}
-	return head.Known && head.Whole()
+	return head
+}
+
+func (r *backfillRig) whole(sha string) bool {
+	r.t.Helper()
+	head := r.record(sha)
+	return head.Known && len(backfillGaps(head)) == 0
 }
 
 func (r *backfillRig) known(sha string) bool {
 	r.t.Helper()
-	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
-	if err != nil {
-		r.t.Fatalf("read the record of %s: %v", sha, err)
-	}
-	return head.Known
+	return r.record(sha).Known
+}
+
+func (r *backfillRig) laneNotBackfilled(sha string) bool {
+	r.t.Helper()
+	return slices.Contains(r.record(sha).Missing, cievents.Gap{Reason: cievents.GapLaneNotBackfilled})
 }
 
 func (r *backfillRig) recordSnapshot() string {
@@ -339,10 +346,10 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 }
 
 // The backfill publishes each context's newest status alone, the first status of it the list
-// names. A held context seen on page 1 of a 2-page list stops the read there; a list read to its
-// end, whose ci/a has three statuses (900 the newest, then 899, then 100 on page 2), still
-// publishes one status of ci/a: four statuses in all, ci/a and ci/other at each head. Mutant: every
-// status of a context published (more than four; fails).
+// names. A --statuses-only read of a head whose held context it sees on page 1 of a 2-page list
+// stops there; a list read to its end, whose ci/a has three statuses (900 the newest, then 899,
+// then 100 on page 2), still publishes one status of ci/a: four statuses in all, ci/a and ci/other
+// at each head. Mutant: every status of a context published (more than four; fails).
 func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -367,7 +374,7 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig.github.head(stopped, &fakeHead{statuses: list()})
 	rig.github.head(whole, &fakeHead{statuses: list()})
 	rig.recordGap()
-	code, out := rig.run("--steady-hour", "acme=5400")
+	code, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -472,8 +479,8 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 }
 
 // A cold-start head, whose record holds no row and so no context, has its status list read to the
-// end: three pages, with contexts found only on pages 2 and 3 published too. A list of 12 pages
-// is read to its 10th and counted in <p>.
+// end: three pages, with contexts found only on pages 2 and 3 published too, and then the head's
+// cover. A list of 12 pages is read to its 10th, counted in <p>, and covers nothing.
 func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	for _, c := range []struct {
 		name              string
@@ -481,7 +488,7 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 		pages             string
 		published, capped int
 	}{
-		{"three pages", 250, "[1 2 3]", 3, 0},
+		{"three pages", 250, "[1 2 3]", 4, 0},
 		{"twelve pages", 1150, "[1 2 3 4 5 6 7 8 9 10]", 10, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {

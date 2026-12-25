@@ -28,8 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-func (startup *startupState) startGitHubLoops() func() {
-	stopCIPolling := func() {}
+func (startup *startupState) startGitHubLoops() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
@@ -89,22 +88,6 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	if startup.ciPollingAvailable {
-		pollCtx, cancel := context.WithCancel(ctx)
-		stopped := make(chan struct{})
-		var endWatch func(time.Time)
-		go func() {
-			defer close(stopped)
-			endWatch = startup.runLegacyCIPolling(pollCtx, recordGitHubRead)
-		}()
-		stopCIPolling = func() {
-			cancel()
-			<-stopped
-			if endWatch != nil {
-				endWatch(startup.exitDeadline)
-			}
-		}
-	}
 	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open the merge-state reader", "error", err)
@@ -124,7 +107,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	case len(mergeWindow) > 0:
 		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
-			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
+			WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos)
 		if natsClient != nil {
@@ -216,7 +199,6 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
-	return stopCIPolling
 }
 
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter) (*githubapp.CancelClient, error) {

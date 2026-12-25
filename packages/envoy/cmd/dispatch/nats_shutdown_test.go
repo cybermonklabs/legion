@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -15,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -171,89 +167,6 @@ func isolatePublisherCloseBuffer(t *testing.T, conn *natsgo.Conn) {
 	}
 	reflect.NewAt(buf.Type(), buf.Addr().UnsafePointer()).Elem().SetBytes(nil)
 	bw.Set(writer)
-}
-
-//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
-func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
-	testnats.RequireSocketQueues(t)
-	_, url := testnats.Start(t)
-	makeCIStateBucket(t, url)
-	hold := testnats.StartHandshakeHold(t, url)
-	publisher := connectDispatchPublisher(t, url, hold.URL())
-	conn := publisher.Connection()
-
-	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	logger := logging.NewWithWriter("dispatch", &logged)
-	requests := cistore.NewVerifyWatch(logger)
-	writer, err := cistore.OpenWriter(conn, publisher.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("open the CI writer on Dispatch's publisher: %v", err)
-	}
-	if _, err := writer.VerifyRequests(t.Context()); err != nil {
-		t.Fatalf("start and follow the real CI verify requests watch: %v", err)
-	}
-	hold.HoldStalledWrite(t, conn)
-	if t.Failed() {
-		return
-	}
-
-	fake := clocktest.New(time.Time{})
-	reserveAt := fake.Now().Add(time.Second)
-	entered, ended := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(ended)
-		endCIVerifyWatch(fake, func(ctx context.Context) {
-			close(entered)
-			requests.End(ctx)
-		}, reserveAt)
-	}()
-	testwait.Receive(t, "CI verify watch to start ending", entered)
-	reachExitBound(t, fake, reserveAt, ended)
-	testnats.RequireLockHeld(t, conn)
-}
-
-//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
-func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
-	release, entered := make(chan struct{}), make(chan struct{})
-	defer close(release)
-	var logged logtest.Recorder
-	logtest.SetDefault(t, &logged)
-	fake := clocktest.New(time.Time{})
-	due := fake.Now().Add(time.Second)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		endCIVerifyWatch(fake, func(context.Context) {
-			close(entered)
-			<-release
-		}, due)
-	}()
-	testwait.Receive(t, "the watch's still-blocked End call to begin", entered)
-	reachExitBound(t, fake, due, done)
-	cause, _ := oneShutdownWarning(t, &logged)["error"].Any().(error)
-	if !errors.Is(cause, context.DeadlineExceeded) {
-		t.Errorf("watch timeout cause = %v, want context deadline exceeded", cause)
-	}
-}
-
-//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
-func TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline(t *testing.T) {
-	var logged logtest.Recorder
-	logtest.SetDefault(t, &logged)
-	fake := clocktest.New(time.Time{})
-	deadline := fake.Now().Add(-time.Second)
-	entered := make(chan struct{})
-	endCIVerifyWatch(fake, func(context.Context) { close(entered) }, deadline)
-	select {
-	case <-entered:
-		t.Fatal("Dispatch tried to end the watch after the exit deadline")
-	default:
-	}
-	warning := oneShutdownWarning(t, &logged)
-	if value := warning["deadline"]; value.Kind() != slog.KindTime || !value.Time().Equal(deadline) {
-		t.Fatalf("watch skip deadline = %v, want %v", value, deadline)
-	}
 }
 
 func reachExitBound(t *testing.T, fake *clocktest.Fake, due time.Time, done <-chan struct{}) {

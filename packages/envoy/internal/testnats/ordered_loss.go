@@ -79,30 +79,6 @@ func (h *ConsumerHold) Replaced(t testing.TB) bool {
 	return h.replaced > 0
 }
 
-type ConsumerGap struct {
-	heartbeat *natsgo.Msg
-}
-
-func OrderedConsumerGap(t testing.TB, conn *natsgo.Conn, stream, consumer string) *ConsumerGap {
-	t.Helper()
-	js, err := conn.JetStream(MaxWait(t))
-	if err != nil {
-		t.Fatalf("JetStream: %v", err)
-	}
-	info := orderedConsumerInfo(t, js, stream, consumer)
-	return &ConsumerGap{heartbeat: idleHeartbeat(info.Config.DeliverSubject, info.Delivered.Consumer+1, info.Delivered.Stream+1)}
-}
-
-func (g *ConsumerGap) Send(t testing.TB, conn *natsgo.Conn) {
-	t.Helper()
-	if err := conn.PublishMsg(g.heartbeat); err != nil {
-		t.Fatalf("publish the idle heartbeat on %s: %v", g.heartbeat.Subject, err)
-	}
-	if err := conn.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("flush the idle heartbeat on %s: %v", g.heartbeat.Subject, err)
-	}
-}
-
 func orderedConsumerInfo(t testing.TB, js natsgo.JetStreamContext, stream, consumer string) *natsgo.ConsumerInfo {
 	t.Helper()
 	info, err := js.ConsumerInfo(stream, consumer)

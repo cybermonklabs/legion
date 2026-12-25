@@ -455,7 +455,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			case when proof.bootstrap then w.required_checks end,
 			case when proof.bootstrap then w.required_check_apps end
 		from pull_request_window_facts f
-		left join pull_request_window_checks c on c.repo = f.repo and c.number = f.number and c.head_sha = f.head_sha
+		left join pull_request_event_window_checks c on c.repo = f.repo and c.number = f.number and c.head_sha = f.head_sha
+			and not c.unread and ci_window_evidence_current(c.repo, c.head_sha, c.settlement)
 		cross join lateral (
 			select f.github_readiness->>'head' as head,
 				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit

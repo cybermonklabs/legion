@@ -42,7 +42,13 @@ func init() { Register(StatusHandler()) }
 //     (which D5's rule for a status older than a lane gap reads), a delivery's last delivery time,
 //     and an answer's read time, status and phase.
 func StatusHandler() Handler {
-	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses}
+	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses,
+		Head: statusHead}
+}
+
+func statusHead(msg Message) (Target, bool) {
+	in, err := incomingStatusOf(msg)
+	return Target{Repo: in.repo, RepoID: in.repoID, SHA: in.sha}, err == nil
 }
 
 type statusKey struct{ repo, sha, context string }
@@ -52,6 +58,9 @@ func lockStatuses(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	for _, msg := range msgs {
 		if in, err := incomingStatusOf(msg); err == nil {
 			keys = append(keys, statusKey{strings.ToLower(in.repo), in.sha, in.context})
+		}
+		if r, ok := parkedRead(msg); ok && r.Kind == contracts.GithubStatusKind {
+			keys = append(keys, statusKey{strings.ToLower(clean(r.Repo)), clean(r.HeadSHA), clean(r.ObjectName)})
 		}
 	}
 	if len(keys) == 0 {
@@ -95,7 +104,7 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 		}
 		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
 		if found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) {
-			if err := holdReplacedHead(ctx, tx, in.repo, in.sha, held.CreatedAt, msg); err != nil {
+			if err := holdReplacedHead(ctx, tx, in.repo, in.repoID, in.sha, held.CreatedAt, msg); err != nil {
 				return Applied{}, fmt.Errorf("cievents: hold %s@%s after its status %q was replaced: %w", in.repo, in.sha, in.context, err)
 			}
 		}
@@ -237,9 +246,10 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 	}
 	if _, ok := top["body_omitted"]; ok {
 		var marker struct {
-			Repository string `json:"repository"`
-			ObjectName string `json:"object_name"`
-			HeadSHA    string `json:"head_sha"`
+			Repository   string `json:"repository"`
+			RepositoryID string `json:"repository_id"`
+			ObjectName   string `json:"object_name"`
+			HeadSHA      string `json:"head_sha"`
 		}
 		if err := json.Unmarshal([]byte(msg.Envelope.Payload), &marker); err != nil {
 			return incomingStatus{}, fmt.Errorf("decode the marker: %w", err)
@@ -248,6 +258,7 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 			return incomingStatus{}, fmt.Errorf("the marker names context %q at %q of %q", marker.ObjectName, marker.HeadSHA, marker.Repository)
 		}
 		in.repo, in.sha, in.context, in.marker = clean(marker.Repository), clean(marker.HeadSHA), clean(marker.ObjectName), true
+		in.repoID = markerRepositoryID(marker.RepositoryID)
 		return in, nil
 	}
 	observation, ok := contracts.GithubStatusEventObservation(top)

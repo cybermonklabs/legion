@@ -34,7 +34,7 @@ func windowRun(id uint64, conclusion, observedAt, app string) contracts.CIObserv
 
 type windowHead struct {
 	s       *Store
-	writer  *Writer
+	writer  *Store
 	z       *summarizer
 	pub     *recPub
 	fake    *clocktest.Fake
@@ -54,7 +54,7 @@ func claimWindowHead(t *testing.T, listenerApp string, options ...Option) *windo
 	listener := append([]Option{WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, fake)), WithMergeWindowApp(listenerApp)}, options...)
 	h := &windowHead{
 		s:      openStoreLogging(t, conn, logging.NewWithWriter("listener", logs), listener...),
-		writer: dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake))),
+		writer: unwatchedStore(t, conn, stampsOn(t, fake)),
 		pub:    &recPub{},
 		fake:   fake,
 		logs:   logs,
@@ -94,7 +94,7 @@ func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 
 func (h *windowHead) answer(t *testing.T, request uint64, runs ...contracts.CIObservation) {
 	t.Helper()
-	changed, err := h.writer.RecordRuns(context.Background(), runs)
+	changed, err := writeRead(context.Background(), h.writer, runs)
 	if err != nil {
 		t.Fatalf("write Dispatch's read of the head: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp(t *testing.T) {
 	h := claimWindowHead(t, windowApp)
 	h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
 	before, revision := recordRunsStored(t, h.s)
-	changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{h.window})
+	changed, err := writeRead(t.Context(), h.writer, []contracts.CIObservation{h.window})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
 	defer cleanup()
 	fake := verifyFake()
 	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
+	writer := unwatchedStore(t, conn, nil)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
@@ -442,7 +442,7 @@ func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
 
 	read := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
 	read.AppID = "15368"
-	if changed, err := writer.RecordRuns(context.Background(), []contracts.CIObservation{read}); err != nil || !changed {
+	if changed, err := writeRead(context.Background(), writer, []contracts.CIObservation{read}); err != nil || !changed {
 		t.Fatalf("Dispatch's read naming the run's App = changed %v, %v; want the App written", changed, err)
 	}
 	if st, _ := recordRunsStored(t, s); st.Checks["ci-ok"].AppID != read.AppID || st.Generation != claimed.Generation || st.Claim == nil || st.Claim.Generation != claimed.Generation {
@@ -507,7 +507,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 		if st, _ := recordRunsStored(t, h.s); st.Checks["merge-window"].MergeWindow {
 			t.Fatalf("a listener given no merge window App marked the window's run: %+v", st.Checks["merge-window"])
 		}
-		changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, h.window})
+		changed, err := writeRead(context.Background(), h.writer, []contracts.CIObservation{h.ciOK, h.window})
 		if err != nil {
 			t.Fatalf("Dispatch's read of the runs the record holds: %v", err)
 		}
@@ -537,7 +537,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 				renewed, retaken.Generation, retaken.Claim, retaken.Hash(), h.claimed.Generation, h.claimed.Hash(), h.request)
 		}
 
-		if changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, h.window}); err != nil || !changed {
+		if changed, err := writeRead(context.Background(), h.writer, []contracts.CIObservation{h.ciOK, h.window}); err != nil || !changed {
 			t.Fatalf("Dispatch's read naming the window run's App = changed %v, %v; want the App written", changed, err)
 		}
 		h.requireClaimStands(t, retaken, renewed, "Dispatch's read of the run that lost its mark")
@@ -555,7 +555,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
 	h := claimWindowHead(t, windowApp)
 	newer := windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp)
-	if changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, newer}); err != nil || !changed {
+	if changed, err := writeRead(context.Background(), h.writer, []contracts.CIObservation{h.ciOK, newer}); err != nil || !changed {
 		t.Fatalf("Dispatch's read of an unseen window run = changed %v, %v; want the run written", changed, err)
 	}
 	waitHeadCached(t, func(st State) bool { return st.Checks["merge-window"].CheckRunID == 3 }, h.s)
@@ -594,7 +594,7 @@ func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T)
 	fake := verifyFake()
 	h := &windowHead{
 		s:      openStore(t, conn, WithTTL(time.Hour), WithClock(stampsOn(t, fake)), WithMergeWindowApp(windowApp)),
-		writer: dispatchWriter(t, conn),
+		writer: unwatchedStore(t, conn, nil),
 		pub:    &recPub{},
 		fake:   fake,
 		ciOK:   recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"),
@@ -705,7 +705,7 @@ func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 			name := fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i)
 			runs = append(runs, recordRunsCheck(name, uint64(1000+i), "completed", "success", "2026-11-22T00:09:00Z"))
 		}
-		if _, err := h.writer.RecordRuns(context.Background(), runs); !errors.Is(err, bus.ErrTooLarge) {
+		if _, err := writeRead(context.Background(), h.writer, runs); !errors.Is(err, bus.ErrTooLarge) {
 			t.Fatalf("over-bound RecordRuns = %v, want bus.ErrTooLarge", err)
 		}
 		if overflowed, _ := recordRunsStored(t, h.s); !overflowed.Overflowed {

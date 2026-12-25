@@ -338,8 +338,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
 			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
-		from pull_request_window_facts f left join pull_request_window_checks c
+		from pull_request_window_facts f left join pull_request_event_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
+			and ci_window_evidence_current(c.repo, c.head_sha, c.settlement)
 		where f.repo = $1 and f.number = $2 for update of f`,
 		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
 		return false, err
@@ -383,8 +384,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	err = tx.QueryRow(ctx, `
 		with checks as materialized (
 			select $3 = '' or $4::bigint is not distinct from (
-				select version from pull_request_window_checks
-				where repo = $1 and number = $2 and head_sha = $3 and not unread) as unchanged
+				select version from pull_request_event_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and not unread
+					and ci_window_evidence_current(repo, head_sha, settlement)) as unchanged
 		), written as (
 			update pull_request_window_facts f set github_readiness = $5, github_readiness_fence = $6
 			from checks where f.repo = $1 and f.number = $2 and checks.unchanged

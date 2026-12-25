@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI descriptions of `GET /api/v1/issues/{key}/results` and
+  `GET /api/v2/issues/{key}/checks` describe one CI serving mode: each check CI proves is read from
+  Dispatch's CI record, with no legacy mode that lists check runs at GitHub and no
+  `github_unreadable` case. The descriptions of `GET /api/v1/ci-reconcile/passes` and
+  `GET /api/v2/ci-reconcile-passes` say that no process of this build runs a pass or prunes a row.
+  The descriptions of the results and checks routes, and of the `dispatch_results` tool, name a
+  latest CI lane activation with no recorded full backfill among the gaps that touch every name.
+time: 2026-12-25T02:54:05Z
+custom:
+    Issue: INFRA-3663

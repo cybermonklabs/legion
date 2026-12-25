@@ -103,8 +103,6 @@ type AgentPublisher interface {
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
-type CIRecords = delivery.CIRecords
-
 // Deps are the API's application dependencies.
 type Deps struct {
 	Store    *store.Store
@@ -400,11 +398,6 @@ type Deps struct {
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
-	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
-	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
-	CIRecords                    delivery.CIRecords
-	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
 	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
 	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
@@ -730,10 +723,6 @@ type DepsInput struct {
 	ListenerRosterUncached bool
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.Reader
-	StagedCI   bool
-	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
-	CIRecords                    delivery.CIRecords
-	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
 	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry; see Deps.Metrics.
@@ -853,86 +842,83 @@ func NewDeps(input DepsInput) (Deps, error) {
 		identityCache = identity.NewCache(input.Clock)
 	}
 	deps := Deps{
-		Store:                        input.Store,
-		Identity:                     input.Identity,
-		IdentityCache:                identityCache,
-		AgentTokens:                  input.AgentTokens,
-		CIStamps:                     input.CIStamps,
-		Admins:                       input.Admins,
-		AccessAccounts:               input.AccessAccounts,
-		PrivacyStores:                input.PrivacyStores,
-		NewIssueLabel:                newIssue.Label,
-		NewIssueSession:              newIssue.Session,
-		SpecForm:                     *specForm,
-		Origins:                      origins,
-		WhoamiOrigins:                input.WhoamiOrigins,
-		PushPublicKey:                input.PushPublicKey,
-		PushEndpointOrigins:          input.PushEndpointOrigins,
-		pushCanonicalOrigin:          pushCanonicalOrigin,
-		pushFormerOrigins:            input.FormerOrigins,
-		Docs:                         input.Docs,
-		Embedder:                     input.Embedder,
-		Answerer:                     input.Answerer,
-		AnswerModel:                  input.AnswerModel,
-		Decider:                      input.Decider,
-		RewriteDefine:                input.RewriteDefine,
-		TestModels:                   input.TestModels,
-		Envoy:                        envoyClient,
-		Events:                       input.Events,
-		ResolveWriteDestinations:     input.ResolveWriteDestinations,
-		GitHub:                       github,
-		ResultsGitHub:                resultsGitHub,
-		GitHubConnections:            connections,
-		GitHubOAuth:                  input.GitHubOAuth,
-		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
-		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
-		MergeWindowRepos:             input.MergeWindowRepos,
-		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
-		ConflictWorker:               input.ConflictWorker,
-		OIDC:                         input.OIDC,
-		BrokerTokens:                 input.BrokerTokens,
-		AgentStream:                  input.AgentStream,
-		AgentPublisher:               input.AgentPublisher,
-		AgentSecrets:                 agentSecretsClient,
-		IssueCreateScope:             input.IssueCreateScope,
-		OutageIssueProjects:          input.OutageIssueProjects,
-		ProjectRepositoryReaders:     input.ProjectRepositoryReaders,
-		SessionMoveConsumers:         input.SessionMoveConsumers,
-		ExclusionRosterReaders:       input.ExclusionRosterReaders,
-		SearchHedgeAfter:             input.SearchHedgeAfter,
-		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
-		Files:                        input.Files,
-		PodView:                      input.PodView,
-		LargeFileStorage:             input.LargeFileStorage,
-		TestHooksEnabled:             input.TestHooksEnabled,
-		SafeDeleteHooks:              input.SafeDeleteHooks,
-		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
-		Notices:                      input.Notices,
-		CredentialCheck:              check,
-		RouteRosterTTL:               input.RouteRosterTTL,
-		ListenerTakeoverWindow:       input.ListenerTakeoverWindow,
-		DefineBound:                  input.DefineBound,
-		GoingFrozenSearch:            input.GoingFrozenSearch,
-		GoingRunEvents:               input.GoingRunEvents,
-		HorizonStallAfter:            input.HorizonStallAfter,
-		HorizonWarnEvery:             input.HorizonWarnEvery,
-		ListenerRosterUncached:       input.ListenerRosterUncached,
-		CIEvidence:                   input.CIEvidence,
-		StagedCI:                     input.StagedCI,
-		CIRecords:                    input.CIRecords,
-		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
-		DispatchChecks:               input.DispatchChecks,
-		Metrics:                      input.Metrics,
-		Shares:                       input.Shares,
-		AnswersLatency:               input.AnswersLatency,
-		DashboardEntry:               input.DashboardEntry,
-		BuildCommit:                  input.BuildCommit,
-		QuestionMapETagKeys:          input.QuestionMapETagKeys,
-		DashboardAssets:              input.DashboardAssets,
-		Clock:                        input.Clock,
-		ParentStatusRule:             input.ParentStatusRule,
-		Telemetry:                    input.Telemetry,
-		Logger:                       input.Logger,
+		Store:                    input.Store,
+		Identity:                 input.Identity,
+		IdentityCache:            identityCache,
+		AgentTokens:              input.AgentTokens,
+		CIStamps:                 input.CIStamps,
+		Admins:                   input.Admins,
+		AccessAccounts:           input.AccessAccounts,
+		PrivacyStores:            input.PrivacyStores,
+		NewIssueLabel:            newIssue.Label,
+		NewIssueSession:          newIssue.Session,
+		SpecForm:                 *specForm,
+		Origins:                  origins,
+		WhoamiOrigins:            input.WhoamiOrigins,
+		PushPublicKey:            input.PushPublicKey,
+		PushEndpointOrigins:      input.PushEndpointOrigins,
+		pushCanonicalOrigin:      pushCanonicalOrigin,
+		pushFormerOrigins:        input.FormerOrigins,
+		Docs:                     input.Docs,
+		Embedder:                 input.Embedder,
+		Answerer:                 input.Answerer,
+		AnswerModel:              input.AnswerModel,
+		Decider:                  input.Decider,
+		RewriteDefine:            input.RewriteDefine,
+		TestModels:               input.TestModels,
+		Envoy:                    envoyClient,
+		Events:                   input.Events,
+		ResolveWriteDestinations: input.ResolveWriteDestinations,
+		GitHub:                   github,
+		ResultsGitHub:            resultsGitHub,
+		GitHubConnections:        connections,
+		GitHubOAuth:              input.GitHubOAuth,
+		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
+		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
+		MergeWindowRepos:         input.MergeWindowRepos,
+		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
+		ConflictWorker:           input.ConflictWorker,
+		OIDC:                     input.OIDC,
+		BrokerTokens:             input.BrokerTokens,
+		AgentStream:              input.AgentStream,
+		AgentPublisher:           input.AgentPublisher,
+		AgentSecrets:             agentSecretsClient,
+		IssueCreateScope:         input.IssueCreateScope,
+		OutageIssueProjects:      input.OutageIssueProjects,
+		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
+		SessionMoveConsumers:     input.SessionMoveConsumers,
+		ExclusionRosterReaders:   input.ExclusionRosterReaders,
+		SearchHedgeAfter:         input.SearchHedgeAfter,
+		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
+		Files:                    input.Files,
+		PodView:                  input.PodView,
+		LargeFileStorage:         input.LargeFileStorage,
+		TestHooksEnabled:         input.TestHooksEnabled,
+		SafeDeleteHooks:          input.SafeDeleteHooks,
+		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
+		Notices:                  input.Notices,
+		CredentialCheck:          check,
+		RouteRosterTTL:           input.RouteRosterTTL,
+		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
+		DefineBound:              input.DefineBound,
+		GoingFrozenSearch:        input.GoingFrozenSearch,
+		GoingRunEvents:           input.GoingRunEvents,
+		HorizonStallAfter:        input.HorizonStallAfter,
+		HorizonWarnEvery:         input.HorizonWarnEvery,
+		ListenerRosterUncached:   input.ListenerRosterUncached,
+		CIEvidence:               input.CIEvidence,
+		DispatchChecks:           input.DispatchChecks,
+		Metrics:                  input.Metrics,
+		Shares:                   input.Shares,
+		AnswersLatency:           input.AnswersLatency,
+		DashboardEntry:           input.DashboardEntry,
+		BuildCommit:              input.BuildCommit,
+		QuestionMapETagKeys:      input.QuestionMapETagKeys,
+		DashboardAssets:          input.DashboardAssets,
+		Clock:                    input.Clock,
+		ParentStatusRule:         input.ParentStatusRule,
+		Telemetry:                input.Telemetry,
+		Logger:                   input.Logger,
 	}
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)

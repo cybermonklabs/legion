@@ -71,7 +71,7 @@ const (
 	dispatchStopGraceSeconds = 30
 )
 
-const dispatchConnectionsPerPod = 138
+const dispatchConnectionsPerPod = 136
 
 var (
 	autopilotPodMinCPU              = big.NewRat(1, 2)
@@ -1834,7 +1834,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.VerdictAppId != nil {
 		switch {
 		case len(appSet) == 0:
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it: set the App, or leave verdictAppId out")
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), after whose variables it renders: set the App, or leave verdictAppId out")
 		case strings.TrimSpace(*args.VerdictAppId) == "":
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
 		case !contracts.IsGithubAppID(*args.VerdictAppId):

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -268,21 +270,25 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 	if checks == nil || rules == nil || len(settlement) == 0 {
 		return true
 	}
-	runs, err := windowSettlementAppRuns(settlement)
-	if err != nil {
+	var view cievents.WindowChecks
+	if err := json.Unmarshal(settlement, &view); err != nil {
 		return false
 	}
-	for _, run := range runs {
+	for _, run := range view.AppRuns {
 		if !slices.Contains(rules.Required, run.Name) {
 			continue
 		}
 		apps := rules.Checks.CheckApps[run.Name]
-		if len(apps) > 0 && !slices.Contains(apps, int64(run.AppID)) {
+		if len(apps) > 0 && !slices.Contains(apps, run.AppID) {
 			continue
 		}
+		conclusion := run.Conclusion
+		if run.Status != string(cievidence.RunCompleted) {
+			conclusion = ""
+		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			return g.Name == run.Name && g.App == int64(run.AppID) && g.Run > 0 && (uint64(g.Run) > run.ID ||
-				uint64(g.Run) == run.ID && (run.Conclusion == "" || strings.EqualFold(run.Conclusion, g.Conclusion)))
+			return g.Name == run.Name && g.App == run.AppID && g.Run > 0 && (g.Run > run.ID ||
+				g.Run == run.ID && (conclusion == "" || strings.EqualFold(conclusion, g.Conclusion)))
 		}) {
 			return false
 		}

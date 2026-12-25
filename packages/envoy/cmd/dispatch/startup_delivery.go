@@ -39,7 +39,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 	}()
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
+		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(state.mergedHeadRecords).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
 	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
@@ -69,7 +69,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels,
 			takeDeadline,
 			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
 			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))

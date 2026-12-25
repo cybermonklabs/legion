@@ -22,7 +22,7 @@ func TestWithVerifyOnAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn)
+			writer := unwatchedStore(t, conn, nil)
 			putRecord(t, s, h, func(st *State) {
 				heldBeforeTheChange(fake.Now())(st)
 				st.Suites["6200"] = Suite{ID: "6200", AppID: tc.app, Status: "queued", ObservedAt: "2026-11-22T01:00:00Z"}
@@ -33,7 +33,7 @@ func TestWithVerifyOnAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing
 
 			if tc.want == 0 {
 				z.pass(t.Context(), pub, logging.New("test"), now)
-				requests, err := writer.VerifyRequests(context.Background())
+				requests, err := listVerifyRequests(context.Background(), writer)
 				if wait, held := waiting(z); held || err != nil || len(requests) != 0 || pub.count() != 0 {
 					t.Fatalf("a head held by %s: wait %+v (held %v), verify requests %+v (%v), %d settlements; want none of them", tc.name, wait, held, requests, err, pub.count())
 				}

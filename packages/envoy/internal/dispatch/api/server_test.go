@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -232,56 +231,53 @@ type testServerOptions struct {
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
-	takeoverWindow               time.Duration
-	defineBound                  time.Duration
-	tracer                       pgx.QueryTracer
-	liveSocketAge                func() time.Duration
-	liveSocketClock              clock.Clock
-	liveSocketPingClock          clock.Clock
-	goingStreamPollClock         clock.Clock
-	bodyDrainClock               clock.Clock
-	liveKinds                    map[string]liveKind
-	dashboardEntry               string
-	rewriteDefine                *RewriteDefine
-	testModels                   map[string]reviewer.Model
-	buildCommit                  string
-	dashboardAssets              DashboardAssets
-	browserPeers                 bool
-	duplicateBound               time.Duration
-	referencesBound              time.Duration
-	issueMapWalkLimit            int
-	inboxStatementBound          time.Duration
-	searchHedgeAfter             time.Duration
-	slotWait                     time.Duration
-	cutStatementBound            time.Duration
-	claimWalkStatement           string
-	claimWalkBound               time.Duration
-	relay                        bool
-	processLiveWindow            time.Duration
-	afterIssueLoad               func(ctx context.Context, key string)
-	relatedBound                 time.Duration
-	metrics                      *metrics.Registry
-	shares                       *accesslog.Shares
-	issueCreateScope             bool
-	outageIssueProjects          []string
-	projectRepositoryReaders     []ServiceSubject
-	sessionMoveConsumers         []ServiceSubject
-	exclusionRosterReaders       map[string]string
-	parentStatusRuleProjects     []string
-	listenerRosterUncached       bool
-	notices                      *pglisten.Hub
-	outboxPublisher              outbox.Publisher
-	ciRecords                    delivery.CIRecords
-	checkStatesCurrentHeadExpiry bool
-	questionMapETagKeys          [][]byte
-	questionBlocksCache          *refs.QuestionBlocksCache
-	questionMapHooks             *questionMapReadHooks
-	graphExcerptLogs             *slog.Logger
-	ciRecord                     *ciRecordRig
-	ciEvidence                   cievents.Reader
-	dispatchChecks               cievents.DispatchChecks
-	githubRate                   *githubrate.Counter
-	stagedCI                     bool
+	takeoverWindow           time.Duration
+	defineBound              time.Duration
+	tracer                   pgx.QueryTracer
+	liveSocketAge            func() time.Duration
+	liveSocketClock          clock.Clock
+	liveSocketPingClock      clock.Clock
+	goingStreamPollClock     clock.Clock
+	bodyDrainClock           clock.Clock
+	liveKinds                map[string]liveKind
+	dashboardEntry           string
+	rewriteDefine            *RewriteDefine
+	testModels               map[string]reviewer.Model
+	buildCommit              string
+	dashboardAssets          DashboardAssets
+	browserPeers             bool
+	duplicateBound           time.Duration
+	referencesBound          time.Duration
+	issueMapWalkLimit        int
+	inboxStatementBound      time.Duration
+	searchHedgeAfter         time.Duration
+	slotWait                 time.Duration
+	cutStatementBound        time.Duration
+	claimWalkStatement       string
+	claimWalkBound           time.Duration
+	relay                    bool
+	processLiveWindow        time.Duration
+	afterIssueLoad           func(ctx context.Context, key string)
+	relatedBound             time.Duration
+	metrics                  *metrics.Registry
+	shares                   *accesslog.Shares
+	issueCreateScope         bool
+	outageIssueProjects      []string
+	projectRepositoryReaders []ServiceSubject
+	sessionMoveConsumers     []ServiceSubject
+	exclusionRosterReaders   map[string]string
+	parentStatusRuleProjects []string
+	listenerRosterUncached   bool
+	notices                  *pglisten.Hub
+	outboxPublisher          outbox.Publisher
+	questionMapETagKeys      [][]byte
+	questionBlocksCache      *refs.QuestionBlocksCache
+	questionMapHooks         *questionMapReadHooks
+	graphExcerptLogs         *slog.Logger
+	ciRecord                 *ciRecordRig
+	ciEvidence               cievents.Reader
+	dispatchChecks           cievents.DispatchChecks
+	githubRate               *githubrate.Counter
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -520,10 +516,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		CIEvidence:               options.ciEvidence,
 		DispatchChecks:           options.dispatchChecks,
 		GitHubRate:               options.githubRate,
-
-		StagedCI:                     options.stagedCI,
-		CIRecords:                    options.ciRecords,
-		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

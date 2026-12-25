@@ -198,6 +198,17 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 // it stored, in r's order, as it was published: a too-large answer's id is that of the answer with
 // no body. The backfill names them in a head's lane_start_cover answer.
 func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
+	return p.publish(ctx, subject, r, f, false)
+}
+
+// PublishWhole is PublishIDs for answers that mean nothing without their bodies, the backfill's
+// lane_start_cover: an answer past the hub's max payload is refused with bus.ErrTooLarge, never
+// published with no body, and no answer after it is published.
+func (p *Publisher) PublishWhole(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
+	return p.publish(ctx, subject, r, f, true)
+}
+
+func (p *Publisher) publish(ctx context.Context, subject string, r Read, f Fields, whole bool) ([]bus.StoredAck, []string, error) {
 	r.Answers = slices.Clone(r.Answers)
 	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
 		return nil, nil, err
@@ -209,13 +220,16 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 	for again := 0; ; again++ {
 		var err error
 		for ; next < len(inputs); next++ {
-			if acks[next], err = p.publishOne(ctx, subject, &inputs[next]); err != nil {
+			if acks[next], err = p.publishOne(ctx, subject, &inputs[next], whole); err != nil {
 				break
 			}
 			ids[next] = contracts.RepairMessageID(inputs[next])
 		}
 		if err == nil {
 			return acks, ids, nil
+		}
+		if whole && errors.Is(err, bus.ErrTooLarge) {
+			return acks[:next], ids[:next], err
 		}
 		if again == len(publishWaits) {
 			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
@@ -231,11 +245,11 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 	}
 }
 
-func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
+func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput, whole bool) (bus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
 	ack, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
-	if !errors.Is(err, bus.ErrTooLarge) {
+	if whole || !errors.Is(err, bus.ErrTooLarge) {
 		return ack, err
 	}
 	slog.Error("dispatch ci repair: an answer past the hub's payload is published with no body",

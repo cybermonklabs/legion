@@ -6,7 +6,7 @@ body: |-
     the combined check result settles. General GitHub subscriptions do not receive the readiness
     subject. These events do not change which pull requests the bot admits.
     The two readiness readers reserve two additional lease connections, bringing the lease pool
-    to 40 and the per-pod database budget to 132. The generation 9 notification retention
+    to 44 and the per-pod database budget to 136. The generation 9 notification retention
     consumer keeps readiness events available for replay.
     `GET /api/v2/issues/{key}/pull-requests` answers, in stable pages, the pull requests Dispatch
     credits to an issue, which the merge bot's verdict-time check reads.

@@ -278,7 +278,7 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 		var err error
 		client, err = bus.Connect([]string{url}, bus.WithName(name))
 		return client, err
-	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		r.t.Fatalf("start the intakes with no GitHub App: %v", err)
@@ -321,7 +321,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		}
 		var claimed cistore.State
 		r.row("the listener's claim of the settlement", false, func() { claimed = r.claim(watchedPull, watchH1) })
-		r.row("MarkVerified's write of the claimed record", false, func() {
+		r.row("a verify answer of the release before written onto the claimed record", false, func() {
 			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
@@ -330,15 +330,9 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			logger := logging.New("verify-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
-			if err != nil {
-				t.Fatal(err)
-			}
-			head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
-			if changed, err := writer.MarkVerified(r.ctx, head, 1, info.Created.UnixNano()); err != nil || !changed {
-				t.Fatalf("mark the record verified: changed %t, %v", changed, err)
-			}
+			answered := r.state(watchedPull, watchH1)
+			answered.VerifiedRev, answered.VerifiedStream = 1, info.Created.UnixNano()
+			r.put(watchedPull, watchH1, answered)
 		})
 		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
 		r.row("an overflowed write", true, func() { r.overflow(watchedPull, watchH2) })
@@ -420,26 +414,14 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if !overflowed.SettledEmitted {
 				t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 			}
-			js, err := r.conn.JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			logger := logging.New("overflow-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var runs []contracts.CIObservation
-			longName := strings.Repeat("<", 2044)
-			for i := range 60 {
-				runs = append(runs, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
-					CheckName: fmt.Sprintf("%s%04d", longName, i), CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success"})
-			}
-			if err := writeRecord(t, func() error { _, err := writer.RecordRuns(r.ctx, runs); return err }); !errors.Is(err, bus.ErrTooLarge) {
-				t.Fatalf("write an oversized batch: %v, want ErrTooLarge", err)
+			if err := writeRecord(t, func() error {
+				return r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
+					CheckName: strings.Repeat("<", 40<<10), CheckRunID: 1000, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
+			}); !errors.Is(err, bus.ErrTooLarge) {
+				t.Fatalf("write a run past the record's bound: %v, want ErrTooLarge", err)
 			}
 			if st := r.state(watchedPull, watchH1); !st.Overflowed || !st.SettledEmitted {
-				t.Fatalf("the refused batch left %+v, want the settled snapshot kept and marked overflowed", st)
+				t.Fatalf("the refused run left %+v, want the settled snapshot kept and marked overflowed", st)
 			}
 		})
 		r.record(watchedPull, watchH4, "job-a", 941, "completed", "success")
@@ -539,7 +521,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.url}, bus.WithName(name))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil, nil)
+		NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)

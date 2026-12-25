@@ -162,15 +162,12 @@ func activateCILaneLongAgo(t *testing.T, database string) {
 	}
 	defer conn.Close(context.Background())
 	if _, err := conn.Exec(t.Context(), `insert into ci_lane_controls
-		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
 		select 1, 'activate', 'daemon-live-long-ago', 'daemon-live', '2000-01-01T00:00:00Z', 0, 0,
-			'lane-control:1:daemon-live-long-ago', '{}', clock_timestamp(), true
+			'lane-control:1:daemon-live-long-ago', '{}', clock_timestamp()
 		where not exists (select 1 from ci_lane_controls)
 		on conflict do nothing`); err != nil {
 		t.Fatalf("record the CI lane's activation in Dispatch's database: %v", err)
-	}
-	if _, err := conn.Exec(t.Context(), `select pg_notify('dispatch_ci_serving', '')`); err != nil {
-		t.Fatalf("wake Dispatch's CI polling: %v", err)
 	}
 }
 

@@ -162,9 +162,6 @@
 ["TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes"]	120
 ["TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded"]	120
 ["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
-["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120
-["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
-["TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline"]	120
 ["TestDispatchHandlerLivezAnswersWithoutDependencies"]	120
 ["TestDispatchHandlerReportsDisabledNATS"]	120
 ["TestDispatchHandlerReportsDisconnectedNATS"]	120
@@ -361,7 +358,6 @@
 ["TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot"]	120
 ["TestTheBootsEvaluatorLoadsEveryOpenPullRequestOfABotRepository"]	120
 ["TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges"]	120
-["TestTheCIReconcilePassRunsInTheDispatchProcess"]	120
 ["TestTheCardsCallAsksReasoningOff"]	120
 ["TestTheCardsCallCarriesTheCacheMarks"]	120
 ["TestTheCloseSettingIsOffUnlessOn"]	120
@@ -421,8 +417,7 @@
 ["TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors"]	120
 ["TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff"]	120
 ["TestVersionsSubcommandExitCodes"]	120
-["TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline"]	120
 ["TestWindowWithNoRepositoryPostsNothing"]	120
-["TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow"]	120
+["TestWiredCIRecordReadersSeparateTheSettlersLookupFromTheStampsRead"]	120
 ["TestWriteAnchorBlockBackfillReport"]	120
 ["TestWriteRebuildRefsReport"]	120

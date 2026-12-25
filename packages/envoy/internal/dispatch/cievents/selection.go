@@ -161,8 +161,11 @@ func (g Gap) words() string {
 		return "no activation of the CI lane is recorded, so Dispatch's CI record is not known to hold every delivery"
 	case GapLaneSuspended:
 		return "the CI lane is suspended, so Dispatch's CI record is not known to hold every delivery"
+	case GapLaneNotBackfilled:
+		return "no full backfill of the CI lane's latest activation is recorded, so Dispatch's CI record is not known to hold every delivery"
 	case GapHeadBeforeActivation:
-		return "the head held a fact made before the CI lane's latest activation, so a delivery of it may have been lost, and no backfill read since has covered it"
+		return "the head held a fact made before the CI lane's latest activation, or a backfill read did not read it whole, " +
+			"so a delivery of it may be missing, and no complete backfill read since has covered it"
 	}
 	if g.SuiteID == 0 && g.Name != "" {
 		switch g.Reason {

@@ -212,7 +212,7 @@ func (state *startupState) serve() {
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
 	exitAfterIntakes, leases := state.exitAfterIntakes, state.leases
 	documentService, appCtx := state.documentService, state.appCtx
-	registered, ciInstance := &state.registered, state.ciInstance
+	registered := &state.registered
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
@@ -226,7 +226,7 @@ func (state *startupState) serve() {
 			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile.HasApp(),
-		}, ciReconcileActive: state.ciPollingActive.Load}
+		}}
 	}
 	var release *readiness.Build
 	if !boot.MigrateStep {
@@ -265,7 +265,6 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
-	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
 	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
 	if !boot.MigrateStep {

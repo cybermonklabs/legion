@@ -22,14 +22,14 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-var Tables = []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_event_gaps", "ci_event_held", "ci_event_parked", "ci_event_positions", "ci_event_projections", "ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds", "ci_workflow_jobs", "ci_workflow_runs"}
+var Tables = []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_event_gaps", "ci_event_held", "ci_event_parked", "ci_event_positions", "ci_event_projections", "ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds", "ci_lane_head_kind_holds", "ci_workflow_jobs", "ci_workflow_runs"}
 
 var Writers = map[string][]string{
 	"cmd/dispatch/ci_purge.go":                           {"ci_event_gaps"},
 	"internal/dispatch/cievents/apply.go":                {"ci_event_held", "ci_event_parked", "ci_event_positions"},
 	"internal/dispatch/cievents/handlers.go":             {"ci_event_parked", "ci_event_projections"},
 	"internal/dispatch/cievents/jobs.go":                 {"ci_workflow_jobs"},
-	"internal/dispatch/cievents/lanestart.go":            {"ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds"},
+	"internal/dispatch/cievents/lanestart.go":            {"ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds", "ci_lane_head_kind_holds"},
 	"internal/dispatch/cievents/record.go":               {"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_runs"},
 	"internal/dispatch/cievents/runs.go":                 {"ci_check_runs"},
 	"internal/dispatch/cievents/serving.go":              {"ci_lane_controls"},

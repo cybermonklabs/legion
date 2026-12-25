@@ -26,38 +26,6 @@ func suiteEvent(suite string, attempt int, startedAt string) contracts.SuiteEven
 	}
 }
 
-// A record holds every suite where each GitHub Actions suite of a run in Checks or in Runs has its
-// facts or the listed mark: a suite of another App needs neither, and an Actions run that names no
-// suite fails it, since no fact of its suite can be found.
-func TestARecordHoldsEverySuiteOnlyWithEachActionsSuitesFactsOrListing(t *testing.T) {
-	actions := Check{Name: "test", CheckRunID: 2, AppID: contracts.GithubActionsAppID, SuiteID: "100"}
-	older := Check{Name: "test", CheckRunID: 1, AppID: contracts.GithubActionsAppID, SuiteID: "200"}
-	other := Check{Name: "CodeQL", CheckRunID: 3, AppID: "57789", SuiteID: "300"}
-	known := SuiteFacts{Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "9", Attempts: []Attempt{{Number: 1}}}
-	for _, tc := range []struct {
-		name  string
-		facts map[string]SuiteFacts
-		runs  map[string][]Check
-		check Check
-		holds bool
-	}{
-		{"each Actions suite known", map[string]SuiteFacts{"100": known, "200": known}, map[string][]Check{"test": {older}}, actions, true},
-		{"a suite listed with no facts", map[string]SuiteFacts{"100": known, "200": {Listed: true}}, map[string][]Check{"test": {older}}, actions, true},
-		{"the suite of a run in Runs lacking", map[string]SuiteFacts{"100": known}, map[string][]Check{"test": {older}}, actions, false},
-		{"the suite of the run in Checks lacking", map[string]SuiteFacts{"200": known}, map[string][]Check{"test": {older}}, actions, false},
-		{"a suite held with no facts and no mark", map[string]SuiteFacts{"100": known, "200": {}}, map[string][]Check{"test": {older}}, actions, false},
-		{"an Actions run that names no suite", map[string]SuiteFacts{"100": known}, nil, Check{Name: "test", CheckRunID: 2, AppID: contracts.GithubActionsAppID}, false},
-		{"a suite of another App", nil, nil, other, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := State{Checks: map[string]Check{tc.check.Name: tc.check}, Runs: tc.runs, SuiteFacts: tc.facts}
-			if got := st.HoldsEverySuite(); got != tc.holds {
-				t.Fatalf("HoldsEverySuite of %+v = %v, want %v", st, got, tc.holds)
-			}
-		})
-	}
-}
-
 // A workflow_run delivery folds its suite's facts into the record of the pull request it lists:
 // the workflow file, cut to 1,000 bytes on a UTF-8 boundary, the event, the run's id and the
 // attempt with its start. The fold moves neither the listener's settlement nor its quiet period,
@@ -72,9 +40,6 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 		t.Fatalf("record the run: %v", err)
 	}
 	before, _ := recordRunsStored(t, s)
-	if before.HoldsEverySuite() {
-		t.Fatalf("a record with no facts of its run's suite holds every suite: %+v", before)
-	}
 	fake.Advance(time.Minute)
 	long := ".github/workflows/" + strings.Repeat("a", 981) + "é.yaml"
 	delivery := suiteEvent("131569172323", 1, "2026-12-10T23:00:35Z")
@@ -86,9 +51,6 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 	want := SuiteFacts{Path: long[:999], Event: "pull_request", RunID: "48668129440", Attempts: []Attempt{{Number: 1, StartedAt: "2026-12-10T23:00:35Z"}}}
 	if got := after.SuiteFacts["131569172323"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the record's facts of the suite = %+v, want %+v", got, want)
-	}
-	if !after.HoldsEverySuite() {
-		t.Fatalf("a record holding its run's suite's facts does not hold every suite: %+v", after)
 	}
 	if after.Hash() != before.Hash() || after.Generation != before.Generation || after.LastEventAt != before.LastEventAt {
 		t.Fatalf("the fold moved the settlement or the quiet period: before %+v, after %+v", before, after)
@@ -159,61 +121,24 @@ func TestAnAttemptKeepsItsFirstStart(t *testing.T) {
 	}
 }
 
-// A listing of the head's workflow runs writes each run's facts, an attempt keeping the start the
-// record holds, and holds as listed with no facts each GitHub Actions suite of the record's runs
-// that it did not give, and each suite the caller names of the check runs the same read writes,
-// which the record holds no run of yet; so the record holds every suite. A suite of another App is
-// never listed, and a suite whose facts the record holds is not marked. A later delivery of a
-// listed suite fills it and takes the mark away.
-func TestAListingOfWorkflowRunsHoldsEachSuiteItDidNotGiveAsListed(t *testing.T) {
+// A delivery of a suite that a record of the release before holds as listed with no facts
+// (SuiteFacts.Listed) fills the suite's facts and takes the mark away.
+func TestADeliveryOfASuiteHeldAsListedFillsItAndTakesTheMarkAway(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
-	writer := dispatchWriter(t, conn)
 	ctx := context.Background()
-	h := contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
-	for _, run := range []contracts.CIObservation{
-		suiteRun("test", 7, contracts.GithubActionsAppID, "100"),
-		suiteRun("lint", 8, contracts.GithubActionsAppID, "200"),
-		suiteRun("CodeQL", 9, "57789", "300"),
-	} {
-		if err := s.Record(ctx, run); err != nil {
-			t.Fatalf("record %s: %v", run.CheckName, err)
-		}
+	if err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "200")); err != nil {
+		t.Fatalf("record the run: %v", err)
 	}
-	if err := s.RecordSuiteEvent(ctx, suiteEvent("100", 1, "2026-12-10T23:00:35Z")); err != nil {
+	putRecord(t, s, head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}, func(st *State) {
+		st.SuiteFacts = map[string]SuiteFacts{"200": {Listed: true}}
+	})
+	if err := s.RecordSuiteEvent(ctx, suiteEvent("200", 1, "2026-12-10T23:01:00Z")); err != nil {
 		t.Fatalf("fold the delivery: %v", err)
 	}
-	listed := suiteEvent("100", 1, "2026-12-10T23:00:59Z")
-	if changed, err := writer.RecordWorkflowRuns(ctx, h, []contracts.SuiteEventObservation{listed}, []string{"100", "400"}); err != nil || !changed {
-		t.Fatalf("RecordWorkflowRuns = %v, %v; want a change", changed, err)
-	}
 	st, _ := recordRunsStored(t, s)
-	if got := st.SuiteFacts["100"].Attempts; !reflect.DeepEqual(got, []Attempt{{Number: 1, StartedAt: "2026-12-10T23:00:35Z"}}) {
-		t.Errorf("the listed suite's attempts = %+v, want attempt 1 keeping its first start", got)
-	}
-	if got := st.SuiteFacts["200"]; !reflect.DeepEqual(got, SuiteFacts{Listed: true}) {
-		t.Errorf("the Actions suite the listing did not give = %+v, want listed with no facts", got)
-	}
-	if got, ok := st.SuiteFacts["300"]; ok {
-		t.Errorf("the suite of another App = %+v, want none", got)
-	}
-	if got := st.SuiteFacts["400"]; !reflect.DeepEqual(got, SuiteFacts{Listed: true}) {
-		t.Errorf("the named suite of the read's runs the listing did not give = %+v, want listed with no facts", got)
-	}
-	if !st.HoldsEverySuite() || !st.HoldsSuite("200") || st.SuiteFacts["200"].Known() {
-		t.Fatalf("the record after the listing = %+v, want every suite held, 200 listed with no facts", st)
-	}
-	if err := s.RecordSuiteEvent(ctx, suiteEvent("200", 1, "2026-12-10T23:01:00Z")); err != nil {
-		t.Fatalf("fold the late delivery: %v", err)
-	}
-	st, _ = recordRunsStored(t, s)
 	if got := st.SuiteFacts["200"]; got.Listed || !got.Known() {
 		t.Fatalf("the listed suite after its delivery = %+v, want its facts and no mark", got)
-	}
-	other := listed
-	other.Number = "43"
-	if _, err := writer.RecordWorkflowRuns(ctx, h, []contracts.SuiteEventObservation{other}, nil); err == nil {
-		t.Fatal("RecordWorkflowRuns took a run of another pull request's head")
 	}
 }

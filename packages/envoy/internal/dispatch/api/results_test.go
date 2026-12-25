@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const twoChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
@@ -2459,15 +2458,15 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 type readThroughStandIn struct {
 	pem, upstream string
 	fake          *commitPullsFake
-	stagedCI      bool
+	ci            *closeCheckCI
 }
 
 func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 	t.Helper()
-	return newReadThroughStandInWithChecks(t, nil, repos...)
+	return newReadThroughStandInWithCI(t, nil, repos...)
 }
 
-func newReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repos ...string) readThroughStandIn {
+func newReadThroughStandInWithCI(t *testing.T, ci *closeCheckCI, repos ...string) readThroughStandIn {
 	t.Helper()
 	installed := map[string]bool{}
 	for _, repo := range repos {
@@ -2494,25 +2493,25 @@ func newReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repo
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
-	if checks != nil {
-		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checks)
-	}
 	return readThroughStandIn{
 		pem:      fixtureAppPEM(t),
 		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
 		fake:     fake,
-		stagedCI: checks != nil,
+		ci:       ci,
 	}
 }
 
 func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
-		stagedCI:      s.stagedCI,
-	})
+	}
+	if s.ci != nil {
+		options = s.ci.serve(t, options)
+	}
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	return handler, database, served
 }
 
@@ -3285,124 +3284,6 @@ func resultsGitHubCIOf(t *testing.T, repos map[string]bool) (http.Handler, *stor
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	probeGitHubOf(t, served, "acme/widgets")
 	return handler, database, options.ciRecord, github
-}
-
-func legacyResultsWithCheckRuns(t *testing.T, serve http.HandlerFunc) (http.Handler, string, *server) {
-	t.Helper()
-	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: serve})
-	options.stagedCI = true
-	handler, database, _, served := newRegisteredTestServer(t, options)
-	issue := issueInRepository(t, handler, "RESCU", "acme/widgets", "Legacy check-run evidence")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
-	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	return handler, issue.Key, served
-}
-
-func assertLegacyCIUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) {
-	t.Helper()
-	const unreadable = "github_unreadable"
-	assertCI(t, check, ciCheckRun, model.CIStateUnread, unreadable,
-		ciUnconcludedLineOf(check.BlockID, ciCheckRun, unreadable))
-	for _, word := range words {
-		if !strings.Contains(check.CI.Detail, word) {
-			t.Fatalf("CI detail %q does not contain %q", check.CI.Detail, word)
-		}
-	}
-	if len(check.Results) != 0 || check.PassStands.Answer != model.PassStandsUnknown || strings.Contains(check.CI.Detail, "ghs_") {
-		t.Fatalf("unread legacy CI: results=%+v pass_stands=%+v detail=%q", check.Results, check.PassStands, check.CI.Detail)
-	}
-}
-
-func TestLegacyCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
-	t.Parallel()
-	t.Run("server error", func(t *testing.T) {
-		t.Parallel()
-		handler, issue, _ := legacyResultsWithCheckRuns(t, func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, `{"message":"check-run listing failed"}`, http.StatusInternalServerError)
-		})
-		assertLegacyCIUnread(t, checkOf(t, readResults(t, handler, issue), "c1"), "status 500", "check-run listing failed")
-	})
-	t.Run("deadline", func(t *testing.T) {
-		t.Parallel()
-		held := newCIHeldRead(t)
-		handler, issue, served := legacyResultsWithCheckRuns(t, func(_ http.ResponseWriter, r *http.Request) {
-			held.wait(r)
-		})
-		bounds := holdCIReadBounds(t, served)
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			answered <- dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-		}()
-		testwait.Receive(t, "the legacy read to reach GitHub", held.entered)
-		bounds.expire(t)
-		testwait.Receive(t, "the held GitHub request to see cancellation", held.cancelled)
-		response := testwait.Receive(t, "the legacy results read to answer", answered)
-		if response.Code != http.StatusOK {
-			t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
-		}
-		assertLegacyCIUnread(t, checkOf(t, decodeBody[issueResults](t, response), "c1"), "no answer within "+ciReadDeadline.String())
-	})
-	t.Run("no App key", func(t *testing.T) {
-		t.Parallel()
-		handler, database, deps := newTestServer(t, testServerOptions{stagedCI: true})
-		if deps.GitHub != nil {
-			t.Fatal("the keyless fixture has a GitHub client")
-		}
-		issue := issueInRepository(t, handler, "RESCK", "acme/widgets", "Legacy CI with no App key")
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
-		writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-		assertLegacyCIUnread(t, checkOf(t, readResults(t, handler, issue.Key), "c1"), "no private key")
-	})
-}
-
-func TestLegacyCIResultDetailNamesTheStatusAndMessageOfARateLimit(t *testing.T) {
-	t.Parallel()
-	const message = "API rate limit exceeded for installation ID 1."
-	for _, padding := range []string{"", strings.Repeat("x", 1<<16)} {
-		t.Run(fmt.Sprintf("padding=%d", len(padding)), func(t *testing.T) {
-			t.Parallel()
-			handler, issue, _ := legacyResultsWithCheckRuns(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"message": message, "documentation_url": "https://docs.github.com/rest/rate-limit", "padding": padding,
-				})
-			})
-			check := checkOf(t, readResults(t, handler, issue), "c1")
-			assertLegacyCIUnread(t, check, "status 429", message)
-			if strings.ContainsAny(check.CI.Detail, "{}") || strings.Contains(check.CI.Detail, "documentation_url") ||
-				strings.Contains(check.CI.Detail, "xxxxxxxx") {
-				t.Fatalf("CI detail %q includes GitHub's raw response", check.CI.Detail)
-			}
-		})
-	}
-}
-
-func TestLegacyCIResultReadsTheNamedRunOnTheNextPage(t *testing.T) {
-	t.Parallel()
-	handler, issue, _ := legacyResultsWithCheckRuns(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Query().Get("filter") != "all" {
-			http.Error(w, "expected filter=all", http.StatusBadRequest)
-			return
-		}
-		run := completedRun(81, "other", "success")
-		switch r.URL.Query().Get("page") {
-		case "", "1":
-			w.Header().Set("Link", fmt.Sprintf(`<%s?filter=all&page=2>; rel="next"`, githubtest.URL(r, r.URL.Path)))
-		case "2":
-			run = completedRun(82, ciCheckRun, "success")
-		default:
-			http.Error(w, "unexpected page", http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{run}})
-	})
-	check := checkOf(t, readResults(t, handler, issue), "c1")
-	assertCI(t, check, ciCheckRun, model.CIStatePass, "success", ciVerdictLineOf("c1", ciCheckRun, "pass", headCommit))
-	assertDerived(t, check, 82, ciCheckRun, "success", "pass", headCommit)
 }
 
 const ciRunCompletedAt = "2026-11-12T10:00:00Z"

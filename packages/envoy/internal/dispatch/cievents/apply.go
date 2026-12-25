@@ -9,12 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Raw is one message of dispatch-ci as the stream holds it: its subject, its data (the envelope, as
@@ -284,12 +286,42 @@ func payloadKind(payload string) string {
 // integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
 // poison with the error text; RetryLater rolls back to the savepoint and hands the message back
 // later; Held keeps the message's writes and leaves its acknowledgement to the holder. A parked
-// repair answer that names its object records its read (RecordParkedRead). Any other error is the
-// whole batch's, which the caller hands back: its transaction has to be rolled back.
+// repair answer that names its object records its read (RecordParkedRead). A backfill's answer
+// (contracts.RepairColdStart) that names the CI lane activation it was read under is acknowledged
+// and applies nothing where that activation is no longer the lane's latest control (CheckLane),
+// since a suspension or a later activation followed it. Any other error is the whole batch's, which
+// the caller hands back: its transaction has to be rolled back.
+//
+// Before any row it takes two sets of transaction advisory locks (lockHeads), each in one statement
+// that takes its distinct keys in the order of the keys themselves, so two items that share a key
+// take it once and in its place. First the lock of every object its messages write, keyed by the
+// object's kind and GitHub's id (Target.Object, and a repair answer's object id), taken whether or
+// not the record holds a row of it, so every writer of an object waits for the others whatever
+// name the repository has and before either inserts the row. Then the hold locks of every head its
+// messages or their objects can come to name. For each object, every repository name, every GitHub
+// repository id and every commit that its stored row or any message of the batch gives it, the
+// stored row read after the object locks so no writer can move it before the apply: each name at
+// each commit, and each id at each commit, since an apply keeps the row's name, commit and id where
+// it holds them and fills those it lacks from the message, and an earlier message of the batch can
+// store the row that a later one fills. Besides those, the head its kind's handler parses
+// (Handler.Head), the commit a repair answer's envelope names, whose parked read is recorded though
+// its body does not parse (RecordParkedRead), and a receipt's head. A name's lock is keyed by a hash
+// of the name and the commit, an id's by a hash of the id and the commit; a name with no id at a
+// commit also takes the lock of the id the record holds for the name (ci_evidence_repository_id),
+// so a repository's rename does not split them. Only then come each kind's Lock and each message's
+// apply. Every transaction that writes the record's objects or a head's CI rows or holds, a batch,
+// a retry (ApplyAlone), a replay (Replayer.Batch) and HoldHead (heads alone), takes its object
+// locks before its head locks and both before any row lock, so no transaction that holds a head
+// lock waits for an object lock, and no two wait for each other's advisory locks.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
+	msgs := make([]Message, len(batch))
 	for i, raw := range batch {
 		messages[i] = decodeRaw(raw)
+		msgs[i] = messages[i].msg
+	}
+	if err := lockHeads(ctx, tx, registry, msgs); err != nil {
+		return nil, err
 	}
 	if err := lockBatch(ctx, tx, registry, messages); err != nil {
 		return nil, err
@@ -318,10 +350,22 @@ func decodeRaw(raw Raw) decoded {
 
 // ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
 // parks it poison with the error text: it is a message the server has delivered so often that its
-// apply is taken to fail every time (D6, a message delivered 5 times). An error is returned only
-// where the park itself fails.
+// apply is taken to fail every time (D6, a message delivered 5 times). A lock conflict is the
+// exception, a deadlock, a serialization failure, a lock timeout (SQLSTATE 40P01, 40001, 55P03) or
+// a statement Postgres ended while the caller's context still lives (57014), which a CI writer of
+// another build holding a row it waits for can cause during a roll: it is answered as an error, so
+// the intake hands the message back for redelivery. A 57014 once the caller's context has ended is
+// the intake stopping, not a lock wait, and is no conflict. Before any row it takes the hold lock
+// of the head the message names
+// (lockHeads), so it waits for a batch that holds that head rather than lock a row the batch waits
+// for. An error is returned only where that lock, the apply for one of those causes, or the park
+// itself fails.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
-	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
+	d := decodeRaw(raw)
+	if err := lockHeads(ctx, tx, registry, []Message{d.msg}); err != nil {
+		return Result{Kind: d.msg.Kind}, err
+	}
+	return applyOne(ctx, tx, registry, d, true)
 }
 
 func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, parkAny bool) (Result, error) {
@@ -351,6 +395,14 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		result.Refused, result.Err = RefusedDuplicate, &Refusal{Reason: RefusedDuplicate, Err: errApplied}
 		return result, nil
 	}
+	if r := msg.Repair; r != nil && r.Reason == contracts.RepairColdStart && r.Activation > 0 {
+		switch err := CheckLane(ctx, tx, r.Activation); {
+		case errors.Is(err, ErrLaneChanged):
+			return result, nil
+		case err != nil:
+			return result, err
+		}
+	}
 	if len(handlers) == 0 {
 		result.Parked, result.Err = ParkedNoHandler, ErrNoHandler
 		return parkOn(ctx, tx, msg, raw.Data, result)
@@ -379,6 +431,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		}
 		result.Outcome, result.Err = HandBackLater, applyErr
 		return result, nil
+	case lockConflict(ctx, applyErr):
+		_ = savepoint.Rollback(ctx)
+		return result, applyErr
 	case parkAny || poisonous(applyErr):
 		if err := savepoint.Rollback(ctx); err != nil {
 			return result, err
@@ -465,8 +520,55 @@ func poisonous(err error) bool {
 	if errors.Is(err, ErrPoison) {
 		return true
 	}
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) && (strings.HasPrefix(refused.Code, "22") || strings.HasPrefix(refused.Code, "23"))
+	state := store.ReadSQLState(endingPgError(err))
+	return state.DataException() || state.IntegrityConstraintViolation()
+}
+
+// lockConflict answers whether the PostgreSQL error that ended err's apply is a lock conflict
+// (ApplyAlone). It reads the same error poisonous reads, so the two never disagree about one apply.
+func lockConflict(ctx context.Context, err error) bool {
+	ending := endingPgError(err)
+	if ending == nil {
+		return false
+	}
+	return store.ReadSQLState(ending).Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
+		store.ReadCancellation(ctx, ending) == store.TimedOut
+}
+
+// endingPgError answers the PostgreSQL error that ended err's apply: the first of err's tree, the
+// one errors.As answers, except that a 25P02 is never one. Postgres answers 25P02 to every
+// statement a handler runs after an error aborted its transaction, so a 25P02 reports an apply that
+// another error had already ended, and that other error is the tree's own answer. No other error of
+// the tree is read: an error a handler keeps as context, from a write of its own that it recovered
+// from, says nothing about the apply this message got.
+func endingPgError(err error) error {
+	for _, pgErr := range pgErrorsOf(err) {
+		if store.ReadSQLState(pgErr).Is(pgerrcode.InFailedSQLTransaction) {
+			continue
+		}
+		return pgErr
+	}
+	return nil
+}
+
+// pgErrorsOf answers every PostgreSQL error err holds: its own, and those of each error it wraps or
+// joins, in the order they are reached. errors.As answers the first of them alone. Each node is
+// read with errors.AsType, so an error that answers a PostgreSQL error through an As method of its
+// own is read like one that holds it.
+func pgErrorsOf(err error) []error {
+	var found []error
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr != nil {
+		found = append(found, pgErr)
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		found = append(found, pgErrorsOf(wrapped.Unwrap())...)
+	case interface{ Unwrap() []error }:
+		for _, each := range wrapped.Unwrap() {
+			found = append(found, pgErrorsOf(each)...)
+		}
+	}
+	return found
 }
 
 func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, result Result) (Result, error) {

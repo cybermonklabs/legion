@@ -1083,8 +1083,8 @@ func jsonRequest(t *testing.T, method, target string, body any, pathValues map[s
 
 func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 	t.Parallel()
-	checks := newCheckRunsFake()
-	standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
+	ci := newCloseCheckCI(t)
+	standIn := newReadThroughStandInWithCI(t, ci, closeCheckRepo)
 	handler, database, served := standIn.process(t, nil)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry a refused close after head discovery").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
@@ -1099,15 +1099,15 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 
 	close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
 	const key = "retry-close-after-discovery"
-	checks.failWith(http.StatusBadGateway)
+	ci.fail()
 	closeCheckRefusal(t, close(key), http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
 	closeCheckStatus(t, database, issue, "triage", false)
 	if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
 		t.Fatalf("refused close stored %d discovered heads, want one", got)
 	}
 
-	checks.failWith(0)
-	checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
+	ci.heal()
+	ci.set(t, headCommit, completedRun(91, ciCheckRun, "success"))
 	requireTaken(t, "retry the close under the same key", close(key), http.StatusOK)
 	closeCheckStatus(t, database, issue, "done", true)
 	requireTaken(t, "replay the successful close under the same key", close(key), http.StatusOK)

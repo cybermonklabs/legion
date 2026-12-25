@@ -434,36 +434,41 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
 		t.Fatalf("seed the head row of #7: %v", err)
 	}
+	const h1Legacy = "#7 h1 runs=[] apps=[] failed=[ci-ok legacy lint] statuses=[fine:success legacy:error]"
+	const h2Legacy = h1Legacy + "\n#7 h2 runs=[] apps=[] failed=[] statuses=[]"
 	steps := []struct {
 		name    string
 		payload map[string]any
 		wrote   bool
 		want    string
+		legacy  string
 	}{
 		{"a review approved at h1",
 			map[string]any{"kind": "review", "action": "submitted", "author": "alice", "review_id": "12", "state": "approved", "commit_id": "h1", "head_sha": "h1", "submitted_at": "2026-01-01T00:00:00Z"}, true,
-			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1", ""},
+		// kept for one release: ci-polling-loops
 		{"a settlement at h1",
 			map[string]any{"kind": "checks", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}, "cancelled": map[string]any{"checks": []string{"lint"}}, "statuses": []any{map[string]any{"context": "legacy", "state": "error"}, map[string]any{"context": "fine", "state": "success"}}}, true,
-			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1", h1Legacy},
 		{"an enqueue",
 			map[string]any{"kind": "pr", "action": "enqueued", "head_sha": "h1", "base_ref": "main", "draft": "false"}, true,
-			"facts head=h1 draft=false queued=false request=1 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=false queued=false request=1 failed=[] checks= stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1", h1Legacy},
 		{"a dequeue",
 			map[string]any{"kind": "pr", "action": "dequeued", "head_sha": "h1", "base_ref": "main", "draft": "false"}, true,
-			"facts head=h1 draft=false queued=false request=2 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=false queued=false request=2 failed=[] checks= stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1", h1Legacy},
 		{"a push to h2 that read the stack",
 			map[string]any{"kind": "pr", "action": "synchronize", "head_sha": "h2", "base_ref": "feature-base", "draft": "false", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main"}, true,
-			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1", h1Legacy},
+		// kept for one release: ci-polling-loops
 		{"the settlement of h2",
 			map[string]any{"kind": "checks", "sha": "h2"}, true,
-			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1", h2Legacy},
 		{"a merge group asked checks of",
 			map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "gh-readonly-queue/main/pr-7", "base_sha": "base"}, true,
-			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1", h2Legacy},
 		{"the merge group destroyed",
 			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"}, true,
-			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1", h2Legacy},
 	}
 	for _, step := range steps {
 		step.payload["repo"], step.payload["number"] = "acme/widgets", "7"
@@ -476,6 +481,9 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 		}
 		if got := windowRows(t, ctx, pool); got != step.want {
 			t.Fatalf("the window's rows after %s:\n%s\nwant\n%s", step.name, got, step.want)
+		}
+		if got := legacyWindowChecks(t, ctx, pool); got != step.legacy {
+			t.Fatalf("the view the release before reads after %s:\n%s\nwant\n%s", step.name, got, step.legacy)
 		}
 	}
 	before := windowRows(t, ctx, pool)
@@ -495,19 +503,23 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: repos, heldDurable: heldDurable{tuning: tuningFor(t)}}
 		for _, payload := range []string{
 			`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"h1","author":"alice","review_id":"12","state":"approved","commit_id":"h1","submitted_at":"2026-01-01T00:00:00Z"}`,
-			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`,
+			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`, // kept for one release: ci-polling-loops
 			`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":"group","head_ref":"queue","base_sha":"base"}`,
 		} {
 			if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: payload}); err != nil || handled {
 				t.Fatalf("route(%s) with window repositories %v = %t, %v; want not handled and no error", payload, repos, handled, err)
 			}
 		}
-		want := ""
+		want, legacy := "", ""
 		if repos != nil {
-			want = "facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok] checks=h1 stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
+			want = "facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
+			legacy = "#7 h1 runs=[] apps=[] failed=[ci-ok] statuses=[]"
 		}
 		if got := windowRows(t, ctx, pool); got != want {
 			t.Fatalf("the window's rows with window repositories %v:\n%s\nwant\n%s", repos, got, want)
+		}
+		if got := legacyWindowChecks(t, ctx, pool); got != legacy {
+			t.Fatalf("the view the release before reads with window repositories %v:\n%s\nwant\n%s", repos, got, legacy)
 		}
 	}
 }

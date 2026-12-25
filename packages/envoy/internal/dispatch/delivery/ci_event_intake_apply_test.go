@@ -176,17 +176,14 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 	}
 }
 
-func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.T) {
+func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConflict(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
 	r := newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if msg.ID != "delivery-7" {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '1', true)`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `select pg_sleep(1)`)
+		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()
@@ -194,8 +191,8 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 	r.start()
 	r.awaitAckFloor(last)
 	parked, ok := r.parked(r.streamEpoch(), 7)
-	if !ok || parked.reason != cievents.ParkedPoison || !strings.Contains(parked.errText, "statement timeout") {
-		t.Errorf("the message that times out every time is parked as %+v (held %t), want poison with its error", parked, ok)
+	if !ok || parked.reason != cievents.ParkedPoison || !strings.Contains(parked.errText, "the injected failure") {
+		t.Errorf("the message that fails every time is parked as %+v (held %t), want poison with its error", parked, ok)
 	}
 	if rows := r.rows(); len(rows) != 99 {
 		t.Errorf("%d rows stored, want the other 99", len(rows))
@@ -208,6 +205,50 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 	}
 	if delivered < ciRepeatedDeliveries {
 		t.Errorf("the handler saw the failing message %d times, want at least %d before it was parked", delivered, ciRepeatedDeliveries)
+	}
+}
+
+// A message whose apply Postgres ends with a lock conflict (a deadlock 40P01, a serialization
+// failure 40001, a lock not available 55P03, or a statement timeout 57014) on each of its first six
+// deliveries, in a batch and then alone from its fifth (ciRepeatedDeliveries), is handed back each
+// time, never parked or acknowledged, and is applied once on a delivery after. Mutant: a message
+// applied alone is parked for every error of its apply (the message is parked poison on its fifth
+// delivery; fails).
+func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
+	t.Parallel()
+	const conflicts = ciRepeatedDeliveries + 1
+	for _, code := range []string{"40P01", "40001", "55P03", "57014"} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			var tries atomic.Int32
+			calls := &recordingCI{}
+			r := newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+				if msg.ID != "delivery-7" || tries.Add(1) > conflicts {
+					return nil
+				}
+				_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+				return err
+			}), ciRigOptions{})
+			r.rowsTable()
+			last := r.publishDeliveries(ciTestKind, 10)
+			r.start()
+			r.awaitAckFloor(last)
+			if parked, ok := r.parked(r.streamEpoch(), 7); ok {
+				t.Errorf("the message SQLSTATE %s ended %d times is parked as %+v, want it handed back until it applied", code, conflicts, parked)
+			}
+			stored := 0
+			for _, row := range r.rows() {
+				if row.delivery == "delivery-7" {
+					stored++
+				}
+			}
+			if stored != 1 {
+				t.Errorf("the message SQLSTATE %s ended %d times stored %d rows, want 1", code, conflicts, stored)
+			}
+			if got := tries.Load(); got <= conflicts {
+				t.Errorf("the handler saw the message %d times, want more than its %d failed applies", got, conflicts)
+			}
+		})
 	}
 }
 

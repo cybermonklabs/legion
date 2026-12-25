@@ -183,7 +183,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	}
 
 	var window cievents.WindowChecks
-	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_serving_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 and ci_window_evidence_current(repo, head_sha, settlement)`,
 		runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&window)
 	windowPassed := windowErr == nil && window.Source == cievents.WindowSourceLane && window.Passed["go-checks"] == "success" &&
 		slices.ContainsFunc(window.AppRuns, func(run cievents.RunRef) bool {

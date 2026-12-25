@@ -12,13 +12,13 @@ Undecodable or poison messages are parked with their payload and error and are n
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
-Three writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
+Four writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
+the first record of an activation's full backfill (`cievents.RecordFullBackfill`), which ends the lane's gap `lane_not_backfilled`;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
 and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
-After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
-and the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
-Until the switch, or after `ci-lane legacy`, they keep their legacy readers.
+The results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses, and the merge window reads its view of a head's checks from it;
+the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
 
 The record keeps one row per check suite (`ci_check_suites`) and one per attempt of a workflow run (`ci_workflow_runs`, the newest 100 attempts of a run).
 A suite's or an attempt's state changes only to a state with a later GitHub `updated_at` (then a later status), whatever order the deliveries and repair answers arrive in; an attempt keeps the first `run_started_at` any message gave it.
@@ -88,7 +88,7 @@ A window in which the listener's CI copies are off (the listener setting `ENVOY_
 the stream lost nothing, so no gap row records it, and none is written by hand.
 The lane's activations and suspensions record it instead ([CI lane](/legion/dispatch/server/ci-lane/)):
 suspend the lane with `envoy-dispatch ci-lane suspend` before the copies go off, and record a new activation with `envoy-dispatch ci-lane activate` once every serving replica copies again.
-While suspended, and before the first activation, the record reads no head whole;
+While suspended, before the first activation, and after an activation until a full backfill run of it records its completion, the record reads no head whole;
 after an activation, a fact whose GitHub time is not more than 5 minutes past it holds its name, and its head, until a full backfill read covers the head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
 Then run the full CI backfill, not its statuses-only form, more than 10 minutes after the activation:
 with the copies off, no check run or workflow copy reached Dispatch either.

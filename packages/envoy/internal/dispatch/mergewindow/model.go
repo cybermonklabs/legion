@@ -200,8 +200,6 @@ type PullRequest struct {
 	RunningChecks                     []string
 	NotPassedChecks                   map[string]string `json:",omitempty"`
 	SuccessfulChecks                  []string
-	StatusContexts                    []string   `json:",omitempty"`
-	EventCIEvidence                   bool       `json:",omitempty"`
 	CheckRuns                         []CheckRun `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace

@@ -193,7 +193,7 @@ const (
 func TestAPollOfAHeadWholeInTheCIRecordMakesNoGitHubCall(t *testing.T) {
 	database := storetest.Open(t)
 	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	client, fake := newGitHub(t)
 	for range 3 {
 		wantAnswer(t, "the check runs", poll(t, client, database.Pool, checksPath), `{"check_runs":[`+buildRun+`,`+lintRun+`,`+scanRun+`]}`)
@@ -207,7 +207,7 @@ func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
 	database := storetest.Open(t)
 	writer := cieventstest.New(t, database.Pool)
 	writer.Head(ciRecordRuns()...)
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	client, fake := newGitHub(t)
 	wantAnswer(t, "the first poll", poll(t, client, database.Pool, checksPath), `{"check_runs":[`+buildRun+`,`+lintRun+`,`+scanRun+`]}`)
 
@@ -226,21 +226,24 @@ func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
 	wantGitHubReads(t, fake, 1, "a head short of whole is no answer")
 }
 
-func TestTheCIRecordAnswersNoPollBeforeTheOperatorServesIt(t *testing.T) {
+func TestTheCIRecordAnswersNoPollBeforeTheLaneIsActive(t *testing.T) {
 	database := storetest.Open(t)
 	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
+	if _, err := database.Pool.Exec(t.Context(), `delete from ci_lane_head_holds; delete from ci_lane_covers; delete from ci_lane_controls`); err != nil {
+		t.Fatalf("take the lane's activation away: %v", err)
+	}
 	if _, ok, err := (githubfacts.Store{DB: database.Pool}).Head(t.Context(), "acme/web", headSHA); err != nil || ok {
-		t.Fatalf("Head before ci-lane serve = %t, %v; want no answer", ok, err)
+		t.Fatalf("Head before the lane's first activation = %t, %v; want no answer", ok, err)
 	}
 	client, fake := newGitHub(t)
 	wantAnswer(t, "the check runs", poll(t, client, database.Pool, checksPath), gitHubCheckRuns)
-	wantGitHubReads(t, fake, 1, "Dispatch's CI readers still read GitHub")
+	wantGitHubReads(t, fake, 1, "a record that reads no head whole sends the poll to GitHub")
 }
 
 func TestAnAbbreviatedCommitIsNoAnswerOfTheCIRecord(t *testing.T) {
 	database := storetest.Open(t)
 	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	if _, ok, err := (githubfacts.Store{DB: database.Pool}).Head(t.Context(), "acme/web", headSHA[:12]); err != nil || ok {
 		t.Fatalf("Head(%s) = %t, %v; want no answer: the record keys a head by its full SHA", headSHA[:12], ok, err)
 	}
@@ -304,7 +307,7 @@ func TestARerunSuiteListsOnlyItsNewestAttemptsRuns(t *testing.T) {
 	writer.Place("acme/web", headSHA, 7, 1, 3, 4)
 	writer.Place("acme/web", headSHA, 7, 2, 5)
 	writer.Suite(cieventstest.Suite{Repo: "acme/web", SHA: headSHA, ID: 6, Count: 1, Attempt: 2})
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	client, fake := newGitHub(t)
 	wantAnswer(t, "the re-run head's check runs", poll(t, client, database.Pool, checksPath),
 		`{"check_runs":[{"id":5,"name":"build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":6}}]}`)

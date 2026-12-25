@@ -741,7 +741,6 @@
 //packages/envoy/internal/dispatch/checkapply:checkapply_test	medium	moderate	-
 //packages/envoy/internal/dispatch/cievents:cievents_test	medium	moderate	-
 //packages/envoy/internal/dispatch/cipher:cipher_test	medium	moderate	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	medium	moderate	-
 //packages/envoy/internal/dispatch/cmd/seed-issue-shape:seed-issue-shape_test	medium	moderate	-
 //packages/envoy/internal/dispatch/config:config_test	medium	moderate	-
 //packages/envoy/internal/dispatch/dashboard:dashboard_test	medium	moderate	-

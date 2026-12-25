@@ -120,7 +120,6 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		"DISPATCH_APP_PEM_B64":                      pemText,
 		"DISPATCH_GITHUB_API_BASE":                  base,
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
 		// The delivery reconcile's first pass, with its CI-results repair, runs as the process
 		// starts, so each run checks that the repair sends no merge-window request.
 		"DISPATCH_TEST_RECONCILE_AT_START": "1",

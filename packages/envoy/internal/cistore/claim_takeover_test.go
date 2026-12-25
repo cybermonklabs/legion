@@ -16,7 +16,7 @@ import (
 type lapsedClaim struct {
 	conn    *natsgo.Conn
 	s       *Store
-	writer  *Writer
+	writer  *Store
 	fake    *clocktest.Fake
 	z       *summarizer
 	pub     *recPub
@@ -30,7 +30,7 @@ func claimThatRunsOut(t *testing.T) *lapsedClaim {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	fake := verifyFake()
-	h := &lapsedClaim{conn: conn, s: openVerifyingStore(t, conn, fake), writer: dispatchWriter(t, conn), fake: fake, pub: &recPub{}}
+	h := &lapsedClaim{conn: conn, s: openVerifyingStore(t, conn, fake), writer: unwatchedStore(t, conn, nil), fake: fake, pub: &recPub{}}
 	readyHead(t, h.s)
 	h.z = testSummarizer(h.s, 0)
 	h.z.pass(t.Context(), h.pub, logging.New("test"), fake.Now().UnixMilli())

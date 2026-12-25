@@ -48,8 +48,6 @@ When adding pull request draft or stack fields, roll their listener before Dispa
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
 The delivery intake decodes reviews only for repositories in the window (`intakeKey`).
-In legacy serving it also reads the listener's check settlements for those repositories.
-After [`ci-lane serve`](/legion/dispatch/server/ci-lane/), the window uses Dispatch's CI record instead.
 The delivery intake decodes a merge group of a repository that `DISPATCH_MERGE_WINDOW_REPOS` or `DISPATCH_MERGE_GROUP_CANCELS` names [Merge-group cancel](/legion/dispatch/server/merge-group-cancel/), and records the window's facts of a merge group only for a repository of the window.
 
 Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
@@ -73,7 +71,7 @@ Other tables hold the window's observations.
 With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`):
 the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
 Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that the CI intake's view of the head asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
-`pull_request_window_checks` holds the window's view of a head's checks (below) by pull request and head.
+`pull_request_event_window_checks` holds the window's view of a head's checks (below) by pull request and head; `pull_request_window_checks` holds each head's listener check settlements merged into one, which the delivery intake writes and the reconcile prunes only for the release before this one, and which this release never reads.
 `merge_window_repositories` holds the default branch, its head, its required check names, the App each rule pins a required check to and whether a merge_queue rule applies (`required_check_apps` and `merge_queue`, migration `20261218084107`), and the pull_request rules' review requirements (migration `20261219115016`).
 It records the highest required approval count and whether any rule requires a code owner's review, approval of the last push, all threads resolved or, through a `required_reviewers` entry, at least one approval.
 It also holds the time of the last complete read and whether it found the repository private (`private`, migration `20261222135801`; null where no read of this release recorded it, which the check reads as public).
@@ -190,8 +188,7 @@ The omitted case includes an approval from an account that cannot write.
 
 A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next repair pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed.
 The last observed membership stays unread until a queue read answers it at the current head.
-In legacy serving, the window reads the listener's settlements and key-value CI record; a sparse settlement preserves failed checks it omits.
-In event serving the window's view of a head's checks (`cievents.WindowView`) comes from Dispatch's CI record, which the [CI intake](/legion/dispatch/server/ci-intake/) builds from GitHub's events.
+The window's view of a head's checks (`cievents.WindowView`) comes from Dispatch's CI record, which the [CI intake](/legion/dispatch/server/ci-intake/) builds from GitHub's events.
 Each check name's newest run, the highest id across every workflow and App, decides: a pass, a failure or a run not completed, once the verdict rule has left out a `tester`, `architect` or `legion-verdict` run that `DISPATCH_VERDICT_APP_ID` does not admit.
 Each context's newest commit status, in any state, merges with the runs of its name: a failure or an error fails the name, a `pending` status runs a name nothing failed, and a success passes a name no run decides and leaves every other name as its runs decide it.
 A name that a gap of the record touches reads unread, never passed, whatever its runs and status say, and the window's own checks are left out (`windowOwnCheck`).
@@ -359,7 +356,7 @@ A run of that name by another App is read again at each pass while the head's ch
 Approval-check repair adds no reads in review mode or with no check configured, and without that configuration its selection remains the selection of a window without the check.
 The mergeability repair is independent of approval-check mode.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-Reconcile takes the checks of approved heads, and of heads with a run of the approval check, from the listener's CI bucket in legacy serving or Dispatch's CI record in event serving, without a GitHub check rollup.
+Reconcile takes the checks of approved heads, and of heads with a run of the approval check, from Dispatch's CI record, without a GitHub check rollup.
 A head with no usable record, or a failed read of that record, does not establish readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
@@ -454,6 +451,7 @@ Check events on a pull request already known not to be a candidate do not start 
 Before the first observation, the last recorded default-branch rules can filter check events for a pull request targeting that branch, if no ruleset event has arrived.
 When an observed candidate's rules become unread, the window keeps check events without starting another repair.
 Only runs required by the verified rules can leave a pull request's check results unread.
+The window's view of a head's checks from Dispatch's CI record is a floor for the head check results: where that view holds a run of a required check and the observation holds neither that run, with the same conclusion once the run has concluded, nor a newer run of that check from the same App, the head check results become unread, and the sweep records no observation across a change of that view.
 Status, ruleset and check-run deliveries use the Dispatch intake's explicit `notifications.github.<owner>.<repo>.readiness` subject, not the repository authority subject.
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
@@ -515,7 +513,7 @@ The pull request's own standing review does not depend on the conflict worker.
 With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
 A check pinned by the rules (`required_check_apps`) needs a passing run from every App they name.
 A same-name commit status or a run from any other App does not count.
-The window reads the newest run of each name per App from the CI record and from the settlement's [`check_runs_by_app`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/README.md#ci-check-settlement).
+The window reads the newest run of each name per App from the CI record.
 It judges each run by its own conclusion.
 When no rule pins the check, the newest run from each App and each same-name commit status must pass.
 An older run from another App that failed still fails an unpinned check beside a newer run that passed.

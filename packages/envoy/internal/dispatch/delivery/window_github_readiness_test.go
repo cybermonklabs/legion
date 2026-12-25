@@ -3,9 +3,11 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -849,8 +852,9 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	primeReadiness(t, r)
-	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
-		values ($1,7,'head-7','{"check_runs":[]}','{}')`, repoName); err != nil {
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
+		select $1, 7, 'head-7', jsonb_build_object('check_runs_by_app', '[]'::jsonb, 'evidence', to_jsonb(e)), '{}'
+		from ci_window_evidence_stamp($1, 'head-7') e`, repoName); err != nil {
 		t.Fatal(err)
 	}
 	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
@@ -869,7 +873,7 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, "with checks as materialized")
 	}, func(ctx context.Context, _ *pgx.Conn) {
-		tag, err := r.pool.Exec(ctx, `update pull_request_window_checks set unread=true
+		tag, err := r.pool.Exec(ctx, `update pull_request_event_window_checks set unread=true
 			where repo=$1 and number=7 and head_sha='head-7'`, repoName)
 		if err == nil && tag.RowsAffected() != 1 {
 			err = fmt.Errorf("the control changed %d settlement rows", tag.RowsAffected())
@@ -898,4 +902,183 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 	if got := windowFactsOf(t, r, 7).Facts.GitHubReadiness; got == nil || !got.ReadAt.Equal(first) {
 		t.Fatalf("the stale read replaced the previous observation: %+v", got)
 	}
+}
+
+// TestAWindowViewAheadOfTheReadinessReadDropsItsHeadChecks drops the head checks of GitHub's
+// readiness read once the window records a view of the head that holds a required check's run the
+// read did not see, and keeps them for a view of no required check.
+func TestAWindowViewAheadOfTheReadinessReadDropsItsHeadChecks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	if got := readGitHubReadinessTest(t, r); got["head_checks"] == nil {
+		t.Fatalf("test requires a readable head rollup: %v", got)
+	}
+	recordWindowView(t, ctx, r.pool, 7, "head-7", windowRecord(1, windowRecordRun{"lint", 5, "success"}))
+	if got := readGitHubReadinessTest(t, r); got["head_checks"] == nil {
+		t.Fatalf("a view of no required check dropped the head checks: %v", got)
+	}
+	recordWindowView(t, ctx, r.pool, 7, "head-7", windowGreenRecord)
+	if got := readGitHubReadinessTest(t, r); got["head_checks"] != nil {
+		t.Fatalf("a view of required runs the readiness read did not see kept its head checks: %v", got)
+	}
+}
+
+// TestAListenerChecksSettlementLeavesGitHubReadiness keeps GitHub's readiness of a head, its
+// invalidation time and the readiness repair it owes when the release before's listener settles
+// the head's checks while the window's own view of the head, read or unread, holds required runs
+// the readiness read did not see. The settlement writes only the release before's table; the
+// window's own view, written again, still drops the head checks and owes the repair.
+func TestAListenerChecksSettlementLeavesGitHubReadiness(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		unread bool
+	}{{"a read view", false}, {"an unread view", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+			primeReadiness(t, r)
+			seedReadinessWindowView(t, r, tc.unread)
+			before := readinessColumns(t, r)
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			settlement := &contracts.Envelope{EventID: "settlement-7", Source: "github", SourceEventID: "settlement-7",
+				Topic: contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
+				Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"head-7",` +
+					`"check_runs":[{"name":"ci-ok","id":1,"conclusion":"success"}],"generation":1,` +
+					`"failed":{"count":0,"checks":[]},"passed":{"count":1,"checks":["ci-ok"]},"cancelled":{"count":0,"checks":[]}}`}
+			if _, err := in.route(ctx, nil, settlement); err != nil {
+				t.Fatalf("route the settlement: %v", err)
+			}
+			var legacy int
+			if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_checks
+				where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).Scan(&legacy); err != nil || legacy != 1 {
+				t.Fatalf("control: the settlement wrote %d rows of the release before's table, %v; want 1", legacy, err)
+			}
+			if got := readinessColumns(t, r); got != before {
+				t.Fatalf("the listener's settlement changed GitHub readiness from %s to %s", before, got)
+			}
+			if reads := readinessRepairReads(t, r, fake); reads != 0 {
+				t.Fatalf("the listener's settlement owed %d readiness repair reads, want none", reads)
+			}
+			recordWindowView(t, ctx, r.pool, 7, "head-7", windowRecord(1, windowRecordRun{"ci-ok", 3, "success"}, windowRecordRun{"CodeQL", 4, "success"}))
+			if got := readGitHubReadinessTest(t, r); got["head_checks"] != nil {
+				t.Fatalf("control: the window's own view of required runs the read did not see kept its head checks: %v", got)
+			}
+			if reads := readinessRepairReads(t, r, fake); reads == 0 {
+				t.Fatal("control: the window's own view owed no readiness repair read, want one")
+			}
+		})
+	}
+}
+
+// TestAnUnreadWindowViewLeavesGitHubReadiness keeps GitHub's readiness of a head, its invalidation
+// time and the readiness repair it owes when a checks write's invalidation meets the head's window
+// view marked unread, which the readiness sweep does not read either, and drops the head checks
+// once the same view is read.
+func TestAnUnreadWindowViewLeavesGitHubReadiness(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	seedReadinessWindowView(t, r, true)
+	before := readinessColumns(t, r)
+	invalidate := func() {
+		t.Helper()
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rollbackOnItsOwnContext(ctx, tx)
+		written := windowSource{repo: "acme/widgets", p: map[string]string{"kind": "checks", "number": "7", "sha": "head-7"}}
+		if err := commitWindowObservation(ctx, tx, nil, &written); err != nil {
+			t.Fatal(err)
+		}
+	}
+	invalidate()
+	if got := readinessColumns(t, r); got != before {
+		t.Fatalf("an unread view changed GitHub readiness from %s to %s", before, got)
+	}
+	if reads := readinessRepairReads(t, r, fake); reads != 0 {
+		t.Fatalf("an unread view owed %d readiness repair reads, want none", reads)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_event_window_checks set unread = false
+		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`); err != nil {
+		t.Fatal(err)
+	}
+	invalidate()
+	if got := readGitHubReadinessTest(t, r); got["head_checks"] != nil {
+		t.Fatalf("control: the same view, read, kept the head checks: %v", got)
+	}
+	if reads := readinessRepairReads(t, r, fake); reads == 0 {
+		t.Fatal("control: the same view, read, owed no readiness repair read, want one")
+	}
+}
+
+func seedReadinessWindowView(t *testing.T, r *WindowReconcile, unread bool) {
+	t.Helper()
+	ctx := t.Context()
+	cieventstest.ActivateLongAgo(t, r.pool)
+	view := windowViewOf(windowGreenRecord)
+	view.Evidence = mustWindowEvidence(t, ctx, r.pool, "head-7")
+	settlement, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, _, _, _ := windowCheckLists(view)
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks, unread)
+		values ('acme/widgets', 7, 'head-7', $1, $2, $3)`, settlement, failed, unread); err != nil {
+		t.Fatal(err)
+	}
+	var current bool
+	if err := r.pool.QueryRow(ctx, `select ci_window_evidence_current(repo, head_sha, settlement) from pull_request_event_window_checks
+		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).Scan(&current); err != nil || !current {
+		t.Fatalf("control: the seeded view of head-7 is current=%t, %v; want current", current, err)
+	}
+	var held *mergewindow.GitHubReadiness
+	if err := r.pool.QueryRow(ctx, `select github_readiness from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&held); err != nil || held == nil {
+		t.Fatalf("control: no GitHub readiness of #7 is stored: %v", err)
+	}
+	if readinessChecksNotBehind(held.HeadChecks, held.Rules, settlement) {
+		t.Fatalf("control: the seeded view holds no required run the readiness read did not see: %+v", held)
+	}
+}
+
+func readinessColumns(t *testing.T, r *WindowReconcile) string {
+	t.Helper()
+	var held string
+	if err := r.pool.QueryRow(t.Context(), `select format('readiness=%s fence=%s invalidated_at=%s',
+		github_readiness, github_readiness_fence, github_readiness_invalidated_at)
+		from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+func readinessRepairReads(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) int64 {
+	t.Helper()
+	var reads atomic.Int64
+	fake.mu.Lock()
+	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+	fake.readinessQueryTime = func(_, query string) {
+		if strings.Contains(query, "p0:pullRequest") {
+			reads.Add(1)
+		}
+	}
+	fake.mu.Unlock()
+	defer func() {
+		fake.mu.Lock()
+		fake.readinessQueryTime = nil
+		fake.mu.Unlock()
+	}()
+	if _, err := r.refreshGitHubReadiness(t.Context()); err != nil && !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("refresh GitHub readiness: %v", err)
+	}
+	return reads.Load()
 }

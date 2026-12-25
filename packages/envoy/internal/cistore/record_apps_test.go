@@ -247,25 +247,17 @@ func TestTheListenersCopyTakesTheWindowsAndTheBotsRunOutOfTheOtherAppsRuns(t *te
 				}
 				return "", false
 			}
-			open := func(t *testing.T, writer ...WriterOption) (*Store, *Writer) {
+			t.Run(row.name+"/"+timing.name+"/a Dispatch of an earlier release filed the run first", func(t *testing.T) {
 				conn, cleanup := connectNATS(t)
 				t.Cleanup(cleanup)
-				return openStore(t, conn, row.option), dispatchWriter(t, conn, writer...)
-			}
-			write := func(t *testing.T, writer *Writer, runs ...contracts.CIObservation) {
-				t.Helper()
-				if _, err := writer.RecordRuns(t.Context(), runs); err != nil {
-					t.Fatalf("write Dispatch's read of the head: %v", err)
-				}
-			}
-
-			t.Run(row.name+"/"+timing.name+"/a writer that names no App filed the run first", func(t *testing.T) {
-				s, writer := open(t)
+				s, earlier := openStore(t, conn, row.option), unwatchedStore(t, conn, nil)
 				recordAll(t, s, foreign)
-				write(t, writer, own, foreign)
+				if _, err := writeRead(t.Context(), earlier, []contracts.CIObservation{own, foreign}); err != nil {
+					t.Fatalf("write the earlier Dispatch's read of the head: %v", err)
+				}
 				read, _ := recordRunsStored(t, s)
 				if _, held := filed(read); !held {
-					t.Fatalf("Dispatch's write left the other Apps' runs of %s as %+v; want App %s's run %d among them, the state the listener's copy is to clear",
+					t.Fatalf("the earlier Dispatch's write left the other Apps' runs of %s as %+v; want App %s's run %d among them, the state the listener's copy is to clear",
 						row.name, read.ChecksByApp, row.app, own.CheckRunID)
 				}
 
@@ -278,24 +270,6 @@ func TestTheListenersCopyTakesTheWindowsAndTheBotsRunOutOfTheOtherAppsRuns(t *te
 				runs := st.Runs[row.name]
 				if kept := slices.IndexFunc(runs, func(run Check) bool { return uint64(run.CheckRunID) == own.CheckRunID }); kept < 0 || !row.marked(runs[kept]) {
 					t.Errorf("after the listener's copy the archived %s runs are %+v; want run %d marked App %s's", row.name, runs, own.CheckRunID, row.app)
-				}
-			})
-
-			t.Run(row.name+"/"+timing.name+"/Dispatch read the run first as the name's own", func(t *testing.T) {
-				s, writer := open(t, WithWriterMergeApps(windowApp, botApp))
-				write(t, writer, own)
-				recordAll(t, s, listener)
-				write(t, writer, own, foreign)
-				read, _ := recordRunsStored(t, s)
-				if app, held := filed(read); held {
-					t.Errorf("Dispatch's write that kept App %s's run %d beside App %s's newer run filed it among the other Apps' runs of %s under App %s: %+v",
-						row.app, own.CheckRunID, foreignApp, row.name, app, read.ChecksByApp)
-				}
-				recordAll(t, s, foreign)
-				st, _ := recordRunsStored(t, s)
-				if app, held := filed(st); held {
-					t.Errorf("after Dispatch kept App %s's run %d beside App %s's newer run the other Apps' runs of %s hold it under App %s: %+v",
-						row.app, own.CheckRunID, foreignApp, row.name, app, st.ChecksByApp)
 				}
 			})
 		}

@@ -15,7 +15,6 @@ type serverResultsState struct {
 	resultRolesNamed       *metrics.Counter
 	processLiveWindow      time.Duration
 	resultsClock           func() time.Time
-	ciReadHold             func(ctx context.Context) (context.Context, context.CancelFunc)
 	resultsPrefetched      func()
 	resultsReadingThrough  func(ctx context.Context, repo, sha string)
 	resultsClaiming        func(ctx context.Context, repo, sha string)
@@ -30,7 +29,7 @@ type serverResultsState struct {
 	resultsReadsOnce       sync.Once
 }
 
-const resultsReadConcurrency = ciHeadReadConcurrency
+const resultsReadConcurrency = 8
 
 const resultsComputationConcurrency = 8
 

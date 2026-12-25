@@ -31,10 +31,9 @@ func runDispatch(startup *startupState) {
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
 	defer closePrivateProjects()
-	stopGitHubLoops := startup.startGitHubLoops()
+	startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()
-		stopGitHubLoops()
 		startup.stopGitHubRate()
 	}()
 	waitIntakes := startup.startDelivery()

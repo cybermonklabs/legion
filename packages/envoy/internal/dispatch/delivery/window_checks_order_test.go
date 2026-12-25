@@ -87,11 +87,11 @@ func (o windowChecksOrder) writeAt(a windowChecksAnswer, ask bool) windowMoment 
 func (o windowChecksOrder) infeasible(w windowChecksWriter, a windowChecksAnswer) string {
 	switch {
 	case o.end == windowOnceReadWaits && a.before == "" && !w.ask:
-		return "a read that found no row waits only on the facts row, which an insert without an ask takes only in its commit's clearing trigger, where it waits on the read instead: the order while the read holds its reason"
+		return "a read that found no row waits only on the facts row, which an insert without an ask takes only once it is let go, in its readiness check and its commit's clearing trigger, where it waits on the read instead: the order while the read holds its reason"
 	case o.end == windowWhileReadHolds && (a.before != "" || w.ask):
 		return "a settlement begun during the CI read already holds the checks row (a row answer) or the facts row (its ask) that the read locks before its reason, so the read waits on it: the order once the read waits"
 	case o.begin == windowWhileReadHolds && a.before == "" && !w.ask:
-		return "an insert begun while the read holds its reason waits only in its commit, as the insert begun during the CI read does"
+		return "an insert begun while the read holds its reason waits only once it is let go, as the insert begun during the CI read does"
 	case o.begin == windowWhileReadHolds && a.before == "":
 		return "not driven: an insert with its ask begun while the read holds its reason waits at the ask, after its insert; its commit's clearing trigger then takes the read's key, as in the order without the ask"
 	}

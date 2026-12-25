@@ -4,14 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
-
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,8 +14,7 @@ import (
 )
 
 const (
-	readKeyPrefix   = "read"
-	readRequestKeys = readKeyPrefix + ".*.*.*.*"
+	readKeyPrefix = "read"
 
 	readAskMax   = 6 * time.Hour
 	readAskRetry = time.Minute
@@ -65,48 +59,6 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 		return false, nil
 	}
 	return err == nil, err
-}
-
-func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
-	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
-	defer cancel()
-	watcher, err := w.store.kv().WatchKeys(ctx, readRequestKeys, jetstream.IgnoreDeletes())
-	if err != nil {
-		return nil, err
-	}
-	var requests []contracts.CIReadRequest
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			return requests, nil
-		}
-		var request readRequest
-		if err := json.Unmarshal(entry.Value(), &request); err != nil ||
-			entry.Key() != readKey(request.Owner, request.Repo, request.Number, request.SHA) {
-			continue
-		}
-		requests = append(requests, contracts.CIReadRequest{
-			Head:     contracts.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
-			Revision: entry.Revision(),
-			Created:  entry.Created(),
-		})
-	}
-	return nil, fmt.Errorf("cistore: the watch of the read requests ended before it delivered them all: %w", ctx.Err())
-}
-
-func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
-	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
-	defer cancel()
-	kv := w.store.kv()
-	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
-	})
-	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
-		return nil
-	}
-	return err
 }
 
 type readAsk struct {

@@ -99,17 +99,6 @@ func TestARecordsRunningChecksAreNoFailedChecks(t *testing.T) {
 	requireRunningWindowChecks(t, ctx, pool)
 }
 
-func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedApprovedSeven(t, ctx, pool, "h1")
-	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
-		`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","check_runs":[{"name":"ci-ok","id":1},{"name":"lint","id":3,"conclusion":"failure"},{"name":"pr-title","id":2}],"failed":{"count":1,"checks":["lint"]},"running":{"count":1,"checks":["ci-ok"]},"queued":{"count":1,"checks":["pr-title"]}}`); err != nil {
-		t.Fatal(err)
-	}
-	requireRunningWindowChecks(t, ctx, pool)
-}
-
 func requireRunningWindowChecks(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	p := windowCurrentChecks(t, ctx, pool)

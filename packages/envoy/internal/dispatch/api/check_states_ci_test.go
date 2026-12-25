@@ -15,12 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -29,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -491,7 +487,7 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.uri}, bus.WithName(name))
-	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
+	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -1081,199 +1077,5 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	wantCISuccess(t, "k3 at the shared head", events, eachHeadH1)
 	if !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
 		t.Errorf("k3's event at the shared head names the pull requests %v, want [70]", events[0].Payload.PullRequests)
-	}
-}
-
-type legacyCheckStatesRig struct {
-	*checkStatesRig
-	listener *cistore.Store
-	bucket   jetstream.KeyValue
-	stream   jetstream.Stream
-}
-
-func newLegacyCheckStatesRig(t *testing.T, verification string, currentHeadExpiry bool) *legacyCheckStatesRig {
-	t.Helper()
-	rig := newCheckStatesRig(t, verification)
-	_, uri := testnats.Start(t)
-	conn := bustest.Fixture(testnats.Connect(t, uri))
-	testcleanup.Add(t, conn.Close)
-	ctx := testnats.Context(t)
-	listener, err := cistore.Open(ctx, conn, logging.New("listener"), cistore.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("open the listener's CI store: %v", err)
-	}
-	testcleanup.Add(t, listener.StopWatch)
-	if err := listener.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the listener's CI cache: %v", err)
-	}
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("bind the legacy reader's JetStream: %v", err)
-	}
-	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup())
-	if err != nil {
-		t.Fatalf("open the settler's legacy CI reader: %v", err)
-	}
-	kv, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("bind the legacy CI fixture's JetStream: %v", err)
-	}
-	bucket, err := kv.KeyValue(ctx, bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("bind the legacy CI bucket: %v", err)
-	}
-	stream, err := kv.Stream(ctx, "KV_"+bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("bind the legacy CI bucket's stream: %v", err)
-	}
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: rig.database, stagedCI: true, ciRecords: reader, checkStatesCurrentHeadExpiry: currentHeadExpiry,
-	})
-	rig.settler = rig.settlerOf(t, served.deps, "staged CI check states", checkStatesHooks{})
-	return &legacyCheckStatesRig{checkStatesRig: rig, listener: listener, bucket: bucket, stream: stream}
-}
-
-func (r *legacyCheckStatesRig) legacySuccess(t *testing.T, repository, sha, job string, id uint64) (string, time.Time) {
-	t.Helper()
-	const number = "70"
-	owner, repo, _ := strings.Cut(repository, "/")
-	ctx := testnats.Context(t)
-	if err := r.listener.Record(ctx, contracts.CIObservation{
-		Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: contracts.CheckNameKey(job),
-		CheckRunID: id, Status: "completed", Conclusion: "success", ObservedAt: ciRunCompletedAt,
-	}); err != nil {
-		t.Fatalf("record the legacy success of %s: %v", job, err)
-	}
-	key := cistore.Key(owner, repo, number, sha)
-	entry, err := r.bucket.Get(ctx, key)
-	if err != nil {
-		t.Fatalf("read the legacy key %s: %v", key, err)
-	}
-	return key, entry.Created().Add(bus.CIStateBucketMaxAge)
-}
-
-func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
-	t.Parallel()
-	rig := newLegacyCheckStatesRig(t, checkStatesWithTwoJobs, false)
-	pool := rig.database.Pool
-	ctx := t.Context()
-	const generation = int64(1)
-	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-	rig.legacySuccess(t, ciJobRepository, eachHeadH1, checkStatesJob, 900)
-	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "failure", ciRunCompletedAt)
-	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJobB, 902, "completed", "success", ciRunCompletedAt)
-	wantLegacy := func(phase string) {
-		t.Helper()
-		wantPublished(t, phase, rig.checkStatesRig, "k3", ciJobRepository, eachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
-		wantPublished(t, phase, rig.checkStatesRig, "k4", ciJobRepository, eachHeadH1, stateAt{state: "no", reason: "no_result", ciCase: ciCaseAbsent})
-	}
-	settleOwed(t, rig.checkStatesRig)
-	wantLegacy("before the switch")
-
-	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
-		t.Fatalf("switch without a full backfill: %v, want refusal", err)
-	}
-	rig.exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
-		on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch`, generation, bus.DispatchCIDurable)
-	if err := cievents.RecordFullBackfill(ctx, pool, generation, bus.DispatchCIDurable); err != nil {
-		t.Fatalf("seed the backfill against the legacy cursor: %v", err)
-	}
-	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
-		t.Fatalf("a matching legacy cursor cannot prove the dedicated notification intake's progress: %v", err)
-	}
-	switchTo := func(next int64) {
-		t.Helper()
-		rig.exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-			select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
-			on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch, last_applied_seq = excluded.last_applied_seq,
-				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, bus.DispatchCINotificationsDurable)
-		if err := cievents.RecordFullBackfill(ctx, pool, next, bus.DispatchCINotificationsDurable); err != nil {
-			t.Fatalf("record the completed backfill for generation %d: %v", next, err)
-		}
-		if err := cievents.SetServing(ctx, pool, next, true); err != nil {
-			t.Fatalf("switch to event evidence for generation %d: %v", next, err)
-		}
-	}
-	switchTo(generation)
-	settleOwed(t, rig.checkStatesRig)
-	wantPublished(t, "after the switch", rig.checkStatesRig, "k3", ciJobRepository, eachHeadH1, stateAt{state: "no", reason: "fail", ciCase: ciCaseFailure})
-	wantPublished(t, "after the switch", rig.checkStatesRig, "k4", ciJobRepository, eachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
-
-	if err := cievents.SetServing(ctx, pool, generation, false); err != nil {
-		t.Fatalf("roll back to legacy evidence: %v", err)
-	}
-	settleOwed(t, rig.checkStatesRig)
-	wantLegacy("after rollback")
-
-	rig.exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (2, 'activate', 'second-activation', 'test', $1, 1, 1, 'lane-control:2:second-activation', '{}')`,
-		ciTime(t, ciRunCompletedAt).Add(time.Hour))
-	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
-		t.Fatalf("switch using the old generation: %v, want refusal", err)
-	}
-	switchTo(2)
-	settleOwed(t, rig.checkStatesRig)
-	for _, check := range []string{"k3", "k4"} {
-		wantPublished(t, "after switching to the new generation without coverage at H1", rig.checkStatesRig,
-			check, ciJobRepository, eachHeadH1, stateAt{state: "unknown", reason: "read_failed", ciCase: ciCaseReadFailed})
-	}
-}
-
-func TestCheckStatesLegacyExpiryUsesEachSpellingAndKeepsTheFormerHead(t *testing.T) {
-	t.Parallel()
-	for _, former := range []bool{false, true} {
-		name := "keyless current head"
-		if former {
-			name = "former head"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newLegacyCheckStatesRig(t, checkStatesWithCI, !former)
-			pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
-			if former {
-				pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
-			}
-			firstKey, first := rig.legacySuccess(t, ciJobRepository, eachHeadH1, checkStatesJob, 7)
-			lastKey, latest := rig.legacySuccess(t, strings.ToUpper(ciJobRepository), eachHeadH1, "lint", 9)
-			if !first.Before(latest) {
-				t.Fatalf("the first key expires at %s, want it before the other key at %s", first, latest)
-			}
-			wantCISuccess(t, "the first key's success", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1), eachHeadH1)
-			if !former {
-				var stored time.Time
-				if err := rig.database.Pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads
-					where repo = $1 and number = 70`, ciJobRepository).Scan(&stored); err != nil || stored.Sub(latest).Abs() > time.Microsecond {
-					t.Fatalf("the stored legacy expiry is %s (%v), want the later key's expiry %s", stored, err, latest)
-				}
-			}
-			wantExpiryMark := func(when time.Time) {
-				t.Helper()
-				marks := marksHeld(t, rig.database, rig.issue)
-				if len(marks) != 1 || marks[0].dueAt.Sub(when.Add(time.Second)).Abs() > time.Microsecond {
-					t.Fatalf("marks after the settle: %+v, want one due a second after the key expires at %s", marks, when)
-				}
-			}
-			wantExpiryMark(first)
-			expire := func(key string) {
-				t.Helper()
-				if err := rig.stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject("$KV."+bus.CIStateBucket+"."+key)); err != nil {
-					t.Fatalf("expire legacy key %s: %v", key, err)
-				}
-				rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
-			}
-			expire(firstKey)
-			settleOwed(t, rig.checkStatesRig)
-			wantPublished(t, "after the key holding the success expired", rig.checkStatesRig, "k3", ciJobRepository, eachHeadH1,
-				stateAt{state: "no", reason: "no_result", ciCase: ciCaseAbsent})
-			wantExpiryMark(latest)
-			expire(lastKey)
-			settleOwed(t, rig.checkStatesRig)
-			wantPublished(t, "after both keys expired", rig.checkStatesRig, "k3", ciJobRepository, eachHeadH1,
-				stateAt{state: "unknown", reason: "read_failed", ciCase: ciCaseReadFailed})
-			if former && !slices.Equal(computedPullRequests(t, rig.checkStatesRig, ciJobRepository, eachHeadH1), []int{70}) {
-				t.Fatal("the legacy expiry removed H1 from the open pull request's former heads")
-			}
-		})
 	}
 }

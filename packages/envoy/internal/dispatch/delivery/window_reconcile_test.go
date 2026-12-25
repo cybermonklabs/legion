@@ -220,7 +220,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		repos = []string{"acme/widgets"}
 	}
 	pool, ctx := deliveryTestPool(t)
-	cieventstest.ServeForTest(t, pool)
+	cieventstest.ActivateLongAgo(t, pool)
 	seedWindowHead(t, ctx, pool, "acme/widgets", 7, "main")
 	fake := newFakeGitHub(t)
 	state := &windowTestGitHub{pulls: []map[string]any{windowTestPull(7, "main")}, direct: map[int]map[string]any{}, rest: map[int]map[string]any{},

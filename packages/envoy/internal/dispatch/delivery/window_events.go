@@ -49,21 +49,12 @@ type windowEvent struct {
 	at             *time.Time
 }
 
-func windowJournal(ctx context.Context, db windowDB, ci CIRecords, log *slog.Logger, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
+func windowJournal(ctx context.Context, db windowDB, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
 	switch e.p["kind"] {
 	case "pr":
 		return windowPullRequestEvents(e, formerBase, queueAt)
 	case "review":
 		return windowReviewEvents(e)
-	case "checks":
-		if ci == nil {
-			return nil, nil
-		}
-		event, err := cievents.Serving(ctx, db)
-		if err != nil || event {
-			return nil, err
-		}
-		return legacyWindowCheckRunEvents(ctx, db, ci, log, e)
 	case "push":
 		return windowMainPush(ctx, db, e)
 	}
@@ -71,9 +62,8 @@ func windowJournal(ctx context.Context, db windowDB, ci CIRecords, log *slog.Log
 }
 
 // RecordWindowEvents journals an envelope without writing facts or claiming delivery.
-// Intake writes all three in one transaction. When event CI serves, required checks
-// are journalled by the CI intake, not from legacy settlements.
-func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string, legacy ...CIRecords) error {
+// Intake writes all three in one transaction. The CI intake journals required checks.
+func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {
 		return nil
@@ -84,11 +74,7 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	var ci CIRecords
-	if len(legacy) > 0 {
-		ci = legacy[0]
-	}
-	journal, err := windowJournal(ctx, tx, ci, slog.Default(), windowEnvelope{repo: repo, p: p, fields: fields}, formerBase, queueAt)
+	journal, err := windowJournal(ctx, tx, windowEnvelope{repo: repo, p: p, fields: fields}, formerBase, queueAt)
 	if err != nil {
 		return err
 	}
@@ -98,58 +84,6 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 		}
 	}
 	return tx.Commit(ctx)
-}
-
-func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecords, log *slog.Logger, e windowEnvelope) ([]windowEvent, error) {
-	number, err := e.number()
-	if err != nil {
-		return nil, err
-	}
-	view, err := decodeLegacyWindowSettlement(e.fields)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errWindowMalformed, err)
-	}
-	var required []string
-	var apps map[string][]int64
-	head := e.p["sha"]
-	if err := db.QueryRow(ctx, `
-		select w.required_checks, w.required_check_apps from merge_window_repositories w
-		join pull_request_window_facts f on f.repo = w.repo
-		where w.repo = $1 and f.number = $2 and f.head_sha = $3
-			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		e.repo, number, head).Scan(&required, &apps); errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	owner, repo, err := refs.SplitGitHubRepo(e.p["repo"])
-	if err != nil {
-		return nil, err
-	}
-	state, _, readErr := reader.Head(ctx, owner, repo, e.p["number"], head)
-	if readErr != nil {
-		log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", "checks", "error", readErr)
-	}
-	completed := make(map[uint64]*time.Time)
-	for _, run := range state.Checks {
-		if run.Status == "completed" {
-			completed[uint64(run.CheckRunID)] = envelopeTime(run.ObservedAt)
-		}
-	}
-	for _, apps := range state.ChecksByApp {
-		for _, run := range apps {
-			if run.Status == "completed" {
-				completed[uint64(run.CheckRunID)] = envelopeTime(run.ObservedAt)
-			}
-		}
-	}
-	var journal []windowEvent
-	for _, run := range windowAppRuns(view) {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputRun(run.Name, int64(run.AppID), apps[run.Name]) {
-			journal = append(journal, windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run.ID, 10), at: completed[run.ID]})
-		}
-	}
-	return journal, nil
 }
 
 func windowRepoOf(repos []string, repo string) (string, bool) {

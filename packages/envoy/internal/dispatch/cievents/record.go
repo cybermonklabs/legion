@@ -59,6 +59,12 @@ const (
 	// GapLaneSuspended: the lane's latest control is a suspension, recorded before copies went off,
 	// so the record reads no head whole until the next activation. It touches every name.
 	GapLaneSuspended = "lane_suspended"
+	// GapLaneNotBackfilled: the lane's latest control is an activation whose full backfill is not
+	// recorded (ci_lane_controls.backfill_completed_at, which RecordFullBackfill sets for the
+	// activation the run began on, while Dispatch's intake reads the stream that activation came on),
+	// so the record may lack a delivery the lane did not carry before that activation. It touches
+	// every name.
+	GapLaneNotBackfilled = "lane_not_backfilled"
 	// GapBeforeActivation: a stored fact whose GitHub source time is not more than 5 minutes after
 	// the latest activation's time, or unknown (INFRA-7179 spec v26): no proof that it is the newest
 	// of its name or context, since a newer one may have come while the lane did not carry every
@@ -70,9 +76,16 @@ const (
 	GapBeforeActivation = "before_activation"
 	// GapHeadBeforeActivation: the head as a whole is held after the latest activation (INFRA-7179
 	// spec v26): it holds a fact made before the activation by its GitHub source time, or held one
-	// that a newer fact replaced (ci_lane_head_holds), so deliveries of it may have been lost before
-	// the activation. It touches every name, and only a complete backfill read made after the
-	// activation (ci_lane_covers) clears it.
+	// that a newer fact replaced, so deliveries of it may have been lost before the activation; or
+	// a backfill read has not read it whole (HoldHead): it published answers of the head and has not
+	// covered it yet, it cut its status list at its page cap, so the record may lack a context past
+	// the cut, or it could not read the head's repository (ci_lane_head_kind_holds holds the last
+	// four, each by the kind of what it holds, so a hold of the head's checks and one of its statuses
+	// alone stand side by side). It touches every name, and is a gap of the head's statuses alone
+	// (FromStatus) only where nothing but statuses holds the head. Only a complete backfill read made
+	// after the activation (ci_lane_covers) clears it: a cover ends the facts' hold and every hold of
+	// the last four written before the cover, and a hold a later run writes holds the head again until
+	// a later cover.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
 )
@@ -253,13 +266,40 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //     context; a check run, and a job, its run's name; a suite, and a workflow run attempt, its
 //     suite's names;
 //   - the lane's gap, added after every other gap, so a name's own gap is the one Touched answers:
-//     before the first activation (GapLaneNotActive) or while suspended (GapLaneSuspended).
+//     before the first activation (GapLaneNotActive), while suspended (GapLaneSuspended), or while
+//     the latest activation's full backfill is not recorded (GapLaneNotBackfilled).
 //
 // A suite's gap touches its suite's names and every name the record does not hold at the head; a
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
+//
+// Where q begins transactions, as a pool does, the read is one repeatable-read, read-only
+// transaction, so the lane's state, its holds of the head among it, and the head's facts are of one
+// moment: a hold committed before the answers it protects is never read without them. A transaction
+// q is read as it stands.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
+	beginner, ok := q.(snapshotBeginner)
+	if !ok {
+		return readHeadRecord(ctx, q, repo, sha)
+	}
+	tx, err := beginner.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Head{}, fmt.Errorf("cievents: begin the read of %s@%s: %w", repo, sha, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	head, err := readHeadRecord(ctx, tx, repo, sha)
+	if err != nil {
+		return Head{}, err
+	}
+	return head, tx.Commit(ctx)
+}
+
+type snapshotBeginner interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
+func readHeadRecord(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
 	lane, err := laneOf(ctx, q, repo, sha)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
@@ -344,7 +384,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
 	}
-	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
+	if (ruled && (head.anyBefore || len(head.laneHolds) > 0)) || (lane.holding() && lane.heldRow) {
 		byCheck := lane.heldByCheck || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !gap.FromStatus })
 		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation, FromStatus: !byCheck})
 	}
@@ -699,10 +739,12 @@ func stubGoneGap(ctx context.Context, q store.Queryer, id int64) (Gap, error) {
 // the answer's attempt (the newest attempt held where the answer names none, attempt 0's stub where
 // it holds none), and a status context, by its repository, commit and context, where the record
 // holds it. A newer read already recorded stays. It writes nothing for a replay, which reads
-// nothing, or for a kind with no table in this build.
+// nothing, for a kind with no table in this build, or for an answer that names no commit, whose
+// head no hold lock can cover before the write (ApplyBatch). Each kind's Lock step locks the row a
+// parked read of its kind writes (parkedRead), whether or not the answer's body parses.
 func RecordParkedRead(ctx context.Context, tx pgx.Tx, msg Message) error {
-	r := msg.Repair
-	if r == nil || !r.IsRead() || (r.ObjectID <= 0 && r.Kind != contracts.GithubStatusKind) {
+	r, ok := parkedRead(msg)
+	if !ok {
 		return nil
 	}
 	readAt := r.ReadAt
@@ -746,4 +788,12 @@ func RecordParkedRead(ctx context.Context, tx pgx.Tx, msg Message) error {
 		return fmt.Errorf("cievents: record the parked read of %s %d: %w", r.Kind, r.ObjectID, err)
 	}
 	return nil
+}
+
+func parkedRead(msg Message) (*contracts.CIRepair, bool) {
+	r := msg.Repair
+	if r == nil || !r.IsRead() || (r.ObjectID <= 0 && r.Kind != contracts.GithubStatusKind) || clean(r.HeadSHA) == "" {
+		return nil, false
+	}
+	return r, true
 }

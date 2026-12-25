@@ -26,7 +26,6 @@ go_library(
         "queue.go",
         "ready.go",
         "size.go",
-        "snapshot_checks.go",
         "stacks.go",
         "staging.go",
         "staging_base.go",

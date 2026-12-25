@@ -492,7 +492,7 @@ func TestACallRefusedUnderAHoldIsCountedInItsMessageAlone(t *testing.T) {
 			_, _, _, err := client.Read(ctx, seven, "/search/issues?q=repo%3Aacme%2Fweb")
 			return err
 		}},
-		{"a query under installation 7's hold", "ci_reconcile", func(ctx context.Context) error {
+		{"a query under installation 7's hold", "delivery_reconcile", func(ctx context.Context) error {
 			_, _, _, err := client.GraphQL(ctx, seven, query, nil)
 			return err
 		}},
@@ -517,7 +517,7 @@ func TestACallRefusedUnderAHoldIsCountedInItsMessageAlone(t *testing.T) {
 		return githubrate.CallCount{Resource: resource, StatusClass: githubrate.StatusRefused, Count: 1}
 	}
 	for key, want := range map[string]map[string][]githubrate.CallCount{
-		"7":             {"api": {refused(githubrate.Core), refused("search")}, "ci_reconcile": {refused(githubrate.GraphQL)}},
+		"7":             {"api": {refused(githubrate.Core), refused("search")}, "delivery_reconcile": {refused(githubrate.GraphQL)}},
 		"8":             {"merge_window": {refused(githubrate.GraphQL)}},
 		app:             {"rate_reading": {refused(githubrate.Core)}},
 		githubrate.None: {},

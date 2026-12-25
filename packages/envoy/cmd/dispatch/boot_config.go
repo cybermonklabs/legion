@@ -83,9 +83,6 @@ type bootConfig struct {
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration
 	MigrateTestRetryBudget        time.Duration
-	CIReconcileInterval           time.Duration
-	CIReconcileAtStart            bool
-	CIReconcilePassDeadline       clock.Deadline
 	IntakeTakeDeadline            clock.Deadline
 	DeliveryShortHolds            bool
 	DeliveryStandbyReports        bool

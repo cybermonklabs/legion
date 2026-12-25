@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
 import (
@@ -15,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -88,8 +86,6 @@ type WindowFacts struct {
 	PassedChecks          []string
 	RunningChecks         []string
 	SuccessfulChecks      []string
-	StatusContexts        []string
-	EventCIEvidence       bool
 	NotPassedChecks       map[string]string
 	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
@@ -115,14 +111,7 @@ func (f *WindowFacts) addCause(fact, cause string) {
 	f.UnreadCauses[fact] = cause
 }
 
-func windowChecksCauseKey(head string) string {
-	return mergewindow.UnreadChecks + "@" + head
-}
-
-func windowChecksSourceCauseKey(head string, legacy bool) string {
-	if legacy {
-		return windowChecksCauseKey(head)
-	}
+func windowChecksSourceCauseKey(head string) string {
 	return "event-checks@" + head
 }
 
@@ -251,7 +240,9 @@ func windowStoredCause(cause string) string {
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
 // kinds pr, review, checks, merge_group and push. A head's active checks come from the selected
-// CI record. Intake uses applyWindow to record source facts and journal rows in one transaction.
+// CI record. A checks settlement of the listener writes only pull_request_window_checks, which
+// feeds the release before this one alone: this build's window never reads it. Intake uses
+// applyWindow to record source facts and journal rows in one transaction.
 //
 // A pr event that applies, and every review the window records, touches the pull request's facts
 // row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
@@ -282,7 +273,7 @@ func (e windowEnvelope) number() (int, error) {
 	return number, nil
 }
 
-func recordWindowFields(ctx context.Context, db windowDB, repos []string, p map[string]string, fields map[string]json.RawMessage, approval ...mergewindow.ApprovalCheck) (bool, error) {
+func recordWindowFields(ctx context.Context, db windowDB, repos []string, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -293,12 +284,8 @@ func recordWindowFields(ctx context.Context, db windowDB, repos []string, p map[
 		return recordWindowPullRequestEvent(ctx, db, e)
 	case "review":
 		return recordWindowReview(ctx, db, e)
-	case "checks":
-		var check mergewindow.ApprovalCheck
-		if len(approval) != 0 {
-			check = approval[0]
-		}
-		return recordLegacyWindowChecks(ctx, db, e, check)
+	case "checks": // kept for one release: ci-polling-loops
+		return recordLegacyWindowChecks(ctx, db, e)
 	case "merge_group":
 		return recordWindowMergeGroup(ctx, db, e)
 	case "push":
@@ -809,7 +796,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision, &f.Labels, &f.GitHubReadiness); err != nil {
 			return p, err
 		}
@@ -837,31 +824,18 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		}
 		if checksHead != nil {
 			f.ChecksHead = *checksHead
-			if f.EventCIEvidence {
-				var view cievents.WindowChecks
-				if err := json.Unmarshal(settlement, &view); err != nil {
-					return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-				}
-				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
-				f.CheckRuns = windowPullRequestCheckRuns(view)
-				f.checkRuns = view.Runs
-				f.NotPassedChecks = view.NotPassed
-			} else {
-				var view cistore.Summary
-				if err := json.Unmarshal(settlement, &view); err != nil {
-					return p, fmt.Errorf("read legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-				}
-				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-				f.CheckRuns = legacyWindowCheckRuns(view)
-				f.StatusContexts = windowStatusContexts(view)
-				for _, run := range view.CheckRuns {
-					f.checkRuns = append(f.checkRuns, cievents.RunRef{ID: int64(run.ID), Name: run.Name, Conclusion: run.Conclusion})
-				}
+			var view cievents.WindowChecks
+			if err := json.Unmarshal(settlement, &view); err != nil {
+				return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
+			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
+			f.CheckRuns = windowPullRequestCheckRuns(view)
+			f.checkRuns = view.Runs
+			f.NotPassedChecks = view.NotPassed
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
-			if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA, !f.EventCIEvidence)]; cause != "" {
+			if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA)]; cause != "" {
 				f.addCause(mergewindow.UnreadChecks, cause)
 			}
 		}
@@ -942,7 +916,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
 			end, f.mergeable_read_at,
-			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving,
+			c.head_sha, c.settlement, coalesce(c.unread, true),
 			` + linkedFrom + `, ` + claim + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
@@ -957,8 +931,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
-		cross join ci_lane_serving mode
-		left join pull_request_serving_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
+		left join pull_request_event_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
+			and ci_window_evidence_current(c.repo, c.head_sha, c.settlement)
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
 

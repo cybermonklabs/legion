@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -126,13 +127,24 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 			},
 			publish: func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error) {
 				acks, ids, err := publisher.PublishIDs(ctx, subject, r, f)
-				var last uint64
-				for _, ack := range acks {
-					last = max(last, ack.Sequence)
+				return lastSequence(acks), ids, err
+			},
+			publishWhole: func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, bool, error) {
+				acks, ids, err := publisher.PublishWhole(ctx, subject, r, f)
+				if errors.Is(err, bus.ErrTooLarge) {
+					return 0, nil, true, nil
 				}
-				return last, ids, err
+				return lastSequence(acks), ids, false, err
 			},
 		},
 	}
 	return run.run(ctx)
+}
+
+func lastSequence(acks []bus.StoredAck) uint64 {
+	var last uint64
+	for _, ack := range acks {
+		last = max(last, ack.Sequence)
+	}
+	return last
 }

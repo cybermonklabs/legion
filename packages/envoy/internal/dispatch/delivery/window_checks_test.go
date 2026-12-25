@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -120,6 +122,158 @@ func TestEventWindowViewLeavesLegacyChecksUntouched(t *testing.T) {
 	}
 }
 
+// kept for one release: ci-polling-loops
+func legacyWindowChecks(t *testing.T, ctx context.Context, pool *store.Pool) string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select number, head_sha, settlement, failed_checks from pull_request_window_checks order by number, head_sha`)
+	if err != nil {
+		t.Fatalf("read the release before's window checks: %v", err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var number int
+		var head string
+		var raw []byte
+		var failed []string
+		if err := rows.Scan(&number, &head, &raw, &failed); err != nil {
+			t.Fatalf("read the release before's window checks: %v", err)
+		}
+		var view cistore.Summary
+		if err := json.Unmarshal(raw, &view); err != nil {
+			t.Fatalf("decode the release before's window checks of #%d at %s: %v", number, head, err)
+		}
+		statuses := make([]string, len(view.Statuses))
+		for i, status := range view.Statuses {
+			statuses[i] = status.Context + ":" + status.State
+		}
+		lines = append(lines, fmt.Sprintf("#%d %s runs=%s apps=%s failed=%v statuses=[%s]", number, head,
+			legacyWindowRunRefs(view.CheckRuns), legacyWindowRunRefs(view.CheckRunsByApp), failed, strings.Join(statuses, " ")))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the release before's window checks: %v", err)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// kept for one release: ci-polling-loops
+func legacyWindowRunRefs(runs []cistore.CheckRunRef) string {
+	refs := make([]string, len(runs))
+	for i, run := range runs {
+		refs[i] = fmt.Sprintf("%s:%d:%s@%d", run.Name, run.ID, run.Conclusion, run.AppID)
+	}
+	return "[" + strings.Join(refs, " ") + "]"
+}
+
+// kept for one release: ci-polling-loops
+func legacyWindowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cistore.State {
+	t.Helper()
+	wire := map[string]any{
+		"owner": "acme", "repo": "widgets", "number": "7", "sha": sha, "generation": 2,
+		"checks": map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 200, "url": "", "status": "completed",
+			"conclusion": "failure", "observed_at": "2026-12-20T09:05:00Z", "app_id": "5341240"}},
+		"checks_by_app": map[string]any{"ci-ok": map[string]any{"15368": map[string]any{"check_run_id": 100, "status": "completed",
+			"conclusion": "success", "observed_at": "2026-12-20T09:04:00Z"}}},
+	}
+	if edit != nil {
+		edit(wire)
+	}
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st cistore.State
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("decode the record %s: %v", raw, err)
+	}
+	return st
+}
+
+// kept for one release: ci-polling-loops
+func TestASettlementMergesIntoTheViewTheReleaseBeforeReads(t *testing.T) {
+	t.Parallel()
+	ok, failed := "success", "failure"
+	apps := func(edit func(map[string]any)) cistore.Summary {
+		return cistore.SummaryOf(legacyWindowAppsRecord(t, "h1", edit))
+	}
+	run := func(generation, id int, app, status, conclusion string) cistore.Summary {
+		return apps(func(wire map[string]any) {
+			delete(wire, "checks_by_app")
+			wire["generation"] = generation
+			wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": id, "url": "", "status": status,
+				"conclusion": conclusion, "observed_at": "2026-12-20T09:04:00Z", "app_id": app}}
+		})
+	}
+	actions, other := run(1, 100, "15368", "completed", ok), apps(func(wire map[string]any) { delete(wire, "checks_by_app") })
+	actions150, actions100, unknown100 := run(3, 150, "15368", "completed", ok), run(2, 100, "15368", "completed", failed), run(1, 100, "", "completed", failed)
+	const byApp = "runs=[ci-ok:200:failure@5341240] apps=[ci-ok:100:success@15368 ci-ok:200:failure@5341240] failed=[ci-ok] statuses=[]"
+	const once = "runs=[ci-ok:150:success@15368] apps=[] failed=[] statuses=[]"
+	for _, row := range []struct {
+		name         string
+		observations []cistore.Summary
+		want         string
+	}{
+		{"a sparse settlement does not drop a failure", []cistore.Summary{
+			{SHA: "h1", Generation: 2, Snapshot: "first", CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: failed}, {Name: "lint", ID: 101, Conclusion: ok}},
+				Failed: cistore.StatusGroup{Checks: []string{"ci-ok"}}},
+			{SHA: "h1", Generation: 3, Snapshot: "second", CheckRuns: []cistore.CheckRunRef{{Name: "lint", ID: 102, Conclusion: ok}}},
+		}, "runs=[ci-ok:100:failure@0 lint:102:success@0] apps=[] failed=[ci-ok] statuses=[]"},
+		{"mixed attempts take the newest run per name", []cistore.Summary{
+			{SHA: "h1", Generation: 3, Snapshot: "first", CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 901, Conclusion: ok}, {Name: "lint", ID: 800, Conclusion: failed}},
+				Failed: cistore.StatusGroup{Checks: []string{"lint"}}},
+			{SHA: "h1", Generation: 2, Snapshot: "second", CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 900, Conclusion: failed}, {Name: "lint", ID: 801, Conclusion: ok}},
+				Failed: cistore.StatusGroup{Checks: []string{"ci-ok"}}},
+		}, "runs=[ci-ok:901:success@0 lint:801:success@0] apps=[] failed=[] statuses=[]"},
+		{"an older status does not undo a newer status", []cistore.Summary{
+			{SHA: "h1", Generation: 5, Snapshot: "first", CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: ok}},
+				Statuses: []cistore.StatusRef{{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}}},
+			{SHA: "h1", Generation: 4, Snapshot: "second", CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: ok}},
+				Statuses: []cistore.StatusRef{{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"}}},
+		}, "runs=[ci-ok:100:success@0] apps=[] failed=[legacy] statuses=[legacy:failure]"},
+		{"a newer status in an otherwise stale settlement", []cistore.Summary{
+			{SHA: "h1", Generation: 5, Snapshot: "first", CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: failed}},
+				Failed:   cistore.StatusGroup{Checks: []string{"ci-ok"}},
+				Statuses: []cistore.StatusRef{{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}}},
+			{SHA: "h1", Generation: 4, Snapshot: "second", CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 99, Conclusion: ok}},
+				Statuses: []cistore.StatusRef{{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:03:00Z"}}},
+		}, "runs=[ci-ok:100:failure@0] apps=[] failed=[ci-ok] statuses=[legacy:success]"},
+		{"one settlement of both Apps' runs", []cistore.Summary{apps(nil)}, byApp},
+		{"two settlements, the named App's run first", []cistore.Summary{actions, other}, byApp},
+		{"two settlements, the other App's newer run first", []cistore.Summary{other, actions}, byApp},
+		{"run 100 with no App, then with its App, then run 150", []cistore.Summary{unknown100, actions100, actions150}, once},
+		{"run 150, then run 100 with its App, then with no App", []cistore.Summary{actions150, actions100, unknown100}, once},
+		{"run 100 with its App, then run 150, then run 100 with no App", []cistore.Summary{actions100, actions150, unknown100}, once},
+		{"the newer report of a run named by no App", []cistore.Summary{run(1, 100, "15368", "in_progress", ""), run(2, 100, "", "completed", ok)},
+			"runs=[ci-ok:100:success@0] apps=[ci-ok:100:success@15368] failed=[] statuses=[]"},
+		{"the newer copy of a run an older report names the App of", []cistore.Summary{
+			apps(func(wire map[string]any) {
+				wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["conclusion"] = ok
+				wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["app_id"] = ""
+				wire["checks_by_app"].(map[string]any)["ci-ok"].(map[string]any)["15368"].(map[string]any)["conclusion"] = failed
+			}),
+			apps(func(wire map[string]any) {
+				delete(wire, "checks_by_app")
+				wire["generation"] = 1
+				wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 200, "url": "", "status": "in_progress",
+					"conclusion": "", "observed_at": "2026-12-20T09:03:00Z", "app_id": "15368"}}
+			}),
+		}, "runs=[ci-ok:200:success@0] apps=[ci-ok:200:success@15368] failed=[] statuses=[]"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			for _, observation := range row.observations {
+				if _, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, "h1", observation); err != nil {
+					t.Fatalf("record a settlement of #7 at h1: %v", err)
+				}
+			}
+			if got, want := legacyWindowChecks(t, ctx, pool), "#7 h1 "+row.want; got != want {
+				t.Fatalf("the view the release before reads:\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
 func TestEventWindowViewOrdersEpochBeforeSequence(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	record := func(epoch, seq uint64, conclusion string, want bool) {
@@ -152,8 +306,8 @@ func mustWindowEvidence(t *testing.T, ctx context.Context, q store.Queryer, head
 	return evidence
 }
 
-// Neither selecting an event view nor falling back to legacy treats the other source as evidence.
-func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
+// The window never takes the view an older build wrote from the listener's record as evidence.
+func TestTheWindowReadsOnlyTheEventCIProjection(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedWindowRepository(t, ctx, pool)
@@ -171,14 +325,10 @@ func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 		}
 		return read.PullRequests[i].Facts
 	}
-	older := facts()
-	if older.ChecksHead != "h1" || !slices.Equal(older.FailedChecks, []string{"build"}) {
-		t.Fatalf("legacy mode does not read the legacy failure: %+v", older)
-	}
-	cieventstest.ServeForTest(t, pool)
+	cieventstest.ActivateLongAgo(t, pool)
 	if missing := facts(); missing.ChecksHead != "" || len(missing.FailedChecks) != 0 ||
 		!slices.Contains(missing.Unread, mergewindow.UnreadChecks) {
-		t.Fatalf("event mode fell back to legacy without an event view: %+v", missing)
+		t.Fatalf("the window read an older build's view without an event view: %+v", missing)
 	}
 	recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 1, "success"}))
 	lane := facts()
@@ -278,7 +428,7 @@ func newEventWindowTest(t *testing.T) *eventWindowTest {
 	w := &eventWindowTest{t: t, pool: pool, ctx: ctx, sha: repairSHA(811), at: time.Now().UTC().Truncate(time.Second), epoch: 1}
 	seedWindowRepository(t, ctx, pool)
 	seedApprovedSeven(t, ctx, pool, w.sha)
-	cieventstest.ServeForTest(t, pool)
+	cieventstest.ActivateLongAgo(t, pool)
 	return w
 }
 

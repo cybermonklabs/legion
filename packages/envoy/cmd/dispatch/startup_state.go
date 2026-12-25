@@ -108,16 +108,11 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead       githubreads.Recorder
-	gitHubReadCopy         *githubreads.Copy
-	sweeper                *redeliver.Sweeper
-	ciReconcileInterval    time.Duration
-	ciInstance             *registeredInstance
-	ciPollingAvailable     bool
-	ciPollingActive        atomic.Bool
-	windowRecords          delivery.CIRecords
-	windowReconcileRecords delivery.CIRecords
-	reconcile              *delivery.Reconcile
+	recordGitHubRead  githubreads.Recorder
+	gitHubReadCopy    *githubreads.Copy
+	sweeper           *redeliver.Sweeper
+	mergedHeadRecords delivery.CIRecords
+	reconcile         *delivery.Reconcile
 
 	waitIntakes      func()
 	waitFill         func()
@@ -145,12 +140,10 @@ type startupLeases struct {
 	refsForms               duty.Leases
 	issueAskRepair          duty.Leases
 	redeliver               duty.Leases
-	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
 	windowReadinessRepair   duty.Leases
 	windowReadinessSweep    duty.Leases
 	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
 	architectureImport      duty.Leases
 	deliveryReconcile       duty.Leases
 	maintenanceSweep        duty.Leases
@@ -171,7 +164,6 @@ type startupLeases struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	blockIndexTest                                    <-chan struct{}

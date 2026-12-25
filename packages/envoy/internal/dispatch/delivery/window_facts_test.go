@@ -12,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -31,7 +29,8 @@ func windowRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 			|| ' stack=' || f.stack_head || '/' || f.stack_base || ':' || coalesce(f.stack_number::text, '<nil>') || '/' || coalesce(f.stack_base_ref, '<nil>')
 			|| ' unread=[' || array_to_string(f.unread, ' ') || ']'
 		from pull_request_window_facts f
-		left join pull_request_serving_window_checks c on (c.repo, c.number, c.head_sha) = (f.repo, f.number, f.head_sha)
+		left join pull_request_event_window_checks c on (c.repo, c.number, c.head_sha) = (f.repo, f.number, f.head_sha)
+			and ci_window_evidence_current(c.repo, c.head_sha, c.settlement)
 		union all select 'review ' || reviewer || ' ' || review_id || ' ' || state || ' ' || commit_sha
 			|| case when write_access then ' writer' else '' end from pull_request_reviews
 		union all select 'group ' || head_sha || ' ' || head_ref || ' ' || base_sha || case when destroyed_at is null then '' else ' destroyed' end
@@ -340,7 +339,7 @@ func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 
 func recordWindowView(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, record cievents.Head, statuses ...cievents.WindowStatus) {
 	t.Helper()
-	cieventstest.ServeForTest(t, pool)
+	cieventstest.ActivateLongAgo(t, pool)
 	view := windowViewOf(record)
 	view.Evidence = mustWindowEvidence(t, ctx, pool, head)
 	if len(statuses) > 0 {
@@ -538,7 +537,7 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 		}, "checks=h2 failed=[ci-ok] passed=[] running=[] unread=false"},
 		{"an older view recorded last", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			cieventstest.ServeForTest(t, pool)
+			cieventstest.ActivateLongAgo(t, pool)
 			stale := windowViewOf(windowRecord(2, windowRecordRun{"ci-ok", 900, failed}))
 			stale.Evidence = mustWindowEvidence(t, ctx, pool, "h1")
 			if err := advanceWindowFixtureEvidence(ctx, pool, "h1"); err != nil {
@@ -597,65 +596,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			pr := windowPullRequest(read.PullRequests[i])
 			if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || !strings.HasPrefix(ready.Reason, "the required check ci-ok reads unread: ") {
 				t.Fatalf("Ready(#7) = %+v, want ci-ok refused as unread", ready)
-			}
-		}, "checks=h1 failed=[] passed=[] running=[] unread=false"},
-		{"a sparse legacy settlement does not drop a failure", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 2, Snapshot: "first", CheckRuns: []cistore.CheckRunRef{
-				{Name: "ci-ok", ID: 100, Conclusion: failed}, {Name: "lint", ID: 101, Conclusion: ok},
-			}, Failed: cistore.StatusGroup{Checks: []string{"ci-ok"}}})
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 3, Snapshot: "second", CheckRuns: []cistore.CheckRunRef{
-				{Name: "lint", ID: 102, Conclusion: ok},
-			}})
-		}, "checks=h1 failed=[ci-ok] passed=[lint] running=[] unread=false"},
-		{"mixed legacy attempts take the newest run per name", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 3, Snapshot: "first", CheckRuns: []cistore.CheckRunRef{
-				{Name: "ci-ok", ID: 901, Conclusion: ok}, {Name: "lint", ID: 800, Conclusion: failed},
-			}, Failed: cistore.StatusGroup{Checks: []string{"lint"}}})
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 2, Snapshot: "second", CheckRuns: []cistore.CheckRunRef{
-				{Name: "ci-ok", ID: 900, Conclusion: failed}, {Name: "lint", ID: 801, Conclusion: ok},
-			}, Failed: cistore.StatusGroup{Checks: []string{"ci-ok"}}})
-		}, "checks=h1 failed=[] passed=[ci-ok lint] running=[] unread=false"},
-		{"an older status does not undo a newer legacy status", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			checks := []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: ok}}
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 5, Snapshot: "first", CheckRuns: checks,
-				Statuses: []cistore.StatusRef{{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}}})
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 4, Snapshot: "second", CheckRuns: checks,
-				Statuses: []cistore.StatusRef{{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"}}})
-		}, "checks=h1 failed=[legacy] passed=[ci-ok] running=[] unread=false"},
-		{"a newer status in an otherwise stale legacy settlement", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 5, Snapshot: "first",
-				CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: failed}},
-				Failed:    cistore.StatusGroup{Checks: []string{"ci-ok"}},
-				Statuses:  []cistore.StatusRef{{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}}})
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 4, Snapshot: "second",
-				CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 99, Conclusion: ok}},
-				Statuses:  []cistore.StatusRef{{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:03:00Z"}}})
-		}, "checks=h1 failed=[ci-ok] passed=[legacy] running=[] unread=false"},
-		{"legacy pending and waiting conclusions still run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1, CheckRuns: []cistore.CheckRunRef{
-				{Name: "build", ID: 100, Conclusion: "pending"}, {Name: "ci-ok", ID: 101, Conclusion: "waiting"},
-			}})
-		}, "checks=h1 failed=[] passed=[] running=[build ci-ok] unread=false"},
-		{"a legacy run concluded action_required in no failed group", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1,
-				CheckRuns: []cistore.CheckRunRef{{Name: contracts.CIOKJob, ID: 100, Conclusion: "action_required"}}})
-			read, err := ReadWindow(ctx, pool, "acme/widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-			if i < 0 {
-				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
-			}
-			pr := windowPullRequest(read.PullRequests[i])
-			if ready := mergewindow.Ready(pr, []string{contracts.CIOKJob}, mergewindow.ApprovalCheck{}); ready.Ready || ready.Reason != "the required check ci-ok has no passing run at h1" {
-				t.Fatalf("Ready(#7) = %+v, want no passing ci-ok run", ready)
 			}
 		}, "checks=h1 failed=[] passed=[] running=[] unread=false"},
 	} {

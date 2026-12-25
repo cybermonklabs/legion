@@ -578,27 +578,6 @@ func TestDottedRepositoriesRecordUnderTheirOwnKeys(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheMarksKeepCaseAndDottedRepositorySpellings(t *testing.T) {
-	var spellings KeySpellings
-	for _, repo := range []string{".GitHub..v2.", ".github..V2.", "_GitHub__v2_"} {
-		spellings.add(Key("Example-Org", repo, "42", "abc"))
-	}
-	found := map[string]bool{}
-	for owner, repo := range spellings.Of("example-org", ".GITHUB..V2.") {
-		if Key(owner, repo, "42", "abc") != owner+"."+repo+".pr42.abc" {
-			t.Fatalf("the stored spelling %s/%s is rewritten by Key", owner, repo)
-		}
-		found[owner+"/"+repo] = true
-	}
-	if len(found) != 2 || !found["Example-Org/=GitHub==v2="] || !found["Example-Org/=github==V2="] {
-		t.Fatalf("the dotted repository's spellings are %v, want both stored letter cases and no underscore spelling", found)
-	}
-	for range spellings.Of("another-org", ".github..v2.") {
-		t.Fatal("the spellings of another owner matched")
-	}
-}
-
 func TestRecordSameIDDoesNotRegressCompletedAtEqualOrMissingTimestamps(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

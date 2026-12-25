@@ -2,7 +2,6 @@ package api
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -12,8 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -353,115 +350,8 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})
-	t.Run("uses only the selected CI source", testGateServingSwitch)
 	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
-}
-
-func testGateServingSwitch(t *testing.T) {
-	t.Parallel()
-	r := newGateRig(t, gateCIJobCheck)
-	acceptancePlan(t, r, []string{"implementer"}, 1)
-	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
-
-	deps := r.served.deps
-	deps.StagedCI = true
-	gate := NewGateReader(deps, nil)
-	ctx, pool := t.Context(), deps.Store.Pool
-	var results mergebot.IssueResults
-	var gateErr error
-	view := mergebot.View{Bot: &mergebot.Bot{
-		Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
-		Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
-			results, gateErr = gate.ResultsAt(ctx, issue, head, repo, base, number)
-			return results, gateErr
-		},
-	}}
-	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
-	pr := gatePullRequest(r.issue, headCommit, 70)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
-	require := func(when string, ready bool, failing ...string) {
-		t.Helper()
-		results, gateErr = mergebot.IssueResults{}, nil
-		if take, unread := view.WouldTake(ctx, snapshot, pr); take != ready || unread != "" || gateErr != nil ||
-			!results.Read || !slices.Equal(results.Failing, failing) || len(results.NoBranchNoResult) != 0 {
-			t.Fatalf("%s: would take=%t, unread=%q, results=%+v (%v); want ready=%t and failing %v without a waiver", when, take, unread, results, gateErr, ready, failing)
-		}
-	}
-	requireWrongMode := func(when string) {
-		t.Helper()
-		gateErr = nil
-		if take, unread := view.WouldTake(ctx, snapshot, pr); take || unread == "" || gateErr == nil {
-			t.Fatalf("%s: would take=%t, unread=%q, error=%v; want a refused read", when, take, unread, gateErr)
-		}
-	}
-	require("before the switch, a legacy snapshot pass", true)
-	pr.StatusContexts = []string{"go-checks"}
-	require("before the switch, a commit status with the check's name", false, "k1")
-	pr.StatusContexts = nil
-
-	cieventstest.ServeForTest(t, pool)
-	requireWrongMode("after the switch, an old legacy snapshot")
-	pr.EventCIEvidence = true
-	require("after the switch, a snapshot pass but no stored proof", false, "k1")
-	run := completedRun(81, "go-checks", "success")
-	run["started_at"] = ciTime(t, ciRunCompletedAt).Add(-time.Minute).Format(time.RFC3339)
-	r.github.deliver(t, r.repo, headCommit, run)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck}
-	require("after the switch, a stored pass without a snapshot pass", true)
-
-	if _, err := pool.Exec(ctx, `insert into ci_lane_controls
-		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (2, 'suspend', 'gate-suspend', 'gate-suspend', $1, 0, 1, 'gate-suspend', '{}'),
-		       (3, 'activate', 'gate-activate', 'gate-activate', $1, 0, 2, 'gate-activate', '{}')`,
-		ciTime(t, ciRunCompletedAt)); err != nil {
-		t.Fatal(err)
-	}
-	cieventstest.ServeForTest(t, pool)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
-	require("after reactivation, an older activation's stored pass", false, "k1")
-
-	if err := cievents.SetServing(ctx, pool, 3, false); err != nil {
-		t.Fatal(err)
-	}
-	requireWrongMode("after rollback, an old event snapshot")
-	pr.EventCIEvidence = false
-	require("after rollback, the legacy snapshot pass", true)
-	r.github.requireNoCIRead(t, "gate reads before and after changing the serving source")
-}
-
-func TestTheLegacyGateDoesNotPassACheckFromCIOK(t *testing.T) {
-	t.Parallel()
-	r := newGateRig(t, gateCIJobCheck)
-	acceptancePlan(t, r, []string{"implementer"}, 1)
-	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
-
-	deps := r.served.deps
-	deps.StagedCI = true
-	gate := NewGateReader(deps, nil)
-	var results mergebot.IssueResults
-	view := mergebot.View{Bot: &mergebot.Bot{
-		Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
-		Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
-			var err error
-			results, err = gate.ResultsAt(ctx, issue, head, repo, base, number)
-			return results, err
-		},
-	}}
-	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
-	pr := gatePullRequest(r.issue, headCommit, 70)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
-	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !take || unread != "" || !results.Read || len(results.Failing) != 0 {
-		t.Fatalf("go-checks succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 to pass", take, unread, results)
-	}
-
-	r.holdCIOKCheck(t)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck}
-	results = mergebot.IssueResults{}
-	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !take || unread != "" || !results.Read ||
-		!slices.Equal(results.Failing, []string{"k1"}) || !slices.Equal(results.NoBranchNoResult, []string{"k1"}) {
-		t.Fatalf("only ci-ok succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 failing but waived", take, unread, results)
-	}
 }
 
 func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(t *testing.T) {

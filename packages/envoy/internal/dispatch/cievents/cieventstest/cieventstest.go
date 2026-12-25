@@ -6,11 +6,12 @@
 // window) seeds the record through it rather than writing the record's tables by hand, so the rows
 // are the ones the handlers write.
 //
-// The record reads a head whole only on an active CI lane, and only from facts whose GitHub source
-// time is more than five minutes after the lane's latest activation (cievents' lanestart.go). So New
-// records an activation long before any time a test writes (ActivateLongAgo), where the database
-// holds no control of the lane, and each check_run and check_suite delivery the Writer writes carries
-// its suite's created_at, as GitHub's do, at or before the suite's first run's start.
+// The record reads a head whole only on an active CI lane whose latest activation has its full
+// backfill recorded, and only from facts whose GitHub source time is more than five minutes after
+// that activation (cievents' lanestart.go). So New records a backfilled activation long before any
+// time a test writes (ActivateLongAgo), where the database holds no control of the lane, and each
+// check_run and check_suite delivery the Writer writes carries its suite's created_at, as GitHub's
+// do, at or before the suite's first run's start.
 package cieventstest
 
 import (
@@ -108,32 +109,19 @@ func (w *Writer) OnStream(epoch int64) *Writer {
 // test writes.
 var LaneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// ActivateLongAgo records an activation of the CI lane, generation 1, at LaneActivatedAt, in pool's
-// database where ci_lane_controls holds no row, as the intake writes one
-// (cievents.LaneControlHandler) but for its time, which the handler takes from the database's clock.
-// A database whose lane a test already activated or suspended keeps its controls as they are, and a
-// second call writes nothing.
+// ActivateLongAgo records an activation of the CI lane, generation 1, at LaneActivatedAt, with its
+// full backfill recorded, in pool's database where ci_lane_controls holds no row, as the intake
+// writes one (cievents.LaneControlHandler) and the backfill records its completion
+// (cievents.RecordFullBackfill) but for its time, which the handler takes from the database's
+// clock. A database whose lane a test already activated or suspended keeps its controls as they
+// are, and a second call writes nothing.
 func ActivateLongAgo(t testing.TB, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		select 1, 'activate', 'cieventstest-long-ago', 'cieventstest', $1, 0, 0, 'lane-control:1:cieventstest-long-ago', '{}'
+	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
+		select 1, 'activate', 'cieventstest-long-ago', 'cieventstest', $1, 0, 0, 'lane-control:1:cieventstest-long-ago', '{}', clock_timestamp()
 		where not exists (select 1 from ci_lane_controls)
 		on conflict do nothing`, LaneActivatedAt); err != nil {
 		t.Fatalf("cieventstest: record the CI lane's activation: %v", err)
-	}
-}
-
-// ServeForTest skips the operator backfill for tests of event evidence, not of cutover.
-func ServeForTest(t testing.TB, pool *store.Pool) {
-	t.Helper()
-	ActivateLongAgo(t, pool)
-	tag, err := pool.Exec(t.Context(), `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
-		where generation = (select max(generation) from ci_lane_controls) and op = 'activate'`)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("cieventstest: select event serving for the active generation: %v (%d rows)", err, tag.RowsAffected())
-	}
-	if _, err := pool.Exec(t.Context(), `select pg_notify($1, '')`, cievents.ServingChannel); err != nil {
-		t.Fatalf("cieventstest: wake the CI polling loops: %v", err)
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -47,9 +46,9 @@ func (l *heldLog) pass(t *testing.T, z *summarizer, pub *recPub, logger *logging
 	}
 }
 
-func holdCached(t *testing.T, writer *Writer, s *Store, fake *clocktest.Fake, revision uint64, stream int64) bool {
+func holdCached(t *testing.T, writer *Store, s *Store, fake *clocktest.Fake, revision uint64, stream int64) bool {
 	t.Helper()
-	changed, err := writer.MarkHeld(context.Background(), verifyHead, revision, stream)
+	changed, err := writeHold(context.Background(), writer, verifyHead, revision, stream)
 	if err != nil {
 		t.Fatalf("at %v Dispatch's hold of request %d: %v", fake.Now(), revision, err)
 	}
@@ -77,7 +76,7 @@ func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			writer := unwatchedStore(t, conn, stampsOn(t, fake))
 			readyHead(t, s)
 			z, pub := testSummarizer(s, 0), &recPub{}
 			logs := &logtest.Buffer{}
@@ -119,14 +118,14 @@ func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 	defer cleanup()
 	fake := verifyFake()
 	a, b := openVerifyingStore(t, conn, fake), openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	writer := unwatchedStore(t, conn, stampsOn(t, fake))
 	readyHead(t, a, b)
 	za, zb, pub := testSummarizer(a, 0), testSummarizer(b, 0), &recPub{}
 
 	za.pass(t.Context(), pub, logging.New("a"), fake.Now().UnixMilli())
 	requested := asked(t, za)
 	fake.Advance(time.Minute)
-	if marked, err := writer.MarkHeld(context.Background(), verifyHead, requested, streamOf(t, writer)); err != nil || !marked {
+	if marked, err := writeHold(context.Background(), writer, verifyHead, requested, streamOf(t, writer)); err != nil || !marked {
 		t.Fatalf("Dispatch's hold of A's request %d: marked %v, %v", requested, marked, err)
 	}
 	stamped := fake.Now().UnixMilli()
@@ -152,39 +151,6 @@ func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 	}
 }
 
-func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	fake := verifyFake()
-	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
-	stream := streamOf(t, writer)
-	ctx := context.Background()
-
-	if marked, err := writer.MarkHeld(ctx, verifyHead, 5, stream); err != nil || marked {
-		t.Fatalf("a hold of a head the bucket holds no record of: marked %v, %v; want nothing written", marked, err)
-	}
-	if _, err := s.kv().Get(verifyRecordKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("a hold of a head with no record made one: %v", err)
-	}
-
-	readyHead(t, s)
-	held := fake.Now().UnixMilli()
-	if marked, err := writer.MarkHeld(ctx, verifyHead, 5, stream); err != nil || !marked {
-		t.Fatalf("a hold of request 5: marked %v, %v", marked, err)
-	}
-	fake.Advance(time.Minute)
-	if marked, err := writer.MarkHeld(ctx, verifyHead, 4, stream); err != nil || marked {
-		t.Fatalf("a hold of the earlier request 4 a minute later: marked %v, %v; want nothing written", marked, err)
-	}
-	if _, err := writer.MarkHeld(ctx, verifyHead, 6, stream+1); !IsStreamChanged(err) {
-		t.Fatalf("a hold read in another stream answered %v, want the stream's refusal", err)
-	}
-	if st, _ := recordRunsStored(t, s); st.VerifyHeldRev != 5 || st.VerifyHeldAt != held {
-		t.Fatalf("the record holds the hold of request %d at %d, want request 5 at %d", st.VerifyHeldRev, st.VerifyHeldAt, held)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
 	for _, tc := range []struct {
@@ -201,7 +167,7 @@ func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
 				r.holdAcrossRecreate(t, func() { recreateCIBucket(t, r.conn, s) })
 			} else {
 				recreateCIBucket(t, r.conn, s)
-				if _, err := writer.MarkHeld(ctx, verifyHead, stale.Revision, stale.Stream); !IsStreamChanged(err) {
+				if _, err := writeHold(ctx, writer, verifyHead, stale.Revision, stale.Stream); !errors.Is(err, errStreamChanged) {
 					t.Fatalf("a hold read in the old bucket after the recreate answered %v, want the stream's refusal", err)
 				}
 			}
@@ -257,12 +223,12 @@ type bucketRig struct {
 	conn   *natsgo.Conn
 	fake   *clocktest.Fake
 	s      *Store
-	writer *Writer
+	writer *Store
 	z      *summarizer
 	pub    *recPub
 	logs   *logtest.Buffer
 	logger *logging.Logger
-	stale  contracts.CIVerifyRequest
+	stale  listedVerifyRequest
 }
 
 func newBucketRig(t *testing.T) *bucketRig {
@@ -271,7 +237,7 @@ func newBucketRig(t *testing.T) *bucketRig {
 	t.Cleanup(cleanup)
 	r := &bucketRig{conn: conn, fake: verifyFake(), pub: &recPub{}, logs: &logtest.Buffer{}}
 	r.s = openVerifyingStore(t, conn, r.fake)
-	r.writer = dispatchWriter(t, conn, WithWriterClock(stampsOn(t, r.fake)))
+	r.writer = unwatchedStore(t, conn, stampsOn(t, r.fake))
 	for i := range 40 {
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
@@ -283,7 +249,7 @@ func newBucketRig(t *testing.T) *bucketRig {
 	r.z = testSummarizer(r.s, 0)
 	r.logger = logging.NewWithWriter("test", r.logs)
 	r.z.pass(t.Context(), r.pub, r.logger, r.fake.Now().UnixMilli())
-	requests, err := r.writer.VerifyRequests(context.Background())
+	requests, err := listVerifyRequests(context.Background(), r.writer)
 	if err != nil || len(requests) != 1 {
 		t.Fatalf("the old bucket's requests are %+v (%v), want the head's one", requests, err)
 	}
@@ -294,14 +260,14 @@ func newBucketRig(t *testing.T) *bucketRig {
 func (r *bucketRig) holdAcrossRecreate(t *testing.T, during func()) {
 	t.Helper()
 	attempts := 0
-	r.writer.store.casHook = func(string) {
+	r.writer.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
 			during()
 		}
 	}
-	changed, err := r.writer.MarkHeld(context.Background(), verifyHead, r.stale.Revision, r.stale.Stream)
-	r.writer.store.casHook = nil
+	changed, err := writeHold(context.Background(), r.writer, verifyHead, r.stale.Revision, r.stale.Stream)
+	r.writer.casHook = nil
 	if err != nil || !changed || attempts != 2 {
 		t.Fatalf("the in-flight hold of the old bucket's request %d: changed %v, %v, in %d attempts; want it landed on the new record at its second attempt", r.stale.Revision, changed, err, attempts)
 	}
@@ -377,7 +343,7 @@ func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
 			defer cleanup()
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			writer := unwatchedStore(t, conn, stampsOn(t, fake))
 			var broken atomic.Bool
 			if tc.fails != "none" {
 				nobody, err := jetstream.NewWithAPIPrefix(conn, "$NOBODY.API")

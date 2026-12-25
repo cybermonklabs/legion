@@ -363,7 +363,7 @@ func TestGraphQLSlotFailureIsReportedWithoutCountingASend(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Count the GraphQL attempt, not the token mint.
-	ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+	ctx, attempt := githubreads.Begin(t.Context(), githubreads.DeliveryReconcile)
 	_, _, _, times, err := client.GraphQLTimed(ctx, token, "query { viewer { login } }", nil, GraphQLBulk)
 	if !errors.Is(err, context.DeadlineExceeded) || times.Sent || fake.count("POST /graphql") != 0 {
 		t.Fatalf("want a slot deadline without an HTTP request; sent %t, error %v", times.Sent, err)

@@ -38,7 +38,6 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	r.record(h.check("deploy", 9502, "in_progress", "", "2026-11-30T01:01:00Z"))
 	st := cachedAsStored(t, r.store, h)
 	bound := st.LastEventAt + heldBound.Milliseconds()
-	writer := &Writer{store: r.store}
 	ctx := context.Background()
 	answer := func(what string) {
 		t.Helper()
@@ -50,7 +49,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &request); err != nil || request != (readRequest{Kind: "read", Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}) {
 			t.Fatalf("%s: the read request holds %s (%v), want one naming %s", what, entry.Value(), err, h.key())
 		}
-		if err := writer.DoneReading(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry.Revision()); err != nil {
+		if err := deleteReadRequest(ctx, r.store, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry.Revision()); err != nil {
 			t.Fatalf("%s: delete the read request: %v", what, err)
 		}
 	}
@@ -65,7 +64,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	none("a millisecond before the bound")
 	r.pass(bound)
 	answer("at the bound")
-	changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{
+	changed, err := writeRead(ctx, r.store, []contracts.CIObservation{
 		h.check("build", 9501, "completed", "success", "2026-11-30T01:00:00Z"),
 		h.check("deploy", 9502, "in_progress", "", "2026-11-30T01:01:00Z"),
 	})
@@ -108,21 +107,17 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	}
 }
 
-func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) {
+func TestARecordOnlyDispatchsReadWroteAsksNoRead(t *testing.T) {
 	r := newHeldRig(t)
 	h := head{"example-org", "example-repo", "59", "5e1d000000000000000000000000000000000059"}
-	writer := &Writer{store: r.store}
 	ctx := context.Background()
 	running := h.check("deploy", 9592, "in_progress", "", "2026-11-30T01:01:00Z")
-	if changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{running}); err != nil || !changed {
+	if changed, err := writeRead(ctx, r.store, []contracts.CIObservation{running}); err != nil || !changed {
 		t.Fatalf("Dispatch's read of the head wrote %t (%v), want a new record", changed, err)
 	}
 	st := cachedAsStored(t, r.store, h)
 	if st.Webhook {
 		t.Fatalf("the record Dispatch's read made is %+v, want it without the webhook mark", st)
-	}
-	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried {
-		t.Fatalf("a record no webhook wrote answers %+v (%v), want it carrying nothing", carriage, err)
 	}
 	bound := st.LastEventAt + heldBound.Milliseconds()
 	r.pass(bound)
@@ -136,12 +131,8 @@ func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) 
 
 func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 	r.t.Helper()
-	writer := &Writer{store: r.store}
 	if webhooked := getState(r.t, r.store, h.owner, h.repo, h.number, h.sha); !webhooked.Webhook {
 		r.t.Fatal("the listener's webhook record of the head left the record without the webhook mark")
-	}
-	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carriage.Carried {
-		r.t.Fatalf("a record a webhook wrote, holding a run, answers %+v (%v), want it carrying its head", carriage, err)
 	}
 	waitCached(r.t, r.store, h.key(), func(st State) bool { return st.Webhook })
 	r.pass(now)
@@ -162,10 +153,6 @@ func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *te
 		t.Fatalf("store the record written without the mark: %v", err)
 	}
 	waitCached(t, r.store, h.key(), func(st State) bool { return st.LastEventAt == lastEventAt })
-	writer := &Writer{store: r.store}
-	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried {
-		t.Fatalf("a record written without the webhook mark answers %+v (%v), want it carrying nothing", carriage, err)
-	}
 	bound := lastEventAt + heldBound.Milliseconds()
 	r.pass(bound)
 	if entry, held := readRequestOf(t, r.store, h); held {
@@ -232,7 +219,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	}
 
 	waiting := forkSuiteWaiting(h, suiteID)
-	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || !changed {
+	if changed, err := writeSuiteRead(ctx, s, waiting); err != nil || !changed {
 		t.Fatalf("Dispatch's read of the suite waiting for approval changed the record %t (%v), want a change", changed, err)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -246,18 +233,18 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 		t.Fatalf("the record as the listener of the release before reads it is ready, want it held: %+v", older.Suites)
 	}
 
-	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || changed {
+	if changed, err := writeSuiteRead(ctx, s, waiting); err != nil || changed {
 		t.Fatalf("the same observation again changed the record %t (%v), want no change", changed, err)
 	}
 	running := suiteObservation(h, suiteID, fixtureActionsAppID, "in_progress", "", waiting.ObservedAt)
 	running.SuiteListsNoPullRequest = true
-	if changed, err := s.recordSuite(ctx, running, byRead); err != nil || changed {
+	if changed, err := writeSuiteRead(ctx, s, running); err != nil || changed {
 		t.Fatalf("GitHub's report of the suite in progress at the same updated_at changed the record %t (%v), want no change", changed, err)
 	}
 
 	approved := suiteObservation(h, suiteID, fixtureActionsAppID, "completed", "failure", "2026-11-30T06:10:00Z")
 	approved.SuiteListsNoPullRequest = true
-	if changed, err := s.recordSuite(ctx, approved, byRead); err != nil || !changed {
+	if changed, err := writeSuiteRead(ctx, s, approved); err != nil || !changed {
 		t.Fatalf("GitHub's approved suite changed the record %t (%v), want a change", changed, err)
 	}
 	if suite := getState(t, s, h.owner, h.repo, h.number, h.sha).Suites[suiteID]; suite.Status != "completed" || suite.Conclusion != "failure" {
@@ -357,7 +344,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 	t.Run("a record of a commit status alone", func(t *testing.T) {
 		r := newHeldRig(t)
 		h := head{"example-org", "example-repo", "53", "5e1d000000000000000000000000000000000053"}
-		if _, err := r.store.recordStatus(context.Background(), h.status("local/test", "success", "2026-11-30T01:00:00Z")); err != nil {
+		if _, err := writeStatusRead(context.Background(), r.store, h.status("local/test", "success", "2026-11-30T01:00:00Z")); err != nil {
 			t.Fatalf("record the status: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)
@@ -370,7 +357,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
+func TestAReadRequestIsWrittenOnceAndIsNoRecord(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -383,19 +370,9 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	if written, err := s.requestRead(ctx, ciHead); err != nil || written {
 		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
 	}
-	requests := newVerifyWatch(t)
-	writer := &Writer{store: s, requests: requests}
-	verify, err := writer.VerifyRequests(ctx)
-	if err != nil || len(verify) != 0 {
-		t.Fatalf("the verify listing answered %+v (%v), want no request: the release before read requests would read this one", verify, err)
-	}
-	reads, err := writer.ReadRequests(ctx)
-	if err != nil || len(reads) != 1 || reads[0].Head != ciHead {
-		t.Fatalf("the read listing answered %+v (%v), want the one request of %s", reads, err, h.key())
-	}
 	entry, held := readRequestOf(t, s, h)
-	if !held || entry.Revision() != reads[0].Revision {
-		t.Fatalf("the listing names revision %d, the bucket holds %v", reads[0].Revision, entry)
+	if !held {
+		t.Fatalf("the bucket holds no read request of %s", h.key())
 	}
 	if _, keep, err := DecodeState(kvwatch.Entry{Key: entry.Key(), Value: entry.Value(), Revision: entry.Revision()}); keep || err != nil {
 		t.Fatalf("an earlier listener's decode keeps the read request (%t, %v), want nothing kept", keep, err)
@@ -410,21 +387,5 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	s.mu.RUnlock()
 	if cached {
 		t.Fatal("the listener's copy keeps an entry of a read request")
-	}
-
-	if err := writer.DoneReading(ctx, ciHead, entry.Revision()+1); err != nil {
-		t.Fatalf("a delete at another revision: %v", err)
-	}
-	if _, held := readRequestOf(t, s, h); !held {
-		t.Fatal("a delete at another revision took the request away")
-	}
-	if err := writer.DoneReading(ctx, ciHead, entry.Revision()); err != nil {
-		t.Fatalf("the delete at the listed revision: %v", err)
-	}
-	if _, held := readRequestOf(t, s, h); held {
-		t.Fatal("the delete at the listed revision left the request")
-	}
-	if reads, err := writer.ReadRequests(ctx); err != nil || len(reads) != 0 {
-		t.Fatalf("the read listing after the delete answered %+v (%v), want none", reads, err)
 	}
 }

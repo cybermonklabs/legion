@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -106,8 +107,9 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if err != nil {
 		return false, err
 	}
+	written := windowSource{repo: repo, p: map[string]string{"kind": "checks", "number": strconv.Itoa(number), "sha": head}}
 	if tag.RowsAffected() == 1 {
-		return true, commitWindowObservation(ctx, tx, then)
+		return true, commitWindowObservation(ctx, tx, then, &written)
 	}
 	var replace, unread bool
 	if err := tx.QueryRow(ctx, `
@@ -138,5 +140,8 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if err != nil {
 		return false, err
 	}
-	return replace || unread, commitWindowObservation(ctx, tx, then)
+	if !replace && !unread {
+		return false, commitWindowObservation(ctx, tx, then, nil)
+	}
+	return true, commitWindowObservation(ctx, tx, then, &written)
 }

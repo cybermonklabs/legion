@@ -341,7 +341,7 @@ func TestRecordHeldKeepsTheWebhookMarkAsFound(t *testing.T) {
 	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	read := head{"acme", "widgets", "7", heldCommit}
 	webhook := head{"acme", "widgets", "8", heldCommit}
-	if _, err := s.recordRuns(t.Context(), []contracts.CIObservation{read.check("build", 801, "completed", "success", "2026-12-17T03:00:00Z")}); err != nil {
+	if _, err := writeRead(t.Context(), s, []contracts.CIObservation{read.check("build", 801, "completed", "success", "2026-12-17T03:00:00Z")}); err != nil {
 		t.Fatalf("record the head Dispatch read: %v", err)
 	}
 	if err := recordCheck(s, webhook.owner, webhook.repo, webhook.number, webhook.sha, "build", "802", "https://example-host/runs/802", "completed", "success", "2026-12-17T03:00:00Z"); err != nil {
