@@ -83,6 +83,9 @@ type connectOpts struct {
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	permissionErrOnSubscribe    bool
+	observer                    *connectionObserver
+	replyPathHooks              ReplyPathHooks
 	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	maxPayloadCap               int64
@@ -121,6 +124,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.inboxPrefix != "" {
 		settings = append(settings, nats.CustomInboxPrefix(o.inboxPrefix))
+	}
+	if o.permissionErrOnSubscribe {
+		settings = append(settings, nats.PermissionErrOnSubscribe(true))
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
@@ -420,6 +426,7 @@ type Client struct {
 	connFlagMu    sync.Mutex
 	installedConn *nats.Conn
 	connReports   map[*nats.Conn]connectionReport
+	observer      *connectionObserver
 
 	reconnectQueueMu sync.Mutex
 	reconnectQueue   []*nats.Conn
@@ -625,6 +632,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
 		inboxPrefix:                 opts.inboxPrefix,
+		observer:                    opts.observer,
 		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
@@ -984,6 +992,13 @@ func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
 	if c.installedConn != nc {
 		return
 	}
+	if c.observer != nil {
+		if connected {
+			c.observer.began(nc)
+		} else {
+			c.observer.ended(nc)
+		}
+	}
 	if connected {
 		c.connectedConn.Store(nc)
 	} else {
@@ -1004,6 +1019,9 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 	c.maxPayload.Store(report.maxPayload)
 	c.connReports = map[*nats.Conn]connectionReport{nc: report}
 	c.installedConn = nc
+	if c.observer != nil {
+		c.observer.installed(nc, report.up)
+	}
 	if report.up {
 		c.connectedConn.Store(nc)
 		return
@@ -1211,48 +1229,18 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 		return nil, fmt.Errorf("%w: holds %s, asked for %s", ErrSubscriptionHeld, held, describeSubscription(next.subject, next.queue))
 	}
 	replaced := subscription.active
-	reconnects := reconnectsOf(conn)
 	*subscription = next
-	subscription.sentOn, subscription.sentReconnects = conn, reconnects
-	subscription.refused = next.transport == coreSubscription
+	subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
 	subscription.binding = make(chan struct{})
 	c.subscriptionsMu.Unlock()
 	if replaced != nil {
 		_ = replaced.Unsubscribe()
 	}
-	before := conn.LastError()
 	sub, err := bind(next, conn, js)
 	if err := c.endBind(subscription, sub, err, true); err != nil {
 		return nil, err
 	}
-	if next.transport == coreSubscription {
-		c.confirmCoreSend(subscription, sub, conn, reconnects, before)
-	}
 	return sub, nil
-}
-
-func (c *Client) confirmCoreSend(subscription *recoverableSubscription, sub *nats.Subscription, conn *nats.Conn, reconnects uint64, before error) {
-	if conn == nil || conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
-		return
-	}
-	if hook := c.beforeCoreSendFlush; hook != nil {
-		hook()
-	}
-	if err := conn.FlushTimeout(coreSendAnswerWait); err != nil || !sameError(conn.LastError(), before) {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	current := c.Conn == conn && conn.Status() == nats.CONNECTED && reconnectsOf(conn) == reconnects
-	c.subscriptionsMu.Lock()
-	confirmed := current && subscription.active == sub && subscription.refused
-	if confirmed {
-		subscription.refused = false
-	}
-	c.subscriptionsMu.Unlock()
-	if confirmed {
-		c.connectionChangedLocked()
-	}
 }
 
 func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, error) {
@@ -1400,54 +1388,6 @@ func (c *Client) CoreSubOK() bool {
 	return c.subscriptionOK(coreSubscription)
 }
 
-// CoreSubRefused reports whether the client's core subscription stands unconfirmed: from its first
-// send until the server confirms it, and from the server's refusal of it until the server confirms
-// a send of it again. The server confirms a send when it answers a flush sent after it on the same
-// connection with no error between the send and that answer. On each connect or reconnect while it
-// stands unconfirmed, the send confirmed is nats.go's own resend if the connection holds no error
-// yet, and otherwise one the client makes. A connection lost with no refusal changes it in neither
-// direction. It reads the client's own record alone and takes no lock of nats.go's.
-func (c *Client) CoreSubRefused() bool {
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	return c.subscriptions[coreSubscription].refused
-}
-
-func (c *Client) confirmCoreAfterConnect(nc *nats.Conn) error {
-	reconnects := reconnectsOf(nc)
-	c.mu.Lock()
-	current := c.Conn == nc
-	c.subscriptionsMu.Lock()
-	core := &c.subscriptions[coreSubscription]
-	sub := core.active
-	unconfirmed := current && core.refused && core.binding == nil && sub != nil && sub.IsValid() &&
-		core.sentOn == nc && core.sentReconnects == reconnects
-	c.subscriptionsMu.Unlock()
-	c.mu.Unlock()
-	if !unconfirmed {
-		return nil
-	}
-	if hook := c.beforeCoreSendFlush; hook != nil {
-		hook()
-	}
-	if nc.LastError() != nil || nc.FlushTimeout(coreSendAnswerWait) != nil || nc.LastError() != nil {
-		return c.ResendRefusedCore()
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	current = c.Conn == nc && nc.Status() == nats.CONNECTED && reconnectsOf(nc) == reconnects
-	c.subscriptionsMu.Lock()
-	confirmed := current && core.active == sub && core.refused && core.sentOn == nc && core.sentReconnects == reconnects
-	if confirmed {
-		core.refused = false
-	}
-	c.subscriptionsMu.Unlock()
-	if confirmed {
-		c.connectionChangedLocked()
-	}
-	return nil
-}
-
 func (c *Client) ResendRefusedCore() error {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
@@ -1509,16 +1449,13 @@ func (c *Client) ResendRefusedCore() error {
 		return err
 	}
 	c.mu.Lock()
-	current := c.Conn == conn && reconnectsOf(conn) == reconnects
 	c.subscriptionsMu.Lock()
-	confirmed := current && subscription.active == sub && subscription.refused
-	if confirmed {
-		subscription.refused = false
+	if subscription.active == sub {
+		if c.Conn == conn && reconnectsOf(conn) == reconnects {
+			subscription.refused = false
+		}
 	}
 	c.subscriptionsMu.Unlock()
-	if confirmed {
-		c.connectionChangedLocked()
-	}
 	c.mu.Unlock()
 	if queue != registration.queue {
 		c.log().Warn("envoy nats core subscription sent again in another queue group, since the server refused it in its own",
@@ -1612,6 +1549,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	refusal, ok := readSubscriptionRefusal(err)
 	if !ok {
 		return
+	}
+	if c.observer != nil {
+		c.observer.refused(nc, err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
