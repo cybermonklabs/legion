@@ -1476,6 +1476,8 @@ test("an issue document that is not its spec reads no decisions and shows none",
 });
 
 function ConversationMargin({ out }: { out: { asks: AskWithTrees[] } }): ReactNode {
+  // An open issue, as the page that draws the conversation holds one: its Needs you lists every
+  // open ask, not the shown document's alone.
   const { answeredAsksPending, needsYou } = useMarginItems(
     ISSUE_OWNER,
     "comments",
@@ -1483,7 +1485,7 @@ function ConversationMargin({ out }: { out: { asks: AskWithTrees[] } }): ReactNo
     new Map(),
     new Map(),
     undefined,
-    { fromConversation: true }
+    { fromConversation: true, issueClosed: false }
   );
   out.asks = [...needsYou];
   return createElement(
