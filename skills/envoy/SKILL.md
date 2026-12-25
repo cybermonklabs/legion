@@ -1,6 +1,6 @@
 ---
 name: envoy
-description: Use to message another agent session, find a session or whether it is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, wait for CI or a merge, read a file posted in a Slack thread, report to a parent session, or debug a silent subscription.
+description: Use when you message another agent session, find a session or whether it is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, wait for CI or a merge, read a file posted in a Slack thread, report to a parent session, or debug a silent subscription.
 ---
 
 # Envoy
