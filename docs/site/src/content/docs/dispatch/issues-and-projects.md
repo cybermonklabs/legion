@@ -176,6 +176,8 @@ When the epic is done, the table asks first. **Reopen it too** moves the epic to
 The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
 The table does not ask to reopen an open epic or an epic it has just created.
 **Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
+If the source epic is still open, the table asks Dispatch whether it can close before Merge or Finish moves any issues.
+If its checks prevent that close, the table shows Dispatch's reason and sends no changes.
 Naming and renaming an epic happen in a dialog in the page, like creating an issue.
 If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
 If Dispatch created the epic but lost its answer, the table says so and leaves the selected issues in place rather than guessing the new epic's key.

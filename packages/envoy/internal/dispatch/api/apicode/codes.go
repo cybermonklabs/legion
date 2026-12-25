@@ -406,13 +406,13 @@ var (
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
 	// IssueChecksNotPassing refuses a close while a merged issue has a check that does not pass.
-	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+	IssueChecksNotPassing = both(contracts.IssueChecksNotPassing, http.StatusConflict)
 	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
-	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
+	IssueChecksUnreadable = both(contracts.IssueChecksUnreadable, http.StatusServiceUnavailable)
 	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
-	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
+	IssueChecksChanged = both(contracts.IssueChecksChanged, http.StatusServiceUnavailable)
 	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
-	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)
+	IssueCloseBasisChanged = both(contracts.IssueCloseBasisChanged, http.StatusConflict)
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's

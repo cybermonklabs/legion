@@ -1,4 +1,8 @@
-import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  ISSUE_CHECKS_UNREADABLE,
+  retriesUnderKey,
+} from "@legion/contracts/dispatch-api-constants";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
@@ -180,7 +184,13 @@ function retryAfter(
     return { grows: true, ms: backoff, wakes: true };
   }
   if (isUnauthorized(error)) return { grows: true, ms: backoff, wakes: false };
-  if (!(error instanceof ApiError) || !retriesUnderKey(error.status, error.code)) return undefined;
+  if (
+    !(error instanceof ApiError) ||
+    (error.status === 503 && error.code === ISSUE_CHECKS_UNREADABLE) ||
+    !retriesUnderKey(error.status, error.code)
+  ) {
+    return undefined;
+  }
   if (
     (error.status === 429 && error.retryAfterMs !== undefined) ||
     busyRetryAfterMs(error) !== undefined ||

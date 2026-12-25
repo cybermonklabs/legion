@@ -541,6 +541,19 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+export const ISSUE_CHECKS_CHANGED = "ISSUE_CHECKS_CHANGED";
+export const ISSUE_CHECKS_NOT_PASSING = "ISSUE_CHECKS_NOT_PASSING";
+export const ISSUE_CHECKS_UNREADABLE = "ISSUE_CHECKS_UNREADABLE";
+export const ISSUE_CLOSE_BASIS_CHANGED = "ISSUE_CLOSE_BASIS_CHANGED";
+
+/** Whether Dispatch's status and code identify an attempt that refused to close the issue. */
+export function isIssueCloseRefusal(status: number, code: string | undefined): boolean {
+  return (
+    (status === 409 && (code === ISSUE_CHECKS_NOT_PASSING || code === ISSUE_CLOSE_BASIS_CHANGED)) ||
+    (status === 503 && (code === ISSUE_CHECKS_CHANGED || code === ISSUE_CHECKS_UNREADABLE))
+  );
+}
+
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
