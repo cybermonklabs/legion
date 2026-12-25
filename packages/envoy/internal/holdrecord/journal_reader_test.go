@@ -8,6 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
 
+// readerRows are TestTheHoldJournal's rows of the journal's reader (Done.Latest, Entry.Left): what
+// the writers wrote reads back typed, so no caller reads the journal's strings itself.
 func TestHoldJournalRecordReader(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

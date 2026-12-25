@@ -16,6 +16,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// keyRotationRows are TestTheHoldJournal's rows of the operator's hold signing key rotated (N-F):
+// BROKER_NATS_HOLD_SIGNING_KEYS is the one list every record verifies against, and a retired key
+// stays in it, verify-only, while a record it signed is stored. Every signature names its key by
+// id (signedrecord.KeyID), so a record whose key has left the list is refused naming that id, and
+// a write signed by a key not in the list is refused naming it too, never the key's bytes.
 func TestHoldJournalRetiredSigningKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -86,12 +91,12 @@ func TestHoldJournalRetiredSigningKey(t *testing.T) {
 	t.Run("a journal signed by a key no longer listed is refused naming its hold and key id; listed verify-only, the released restore stores", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-old", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-old", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-old", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-old")
 		oldEnd := row(t, c).Gen
-		hold(t, c, "h-new", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-new", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-new", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-new", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-new")
 		retired, retiredKey := newKey(t)
 		signedBefore(t, r, retiredKey, "h-old", oldEnd)

@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// hubAbortRows are TestTheHoldJournal's rows of hub-restore's hold abort: before and after a done
+// prove, after a stopped census, after the proven disk is lost, and after a crash before the
+// release. TestTheHoldJournal runs them in its own order of rows. Each row runs on a schema of its
+// own.
 func TestHoldJournalHubAbort(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -167,6 +171,9 @@ func TestHoldJournalHubAbort(t *testing.T) {
 	})
 }
 
+// wayOutRows are TestTheHoldJournal's rows of the way out of a command that fails, the buckets
+// backup, the records floor and the end of the hold, which it runs last. Each row runs on a schema
+// of its own.
 func TestHoldJournalStoppedCommandRecovery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -354,7 +361,7 @@ func TestHoldJournalStoppedCommandRecovery(t *testing.T) {
 		for i, x := range []struct {
 			w       holdrecord.Workflow
 			command string
-		}{{holdrecord.WorkflowCutover, "replay"}, {holdrecord.WorkflowBucketsCreate, "buckets create"}, {holdrecord.WorkflowStreamsUpdate, "streams update"}} {
+		}{{holdrecord.WorkflowCutover, "replay"}, {holdrecord.WorkflowBucketsRestore, "buckets restore"}, {holdrecord.WorkflowStreamsUpdate, "streams update"}} {
 			holdID := "h-cut-" + strconv.Itoa(i)
 			hold(t, c, holdID, x.w, nil)
 			if _, err := c.Admit(ctx, holdID, cmd(x.command), nil); err != nil {
@@ -415,16 +422,16 @@ func TestHoldJournalStoppedCommandRecovery(t *testing.T) {
 	t.Run("hold release follows a stop that left nothing changed", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-unchanged", holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, "h-unchanged", cmd("buckets create"), nil); err != nil {
+		hold(t, c, "h-unchanged", holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, "h-unchanged", cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.AppendStopLeft(ctx, "h-unchanged", "buckets create", "a stop that names nothing it left", ""); err == nil {
+		if err := c.AppendStopLeft(ctx, "h-unchanged", "buckets restore", "a stop that names nothing it left", ""); err == nil {
 			t.Fatal("AppendStopLeft with an empty left answered no error")
 		}
-		if err := c.AppendStopLeft(ctx, "h-unchanged", "buckets create", "the bucket's config is not the build's",
+		if err := c.AppendStopLeft(ctx, "h-unchanged", "buckets restore", "the bucket's config is not the build's",
 			holdrecord.LeftUnchanged); err != nil {
-			t.Fatalf("the create's stop: %v", err)
+			t.Fatalf("the restore's stop: %v", err)
 		}
 		release(t, c, "h-unchanged")
 		if after := row(t, c); after.Phase != natsgrant.OperatorPhaseReleased {

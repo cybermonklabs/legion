@@ -14,7 +14,6 @@ type modelCmd uint8
 const (
 	noCmd modelCmd = iota
 	cmdBackup
-	cmdBucketsCreate
 	cmdBucketsRecreate
 	cmdBucketsRestore
 	cmdConvert
@@ -42,7 +41,6 @@ const _ = 32 - numCmds
 
 var cmdNames = [numCmds]string{
 	cmdBackup:                commandBackup,
-	cmdBucketsCreate:         "buckets create",
 	cmdBucketsRecreate:       "buckets recreate",
 	cmdBucketsRestore:        "buckets restore",
 	cmdConvert:               "convert",
@@ -94,6 +92,7 @@ func (s modelCmds) all() iter.Seq[modelCmd] {
 	}
 }
 
+// String is the set's names in order, joined by "|".
 func (s modelCmds) String() string {
 	var names []string
 	for c := range s.all() {
@@ -257,7 +256,6 @@ func scenarios(r modelRules, fail, ownRunOnly bool) []modelScenario {
 			Ops: ops(cmdRestorePrepare, cmdRestoreKey, cmdRestoreFinish)},
 		{Name: "selection-recovery", W: WorkflowSelectionRecovery, Slots: slots, Init: []modelState{prep},
 			Ops: ops(cmdCreateBucketAfterLoss, cmdReplay, cmdReplayFinal)},
-		{Name: "buckets-create", W: WorkflowBucketsCreate, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdBucketsCreate)},
 		{Name: "buckets-recreate", W: WorkflowBucketsRecreate, Slots: slots, Init: []modelState{prep}, Ops: recreate},
 		{Name: "buckets-restore", W: WorkflowBucketsRestore, Slots: slots, Init: []modelState{prep}, Ops: restore},
 		{Name: "streams-update", W: WorkflowStreamsUpdate, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdStreamsUpdate)},

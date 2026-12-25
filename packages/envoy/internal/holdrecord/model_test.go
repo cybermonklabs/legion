@@ -268,6 +268,7 @@ func (l *nodeList[T]) add(v T) int32 {
 
 func (l *nodeList[T]) at(i int32) *T { return &l.chunks[i/nodeChunk][i%nodeChunk] }
 
+// record receives each violation in discovery order. Its trace is valid only during the call.
 func explore(r modelRules, t modelTable, sc modelScenario, bound int, record func(modelViolation)) (int, []string) {
 	type node struct {
 		s      modelState
@@ -304,6 +305,7 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int, record fun
 		for j := i; j >= 0; j = nodes.at(j).parent {
 			n++
 		}
+		// Leave room for the final edge of a violation found during the forward walk.
 		traceBuf = slices.Grow(traceBuf[:0], n+1)[:n]
 		for j := i; j >= 0; j = nodes.at(j).parent {
 			n--
@@ -448,6 +450,26 @@ func (m modelRun) found(want string) int {
 
 var failWalks = make(chan struct{}, 4)
 
+// The model of the hold's workflows, run on this package's journal and table. The frozen bundle's
+// profiles reproduce its counts, less the walk of its buckets-create workflow, which the hold's
+// table no longer has: v62 finds no counterexample at two crashes and restores per run (31,472
+// states, the bundle's 31,948 less buckets-create's 476) and at three (139,161, its 139,812 less
+// 651), and every earlier rule set and every rule set with one of v62's fixes removed is a control
+// that finds a counterexample of each class it names, asserted by the class's name, with the
+// bundle's counts less buckets-create's. The current rules add WayOut, EveryCommandStoppable,
+// EndIsFinal, BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort and
+// ReleasedNoJournalAbort, and are run with a command that fails for good after its intent (in
+// hub-restore the census, or a prove after a done prove, after which a done prove's disk may be
+// lost) and a row lost in prepare and restored released: they find no counterexample at bound 2 by
+// default, and at bound 3 with HOLDRECORD_MODEL_BOUND3=1, with pinned state counts. Their controls
+// without WayOut, without EveryCommandStoppable, without HubAbortAfterStop, without DiskGoneRestore
+// and without RestoreBack find the stranded hold (classWayOut): the first in every workflow but
+// hub-restore, the second in every workflow that runs no buckets command, the last three in
+// hub-restore. Their controls without ReleasedPrepareAbort and without ReleasedNoJournalAbort each
+// find the hold a row lost in prepare orphans (classOrphan), with its journal and with none. Their
+// control in which a stop records its own run alone (OwnRunOnly) finds hold release moving the row
+// over an earlier run's change (classEveryRun). At every hub-restore state of the current rules the
+// package's Step1, Proven, Epoch, Expected and Moved read the record as the model does.
 func TestTheHoldJournalModel(t *testing.T) {
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") != "1" {
 		prev := debug.SetMemoryLimit(4 << 30)
@@ -515,8 +537,8 @@ func TestTheHoldJournalModel(t *testing.T) {
 				}
 			}
 			if p.Name == currentModel.Name+"-WayOut" {
-				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-create", "buckets-recreate",
-					"buckets-restore", "streams-update", "streams-census"} {
+				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-recreate", "buckets-restore",
+					"streams-update", "streams-census"} {
 					if got.classIn[classWayOut][w] == 0 {
 						t.Errorf("control %s found no %s in %s", p.Name, classWayOut, w)
 					}

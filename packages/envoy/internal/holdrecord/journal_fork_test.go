@@ -57,6 +57,12 @@ func holdIDOf(got *holdrecord.RouteError) string {
 	return got.HoldID
 }
 
+// forkRows are TestTheHoldJournal's rows of a released restore while a live hold's journal shows
+// it held, and the log carries an entry from another history above the hold's own (N-E): a
+// prepare of another hold at a higher gen says nothing about the live hold, since gen order and
+// signing order disagree across histories, so each restore is refused, and the refusal names the
+// hand repair, since no held restore of the hold is admitted either. A refusal advises the held
+// restore only when the route admits it.
 func TestHoldJournalForkedHistory(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,14 +91,14 @@ func TestHoldJournalForkedHistory(t *testing.T) {
 	}
 	endedHold := func(t *testing.T, c *holdrecord.Client, holdID string) {
 		t.Helper()
-		hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, holdID, cmd("buckets create"), nil, nil)
+		hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, holdID, cmd("buckets restore"), nil, nil)
 		release(t, c, holdID)
 	}
 	liveHold := func(t *testing.T, c *holdrecord.Client, holdID string) holdrecord.Row {
 		t.Helper()
-		held := hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, holdID, cmd("buckets create"), nil); err != nil {
+		held := hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, holdID, cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		return held

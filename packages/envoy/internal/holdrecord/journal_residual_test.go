@@ -8,6 +8,12 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// residualRows are TestTheHoldJournal's rows of the cases infra/README.md says still store a
+// released row while a hold is live, each a database writer's: the fork put back whole (Claude's
+// round-11 FORK-WHOLE, TN deep's R11-1, the Legion reviewer's N-G), and an abort's pending intent
+// beside a put-back released entry (Claude's ABORT-INTENT). Each pins today's behaviour, the row
+// stored and both replicas reading released, known; journalBindingRows' B5-JOURNAL is their
+// control, the journal put back without the log entries it names, which is refused 409.
 func TestHoldJournalResidualRestores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,8 +51,8 @@ func TestHoldJournalResidualRestores(t *testing.T) {
 		t.Run("FORK-WHOLE: another history's journal and the log entries it names put back, no restart: stored, the README's residual: "+c.name, func(t *testing.T) {
 			r := newRig(t)
 			first := r.client(t)
-			held := hold(t, first, "h-live", holdrecord.WorkflowBucketsCreate, nil)
-			if _, err := first.Admit(ctx, "h-live", cmd("buckets create"), nil); err != nil {
+			held := hold(t, first, "h-live", holdrecord.WorkflowBucketsRestore, nil)
+			if _, err := first.Admit(ctx, "h-live", cmd("buckets restore"), nil); err != nil {
 				t.Fatal(err)
 			}
 			tables := []string{"nats_hold", "nats_hold_log", "nats_hold_records", "nats_hold_record_deletes", "nats_cutover"}
@@ -55,7 +61,7 @@ func TestHoldJournalResidualRestores(t *testing.T) {
 			}
 			r.UseReplica(true)
 			h1 := r.client(t)
-			if err := h1.AppendDone(ctx, "h-live", "buckets create", nil); err != nil {
+			if err := h1.AppendDone(ctx, "h-live", "buckets restore", nil); err != nil {
 				t.Fatal(err)
 			}
 			if c.h1Done {
@@ -76,7 +82,7 @@ func TestHoldJournalResidualRestores(t *testing.T) {
 				exec(t, r, `insert into `+table+` select * from snap_`+table)
 			}
 			if c.h2Stops {
-				if err := r.client(t).AppendStopLeft(ctx, "h-live", "buckets create", "refused after its change", "bucket b1 created"); err != nil {
+				if err := r.client(t).AppendStopLeft(ctx, "h-live", "buckets restore", "refused after its change", "bucket b1 restored"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -90,11 +96,11 @@ func TestHoldJournalResidualRestores(t *testing.T) {
 	t.Run("ABORT-INTENT: hold abort admitted, the row still held, the live hold's own released entry put back: stored, the README's residual", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, "h-live", cmd("buckets create"), nil); err != nil {
+		held := hold(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, "h-live", cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.AppendStop(ctx, "h-live", "buckets create", "refused after its change"); err != nil {
+		if err := c.AppendStop(ctx, "h-live", "buckets restore", "refused after its change"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.Admit(ctx, "h-live", cmd(holdrecord.CommandAbort), nil); err != nil {

@@ -12,6 +12,15 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// prepareRestoreRows are TestTheHoldJournal's rows of a hold row lost while the hold is prepare,
+// each driven through the operator's client alone. The route stores a released restore after a
+// prepare entry, since a prepare row refuses no client and released frees nobody, and RestoreRow
+// of released reads no journal, so RestoreRow of released with the hold's id, as hold abort from
+// prepare leaves it, at the gen Bootstrap's RestoreGenError named brings the row back, before the
+// hold's journal starts and after. Each fails while the route stores released only after a
+// released entry: it answers 400 bad_transition, and no restore brings the row back. A released
+// restore after a held entry stays refused ("RestoreRow of a released row mid-hold is refused" in
+// journal_test.go), and so does a held restore of a hold that abort from prepare ended.
 func TestHoldJournalPrepareRestore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -31,7 +40,7 @@ func TestHoldJournalPrepareRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			if x.journal {
-				if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsCreate, nil); err != nil {
+				if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandSet), nil); err != nil {
@@ -50,7 +59,7 @@ func TestHoldJournalPrepareRestore(t *testing.T) {
 			if err != nil || restored.Gen != mismatch.RestoreGen || restored.Phase != natsgrant.OperatorPhaseReleased || restored.HoldID != holdID {
 				t.Fatalf("RestoreRow of released with %s at restore_gen %d = %+v, %v; want released, that hold id, at that gen", holdID, mismatch.RestoreGen, restored, err)
 			}
-			hold(t, c, "h-after-prepare", holdrecord.WorkflowBucketsCreate, nil)
+			hold(t, c, "h-after-prepare", holdrecord.WorkflowBucketsRestore, nil)
 		})
 	}
 
@@ -63,7 +72,7 @@ func TestHoldJournalPrepareRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsCreate, nil); err != nil {
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.DeleteCohort(ctx, holdID); err != nil {
@@ -86,6 +95,9 @@ func TestHoldJournalPrepareRestore(t *testing.T) {
 	})
 }
 
+// restoreLogRows are TestTheHoldJournal's rows of a restore judged by the log: the route judges
+// only by a latest log entry that verifies, each entry carrying the row the operator signed, and a
+// released restore after a held entry only once that hold's journal shows it ended.
 func TestHoldJournalRestoreChecksLog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -125,8 +137,8 @@ func TestHoldJournalRestoreChecksLog(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-released-unmoved"
-		hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, holdID, cmd("buckets create"), nil, nil)
+		hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, holdID, cmd("buckets restore"), nil, nil)
 		if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandRelease), nil); err != nil {
 			t.Fatal(err)
 		}

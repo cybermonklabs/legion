@@ -25,6 +25,10 @@ func replicaName(second bool) string {
 	return "the first replica"
 }
 
+// replicaRows are TestTheHoldJournal's rows of two broker replicas on one database
+// (holdrecordtest's UseReplica), each with a records floor of its own. A cohort the routes delete
+// reads as deleted on both, since the delete the store keeps is the operator's signed one, and a
+// cohort gone with no delete that verifies reads as unknown on each replica that saw it.
 func TestHoldJournalReplicaRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -194,6 +198,9 @@ func putHoldRowBack(t *testing.T, r rig, saved []any) {
 	}
 }
 
+// rowFloorRows are TestTheHoldJournal's rows of the routes' floor of the hold row: a row a
+// database writer puts back below the gen the broker served or wrote, or another verified row at
+// that gen, reads as unknown, no move is made from it, and no refusal hands it out.
 func TestHoldJournalReplicaRowFloor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

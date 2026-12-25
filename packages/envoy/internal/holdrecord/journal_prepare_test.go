@@ -10,6 +10,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// prepareAbortRows are TestTheHoldJournal's rows of a hold whose row was lost in prepare and
+// restored released (ReleasedPrepareAbort): hold abort is admitted on that row while the journal
+// shows prepare, its cohort delete is admitted there, and its done entry ends the journal. A
+// released row whose journal shows anything else, or no journal, deletes nothing.
 func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,11 +85,11 @@ func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-released-done"
-		hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
 		if _, err := c.PutRecord(ctx, holdID, "cohort", "cohort", 0, cohort); err != nil {
 			t.Fatal(err)
 		}
-		run(t, c, holdID, cmd("buckets create"), nil, nil)
+		run(t, c, holdID, cmd("buckets restore"), nil, nil)
 		release(t, c, holdID)
 		var refusal *holdrecord.RouteError
 		if err := c.DeleteCohort(ctx, holdID); !errors.As(err, &refusal) || refusal.Code != "hold_mismatch" {
