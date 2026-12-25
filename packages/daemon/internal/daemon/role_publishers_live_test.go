@@ -1030,7 +1030,7 @@ func (c *rpControl) observe(run *rpRun) (rpObserved, error) {
 	return result, nil
 }
 
-// TestRolePublishersLive drives the ten product flows in roleFlows, not a list of
+// TestRolePublishersLive drives the nine product flows in roleFlows, not a list of
 // stand-in Publish calls. Each row goes through RunOnce over a real Postgres row. Row f builds
 // each flow's publisher as the daemon's boot does, from a credential (rpDaemonAuthCase); every
 // other row publishes through the flow's own plain client (rpDaemonCase).

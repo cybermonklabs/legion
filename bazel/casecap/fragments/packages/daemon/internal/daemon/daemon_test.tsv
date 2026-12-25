@@ -273,7 +273,6 @@
 ["TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow"]	120
 ["TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries"]	120
 ["TestAHookPromptReachesTheClaimItNames"]	120
-["TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"]	120
 ["TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt"]	120
 ["TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded"]	120
@@ -477,7 +476,6 @@
 ["TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason"]	120
 ["TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound"]	120
 ["TestAPhaseEndedMessageReachesTheClaimItNames"]	120
-["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce"]	120
 ["TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot"]	120
 ["TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends"]	120
