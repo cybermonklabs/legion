@@ -173,7 +173,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		}},
 		{"job_gone", "no Job with its run token", func(r *buildRig) BuildRead {
 			r.read()
-			plan := r.jobsOf(BuildRolePlan)[0]
+			plan := r.jobName(r.jobsOf(BuildRolePlan)[0])
 			r.mgr.mu.Lock()
 			delete(r.mgr.jobs, plan)
 			r.mgr.mu.Unlock()
@@ -235,7 +235,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		plan := r.jobsOf(BuildRolePlan)[0]
 		r.now = r.now.Add(61 * time.Minute)
 		wantNoResult(t, r.read(), "not admitted within 1h0m0s")
-		if _, found, _ := r.mgr.GetJob(context.Background(), plan); found {
+		if _, found, _ := r.mgr.GetJob(context.Background(), r.jobName(plan)); found {
 			t.Fatal("the bot gave up the Job and left it on the manager")
 		}
 	})
@@ -268,7 +268,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		plan := r.jobsOf(BuildRolePlan)[0]
 		created := r.now
 		r.now = r.now.Add(70 * time.Minute)
-		r.mgr.edit(plan, func(j *fakeBuildJob) {
+		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
 			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute), Cluster: rigWorker}
 		})
 		wantNoResult(t, r.read(), "past the limit")
@@ -278,7 +278,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r := newBuildRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
-		r.mgr.edit(plan, func(j *fakeBuildJob) {
+		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
 			j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
 		})
 		r.read()
@@ -326,7 +326,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		objects := r.partObjects(1, 3, nil)
 		label := r.plan().Parts[0].Targets[0]
 		objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"a"}}},"testSummary":{"overallStatus":"FAILED"}}`+"\n"+
-			`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label))
+			`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label) + bepEnd(3))
 		if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
 			t.Fatalf("state %v (%s), want the failure to reach R5", read.State, read.Reason)
 		}
@@ -347,12 +347,13 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		data := mustJSON(m)
 		r.bkt.write(r.tester.Settings.object(plan, BuildManifestObject), data)
 		r.bkt.write(r.tester.Settings.object(plan, BuildClaimObject), []byte(pod.Name+" 2026-12-25T12:00:00Z"))
+		jn := r.jobName(plan)
 		r.wk.afterPods = func() {
 			ended := pod
 			ended.Phase = "Succeeded"
 			ended.Ended = []BuildContainerEnd{{Name: buildTestContainer, Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(data) + "\n"}}
 			r.wk.pods[workerUID] = []BuildPod{ended}
-			r.mgr.jobs[plan].job.Complete = true
+			r.mgr.jobs[jn].job.Complete = true
 			r.wk.afterPods = nil
 		}
 		if read := r.read(); read.State != BuildPending {
@@ -391,7 +392,7 @@ func TestMergeBotBuildServiceCreate(t *testing.T) {
 	r.mgr.noAnswer = true
 	r.read()
 	plan := r.jobsOf(BuildRolePlan)[0]
-	r.mgr.put(BuildJob{Name: plan, UID: "uid-other-sender", Labels: map[string]string{rigLabel: r.token(plan)}})
+	r.mgr.put(BuildJob{Name: plan + "-other", UID: "uid-other-sender", Labels: map[string]string{rigLabel: r.token(plan)}})
 	wantNoResult(t, r.read(), "outcome is unknown")
 	b, stagings := r.bot()
 	r.stepBot(b)
@@ -419,12 +420,12 @@ func TestMergeBotBuildServiceTester(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
 	b, _ := r.bot()
-	if got := b.newStagingTester(); got != TesterBuild {
-		t.Fatalf("a new staging gets tester %q, want build", got)
+	if got, err := b.newStagingTester(); got != TesterBuild || err != nil {
+		t.Fatalf("a new staging gets tester %q (%v), want build", got, err)
 	}
 	b.NewStagingTester = TesterGitHub
-	if got := b.newStagingTester(); got != TesterGitHub {
-		t.Fatalf("after the switch back a new staging gets tester %q, want github", got)
+	if got, err := b.newStagingTester(); got != TesterGitHub || err != nil {
+		t.Fatalf("after the switch back a new staging gets tester %q (%v), want github", got, err)
 	}
 	if tester := b.testerOf(r.s); tester == nil || tester.Kind() != TesterBuild {
 		t.Fatal("a build staging in flight left its own tester when the setting changed")
@@ -434,5 +435,22 @@ func TestMergeBotBuildServiceTester(t *testing.T) {
 	}
 	if tester := (&Bot{}).testerOf(r.s); tester == nil {
 		t.Fatal("a build staging with no build tester moved to the GitHub tester")
+	}
+}
+
+// TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging: a bot set to the build-service tester
+// with no build-service tester refuses to start a staging, with its reason, and never starts one
+// on GitHub's tester in its place.
+func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
+	t.Parallel()
+	stagings := &buildStagings{}
+	b := &Bot{Modes: Modes{"acme/widgets": ModeStage}, Stagings: stagings, NewStagingTester: TesterBuild}
+	if got, err := b.newStagingTester(); !errors.Is(err, errBuildTesterMissing) {
+		t.Fatalf("the tester of a new staging is %q (%v), want a refusal", got, err)
+	}
+	// The stand-in store panics on any call: the refusal comes before the staging's reads.
+	moved, err := b.startStaging(context.Background(), "acme/widgets", &outcomeState{})
+	if moved || !errors.Is(err, errBuildTesterMissing) {
+		t.Fatalf("startStaging = %v, %v; want no staging and the missing tester's reason", moved, err)
 	}
 }

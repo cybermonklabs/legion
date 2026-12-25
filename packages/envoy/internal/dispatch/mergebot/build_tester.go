@@ -181,6 +181,11 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	if len(parts) == 0 {
 		for _, part := range p.Parts {
+			if part.Arch == "arm64" && len(t.Settings.ArmJob) == 0 {
+				return t.abandon(ctx, s, push.N, jobs, "the plan has an Arm part, and the deployment gives no Arm Job")
+			}
+		}
+		for _, part := range p.Parts {
 			if err := t.launch(ctx, s, push.N, buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name}, now); err != nil {
 				return BuildRead{}, err
 			}
@@ -260,14 +265,14 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req build
 	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}); err != nil {
 		return err
 	}
-	uid, err := t.Manager.CreateJob(ctx, job)
+	name, uid, err := t.Manager.CreateJob(ctx, job)
 	switch {
-	case err == nil && uid != "":
-		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, UID: uid, At: now})
+	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
+		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
 	case err == nil || errors.Is(err, ErrBuildNoAnswer):
 		reason := "the create got no answer"
 		if err == nil {
-			reason = "the create's answer gave no UID"
+			reason = fmt.Sprintf("the create's answer gave name %q and UID %q, not a name of prefix %s- and a UID", name, uid, req.Name)
 		}
 		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobUnknown, Job: req.Name, Reason: reason, At: now})
 	default:
@@ -289,7 +294,7 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 	if err != nil {
 		return false, err
 	}
-	if len(byToken) != 1 || byToken[0].Name != j.name || byToken[0].UID != j.uid {
+	if len(byToken) != 1 || byToken[0].Name != j.jobName || byToken[0].UID != j.uid {
 		names := make([]string, len(byToken))
 		for i, b := range byToken {
 			names[i] = b.Name + "/" + b.UID
@@ -299,7 +304,7 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		}
 		return lose(fmt.Sprintf("the manager holds %d Jobs with its run token: %s", len(byToken), strings.Join(names, ", ")))
 	}
-	job, found, err := t.Manager.GetJob(ctx, j.name)
+	job, found, err := t.Manager.GetJob(ctx, j.jobName)
 	if err != nil {
 		return false, err
 	}
@@ -307,7 +312,7 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 	case !found:
 		return lose("the Job is gone from the manager")
 	case job.UID != j.uid:
-		return lose(fmt.Sprintf("the manager's Job %s has UID %s, and Dispatch created %s", j.name, job.UID, j.uid))
+		return lose(fmt.Sprintf("the manager's Job %s has UID %s, and Dispatch created %s", j.jobName, job.UID, j.uid))
 	case job.Labels[t.Settings.TokenLabel] != j.token:
 		return lose("the manager's Job carries another run token")
 	case job.Failed:
@@ -322,7 +327,7 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		}
 		if !found || !w.Admitted {
 			if now.Sub(j.createdAt) > t.Settings.AdmitLimit {
-				if _, err := t.deleteOwn(ctx, s, push, j.name); err != nil {
+				if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
 					return false, err
 				}
 				return lose(fmt.Sprintf("the Job was not admitted within %s of its creation", t.Settings.AdmitLimit))
@@ -334,7 +339,7 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 			at = now
 		}
 		if at.Sub(j.createdAt) > t.Settings.AdmitLimit {
-			if _, err := t.deleteOwn(ctx, s, push, j.name); err != nil {
+			if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
 				return false, err
 			}
 			return lose(fmt.Sprintf("the Job was admitted %s after its creation, past the limit of %s", at.Sub(j.createdAt), t.Settings.AdmitLimit))
@@ -349,12 +354,12 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		return lose(fmt.Sprintf("the Workload names worker %q, and Dispatch reads pods only on %q", j.worker, t.Settings.Worker))
 	}
 	if !job.Complete && now.Sub(j.admittedAt) > t.Settings.Deadline+t.Settings.EndGrace {
-		if _, err := t.deleteOwn(ctx, s, push, j.name); err != nil {
+		if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
 			return moved, err
 		}
 		return lose(fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace))
 	}
-	copyJob, found, err := t.Worker.GetJob(ctx, j.worker, j.name)
+	copyJob, found, err := t.Worker.GetJob(ctx, j.worker, j.jobName)
 	if err != nil {
 		return moved, err
 	}
@@ -439,14 +444,14 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 		if !j.created || j.unknown || j.deleted {
 			continue
 		}
-		job, found, err := t.Manager.GetJob(ctx, j.name)
+		job, found, err := t.Manager.GetJob(ctx, j.jobName)
 		if err != nil {
 			return BuildRead{}, err
 		}
 		if !found || job.Complete || job.Failed {
 			continue
 		}
-		if _, err := t.deleteOwn(ctx, s, push, j.name); err != nil {
+		if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
 			return BuildRead{}, err
 		}
 	}

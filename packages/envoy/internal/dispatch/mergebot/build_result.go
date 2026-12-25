@@ -244,8 +244,8 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 		return fmt.Sprintf("the plan's base is %s, not the staging's %s", p.Base, s.BaseSHA)
 	case targetsSHA256(labels) != p.TargetsSHA256:
 		return "the plan's list does not have its SHA-256"
-	case len(p.Parts) != parts:
-		return fmt.Sprintf("the plan splits the list into %d parts, not %d", len(p.Parts), parts)
+	case len(p.Parts) != parts && len(p.Parts) != parts+1:
+		return fmt.Sprintf("the plan splits the list into %d parts, not %d and at most one Arm part", len(p.Parts), parts)
 	case !slices.Equal(p.BazelOptions, settings.BazelOptions):
 		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
 	}
@@ -253,6 +253,12 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 	for i, part := range p.Parts {
 		if part.Part != i+1 {
 			return fmt.Sprintf("the plan's part %d is numbered %d", i+1, part.Part)
+		}
+		if want := map[bool]string{true: "amd64", false: "arm64"}[i < parts]; part.Arch != want {
+			return fmt.Sprintf("the plan's part %d runs on %s, not %s", part.Part, part.Arch, want)
+		}
+		if i == parts && len(part.Targets) == 0 {
+			return "the plan has an Arm part with no target"
 		}
 		for _, l := range part.Targets {
 			seen[l]++
@@ -299,6 +305,20 @@ type bepTargetEvent struct {
 	Aborted *struct {
 		Reason string `json:"reason"`
 	} `json:"aborted"`
+	Finished *struct {
+		ExitCode struct {
+			Code int `json:"code"`
+		} `json:"exitCode"`
+	} `json:"finished"`
+	LastMessage bool `json:"lastMessage"`
+}
+
+// bepRun is what a part's BEP says of the whole build: whether it ended, with which exit, and
+// whether its stream reached its last message.
+type bepRun struct {
+	finished    bool
+	exit        int
+	lastMessage bool
 }
 
 type bepTarget struct {
@@ -312,7 +332,7 @@ func (b bepTarget) result(test bool) buildTargetResult {
 		return buildTargetFailed
 	case b.aborted:
 		return buildTargetBlocked
-	case b.passedSummary:
+	case b.passedSummary && b.built:
 		return buildTargetPassed
 	case b.built && !test:
 		return buildTargetPassed
@@ -320,8 +340,9 @@ func (b bepTarget) result(test bool) buildTargetResult {
 	return 0
 }
 
-func bepTargetResults(data []byte) (map[string]bepTarget, error) {
+func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 	results := map[string]bepTarget{}
+	var run bepRun
 	edit := func(label string, f func(*bepTarget)) {
 		label = strings.TrimPrefix(label, "@@")
 		t := results[label]
@@ -337,8 +358,12 @@ func bepTargetResults(data []byte) (map[string]bepTarget, error) {
 		}
 		var e bepTargetEvent
 		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, fmt.Errorf("a BEP event does not decode: %w", err)
+			return nil, bepRun{}, fmt.Errorf("a BEP event does not decode: %w", err)
 		}
+		if e.Finished != nil {
+			run.finished, run.exit = true, e.Finished.ExitCode.Code
+		}
+		run.lastMessage = run.lastMessage || e.LastMessage
 		switch {
 		case e.Aborted != nil && e.ID.TargetCompleted != nil:
 			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) { t.aborted = true })
@@ -364,7 +389,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, error) {
 			})
 		}
 	}
-	return results, sc.Err()
+	return results, run, sc.Err()
 }
 
 type buildPartOutcome struct {
@@ -405,9 +430,19 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	if err != nil {
 		return buildPartOutcome{}, fmt.Sprintf("part %d's group.exit is %q", part.Part, fields[0])
 	}
-	results, err := bepTargetResults(objects[BuildBEPObject])
+	results, run, err := bepTargetResults(objects[BuildBEPObject])
 	if err != nil {
 		return buildPartOutcome{}, fmt.Sprintf("part %d: %v", part.Part, err)
+	}
+	if len(want) > 0 {
+		switch {
+		case !run.finished:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP has no buildFinished event: the build did not end", part.Part)
+		case !run.lastMessage:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP never reached its last message", part.Part)
+		case run.exit != exit:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP ended with exit %d, and its group.exit is %d", part.Part, run.exit, exit)
+		}
 	}
 	planned := map[string]bool{}
 	for _, target := range p.Targets {

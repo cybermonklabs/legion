@@ -50,15 +50,24 @@ read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=(--config=ci "${options[@]}" "--repo_env=LEGION_BASE_SHA=$MB_BASE" --repo_env=LEGION_BASE_KIND=merged-range
 	"--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
 # The targets that full_suite's bazel test //... runs: every target of //... at the commit that is
-# not tagged manual and is compatible with the target platform, with its kind, and the SHA-256 of
-# the sorted labels.
+# not tagged manual and is compatible with the native platform. A target that the native platform
+# cannot run and MB_ARM_PLATFORM can runs in one Arm part after the native parts.
 bazel query --output=label_kind 'let t = //... in $t except attr(tags, "\bmanual\b", $t)' >"$out/label-kinds.all"
-{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$out/label-kinds.all"; printf ')\n'; } >"$out/cquery.txt"
-bazel cquery "${bazel_args[@]}" --query_file="$out/cquery.txt" --output=starlark \
-	--starlark:expr='"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)' |
-	sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u >"$out/compatible"
+compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the platform can build
+	{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$1"; printf ')\n'; } >"$1.cquery"
+	[[ -s $1 ]] || return 0
+	bazel cquery "${bazel_args[@]}" "${@:2}" --query_file="$1.cquery" --output=starlark \
+		--starlark:expr='"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)' |
+		sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u
+}
+compatible "$out/label-kinds.all" >"$out/native"
+awk 'NR == FNR { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
+compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
+cat "$out/native" "$out/arm" >"$out/compatible"
 awk 'NR == FNR { keep[$0] = 1; next } keep[$NF]' "$out/compatible" "$out/label-kinds.all" >"$out/label-kinds"
 awk '{ print $NF }' "$out/label-kinds" | sort -u >"$out/targets.txt"
 sha256sum "$out/targets.txt" | cut -d' ' -f1 >"$out/targets.sha256"
-# The split: the sorted labels, the ith to part i mod MB_PARTS, from 1.
-awk -v parts="$MB_PARTS" '{ print (NR - 1) % parts + 1, $0 }' "$out/targets.txt" >"$out/split"
+# The split: the sorted native labels, the ith to part i mod MB_PARTS, from 1; the Arm labels to
+# part MB_PARTS + 1.
+sort -u "$out/native" | awk -v parts="$MB_PARTS" '{ print (NR - 1) % parts + 1, $0 }' >"$out/split"
+sort -u "$out/arm" | awk -v part="$((MB_PARTS + 1))" '{ print part, $0 }' >>"$out/split"

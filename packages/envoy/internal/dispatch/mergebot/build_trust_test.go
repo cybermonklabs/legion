@@ -25,14 +25,14 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "same_name_replacement", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
-			r.mgr.edit(parts[0], func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
+			r.mgr.edit(r.jobName(parts[0]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
 			return r.read()
 		}},
 		{name: "replacement_after_restart", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
 			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr}
-			r.mgr.edit(parts[1], func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
+			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
 			return r.read()
 		}},
@@ -53,20 +53,20 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{publishes: true, hidden: true}}}})
 		}},
 		{name: "arm_part_succeeded_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
-			r.arm[2] = true
-			return r.partsRun(map[int]jobRun{2: {claim: "-"}})
+			arm := r.armPart()
+			return r.partsRun(map[int]jobRun{arm: {claim: "-"}})
 		}},
 		{name: "arm_part_other_pod", want: "the manifest names pod", run: func(t *testing.T, r *buildRig) BuildRead {
-			r.arm[2] = true
-			return r.partsRun(map[int]jobRun{2: {claim: "-", manifest: func(m *buildManifest) { m.Pod, m.PodUID = "another-pod", "uid-another-pod" }}})
+			arm := r.armPart()
+			return r.partsRun(map[int]jobRun{arm: {claim: "-", manifest: func(m *buildManifest) { m.Pod, m.PodUID = "another-pod", "uid-another-pod" }}})
 		}},
 		{name: "arm_part_replacement_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
-			r.arm[2] = true
-			return r.partsRun(map[int]jobRun{2: {claim: "-", pods: []runPod{{fails: true}, {publishes: true}}}})
+			arm := r.armPart()
+			return r.partsRun(map[int]jobRun{arm: {claim: "-", pods: []runPod{{fails: true}, {publishes: true}}}})
 		}},
 		{name: "arm_part_end_not_recorded", want: "recorded no end", run: func(t *testing.T, r *buildRig) BuildRead {
-			r.arm[2] = true
-			return r.partsRun(map[int]jobRun{2: {claim: "-", pods: []runPod{{publishes: true, endHidden: true}}}})
+			arm := r.armPart()
+			return r.partsRun(map[int]jobRun{arm: {claim: "-", pods: []runPod{{publishes: true, endHidden: true}}}})
 		}},
 		{name: "other_worker_copy", want: "worker's copy", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {workerToken: "token-of-another-sender"}})
@@ -131,7 +131,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "planned_test_without_summary", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
-			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":true}}`+"\n", label))
+			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":true}}`+"\n", label) + bepEnd(0))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "manifest_extra_object_missing", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -163,21 +163,21 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			}}})
 		}},
 		{name: "arm_part_end_before_phase", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
-			r.arm[2] = true
-			return r.partsRun(map[int]jobRun{2: {claim: "-", pods: []runPod{{publishes: true, endsRunning: true}}}})
+			arm := r.armPart()
+			return r.partsRun(map[int]jobRun{arm: {claim: "-", pods: []runPod{{publishes: true, endsRunning: true}}}})
 		}},
 		{name: "bep_failed_configuration_then_passed_exit0", want: "Bazel exit is 0 beside", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
 			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"a"}}},"testSummary":{"overallStatus":"FAILED"}}`+"\n"+
-				`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label))
+				`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label) + bepEnd(0))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "bep_build_failure_then_passed_summary_exit0", want: "Bazel exit is 0 beside", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
 			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":false}}`+"\n"+
-				`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label))
+				`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label) + bepEnd(0))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "manifest_unexpected_name", want: "which no Job of a run stores", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -189,12 +189,38 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.tester.Settings.MaxRunBytes = int64(len(r.planObjects()[BuildPlanObject])) + 64
 			return r.partsRun(nil)
 		}},
+		{name: "bep_without_build_finished", want: "no buildFinished event", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			bep := string(objects[BuildBEPObject])
+			objects[BuildBEPObject] = []byte(bep[:strings.Index(bep, `{"id":{"buildFinished"`)])
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_without_last_message", want: "never reached its last message", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `,"lastMessage":true`, "", 1))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_summary_without_completion", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
+			// A passing summary, and no event that the test target built.
+			objects := r.partObjects(1, 0, nil)
+			label := r.plan().Parts[0].Targets[0]
+			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label) + bepEnd(0))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "arm_part_without_arm_job", want: "gives no Arm Job", run: func(t *testing.T, r *buildRig) BuildRead {
+			r.armPart()
+			r.tester.Settings.ArmJob = nil
+			r.read()
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			return r.read()
+		}},
 		{name: "delete_uid_mismatch", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]
 			own := r.jobUID(plan)
-			r.mgr.beforeDelete = func() { r.mgr.edit(plan, func(j *fakeBuildJob) { j.job.UID = "uid-replacement" }) }
-			err := r.tester.DeleteOwnJob(context.Background(), r.s.Repo, plan)
+			jn := r.jobName(plan)
+			r.mgr.beforeDelete = func() { r.mgr.edit(jn, func(j *fakeBuildJob) { j.job.UID = "uid-replacement" }) }
+			err := r.tester.DeleteOwnJob(context.Background(), r.s.Repo, jn)
 			if !errors.Is(err, ErrBuildJobRefused) {
 				t.Fatalf("the delete with a stale UID precondition: %v, want a refusal", err)
 			}
@@ -204,11 +230,11 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			if got := r.jobUID(plan); got != "uid-replacement" {
 				t.Fatalf("the manager's Job %s has UID %q, want the replacement left in place", plan, got)
 			}
-			if len(r.mgr.deletes) != 1 || r.mgr.deletes[0] != plan+"/"+own {
+			if len(r.mgr.deletes) != 1 || r.mgr.deletes[0] != jn+"/"+own {
 				t.Fatalf("deletes %q, want one with the precondition on Dispatch's UID %s", r.mgr.deletes, own)
 			}
 			r.mgr.beforeDelete = nil
-			if err := r.tester.DeleteOwnJob(context.Background(), r.s.Repo, plan); !errors.Is(err, ErrBuildJobRefused) {
+			if err := r.tester.DeleteOwnJob(context.Background(), r.s.Repo, jn); !errors.Is(err, ErrBuildJobRefused) {
 				t.Fatalf("delete of the replacement: %v, want a refusal", err)
 			}
 			if len(r.mgr.deletes) != 1 || len(r.jr.kinds(BuildRefusal)) != 2 {

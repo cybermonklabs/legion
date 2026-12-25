@@ -41,14 +41,37 @@ func TestBuildKubeCreateWithNoAnswerIsUnknown(t *testing.T) {
 		conn, _, _ := hj.Hijack()
 		_ = conn.Close()
 	})
-	if _, err := k.CreateJob(context.Background(), json.RawMessage(`{}`)); !errors.Is(err, mergebot.ErrBuildNoAnswer) {
+	if _, _, err := k.CreateJob(context.Background(), json.RawMessage(`{}`)); !errors.Is(err, mergebot.ErrBuildNoAnswer) {
 		t.Fatalf("create with no answer: %v, want ErrBuildNoAnswer", err)
 	}
 	refused := testKube(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"reason":"Forbidden"}`, http.StatusForbidden)
 	})
-	if _, err := refused.CreateJob(context.Background(), json.RawMessage(`{}`)); err == nil || errors.Is(err, mergebot.ErrBuildNoAnswer) {
+	if _, _, err := refused.CreateJob(context.Background(), json.RawMessage(`{}`)); err == nil || errors.Is(err, mergebot.ErrBuildNoAnswer) {
 		t.Fatalf("a refused create: %v, want a refusal that is not unknown", err)
+	}
+	named := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"metadata":{"name":"mbb-1-plan-q7x2k","uid":"uid-1"}}`))
+	})
+	if name, uid, err := named.CreateJob(context.Background(), json.RawMessage(`{"metadata":{"generateName":"mbb-1-plan-"}}`)); name != "mbb-1-plan-q7x2k" || uid != "uid-1" || err != nil {
+		t.Fatalf("create = %q, %q, %v; want the server's name and UID", name, uid, err)
+	}
+}
+
+func TestBuildKubeReadsTheWorkloadAtItsServedVersion(t *testing.T) {
+	t.Parallel()
+	var path string
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = w.Write([]byte(`{"items":[{"status":{"clusterName":"dispatch","conditions":[{"type":"Admitted","status":"True","lastTransitionTime":"2026-12-25T12:00:00Z"}]}}]}`))
+	})
+	w, found, err := k.Workload(context.Background(), "uid-1")
+	if err != nil || !found || !w.Admitted || w.Cluster != "dispatch" || path != "/apis/kueue.x-k8s.io/v1beta2/namespaces/builds/workloads" {
+		t.Fatalf("workload %+v, %v, %v at %s; want v1beta2 where unset", w, found, err, path)
+	}
+	k.WorkloadAPIVersion = "v1beta1"
+	if _, _, err := k.Workload(context.Background(), "uid-1"); err != nil || path != "/apis/kueue.x-k8s.io/v1beta1/namespaces/builds/workloads" {
+		t.Fatalf("read at %s (%v), want the set version v1beta1", path, err)
 	}
 }
 

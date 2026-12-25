@@ -65,11 +65,15 @@ const (
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
 // run; a refusal can name no run.
 type BuildEvent struct {
-	Repo        string
-	Staging     uuid.UUID
-	Push        int
-	Kind        string
-	Job         string
+	Repo    string
+	Staging uuid.UUID
+	Push    int
+	Kind    string
+	// Job is the Job's run key: its generateName prefix, its RT_RUN and its objects' directory.
+	Job string
+	// Name is the name the API server gave the Job, in a job_created event, or the name a
+	// refusal was asked for.
+	Name        string            `json:",omitempty"`
 	Token       string            `json:",omitempty"`
 	Role        string            `json:",omitempty"`
 	Part        int               `json:",omitempty"`
@@ -92,25 +96,29 @@ type BuildEvent struct {
 type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
-	BuildJobEvents(ctx context.Context, repo, job string) ([]BuildEvent, error)
+	// BuildJobEvents is every event of the Job that the API server named name, found by the run
+	// key of the create whose answer gave that name, and every event that names name itself, in
+	// the order of their writes.
+	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
 }
 
 type buildJobState struct {
-	name, token, role, arch string
-	part                    int
-	created                 bool
-	uid                     string
-	unknown                 bool
-	createdAt               time.Time
-	admitted                bool
-	admittedAt              time.Time
-	worker                  string
-	workerUID               string
-	pods                    map[string]BuildPod
-	podOrder                []string
-	ended                   map[string]bool
-	lost                    string
-	deleted                 bool
+	// name is the run key; jobName is the manager's name of the Job, from the create's answer.
+	name, jobName, token, role, arch string
+	part                             int
+	created                          bool
+	uid                              string
+	unknown                          bool
+	createdAt                        time.Time
+	admitted                         bool
+	admittedAt                       time.Time
+	worker                           string
+	workerUID                        string
+	pods                             map[string]BuildPod
+	podOrder                         []string
+	ended                            map[string]bool
+	lost                             string
+	deleted                          bool
 }
 
 type buildRunState struct {
@@ -157,7 +165,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		case BuildJobIntent:
 			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
 		case BuildJobCreated:
-			j.created, j.uid, j.createdAt = true, e.UID, e.At
+			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
 		case BuildJobUnknown:
 			j.unknown = true
 		case BuildJobAdmitted:
