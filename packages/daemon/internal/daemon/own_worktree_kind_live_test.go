@@ -54,6 +54,9 @@ const (
 	// r is issue-placed in every arm, so its relaunch at the foreground attach joins the issue copy
 	// that a's process already works in.
 	ownWorktreeJoiner = "r"
+	// The query writes its index status here, in the copy, for the driver to read: the agent's
+	// output cuts a line at the shell's limit, and the status is longer than that.
+	ownWorktreeCodegraphStatus = "codegraph-status.json"
 )
 
 // ownWorktreeArm is the positive arm, or one deliberate-failure control of v-own-worktree, each
@@ -104,9 +107,13 @@ type ownWorktreeWhere struct {
 }
 
 // ownWorktreeCodegraph is what the joiner's first CodeGraph query found and did in its copy.
+// Parsed says whether the status read as JSON at all: a status that did not parse is its own
+// outcome, neither a pass nor an index that was never initialised.
 type ownWorktreeCodegraph struct {
 	Task        string `json:"task"`
 	Status      string `json:"status"`
+	Parsed      bool   `json:"parsed"`
+	Unreadable  string `json:"unreadable,omitempty"`
 	Initialized bool   `json:"initialized"`
 	Action      string `json:"action"`
 	Exit        int    `json:"exit"`
@@ -355,16 +362,19 @@ func parseOwnWorktreeWhere(output string) (ownWorktreeWhere, bool) {
 // ownWorktreeCodegraphStep is the joiner's first CodeGraph query, held until the driver marks the
 // attach window closed. It syncs an index that exists, and builds one where none does.
 //
+// It writes the index status in the copy and prints only what it ran and how that ended: a line of
+// the agent's output is cut at the shell's limit, which left the status unreadable as JSON.
+//
 // The relaunch that makes the joiner ends the turn of the process it replaces, and that process's
 // unfinished tool call comes back to the next one as an empty result in the same conversation. Only
 // an answer that carries the query's own last line is taken, so the step is asked again until a
 // process has run it whole.
 func ownWorktreeCodegraphStep() issueCreateStep {
 	return issueCreateStep{id: "codegraph", timeout: 3600, command: `m="$LEGION_WORKSPACE/` + ownWorktreeMarks + `" && ` +
-		`timeout 3000 sh -c 'until [ -f "$1/codegraph-go" ]; do sleep 1; done' cg "$m" && s=$(codegraph status --json 2>&1); ` +
-		`printf 'CODEGRAPH\tstatus\t%s\n' "$(printf %s "$s" | tr -d '\n')"; ` +
+		`timeout 3000 sh -c 'until [ -f "$1/codegraph-go" ]; do sleep 1; done' cg "$m" && ` +
+		`codegraph status --json >"$m/` + ownWorktreeCodegraphStatus + `" 2>&1; s=$(cat "$m/` + ownWorktreeCodegraphStatus + `"); ` +
 		`case $s in *'"initialized": true'* | *'"initialized":true'*) a=sync ;; *) a=init ;; esac; ` +
-		`printf 'CODEGRAPH\taction\t%s\n' "$a"; codegraph "$a" 2>&1; printf 'CODEGRAPH\texit\t%s\n' "$?"`,
+		`printf 'CODEGRAPH\taction\t%s\n' "$a"; codegraph "$a" >"$m/codegraph-$a.log" 2>&1; printf 'CODEGRAPH\texit\t%s\n' "$?"`,
 		accept: func(output string) bool { return strings.Contains(output, "CODEGRAPH\texit\t") }}
 }
 
@@ -804,7 +814,8 @@ func (p *ownWorktreeRun) keepPlace() {
 }
 
 // codegraph reads task id's first CodeGraph query: the index status it found, what it ran and how
-// that ended.
+// that ended. The status is read from the copy, never from the agent's own output, which the shell
+// cuts at its line limit and so makes unreadable as JSON.
 func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 	p.t.Helper()
 	var result issueCreateStepResult
@@ -813,15 +824,25 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 		result, ok = p.result(id, "codegraph")
 		return ok
 	})
-	q := ownWorktreeCodegraph{Task: id, Exit: -1, Output: result.Output}
-	for _, line := range strings.Split(result.Output, "\n") {
+	status := p.must(p.issuePodName, `if [ -f "$1" ]; then cat "$1"; fi`, path.Join(p.issueCopy, ownWorktreeMarks, ownWorktreeCodegraphStatus))
+	if err := os.WriteFile(filepath.Join(p.evidence, ownWorktreeCodegraphStatus), []byte(status), 0o644); err != nil {
+		p.t.Fatalf("keep the CodeGraph status: %v", err)
+	}
+	q := ownWorktreeCodegraphReading(id, result.Output, status)
+	p.r.note("task %s's first CodeGraph query: index initialized %t, ran %q, exit %d, status %d bytes", id, q.Initialized, q.Action, q.Exit, len(q.Status))
+	return q
+}
+
+// ownWorktreeCodegraphReading takes what the query ran and how it ended from the agent's output,
+// which holds one short line each, and what it found from the status the query wrote in the copy.
+func ownWorktreeCodegraphReading(id, output, status string) ownWorktreeCodegraph {
+	q := ownWorktreeCodegraph{Task: id, Exit: -1, Output: output, Status: strings.TrimSpace(status)}
+	for _, line := range strings.Split(output, "\n") {
 		fields := strings.SplitN(line, "\t", 3)
 		if len(fields) != 3 || fields[0] != "CODEGRAPH" {
 			continue
 		}
 		switch fields[1] {
-		case "status":
-			q.Status = fields[2]
 		case "action":
 			q.Action = fields[2]
 		case "exit":
@@ -830,11 +851,14 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 			}
 		}
 	}
-	var status struct {
+	var read struct {
 		Initialized bool `json:"initialized"`
 	}
-	q.Initialized = json.Unmarshal([]byte(q.Status), &status) == nil && status.Initialized
-	p.r.note("task %s's first CodeGraph query: index initialized %t, ran %q, exit %d", id, q.Initialized, q.Action, q.Exit)
+	if err := json.Unmarshal([]byte(q.Status), &read); err != nil {
+		q.Unreadable = err.Error()
+		return q
+	}
+	q.Parsed, q.Initialized = true, read.Initialized
 	return q
 }
 
@@ -930,5 +954,37 @@ func TestOwnWorktreeStepsAreAskedAgainAfterAnInterruptedAnswer(t *testing.T) {
 				t.Fatalf("%s = %q, want the whole answer %q", tc.step.id, got.Output, tc.whole)
 			}
 		})
+	}
+}
+
+func TestOwnWorktreeCodegraphStatusIsReadWholeOrSaysItCouldNotBe(t *testing.T) {
+	t.Parallel()
+	// What `codegraph status --json` writes in the copy is longer than the 768 bytes at which the
+	// agent's output cuts a line, as CodeGraph 1.6.4's own status is.
+	status := fmt.Sprintf(`{"initialized":true,"version":"1.6.4","projectPath":"/legion/workspaces/octocat/hello-world/t1-1","index":{"state":"complete","files":%q}}`,
+		strings.Repeat("f", 900))
+	if len(status) <= 768 {
+		t.Fatalf("the status is %d bytes, which the shell would not cut: the case this tests cannot arise", len(status))
+	}
+	// Run F's own shape: an output that still carries a status line, cut at the shell's limit. The
+	// reading takes the status from the copy, never from that line.
+	output := "CODEGRAPH\tstatus\t" + status[:768] + "\nCODEGRAPH\taction\tsync\nSynced 0 files\nCODEGRAPH\texit\t0\n"
+
+	q := ownWorktreeCodegraphReading("r", output, status)
+	if !q.Parsed || q.Unreadable != "" {
+		t.Fatalf("the status of %d bytes read as unreadable (%q), want it parsed", len(status), q.Unreadable)
+	}
+	if !q.Initialized || q.Action != "sync" || q.Exit != 0 || q.Status != status {
+		t.Fatalf("the query read as initialized %t, action %q, exit %d, status %d bytes; want an initialized index, sync, 0 and the whole %d",
+			q.Initialized, q.Action, q.Exit, len(q.Status), len(status))
+	}
+	cut := ownWorktreeCodegraphReading("r", output, status[:768])
+	if cut.Parsed || cut.Unreadable == "" || cut.Initialized {
+		t.Fatalf("a status cut at the shell's limit read as parsed %t, unreadable %q, initialized %t; want an unreadable status and no reading of the index",
+			cut.Parsed, cut.Unreadable, cut.Initialized)
+	}
+	off := ownWorktreeCodegraphReading("r", output, `{"initialized":false}`)
+	if !off.Parsed || off.Initialized {
+		t.Fatalf("an index that was never initialised read as parsed %t, initialized %t; want it parsed and not initialised", off.Parsed, off.Initialized)
 	}
 }

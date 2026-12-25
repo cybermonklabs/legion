@@ -145,6 +145,8 @@ def placed_failures(row):
         if issue_pod not in pods or len(pods) != 2:
             failures.add('resources')
         query = require(row, 'codegraph', dict)
+        if not require(query, 'parsed', bool):
+            raise Unknown('the CodeGraph status did not parse: ' + (query.get('unreadable') or 'no reason recorded'))
         if (require(query, 'action') != 'sync' or not require(query, 'initialized', bool)
                 or require(query, 'exit', int) != 0):
             failures.add('codegraph-sync')

@@ -74,13 +74,20 @@ def placed(runtime='tmux'):
 
 
 def synced():
-    return {'task': 'r', 'status': '{"initialized": true, "index": {"state": "complete"}}', 'initialized': True,
-            'action': 'sync', 'exit': 0, 'output': 'CODEGRAPH\taction\tsync\nSynced 0 files\nCODEGRAPH\texit\t0\n'}
+    return {'task': 'r', 'status': '{"initialized": true, "index": {"state": "complete"}}', 'parsed': True,
+            'initialized': True, 'action': 'sync', 'exit': 0,
+            'output': 'CODEGRAPH\taction\tsync\nSynced 0 files\nCODEGRAPH\texit\t0\n'}
 
 
 def built():
-    return {'task': 'r', 'status': '{"initialized": false}', 'initialized': False,
+    return {'task': 'r', 'status': '{"initialized": false}', 'parsed': True, 'initialized': False,
             'action': 'init', 'exit': 0, 'output': 'CODEGRAPH\taction\tinit\nIndexed 12 files\nCODEGRAPH\texit\t0\n'}
+
+
+def unreadable():
+    return {'task': 'r', 'status': '{"initialized":true,"index":{"state":"comp', 'parsed': False,
+            'unreadable': 'unexpected end of JSON input', 'initialized': False, 'action': 'sync', 'exit': 0,
+            'output': 'CODEGRAPH\taction\tsync\nCODEGRAPH\texit\t0\n'}
 
 
 class PlacedTest(unittest.TestCase):
@@ -229,6 +236,16 @@ class CommandLineTest(unittest.TestCase):
                          'attaches, codegraph, foreground, git, issue_copy, runtime, tasks')
         nothing = self.run_judge({}, 'placed')
         self.assertTrue(nothing.stdout.strip().endswith('the observations hold nothing'), nothing.stdout)
+
+    def test_a_status_that_did_not_parse_is_unknown_not_a_failed_check(self):
+        row = placed('kubernetes')
+        row['codegraph'] = unreadable()
+        answer = self.run_judge(row, 'placed')
+        self.assertEqual(answer.returncode, 1)
+        self.assertTrue(answer.stdout.startswith('UNKNOWN arm: the CodeGraph status did not parse: unexpected end of JSON input'), answer.stdout)
+        rejected = self.run_judge(row, 'placed', '--reject', 'codegraph-sync')
+        self.assertEqual(rejected.returncode, 1)
+        self.assertTrue(rejected.stdout.startswith('UNKNOWN arm:'), rejected.stdout)
 
 
 if __name__ == '__main__':
