@@ -296,7 +296,7 @@ read_after() {
 }
 
 events() {
-  jq -c '(.envelope.payload | if type == "string" then (fromjson? // {}) else (. // {}) end) as $p
+  jq -c '(.envelope.payload | if type == "string" then ((fromjson? | objects) // {}) else (. // {}) end) as $p
     | select($p.kind == "merge_state")
     | {seq, at_ms, subject, topic: .envelope.topic, event_id: .envelope.event_id,
        dedupe_key: .envelope.dedupe_key, repo: $p.repo, number: $p.number, head: $p.head_sha,
