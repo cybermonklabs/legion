@@ -142,6 +142,20 @@ test.describe("awaited saves", () => {
           }
           await prepared.ready?.();
           await prepared.pageClock?.install();
+          const hold = /^(margin|conversation):(\d+)$/.exec(process.env["DISPATCH_E2E_HOLD"] ?? "");
+          const heldList = (url: URL) =>
+            /^\/api\/v1\/issues\/[^/]+\/comments$/.test(url.pathname) &&
+            url.searchParams.has("artifact") === (hold?.[1] === "margin");
+          let holdsLeft = 1;
+          if (hold !== null) {
+            await page.route(heldList, async (route) => {
+              if (holdsLeft === 0) return route.continue();
+              holdsLeft -= 1;
+              const response = await route.fetch();
+              await new Promise((resolve) => setTimeout(resolve, Number(hold[2])));
+              await route.fulfill({ response });
+            });
+          }
 
           const sent: WindowApiRequest[] = [];
           const inFlight = new Set<Request>();
@@ -235,6 +249,15 @@ test.describe("awaited saves", () => {
           } finally {
             detachRequestWatchers();
           }
+          if (hold !== null) await page.unroute(heldList);
+          const listEnds = sent
+            .filter(({ request }) => new URL(request.url()).pathname.endsWith("/comments"))
+            .slice(0, 2)
+            .map(({ request }) => {
+              const { responseEnd, startTime } = request.timing();
+              const kind = new URL(request.url()).searchParams.has("artifact") ? "margin" : "conversation";
+              return { end: startTime + responseEnd, kind, start: startTime };
+            });
           const elapsedMs = stamps.drawn_at - stamps.input_at;
           const windowEndMs = requestWindow?.window_end_ms;
           const requests = sent
@@ -280,7 +303,9 @@ test.describe("awaited saves", () => {
               before_q: beforeQ,
               check: "c-page:awaited-save",
               elapsed_ms: hundredths(elapsedMs),
+              held: holdsLeft === 0 ? process.env["DISPATCH_E2E_HOLD"] : null,
               issue: target,
+              list_ends: listEnds,
               limits:
                 clock === undefined
                   ? undefined
