@@ -22,6 +22,7 @@ import {
   runLegionPane,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
+import { inSendOrder } from "@legion/pi-shared/test/standin-send-order";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { span } from "@legion/test-fixtures/wait";
@@ -51,9 +52,16 @@ interface StallPane extends Omit<LegionPane, "resume"> {
 }
 
 export function daemonRoutes(pane: Pick<LegionPane, "requests">): string[] {
-  return pane.requests
-    .map((request) => request.path)
-    .filter((requested) => requested.startsWith("/legion/") && requested !== ACTIVITY_ROUTE);
+  return inSendOrder(
+    pane.requests,
+    (request) => request.path.startsWith("/legion/") && request.path !== ACTIVITY_ROUTE
+  ).map((request) => request.path);
+}
+
+export function lastActivityReport(
+  pane: Pick<LegionPane, "requests">
+): Record<string, unknown> | undefined {
+  return inSendOrder(pane.requests, (request) => request.path === ACTIVITY_ROUTE).at(-1)?.body;
 }
 
 export function calls(pane: LegionPaneProgress, route: string): number {
@@ -81,19 +89,25 @@ function turnsBeforeEach(
   const conversation = new Set(turns);
   let turnsBefore = 0;
   const walked: Walked[] = [];
-  for (const request of requests) {
+  for (const request of inSendOrder(
+    requests,
+    (recorded) => conversation.has(recorded) || routes.includes(recorded.path)
+  )) {
     if (conversation.has(request)) turnsBefore += 1;
-    else if (routes.includes(request.path)) walked.push({ request, turnsBefore });
+    else walked.push({ request, turnsBefore });
   }
   return walked;
 }
 
-function askReadKinds(
+/** `queries` holds the open-ask queries in the order the stand-in recorded the reads. */
+export function askReadKinds(
   requests: readonly Request[],
   turns: readonly Request[],
   queries: readonly URLSearchParams[]
 ): AskReadKind[] {
-  return turnsBeforeEach(requests, turns, [ASKS_ROUTE]).map(({ turnsBefore }, index) => {
+  const recorded = requests.filter((request) => request.path === ASKS_ROUTE);
+  return turnsBeforeEach(requests, turns, [ASKS_ROUTE]).map(({ request, turnsBefore }) => {
+    const index = recorded.indexOf(request);
     const query = queries[index];
     if (query === undefined) {
       throw new Error(`the stand-in kept no query of open-ask read ${index + 1}`);
@@ -114,6 +128,10 @@ export interface OwedGapReads {
   readonly timer: readonly LegionOwed[];
 }
 
+/**
+ * `answers` holds the owed answers in the order the stand-in recorded the reads, as a case's
+ * answer runs right after the record; each answer stays with its read when the walk reorders them.
+ */
 export function owedReadsByGap(
   pane: Pick<LegionPaneProgress, "requests" | "turns">,
   answers: readonly LegionOwed[],
@@ -126,6 +144,7 @@ export function owedReadsByGap(
     TURN_OUTCOME_ROUTE,
   ]);
   const reads = walked.filter(({ request }) => request.path === OWED_ROUTE);
+  const recorded = pane.requests.filter((request) => request.path === OWED_ROUTE);
   if (reads.length !== answers.length) {
     throw new Error(
       `the pane sent ${reads.length} owed reads, after ${JSON.stringify(reads.map(({ turnsBefore }) => turnsBefore))} model requests, and the stand-in recorded ${answers.length} answers: ${JSON.stringify(answers)}`
@@ -145,16 +164,17 @@ export function owedReadsByGap(
   const gaps = new Map<number, { reported: boolean; turnEnd: LegionOwed[]; timer: LegionOwed[] }>(
     turnEnds.map((gap) => [gap, { reported: reports.has(gap), turnEnd: [], timer: [] }])
   );
-  reads.forEach((read, index) => {
+  for (const read of reads) {
+    const answer = answers[recorded.indexOf(read.request)];
     const gap = gaps.get(read.turnsBefore) ?? { reported: false, turnEnd: [], timer: [] };
     gaps.set(read.turnsBefore, gap);
     const report = reports.get(read.turnsBefore) ?? walked.length;
     if (turnEnds.includes(read.turnsBefore) && walked.indexOf(read) < report) {
-      gap.turnEnd.push(answers[index]);
+      gap.turnEnd.push(answer);
     } else {
-      gap.timer.push(answers[index]);
+      gap.timer.push(answer);
     }
-  });
+  }
   return gaps;
 }
 

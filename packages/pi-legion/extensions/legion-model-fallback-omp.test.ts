@@ -20,6 +20,7 @@ import {
   toolResultsIn,
   transcriptRecordsIn,
 } from "@legion/pi-shared/test/omp-harness";
+import { inSendOrder } from "@legion/pi-shared/test/standin-send-order";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
@@ -649,9 +650,10 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([]);
     expect(await pane.records()).toEqual([]);
     expect(
-      pane.requests.flatMap((request) =>
-        request.path === OWED_ROUTE ? ["owed"] : request.path === MESSAGES ? ["turn"] : []
-      )
+      inSendOrder(
+        pane.requests,
+        (request) => request.path === OWED_ROUTE || request.path === MESSAGES
+      ).map((request) => (request.path === OWED_ROUTE ? "owed" : "turn"))
     ).toEqual(["turn", "turn", "turn", "owed", "turn"]);
     expect(turns.map((turn) => userText(turn).includes(OWED_WORK))).toEqual([
       false,
