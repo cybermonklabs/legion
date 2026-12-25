@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The daemon API's state and issue record no longer carry `architectStalls` (contract entry
+  `20261225053325_engine-timers-removed`): the daemon marks no architect stall. The key was
+  optional to every reader. The state's `settings` no longer carry
+  `worker_stall_backstop_hours`, `controller_turn_bound_minutes`, `worker_silence_minutes`,
+  `worker_background_hours` or `stalled_tree_notice_hours`.
+time: 2026-12-25T06:27:57Z
+custom:
+  Issue: INFRA-3570

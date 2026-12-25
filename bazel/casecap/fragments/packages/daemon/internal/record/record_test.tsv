@@ -500,7 +500,6 @@
 ["TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask"]	300
 ["TestTheArchitectEntryWaitRoundTrips"]	300
 ["TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds"]	300
-["TestTheArchitectWakeMarkTellsOncePerArmAndRun"]	300
 ["TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised"]	300
 ["TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut"]	300
 ["TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren"]	300

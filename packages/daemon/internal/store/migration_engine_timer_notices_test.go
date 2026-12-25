@@ -1,0 +1,61 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"testing"
+)
+
+func TestMigrationDropsTheEngineTimersNoticesAndTheTicksLists(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	ctx := context.Background()
+	migrateThrough(t, store, 20261224115059)
+	if _, err := store.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'admitted', 1, 'todo', 'A', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ kind, payload string }{
+		{"notice", `{"kind":"design-gate-overdue","role":"architect","treeGeneration":1,"reason":"overdue"}`},
+		{"controller_notice", `{"kind":"tree-stalled","reason":"LEGION-208 has stopped"}`},
+		{"controller_notice", `{"kind":"tick","silent":[{"issue":"LEGION-208","role":"implementer","lastStep":"2026-12-24T00:00:00Z","silent":"30m0s"}],"stalledMerges":[{"issue":"LEGION-208","task":"default","repo":"acme/widgets","number":7}]}`},
+		{"controller_notice", `{"kind":"tick","held":[]}`},
+		{"notice", `{"kind":"worker-died","role":"implementer"}`},
+		{"dispatch_message", `{"kind":"tree-stalled","body":"unrelated row"}`},
+	} {
+		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION-208', $2, 0, now(), '')`, row.kind, row.payload); err != nil {
+			t.Fatalf("seed a %s row: %v", row.kind, err)
+		}
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	rows, err := store.Pool().Query(ctx, `select kind || ':' || (payload->>'kind') || ':' || (payload ? 'silent')::text || ':' ||
+		(payload ? 'stalledMerges')::text from outbox order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"controller_notice:tick:false:false",
+		"controller_notice:tick:false:false",
+		"notice:worker-died:false:false",
+		"dispatch_message:tree-stalled:false:false",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("outbox after migration = %v, want %v", got, want)
+	}
+}

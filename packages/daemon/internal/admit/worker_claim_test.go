@@ -51,39 +51,6 @@ func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token
 	}
 }
 
-func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token, entry int64) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		records := record.NewStore()
-		issue, err := records.Issue(ctx, tx, key)
-		if err != nil || issue == nil {
-			t.Fatalf("read %s: %v (recorded %t)", key, err, issue != nil)
-		}
-		at := fixedNow
-		for _, step := range issue.Running {
-			if step.Role != role {
-				continue
-			}
-			place := step.Place.StepPlace(step.Task)
-			open, err := records.OpenRuns(ctx, tx, []string{key})
-			if err != nil {
-				t.Fatalf("read the open runs of %s: %v", key, err)
-			}
-			for _, run := range open {
-				if run.Ref.Place() == place {
-					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-						t.Fatalf("end the open run of %s at %+v: %v", key, place, err)
-					}
-				}
-			}
-			startStepRun(t, tx, records, key, issue.Generation, step.Task, step.Place, token, record.RunEntry{Entry: entry}, at)
-			return
-		}
-		t.Fatalf("%s runs no step of the %s: %+v", key, role, issue.Running)
-	})
-}
-
 func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, generation uint64, task string, place record.TaskPlace,
 	token claim.Token, entry record.RunEntry, at time.Time,
 ) {
@@ -97,44 +64,6 @@ func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, gen
 	}
 }
 
-func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	const key = "LEGION-310"
-	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Testing, nil)
-	keyed := agentToken(t, key, "implementer")
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx,
-			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2}); err != nil {
-			t.Fatalf("seed the tester's row: %v", err)
-		}
-	})
-	startRoleStep(t, pool, key, claim.RoleTester, keyed, 2)
-	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "ready")
-	admission := newAdmission(t, 1, nil)
-
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		issues, slots, facts, err := admission.reread(ctx, tx)
-		if err != nil {
-			t.Fatalf("read the line: %v", err)
-		}
-		read, err := admission.readSlotHolders(ctx, tx, issues, slots, facts, "")
-		if err != nil {
-			t.Fatalf("read the slot holders: %v", err)
-		}
-		var tester []claim.Token
-		for _, held := range read.holders {
-			if held.issue.Key == key && held.role == claim.RoleTester {
-				tester = append(tester, held.token)
-			}
-		}
-		if len(tester) != 1 || tester[0] != keyed || read.runs[keyed].Claim == nil {
-			t.Fatalf("the tester held of %s = %v, want the claim %s with its run", key, tester, keyed)
-		}
-	})
-}
-
 func endStepRunOf(t *testing.T, pool *pgxpool.Pool, key, task string, end bool) {
 	t.Helper()
 	if !end {
@@ -143,96 +72,6 @@ func endStepRunOf(t *testing.T, pool *pgxpool.Pool, key, task string, end bool) 
 	tag, err := pool.Exec(context.Background(), `update step_starts set run = 'ended' where issue = $1 and task = $2 and run = 'open'`, key, task)
 	if err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("end the open run of %s's task %s: %d rows, %v", key, task, tag.RowsAffected(), err)
-	}
-}
-
-func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-311"
-	implA := agentToken(t, key, "impl-a")
-	implB := agentToken(t, key, "impl-b")
-	stepA := record.RunningStep{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", RunsAsAgent: "impl-a"}
-	stepB := record.RunningStep{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", RunsAsAgent: "impl-b"}
-	pool := migratedPool(t)
-	var runs []record.Run
-	stored := &record.StoredPlan{
-		Version: record.PlanVersion{Issue: key, Generation: 1, Version: 1},
-		Tasks: []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning, Place: stepA.Place},
-			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning, Place: stepB.Place},
-		},
-		Steps: map[string][]record.PlanStep{
-			"a": {{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"}},
-			"b": {{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"}},
-		},
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := t.Context(), record.NewStore()
-		issue := record.Issue{Key: key, Tree: key, Project: testProject, Repo: "acme/widgets",
-			DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
-		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
-			t.Fatal(err)
-		}
-		stored.Version.ArtifactID, stored.Version.Source = "plan", record.PlanSourceOwner
-		stored.Version.GivenBy, stored.Version.GivenAt = agentToken(t, key, "architect"), fixedNow
-		steps := append(slices.Clone(stored.Steps["a"]), stored.Steps["b"]...)
-		if err := records.PutPlan(ctx, tx, stored.Version, stored.Tasks, steps); err != nil {
-			t.Fatal(err)
-		}
-		startStepRun(t, tx, records, key, 1, "a", stepA.Place, implA, record.RunEntry{Entry: 2}, fixedNow)
-		startStepRun(t, tx, records, key, 1, "b", stepB.Place, implB, record.RunEntry{Entry: 1}, fixedNow)
-		var err error
-		runs, err = records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
-	admission := &Admission{project: testProject, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-
-	for _, tc := range []struct {
-		name    string
-		running []record.RunningStep
-		want    []claim.Token
-	}{
-		{
-			name:    "both tasks run at implementer under different agents",
-			running: []record.RunningStep{stepA, stepB},
-			want:    []claim.Token{implA, implB},
-		},
-		{
-			name:    "only task b runs while the role's row names task a's agent",
-			running: []record.RunningStep{stepB},
-			want:    []claim.Token{implB},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			issue := record.Issue{Key: key, Tree: key, Project: testProject, Phase: phase.Implementing, Generation: 1,
-				Status: "in_progress", Running: tc.running}
-			project, err := claim.ProjectToken(testProject)
-			if err != nil {
-				t.Fatal(err)
-			}
-			workers := admission.phaseWorkersOf(project, issue, issue, runs)
-			var got []claim.Token
-			for _, worker := range workers {
-				got = append(got, worker.token)
-				wantTask, wantEntry := "a", int64(2)
-				if worker.token == implB {
-					wantTask, wantEntry = "b", 1
-				}
-				if worker.run.Ref.Task().String() != wantTask || worker.step.Task != wantTask ||
-					worker.step.Place != stepA.Place || worker.run.Claim != worker.token ||
-					worker.run.Entry.Entry != wantEntry || worker.issue.Phase != issue.Phase {
-					t.Fatalf("phaseWorkersOf worker %s has step %+v and run %+v, want task %s's own entry %d",
-						worker.token, worker.step, worker.run, wantTask, wantEntry)
-				}
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("phaseWorkersOf tokens = %v, want %v", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -478,58 +317,6 @@ func agentStartsOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 		t.Fatalf("read the starts of %s's %s: %v", key, role, err)
 	}
 	return got
-}
-
-func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		givenB int64
-		wantB  bool
-	}{
-		{name: "each agent behind its own task's entry", givenB: 2, wantB: true},
-		{name: "task b's agent level with its own entry and behind the role's row now", givenB: 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			const key = "LEGION-313"
-			seedSlottedInPhase(t, pool, testProject, key, "A", phase.Implementing, nil)
-			implA, implB := putTwoImplementerTasks(t, pool, key)
-			inTx(t, pool, func(tx pgx.Tx) {
-				records := record.NewStore()
-				for _, row := range []record.PhaseRow{
-					{Issue: key, Role: claim.RoleImplementer, Claim: implB, StepTask: "b", StepPlace: 1, Entry: 3, EntryTask: "Build b."},
-					{Issue: key, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 4, EntryTask: "Build a."},
-				} {
-					if err := records.PutPhase(context.Background(), tx, row); err != nil {
-						t.Fatalf("seed task %s's implementer row: %v", row.StepTask, err)
-					}
-					startStepRun(t, tx, records, key, 1, row.StepTask, record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace},
-						row.Claim, record.RunEntry{Entry: row.Entry, Task: row.EntryTask}, fixedNow)
-				}
-			})
-			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, "ready")
-			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, "ready")
-			markGivenEntry(t, pool, implA, 3)
-			markGivenEntry(t, pool, implB, tc.givenB)
-			if starts := agentStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
-				t.Fatalf("the implementer starts of %s before the pass = %+v, want none: the case's premise", key, starts)
-			}
-
-			admission := newAdmission(t, 1, nil)
-			applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
-				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
-
-			want := []agentStart{{claim: implA, planTask: "a", entry: 4}}
-			if tc.wantB {
-				want = append(want, agentStart{claim: implB, planTask: "b", entry: 3})
-			}
-			if got := agentStartsOf(t, pool, key, claim.RoleImplementer); !slices.Equal(got, want) {
-				t.Fatalf("the slot repair of %s started %+v, want %+v: each task's agent behind its own task's entry, sent it on its own task", key, got, want)
-			}
-		})
-	}
 }
 
 func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {

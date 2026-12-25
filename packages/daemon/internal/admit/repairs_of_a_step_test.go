@@ -3,7 +3,6 @@ package admit
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -127,11 +126,6 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 		uncounted bool
 		repair    func(t *testing.T, pool *pgxpool.Pool, own, numbered claim.Token)
 	}{
-		{name: "admission's owed-entry repair", second: supervise.StateIdle,
-			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
-				tick(t, pool, quiet(t, 2), "converge-two-steps")
-				wantsTheSecondStepsStart(t, pool, numbered, "admission's owed-entry repair")
-			}},
 		{name: "the boot's start of a claim whose session the daemon ended", second: supervise.StateQueued,
 			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
 				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, twoStepsEngine()); err != nil {
@@ -211,136 +205,6 @@ func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	putWorkerTask(t, pool, implementer, 1, phase.Implementing, false)
 	steppedAt(t, pool, reviewer, fixedNow.Add(-6*time.Hour))
 	return reviewer
-}
-
-func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		pending    bool
-		queued     bool
-		at         phase.Phase
-		generation uint64
-		confirmed  bool
-		otherClaim bool
-		background bool
-		level      bool
-		covered    bool
-	}{
-		{name: "its own pending reviewing task", pending: true, at: phase.Reviewing, generation: 1, covered: true},
-		{name: "its own queued reviewing start", queued: true, at: phase.Reviewing, generation: 1, covered: true},
-		{name: "a pending task of the other phase", pending: true, at: phase.Implementing, generation: 1},
-		{name: "a pending task of an earlier generation", pending: true, at: phase.Reviewing},
-		{name: "a pending task whose turn already ended", pending: true, at: phase.Reviewing, generation: 1, confirmed: true},
-		{name: "a queued start of the other phase", queued: true, at: phase.Implementing, generation: 1},
-		{name: "a queued start of an earlier generation", queued: true, at: phase.Reviewing},
-		{name: "a queued start of another claim", queued: true, at: phase.Reviewing, generation: 1, otherClaim: true},
-		{name: "no work despite the other tasks pending delivery"},
-		{name: "a level worker with no work", level: true},
-		{name: "background work with its own pending task", pending: true, at: phase.Reviewing, generation: 1, background: true, covered: true},
-		{name: "background work with its own queued start", queued: true, at: phase.Reviewing, generation: 1, background: true, covered: true},
-		{name: "background work with a different-phase task", pending: true, at: phase.Implementing, generation: 1, background: true},
-		{name: "background work with no task", background: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			token := mixedPhaseSteps(t, pool)
-			if tc.level || tc.background {
-				markGivenEntry(t, pool, token, 5)
-			}
-			if tc.pending {
-				putWorkerTask(t, pool, token, tc.generation, tc.at, tc.confirmed)
-			}
-			if tc.queued {
-				inTx(t, pool, func(tx pgx.Tx) {
-					named := token
-					if tc.otherClaim {
-						named = ""
-					}
-					entry := int64(5)
-					if tc.at != phase.Reviewing {
-						entry = 0
-					}
-					if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), twoStepsKey, record.SuperviseRequest{
-						Op: "start", Tree: twoStepsRoot, Role: claim.RoleReviewer, Claim: named, PlanTask: "b",
-						Generation: tc.generation, Phase: tc.at, Entry: entry, Task: "Review b.", RoundNamed: true}, fixedNow); err != nil {
-						t.Fatal(err)
-					}
-				})
-			}
-			reported := fixedNow.Add(-5 * time.Hour)
-			if tc.background {
-				reportedBackground(t, pool, twoStepsKey, reported)
-			}
-			admission := quiet(t, 2)
-			admission.UseWorkerSilence(silenceBound, backgroundBound)
-			inTx(t, pool, func(tx pgx.Tx) {
-				ctx, records := context.Background(), record.NewStore()
-				issues, err := records.LiveIssues(ctx, tx, testProject)
-				if err != nil {
-					t.Fatal(err)
-				}
-				issue, err := records.Issue(ctx, tx, twoStepsKey)
-				if err != nil || issue == nil {
-					t.Fatalf("read the mixed-phase member: %v, recorded %t", err, issue != nil)
-				}
-				if issue.Phase != phase.Implementing || len(issue.Running) != 2 ||
-					issue.Running[0].Task != "a" || issue.Running[0].Phase != phase.Implementing ||
-					issue.Running[1].Task != "b" || issue.Running[1].Phase != phase.Reviewing {
-					t.Fatalf("premise: the member reads phase %s with steps %+v, want a implementing beside b reviewing", issue.Phase, issue.Running)
-				}
-				facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
-				if err != nil {
-					t.Fatal(err)
-				}
-				silent, err := admission.silentWorkers(ctx, tx, issues, facts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if tc.covered && len(silent) != 0 || !tc.covered && (len(silent) != 1 || silent[0].Issue != twoStepsKey || silent[0].Role != claim.RoleReviewer) {
-					t.Fatalf("the silent list names %+v with b covered %t; want b's reviewer only when its own reviewing work is missing", silent, tc.covered)
-				}
-				wantReport := time.Time{}
-				if tc.background {
-					wantReport = reported
-				}
-				if !tc.covered && !silent[0].BackgroundSince.Equal(wantReport) {
-					t.Fatalf("the silent list records background report %s, want %s", silent[0].BackgroundSince, wantReport)
-				}
-				_, claims, err := admission.quietTrees(ctx, tx, issues, fixedNow)
-				if err != nil {
-					t.Fatal(err)
-				}
-				working, err := admission.workingTrees(ctx, tx, issues, facts, claims, fixedNow)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, atWork := working[twoStepsRoot]; atWork != (tc.covered || tc.background) {
-					t.Fatalf("the tree is at work %t, want %t: only b's ready claim can keep it working", atWork, tc.covered || tc.background)
-				}
-			})
-			before := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)
-			tick(t, pool, admission, "mixed-phase-tick")
-			starts := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)
-			wantRepair := !tc.covered && !tc.background && !tc.level
-			if !wantRepair && !reflect.DeepEqual(starts, before) {
-				t.Fatalf("admission changed the reviewer starts from %+v to %+v while b needs no repair", before, starts)
-			}
-			if wantRepair {
-				if len(starts) != 1 {
-					t.Fatalf("admission left reviewer starts %+v, want b's one current start", starts)
-				}
-				start := starts[0]
-				worker, err := start.ClaimOf("legion", twoStepsKey)
-				const entry = 5
-				if err != nil || worker != token || start.PlanTask != "b" || start.Phase != phase.Reviewing ||
-					start.Entry != entry || start.ResumeTask || start.ResendEntry || !strings.Contains(start.Task, "Review b.") {
-					t.Fatalf("admission queued %+v on %s (%v), want b's reviewing work on %s at entry %d", start, worker, err, token, entry)
-				}
-			}
-		})
-	}
 }
 
 func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
