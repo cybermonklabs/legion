@@ -327,13 +327,14 @@ func (a *Announcer) lapsed(ctx context.Context) (bool, time.Time, error) {
 	var lapsed bool
 	var now time.Time
 	var earliest *time.Time
+	before := a.clock.Now()
 	if err := a.deps.Pool.QueryRow(ctx, lapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &earliest); err != nil {
 		if a.pods != nil {
 			a.pods.invalidate()
 		}
 		return false, time.Time{}, fmt.Errorf("read whether a live server process's heartbeat lapsed: %w", err)
 	}
-	next := lapseAt(now, a.clock.Now(), earliest)
+	next := lapseAt(now, before, earliest)
 	if a.pods != nil {
 		a.pods.observeLapse(lapsed, next)
 	}
@@ -400,7 +401,7 @@ func (a *Announcer) announce(ctx context.Context) (_ announced, err error) {
 	var latest *string
 	var now time.Time
 	var earliest *time.Time
-	if err := tx.QueryRow(ctx, passRead, processes.LiveWindow.Seconds(), a.pods == nil).Scan(&latest, &read.unpublished, &now, &earliest); err != nil {
+	if err := tx.QueryRow(ctx, passRead, processes.LiveWindow.Seconds()).Scan(&latest, &read.unpublished, &now, &earliest); err != nil {
 		return announced{}, fmt.Errorf("read the announcements and the earliest live heartbeat: %w", err)
 	}
 	var live []processes.Process
@@ -411,7 +412,9 @@ func (a *Announcer) announce(ctx context.Context) (_ announced, err error) {
 			return announced{}, err
 		}
 		if a.pods != nil {
-			read.lapse = a.pods.replace(live, databaseTime{at: now, before: before}, a.clock.Now())
+			sample := databaseTime{at: now, before: before}
+			read.lapse = lapseAt(sample.at, sample.before, earliestHeartbeat(live))
+			a.pods.replace(live, sample, read.lapse)
 		}
 	}
 	if read.decided {
@@ -459,15 +462,24 @@ func (a *Announcer) announce(ctx context.Context) (_ announced, err error) {
 // passRead is a whole pass's read: the commit of the announcement with the highest seq, through the
 // primary key; whether any announcement is unpublished, through the partial index of the
 // unpublished rows (migration 20261222175303_build_announcements_unpublished), since one row a
-// release is added and none is deleted; the database's now(); and, when not reading the per-pod
-// census, the earliest heartbeat of a live process through server_processes_heartbeat_at.
+// release is added and none is deleted; the database's now(); and the earliest heartbeat of a
+// live process through server_processes_heartbeat_at.
 const passRead = `
 	select (select commit from server_build_announcements order by seq desc limit 1),
 		exists (select from server_build_announcements where published_at is null),
 		now(),
-		case when $2::boolean then
-			(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $1))
-		end`
+		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $1))`
+
+func earliestHeartbeat(live []processes.Process) *time.Time {
+	var earliest *time.Time
+	for i := range live {
+		at := &live[i].HeartbeatAt
+		if earliest == nil || at.Before(*earliest) {
+			earliest = at
+		}
+	}
+	return earliest
+}
 
 // servedByEvery is the commit every live process serves, and whether there is one: at least one
 // process is live, and each serves the same non-empty commit.

@@ -72,28 +72,21 @@ func (d databaseTime) earliest(at time.Time) time.Time {
 	return d.before.Add(at.Sub(d.at))
 }
 
-func (p *podCensus) replace(live []processes.Process, sample databaseTime, readAt time.Time) time.Time {
+func (p *podCensus) replace(live []processes.Process, sample databaseTime, nextLapse time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	members := make(map[string]podMember, len(live))
-	var earliest *time.Time
-	for i := range live {
-		row := &live[i]
+	for _, row := range live {
 		member := p.members[row.ID]
 		if !row.StartedAt.Equal(member.startedAt) {
 			member.report = nil
 		}
 		member.commit, member.startedAt = row.Commit, row.StartedAt
 		members[row.ID] = member
-		if earliest == nil || row.HeartbeatAt.Before(*earliest) {
-			earliest = &row.HeartbeatAt
-		}
 	}
 	p.members, p.sample = members, sample
 	p.known = true
-	next := lapseAt(sample.at, readAt, earliest)
-	p.setNextLapse(next)
-	return next
+	p.setNextLapse(nextLapse)
 }
 
 func (p *podCensus) invalidate() {

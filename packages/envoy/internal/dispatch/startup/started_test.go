@@ -209,7 +209,7 @@ func TestFleetCensusRejectsUnverifiedAndSupersededFlagReports(t *testing.T) {
 	a.pods.replace([]processes.Process{
 		{ID: first, Commit: c1, StartedAt: now.Add(-time.Minute), HeartbeatAt: now},
 		{ID: second, Commit: c2, StartedAt: now.Add(-time.Minute + time.Second), HeartbeatAt: now},
-	}, databaseTime{at: now, before: now}, now)
+	}, databaseTime{at: now, before: now}, now.Add(processes.LiveWindow))
 
 	send := func(keys auth.SigningKeys, id, flag string, at time.Time) {
 		t.Helper()
