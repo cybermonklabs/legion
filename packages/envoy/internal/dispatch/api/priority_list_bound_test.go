@@ -49,13 +49,13 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 				t.Run(request.name, func(t *testing.T) {
 					target := request.target(corpus)
 					answer, statement := listingRequest(t, forced.handler, forced.trace, target)
-					request.listed(t, target, answer)
+					listed := request.listed(t, target, answer)
 					t.Run("buffers", func(t *testing.T) {
 						warmed := forced.warm(t, target, time.Now(), time.Hour)
 						reading := forced.explain(t, statement, warmed)
 						t.Logf("EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) of %s's statement under %s (plan_cache_mode = %s, jit = %s; %.0f shared buffers sending its rows):\n%s",
 							request.name, plan.name, reading.mode, reading.jit, reading.serialized, reading.plan)
-						if over := corpus.bufferViolations(t, reading, request.shape(), request.rows()); len(over) != 0 {
+						if over := corpus.bufferViolations(t, reading, request.shape(), request.rows(), blockerLinks(listed)); len(over) != 0 {
 							t.Errorf("%s under %s reads more than its shape allows:\n%s", request.name, plan.name, strings.Join(over, "\n"))
 						}
 					})
@@ -102,11 +102,12 @@ type relationShape struct {
 	walks  []string
 	ranges int
 	probes int
+	links  int
 }
 
 var priorityListShapes = map[bool]map[string]relationShape{
 	false: {
-		"issues":                        {full: 1, probes: 1},
+		"issues":                        {full: 1, links: 1},
 		"priority_members":              {full: 2, ranges: 1},
 		"artifacts":                     {full: 1},
 		"issue_resolved":                {full: 1},
@@ -140,7 +141,15 @@ func (request priorityListRequest) rows() int {
 	return request.answers
 }
 
-func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, shape map[string]relationShape, rows int) []string {
+func blockerLinks(listed []displaymodel.IssueSummary) int {
+	links := 0
+	for _, issue := range listed {
+		links += len(issue.BlockedBy)
+	}
+	return links
+}
+
+func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, shape map[string]relationShape, rows, links int) []string {
 	t.Helper()
 	touched, scanned := c.tableBlocks(t, reading)
 	named := map[string]bool{}
@@ -160,15 +169,15 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 	over := []string{}
 	for _, table := range tables {
 		row := shape[table]
-		bound := int64(row.full)*pages[table] + int64((row.ranges+row.probes)*priorityListProbeBlocks*rows)
+		bound := int64(row.full)*pages[table] + int64((row.ranges+row.probes)*priorityListProbeBlocks*rows) + int64(row.links*priorityListProbeBlocks*links)
 		widest := int64(0)
 		for _, index := range row.walks {
 			widest = max(widest, pages[index])
 		}
 		bound += widest
 		if touched[table] > float64(bound) {
-			over = append(over, fmt.Sprintf("%s: %.0f blocks, over its bound of %d (%d full scans of its %d pages, a whole walk of the largest of %v (%d pages), %d range walks and %d probe nodes of %d rows at %d blocks each)",
-				table, touched[table], bound, row.full, pages[table], row.walks, widest, row.ranges, row.probes, rows, priorityListProbeBlocks))
+			over = append(over, fmt.Sprintf("%s: %.0f blocks, over its bound of %d (%d full scans of its %d pages, a whole walk of the largest of %v (%d pages), %d range walks and %d probe nodes of %d rows, and %d probe nodes of %d blocker links, at %d blocks each)",
+				table, touched[table], bound, row.full, pages[table], row.walks, widest, row.ranges, row.probes, rows, row.links, links, priorityListProbeBlocks))
 		}
 	}
 	if outside := reading.buffers() + reading.serialized - scanned; outside > 0 {
@@ -274,10 +283,10 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 		t.Run(plant.name, func(t *testing.T) {
 			target := plant.request.target(corpus)
 			answer, statement := listingRequest(t, forced.handler, forced.trace, target)
-			plant.request.listed(t, target, answer)
+			listed := plant.request.listed(t, target, answer)
 			planted := speedStatement{sql: fmt.Sprintf(plant.wrap, statement.sql), arguments: statement.arguments}
 			reading := forced.explainPlanted(t, planted)
-			over := corpus.bufferViolations(t, reading, plant.request.shape(), plant.request.rows())
+			over := corpus.bufferViolations(t, reading, plant.request.shape(), plant.request.rows(), blockerLinks(listed))
 			if !slices.ContainsFunc(over, func(line string) bool { return strings.HasPrefix(line, plant.names) }) {
 				t.Errorf("the planted read %q is not caught by the buffer arm by %q: its violations are %q; the plan:\n%s",
 					plant.name, strings.TrimSuffix(plant.names, ": "), over, reading.plan)
