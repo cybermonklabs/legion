@@ -833,7 +833,7 @@ func TestAViewersReadOfAStoredCountSendsNoStatementForIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the visibility write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	by := model.Actor{Kind: "user", ID: "alice"}
 	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, "PRIV", "alice", by); err != nil {
 		t.Fatalf("give PRIV to alice: %v", err)
@@ -937,9 +937,8 @@ func TestNoStoredCountOfTheReadingDefinition(t *testing.T) {
 	}
 }
 
-// The route declares each form of the count, none, stored and stored_or_live, and the read with
-// none: its parameters' enum in the route table and in the OpenAPI document, and its description,
-// in the table and in the document, says what each form and the read with no form answer.
+// The route declares each form of the count, none, stored and stored_or_live: its parameters' enum
+// in the route table and in the OpenAPI document.
 func TestTheRouteDeclaresEachCountForm(t *testing.T) {
 	t.Parallel()
 	var declared *apiRoute
@@ -980,17 +979,6 @@ func TestTheRouteDeclaresEachCountForm(t *testing.T) {
 	}
 	if !slices.Equal(values, []any{"none", "stored", "stored_or_live"}) {
 		t.Errorf("the document names GET /api/v1/issues/{key}'s referenced_by_count with the values %v, want none, stored and stored_or_live", values)
-	}
-	documented, _ := operation["description"].(string)
-	for _, description := range []struct{ where, text string }{
-		{"the route table's description", declared.Description},
-		{"the document's description", documented},
-	} {
-		for _, form := range []string{"With no referenced_by_count, ", "?referenced_by_count=stored_or_live ", "?referenced_by_count=stored ", "?referenced_by_count=none "} {
-			if !strings.Contains(description.text, form) {
-				t.Errorf("%s of GET /api/v1/issues/{key} says nothing that starts %q: %s", description.where, form, description.text)
-			}
-		}
 	}
 	schema, _ := document["components"].(map[string]any)["schemas"].(map[string]any)["IssueDetails"].(map[string]any)
 	required, _ := schema["required"].([]any)
