@@ -41,12 +41,6 @@ func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
 	return verdicts
 }
 
-const (
-	JournalFree   = journalFree
-	JournalHeld   = journalHeld
-	JournalUnread = journalUnread
-)
-
 var StoreStackLending = storeStackLending
 
 const (

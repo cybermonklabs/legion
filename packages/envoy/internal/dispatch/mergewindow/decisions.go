@@ -109,9 +109,6 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			}
 			d := decision{number: v.Number, head: p.Head, verdict: journalFree, mergeable: p.Mergeable,
 				holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
-			// A run the window judged Not judged and published as a conflict with the default
-			// branch (render) is journalled as the window judged it: a reader of the journal, and
-			// the peer-read bound it carries, see the unread fact that is still unread.
 			kind := v.Kind
 			if v.judgedNotJudged {
 				kind = NotJudged

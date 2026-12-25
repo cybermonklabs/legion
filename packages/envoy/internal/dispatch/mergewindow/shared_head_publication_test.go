@@ -133,15 +133,16 @@ func (c stCase) baseSettled(number int) bool {
 	return false
 }
 
-// member is the combination's member at the shared head with that number, #1 or #4.
-func (c stCase) member(number int) (stMember, bool) {
+// member is the combination's member at the shared head with that number, #1 or #4, and its place
+// in the realization of stBuild.
+func (c stCase) member(number int) (stMember, int, bool) {
 	switch number {
 	case 1:
-		return c.top, true
+		return c.top, 0, true
 	case 4:
-		return c.sib, true
+		return c.sib, 1, true
 	}
-	return stMember{}, false
+	return stMember{}, 0, false
 }
 
 // stRole is one member's numbers: itself at hU, its lower layer (0 for none), its peer, its
@@ -193,8 +194,6 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 			upper.Unread = []string{mergewindow.UnreadQueue}
 			strict = true
 			if r.member.own == ownStrictGreen {
-				// Its required checks pass at its head, so strict head checks leave it ready and
-				// only its queue place is unread.
 				green = append(green, r.number)
 			}
 		}
@@ -342,8 +341,8 @@ type stOutcome struct {
 	newlyFree  bool
 	// published counts members judged Not judged and published as a conflict with main, unsettled
 	// those judged Not judged whose run is not base-settled, and strictGreen those of them whose
-	// landing conflicts with main and whose queue place is unread under strict head checks while
-	// its required checks pass: the case a published success would hide.
+	// conflict with main the window asked about and whose queue place is unread under strict head
+	// checks while its required checks pass: the case a published success would hide.
 	published, unsettled, strictGreen int
 }
 
@@ -385,7 +384,7 @@ func stCheck(c stCase) stOutcome {
 			settled := c.baseSettled(j.Number)
 			if j.Kind == mergewindow.NotJudged && !settled {
 				o.unsettled++
-				if m, ok := c.member(j.Number); ok && jh.Head == "hU" && m.own == ownStrictGreen && m.landing != landClean {
+				if m, place, ok := c.member(j.Number); ok && jh.Head == "hU" && m.own == ownStrictGreen && realized[place].base {
 					o.strictGreen++
 				}
 			}

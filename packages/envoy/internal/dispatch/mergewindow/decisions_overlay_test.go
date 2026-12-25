@@ -42,9 +42,9 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 	}{
 		{"#3's Dispatch issue is unread: #2 is judged Not judged and journalled unread",
 			mergewindow.DeliveryRank{Unread: "the Dispatch issue of #3", LinkUnread: true},
-			mergewindow.JournalUnread, mergewindow.NotJudged},
+			"unread", mergewindow.NotJudged},
 		{"#3 is read below #1: #2 is judged a conflict with main and journalled free",
-			issueAt("ACME", 50), mergewindow.JournalFree, mergewindow.Free},
+			issueAt("ACME", 50), "free", mergewindow.Free},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, a := build(row.peer)

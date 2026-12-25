@@ -1237,11 +1237,6 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			}
 		}
 	}
-	// GitHub holds a run whose landing conflicts with the default branch until the default branch
-	// is merged in, so with no fact of its own unread no fact of another pull request can make it
-	// pass: render publishes it so where it is Not judged. Under strict head checks an unread
-	// queue place is such a fact of its own whether or not a required check has a successful run,
-	// since the window then judges the run at both queue places.
 	baseSettled := baseConflict && !subjectUnread && !stale && !(w.s.BotHeadChecks && QueuePlaceUnread(p))
 	switch {
 	case w.s.GiveWay:
