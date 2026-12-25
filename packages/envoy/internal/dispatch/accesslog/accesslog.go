@@ -1008,7 +1008,7 @@ func (s Stream) Fetched() {
 // first_byte_ms. The stream calls it after each fetch that returns a row; a call before the first
 // flush that carried a byte records nothing.
 func (s Stream) RowsAfterFirstByte() {
-	if s.rec != nil && !s.rec.stream.firstByte.IsZero() {
+	if s.rec != nil {
 		s.rec.stream.rowsAfterFirstByte = true
 	}
 }
@@ -1625,7 +1625,7 @@ func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any
 			fieldStreamHoldMS, released.Sub(stream.holdStart).Milliseconds())
 	}
 	attrs = append(attrs, fieldStreamFetches, stream.fetches)
-	if stream.rowsAfterFirstByte {
+	if stream.rowsAfterFirstByte && !stream.firstByte.IsZero() {
 		attrs = append(attrs, fieldFirstByteMS, stream.firstByte.Sub(rec.start).Milliseconds())
 	}
 	cause := stream.end
