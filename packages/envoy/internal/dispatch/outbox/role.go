@@ -1163,6 +1163,10 @@ type KeptLaneReader interface {
 	// stream that carries none (bus.Client.StreamID): what tells the expiry notices' cursor to
 	// start again in a stream created again since it was written (keptExpiryStart).
 	StreamID(ctx context.Context) (string, error)
+	// StreamIDAndLastSequence is the stream's identity, as StreamID, with its last sequence, from
+	// one stream info read (bus.Client.StreamIDAndLastSequence): how far a handover's read of a
+	// lane would walk to the stream's end (keptCopyLeadsTheLane).
+	StreamIDAndLastSequence(ctx context.Context) (string, uint64, error)
 }
 
 // boundedKeptLanes is the outbox's kept-lane reader: New puts it in front of Deps.KeptLanes, so
@@ -1210,6 +1214,12 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 	return b.reader.StreamID(ctx)
 }
 
+func (b boundedKeptLanes) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.StreamIDAndLastSequence(ctx)
+}
+
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one
 // a drain of that lane would hand over next, and the stream sequence it was found at, which the
 // caller records once that copy has reached the holder (handOverKept, keptHandovers.handed).
@@ -1221,12 +1231,13 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // lane no walk has written one for has none, and its first copy is the first past it
 // (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
 // which is this one when the lane holds nothing else unreached. That read goes through the
-// floored reader, and a start below the read floor reads as a lane this copy does not lead: the
-// claim or registration that started this handover also started a listener drain of the lane,
-// which reads it in order from the floor, so the copy waits at most for that drain or the next
-// sweep pass, where a read from there would walk every block up to it under the stream's read
-// lock. The copies carry no header of their own here, so the one found is this copy when its
-// dedupe key is item's:
+// floored reader. A start below the read floor, or one more than a hop (streamfloor.Floor.Hop)
+// before the stream's end, which lies past the copy just kept, reads as a lane this copy does not
+// lead and sends no read: the claim or registration that started this handover also started a
+// listener drain of the lane, which reads it in order from the floor, so the copy waits at most
+// for that drain or the next sweep pass, where a read from there would walk every block up to it
+// under the stream's read lock. The copies carry no header of their own here, so the one found is
+// this copy when its dedupe key is item's:
 // every writer of the lane stores the envelope as its sender sent it, under that key (keep,
 // keepRoleMessage). A copy no read can decode is not this one either - the lane takes the raw
 // role publishes the listener kept as well, and this copy was decoded to be sent - so it is a
@@ -1256,6 +1267,13 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 	floor, err := reader.CachedReadFloor(ctx, streamfloor.Default())
 	if err != nil {
 		return false, 0, fmt.Errorf("read the read floor for role %s's kept lane: %w", role, err)
+	}
+	_, last, err := reader.StreamIDAndLastSequence(ctx)
+	if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
+		return false, 0, fmt.Errorf("read the stream's end for role %s's kept lane: %w", role, err)
+	}
+	if last > after && last-after > floor.Hop {
+		return false, 0, nil
 	}
 	next, err := reader.NextStoredMessageAbove(ctx, floor, bus.KeptRoleSubject(role), after+1)
 	if errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrBelowFloor) {
