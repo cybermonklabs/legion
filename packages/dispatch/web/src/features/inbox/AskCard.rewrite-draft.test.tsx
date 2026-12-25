@@ -169,7 +169,7 @@ test("the end frame keeps the draft until the read of the rewritten ask lands", 
     expect(await card().findByText(rewritten.question)).toBeTruthy();
     await afterFrameAndTasks();
     expect(card().queryByText("Ship it today?")).not.toBeInTheDocument();
-    expect(questionDrawn).toEqual([]);
+    expect(questionDrawn).toStrictEqual([]);
   } finally {
     watch.disconnect();
     view.unmount();

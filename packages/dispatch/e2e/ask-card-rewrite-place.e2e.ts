@@ -477,12 +477,12 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
     expect(
       moved.filter((index) => index !== replaced),
       `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
-    ).toEqual([]);
+    ).toStrictEqual([]);
     if (expected.movesOnce) {
       expect(
         moved,
         `a saved wording shorter than the draft moves what is below once, in frame ${replaced}`
-      ).toEqual([replaced]);
+      ).toStrictEqual([replaced]);
     }
   } else {
     const replace = noted(
