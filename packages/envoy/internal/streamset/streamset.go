@@ -120,6 +120,12 @@ func under(row topology.Store, s Settings) topology.Store {
 		object.Replicas = s.replicas(object.Replicas)
 		row.Object = &object
 	}
+	row.Consumers = slices.Clone(row.Consumers)
+	for i := range row.Consumers {
+		if config := &row.Consumers[i].Config; config.Replicas > 0 {
+			config.Replicas = s.replicas(config.Replicas)
+		}
+	}
 	return row
 }
 

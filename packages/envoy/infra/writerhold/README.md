@@ -1,7 +1,7 @@
 # writerhold: the NATS writer hold
 
 `writerhold` is `envoy-infra hold` and the held commands of `envoy-infra buckets` and
-`envoy-infra streams update|lower|census`. It works on the clustered hub only, the StatefulSet
+`envoy-infra streams update|lower|lanes|session-age|census`. It works on the clustered hub only, the StatefulSet
 `envoy-nats` in namespace `envoy`.
 
 While a hold is set, three things are true:
@@ -405,6 +405,60 @@ missing or does not verify, the new hold records no limit of any store.
 server that has not applied the newest update gives from an older configuration. It refuses a run
 with a row below that, or with any finite limit of a store that has no confirmed one, before it
 writes any store. Only `streams lower` records a store for the first time on a hub that has it.
+
+## What an update records
+
+Each `streams update`, `--barrier-capture` apart, writes its run to the ConfigMap that the input
+`ENVOY_TOPOLOGY_REPORT` names as `<namespace>/<name>`, and writes none where the input is empty. The
+start is written inside the hold before the first change to the hub, and a start that cannot be
+written ends the run with nothing changed. The end is written before the hold ends: `passed`,
+`refused` or `failed`, with what the run refused and left owed. A run that ends passed or refused also
+records `session-max-age`, where it applied the age, and `lanes`, where it was given `--lanes`. An
+update without `--lanes` never writes `lanes`. [The record](../docs/topology.md) states each key.
+
+## An update that an apply follows: `streams lanes` and `streams session-age`
+
+A deployment's program renders the lane key and the session age that the record holds. So each of
+the two words runs one `streams update` in a `streams-update` hold of its own, records its end, ends
+the hold by `hold release` or `hold abort`, and only then is the `envoy-cluster/` apply made, since the
+topology Job that it starts cannot connect under a hold.
+
+- `streams lanes --lanes` captures `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>`
+  on `ENVOY_NOTIFICATIONS`. Without `--lanes` it is a usage error.
+- `streams session-age --session-max-age D` applies a longer age of `KV_envoy_sessions`. No command
+  shortens the age: the run changes no store, makes no apply and exits 1.
+
+Both take exactly one of two forms, and refuse neither and both before they set a hold:
+
+| Form | Who makes the apply |
+|---|---|
+| `--program-dir D --stack S --applier-credentials F` | The command. Before the hold it checks the Pulumi CLI's version and that the checkout is clean. After the hold it previews the program, applies that plan, and runs the plain `envoy-topology-check` CronJob as its read-back. |
+| `--apply-by-caller --stack S --commit C` | The caller. The command runs no Pulumi and prints one line, `OWED apply commit=C stack=S`. |
+
+The apply also follows an update that ended refused, since that run recorded its keys. With
+`--program-dir` the refusal is then the command's exit code. With `--apply-by-caller` the command names
+it on standard error and exits 0, so that its caller goes on to the apply. No apply follows an update
+that failed, whose keys the record does not hold.
+
+`--lanes`, on any of the words that take it, captures both lanes in one stream update or neither. It
+captures neither while a consumer that no declaration names reads one of them, or while their deny is
+not read back (`Deps.LaneDeny`). It then prints why, with the command to run again, on standard error,
+leaves the lanes owed in the record and exits 0. A listener's durable and a session's consumer of its
+own session's subjects are the lanes' readers; one in a fresh name counts only while a selection record
+names it. This build has no read of the deny, so it captures no lane.
+
+## The inputs of a held job: `--inputs` and `--list-inputs`
+
+`streams update`, `lower`, `lanes` and `session-age` read their inputs from the file that `--inputs`
+names, one `name=value` per line, where a name is a flag without its dashes. `--list-inputs` prints
+each name with `required`, `optional` or `repeated`, and does nothing else. A name that the word does
+not list is refused, and so is one given on the command line too. These come from the command line
+alone: the credentials files, `--reason`, `--hold`, `--barrier-capture`, `--retention-row`, the
+apply's form and the census's flags.
+
+`ENVOY_TOPOLOGY_REPORT` is an input with no flag. A run with `--inputs` takes it from the file, and
+any other run from the environment. A run with `--inputs` and no `--reason` records its word and
+`GITHUB_RUN_ID` as the reason.
 
 ## Abort
 

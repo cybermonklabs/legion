@@ -31,6 +31,24 @@ _PARTS = {
         "TestStreamsCensusThatCannotListIsUnknown",
         "TestStreamsUpdateIsUnknownWhenAWriteDrawsNoAnswer",
     ],
+    "streams_update_consumers_test": [
+        "TestAnUpdatesOutcomeNamesWhatItRefused",
+        "TestHeldStreamsUpdateKeepsAChangedConsumer",
+        "TestHeldStreamsUpdateMakesTheDeclaredConsumers",
+    ],
+    "streams_update_lanes_test": [
+        "TestStreamsUpdateCapturesNoLaneAnUndeclaredConsumerReads",
+        "TestStreamsUpdateCapturesNoLaneOnAReadThatFails",
+        "TestStreamsUpdateCapturesTheLanesOnlyWhenGivenThem",
+        "TestStreamsUpdateIsUnknownWhenTheLanesWriteDrawsNoAnswer",
+    ],
+    "streams_update_retention_test": [
+        "TestAReportNamesARetentionChangeWhoseReadBackFails",
+        "TestSetRetentionChangesTheRetentionAlone",
+        "TestStreamsUpdateKeepsTheRetentionOfARowWhoseConsumerItMayNotMake",
+        "TestStreamsUpdateReturnsTheNotificationStreamToLimits",
+        "TestStreamsUpdateSetsTheNamedRowsRetention",
+    ],
 }
 
 PART_TESTS = [case for cases in _PARTS.values() for case in cases]

@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  `envoy-infra streams lanes` and `envoy-infra streams session-age` each run one `streams update` in a
+  writer hold of their own, record its end, end the hold, and then make the `envoy-cluster/` apply
+  that renders the lane key or the session age. Each takes exactly one of `--program-dir` with
+  `--stack` and `--applier-credentials`, under which the command previews and applies that program and reads the hub back through `envoy-topology-check`,
+  or `--apply-by-caller` with `--stack` and `--commit`, under which it runs no Pulumi and prints
+  `OWED apply commit=<commit> stack=<stack>`. `streams lanes` needs `--lanes`. `streams session-age`
+  refuses a shorter age and then changes nothing.
+
+  `streams update` takes `--lanes`, which alone makes it capture
+  `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>`, both in one stream update. It
+  captures neither while an undeclared consumer reads one or their deny is not read back, says so on
+  standard error and exits 0. This build has no read of that deny, so it captures no lane yet. The
+  update also makes each declared consumer that the hub lacks but `clickhouse-notifications`, sets
+  `ENVOY_NOTIFICATIONS` back to limits retention, and with `--retention-row <stream>` sets one other
+  row's retention. The held operator's grant gains the info and create of those consumers.
+
+  Each `streams update` writes its run to the ConfigMap that `ENVOY_TOPOLOGY_REPORT` names, and none
+  where it is unset.
+
+  `streams update`, `lower`, `lanes` and `session-age` take `--inputs <file>`, one `name=value` per
+  line, and `--list-inputs`, which prints the names. They now require `--auth-floor`, the full id of
+  a `main` commit: add it to each run by hand.
+time: 2026-12-25T17:46:20Z
+custom:
+  Issue: INFRA-7052

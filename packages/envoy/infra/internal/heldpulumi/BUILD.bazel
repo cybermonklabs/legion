@@ -25,19 +25,16 @@ go_library(
 go_test(
     name = "heldpulumi_test",
     size = "small",  # keep
-    srcs = [
-        "export_test.go",
-        "heldpulumi_test.go",
-    ],
+    srcs = ["heldpulumi_test.go"],
     data = [":pulumi_cli_rows"],  # keep
     deadline = 60,  # keep
-    embed = [":heldpulumi"],
     tags = ["block-network"],  # keep
     tools = [
         "git",
         "pulumi",
     ],  # keep
     deps = [
+        ":heldpulumi",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/apitype",

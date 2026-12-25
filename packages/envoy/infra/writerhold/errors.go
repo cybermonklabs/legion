@@ -62,7 +62,7 @@ func unknownf(step string, err error, format string, args ...any) *Unknown {
 // ExitCode writes err's line, under program, the command's whole name ("envoy-infra streams
 // update"), and answers the exit code: 0 for none, 2 for an UNKNOWN reading (an *Unknown, or
 // holdrecord.ErrUnknown, a row or record that does not verify), and 1 for every refusal.
-// `envoy-infra hold`, `buckets` and `streams update|lower|census` each end through it.
+// `envoy-infra hold`, `buckets` and `streams`, but its check, each end through it.
 func ExitCode(stderr io.Writer, program string, err error) int {
 	if err == nil {
 		return 0

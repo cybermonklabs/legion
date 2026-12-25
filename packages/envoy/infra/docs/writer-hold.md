@@ -47,8 +47,8 @@ It keeps ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurable`) on `E
 envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
 ```
 
-`streams update`, `streams lower` and `streams census` are the writer hold's held commands.
-It registers them under those names and runs each inside a hold of its own workflow (`streams-update`; `streams-census`, the cutover and `hub-restore`), around the `Update`, `CaptureBarrier`, `Lower` and `Census` functions of this package, and writes the hold journal's intent, done and stop entries.
+`streams update`, `streams lower`, `streams lanes`, `streams session-age` and `streams census` are the writer hold's held commands.
+The hold runs each under its own name inside a hold of its workflow (`streams-update` for all but the census; `streams-census`, the cutover and `hub-restore`), around the `Update`, `CaptureBarrier`, `Lower` and `Census` functions of this package, and writes the hold journal's intent, done and stop entries.
 The census is the final command of its workflows, so its done entry completes the record that `hold release` needs.
 They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usage error echoes no word they could not read, a flag value that holds an nkey seed is refused naming the flag, and each line they write is headed `envoy-infra streams <word>`.
 
@@ -61,20 +61,28 @@ They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usa
   names `envoy-infra buckets create`. Its reads ask for no stored subjects, and it reads no
   consumer.
 - `update` (the writer hold's, inside a `streams-update` hold): it applies each store of the
-  topology table by the topology service's own rules (`internal/topology`'s `Apply`), with no
-  consumer, since the census keeps those: it makes a missing one with the table's configuration,
-  raises a limit or a copy count below the table's, sets the table's subjects, metadata and fixed
-  settings, and removes a source, mirror or subject transform, and a republish the table does not
+  topology table by the topology service's own rules (`internal/topology`'s `Apply`): it makes a
+  missing one with the table's configuration, raises a limit or a copy count below the table's, sets
+  the table's subjects, metadata and fixed settings, and removes a source, mirror or subject
+  transform, and a republish the table does not
   declare. A difference `Apply` leaves as the hub holds it, such as a limit above the table's, which
   a lower value would cut, or another retention, stops `update` with `Apply`'s own line, after the
   changes `Apply` made. What the table leaves owed, such as a limit that waits for its owner's
   number, is a `LEFT` line and no failure; a missing stream that the hold protects is a `FAIL`
   whatever its row waits for, as a missing `ENVOY_NOTIFICATIONS` is while its `max_msg_size` waits,
-  and `update` does not make it. It adds no capture of a protected family (the subjects `envoy-infra
-  topology apply` adds only once it has read their deny back): `update` reads no deny, so when a row
-  would add one it names the stream and the families, exits 1 and sends no create or update. The
-  merge-state bucket, which the table does not declare, it makes with the build's configuration and
-  raises to the table's copies, and it stops, naming the setting, at any other difference of it. It
+  and `update` does not make it. It makes each declared consumer the hub lacks, from its declared
+  start, and changes one it holds, by the same rules. A setting of a consumer that cannot change in
+  place is a `LEFT` line and stops nothing. `clickhouse-notifications` it only reads: the topology
+  Job alone makes and changes that consumer. It changes a store's retention in two cases, each by
+  one update that it reads back: `ENVOY_NOTIFICATIONS` goes back to its row's limits before anything
+  else on that stream, with a line on standard error that names the listener's setting; and
+  `--retention-row NAME` names one other row, whose declared consumers are made first. It adds no
+  capture of a protected family (the subjects `envoy-infra topology apply` adds only once it has
+  read their deny back): `update` reads no deny of them, so when a row would add one it names the
+  stream and the families, exits 1 and sends no create or update. The two keyed lanes it captures
+  only with `--lanes`, and else keeps as the hub holds them. The merge-state bucket, which the
+  table does not declare, it makes with the build's configuration and raises to the table's copies,
+  and it stops, naming the setting, at any other difference of it. It
   lowers no limit: before it writes any store it refuses a row below the last limit the hold
   journals record of the store, or any finite limit of a store they record none of. A copied bucket
   (the interest, role-claim, session, known-session and CI state buckets, each of which a listener
@@ -85,6 +93,9 @@ They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usa
 - `update --barrier-capture` and `lower` (the writer hold's, inside a `streams-update` hold): the
   route that takes a store down to its row, in
   [writerhold's README](../writerhold/README.md#lowering-a-limit-envoy-infra-streams-lower).
+- `lanes` and `session-age` (the writer hold's): one `update` in a hold of its own, and then the
+  `envoy-cluster/` apply that renders what it recorded, in
+  [writerhold's README](../writerhold/README.md#an-update-that-an-apply-follows-streams-lanes-and-streams-session-age).
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set and a consumer that matches no declared shape by its
