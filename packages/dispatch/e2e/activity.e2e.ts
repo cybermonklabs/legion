@@ -412,7 +412,7 @@ test("an Activity row whose comment event carried the body in part links to the 
 
 const EVENT_ROWS = { key: "data-event-seq", rows: "[data-event-seq]" };
 
-const EVENT_ROW_FLOOR_PX = 20;
+const EVENT_ROW_FLOOR_PX = 44;
 
 const OVERSCAN = 12;
 
@@ -462,8 +462,19 @@ test("Activity mounts one window of 650 events and reads the next page only at t
       await expect.poll(() => order.length).toBe(Math.min(pages * 200, events));
       await expectMountedRows(page, bounds);
     }
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect(list.locator(`[data-event-seq="${order.at(-1)}"]`)).toBeInViewport();
+    const last = list.locator(`[data-event-seq="${order.at(-1)}"]`);
+    await expect
+      .poll(
+        async () => {
+          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+          await frameAndTask(page);
+          if ((await last.count()) === 0) return false;
+          const box = await last.boundingBox();
+          return box !== null && box.y >= 0 && box.y + box.height <= WINDOW_VIEWPORT.height;
+        },
+        { message: "the last event never came into view at the end of the list" }
+      )
+      .toBe(true);
     await expect(list.locator(`[data-event-seq="${order[0]}"]`)).toHaveCount(0);
     await expectMountedRows(page, bounds);
     expect(reads, "a page was read past the end of the list").toHaveLength(4);
