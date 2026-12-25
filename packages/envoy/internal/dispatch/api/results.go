@@ -33,6 +33,8 @@ import (
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+var checkResultRequest = regexp.MustCompile(`^(step|delivery)/[A-Za-z0-9._:-]{1,128}$`)
+
 const (
 	checkWhenAfterMerge    = "after_merge"
 	checkWhenDefaultBranch = "default_branch"
@@ -79,6 +81,8 @@ type checkResultInput struct {
 	Skipped         int          `json:"skipped"`
 	Excluded        int          `json:"excluded"`
 	Screenshots     []string     `json:"screenshots"`
+	RequestID       string       `json:"request_id"`
+	Ran             *bool        `json:"ran"`
 }
 
 type checkResultRecorded struct {
@@ -511,6 +515,10 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
+	attemptID, err := checkResultAttempt(ctx, tx, check, input.RequestID)
+	if err != nil {
+		return recordedCheckResult{}, err
+	}
 	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
@@ -521,11 +529,13 @@ func (s *server) recordResultUnderOwnerLocks(
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: sessionOf(actor), Actor: actor,
+		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.recorded", actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
+		RequestID: result.RequestID, AttemptID: result.AttemptID, Ran: result.Ran,
 	}))
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -544,6 +554,20 @@ func (s *server) recordResultUnderOwnerLocks(
 		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
 		role:   role,
 	}, nil
+}
+
+func checkResultAttempt(ctx context.Context, tx pgx.Tx, check checkBlockRef, request string) (string, error) {
+	if request == "" {
+		return "", nil
+	}
+	var before int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from check_results
+		where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
+	`, check.ArtifactID, check.BlockID, request).Scan(&before); err != nil {
+		return "", fmt.Errorf("count the attempts of request %s at check %s: %w", request, check.BlockID, err)
+	}
+	return fmt.Sprintf("%s/%s/%s/%d", request, check.IssueKey, check.BlockID, before+1), nil
 }
 
 type issueCheckResults struct {
@@ -678,6 +702,14 @@ func (input checkResultInput) refusal() error {
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
+	}
+	if input.RequestID != "" && !checkResultRequest.MatchString(input.RequestID) {
+		return errorf(apicode.ResultInput,
+			"request_id is optional, and names the request the attempt answered: step/<Legion step record id> or delivery/<delivery id>, the id 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and -")
+	}
+	if input.Ran != nil && !*input.Ran && input.Verdict != "fail" {
+		return errorf(apicode.ResultContradicts,
+			"a check that did not run (ran false) proves nothing, so its verdict is fail; this one is %s", input.Verdict)
 	}
 	if !commitid.Valid(input.Commit) {
 		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
