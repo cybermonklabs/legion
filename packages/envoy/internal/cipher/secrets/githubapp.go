@@ -710,8 +710,8 @@ func (m GitHubApp) base() string {
 // githubrate counter observes the broker's own calls, and the refusal log metric reads that line
 // from every process.
 func (m GitHubApp) gitHubCall(mint *mintRetry, request *http.Request, what, budget string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
-	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(status int, header http.Header, body []byte) {
-		githubrate.LogRefusal(slog.Default(), budget, request.URL.Path, status, header, body, m.now())
+	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(status int, header http.Header, body []byte, whole bool) {
+		githubrate.LogRefusal(slog.Default(), budget, request.URL.Path, status, header, body, whole, m.now())
 	})
 }
 
@@ -737,8 +737,9 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID i
 		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
 		return answer.StatusCode == http.StatusOK, nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit))
-	githubrate.LogRefusal(slog.Default(), installationBudget(installationID), request.URL.Path, answer.StatusCode, answer.Header, body, m.now())
+	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
+	whole := readErr == nil && len(body) <= mintResponseLimit
+	githubrate.LogRefusal(slog.Default(), installationBudget(installationID), request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
 	return false, fmt.Errorf("ask GitHub whether an installation token works: GitHub answered %d", answer.StatusCode)
 }
 

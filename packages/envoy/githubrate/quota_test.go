@@ -244,7 +244,8 @@ func TestAnAppAnswerRelayedByAnotherProcessIsObservedUnderTheApp(t *testing.T) {
 }
 
 // A process that keeps no observer, such as the secrets broker, writes for each answer GitHub
-// refused (LogRefusal) the lines the observer writes for it, and nothing for any other answer.
+// refused (LogRefusal) the lines the observer writes for it, and nothing for any other answer; an
+// answer whose body it did not read whole is read from its headers alone.
 func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_900_000_000, 0)
@@ -254,26 +255,32 @@ func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 		}
 		return a
 	}}
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	const primary = `{"message":"API rate limit exceeded for installation ID 7."}`
+	spent := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"0"}}
 	for _, row := range []struct {
 		name   string
 		status int
 		header http.Header
 		body   string
+		cut    bool
 		lines  []string
 	}{
 		{"a secondary 403", http.StatusForbidden, http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}},
-			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, []string{QuotaRefusalMsg}},
-		{"a primary 403", http.StatusForbidden, http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"0"}},
-			`{"message":"API rate limit exceeded for installation ID 7."}`, []string{QuotaRefusalMsg}},
-		{"a primary 429 whose body is no JSON", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}}, "not json",
+			secondary, false, []string{QuotaRefusalMsg}},
+		{"a secondary 403 whose body was cut off", http.StatusForbidden, http.Header{"X-Ratelimit-Resource": {"core"}}, secondary, true,
+			[]string{QuotaInspectionGapMsg}},
+		{"a primary 403", http.StatusForbidden, spent, primary, false, []string{QuotaRefusalMsg}},
+		{"a primary 403 whose body was cut off", http.StatusForbidden, spent, primary, true, []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
+		{"a primary 429 whose body is no JSON", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}}, "not json", false,
 			[]string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
-		{"a permission's 403", http.StatusForbidden, nil, `{"message":"Resource not accessible by integration"}`, nil},
-		{"a 200", http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `[]`, nil},
+		{"a permission's 403", http.StatusForbidden, nil, `{"message":"Resource not accessible by integration"}`, false, nil},
+		{"a 200", http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `[]`, false, nil},
 	} {
 		var logged, observed bytes.Buffer
-		LogRefusal(slog.New(slog.NewJSONHandler(&logged, untimed)), AppKey("7"), "/app/installations", row.status, row.header, []byte(row.body), now)
+		LogRefusal(slog.New(slog.NewJSONHandler(&logged, untimed)), AppKey("7"), "/app/installations", row.status, row.header, []byte(row.body), !row.cut, now)
 		NewQuotaObserver(slog.New(slog.NewJSONHandler(&observed, untimed)), func() time.Time { return now }).
-			ObserveResponse(AppKey("7"), "/app/installations", &http.Response{StatusCode: row.status, Header: row.header, Body: snapshotBody([]byte(row.body), true)})
+			ObserveResponse(AppKey("7"), "/app/installations", &http.Response{StatusCode: row.status, Header: row.header, Body: snapshotBody([]byte(row.body), !row.cut)})
 		var messages []string
 		for line := range strings.Lines(logged.String()) {
 			var written struct {

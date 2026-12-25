@@ -23,6 +23,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -390,19 +393,33 @@ func quotaRefusals(t *testing.T, logs *logtest.Buffer) []map[string]any {
 	return refusals
 }
 
-// Each call the broker makes to GitHub writes the github_quota_refusal line Dispatch writes for an
-// answer that refuses for a rate limit, under the budget the call spends: the App's for a call its
-// JSON Web Token signs, which an installations listing and a token request are, Metadata's listing
-// among them, though it counts no mint attempt; the installation's for a call its token signs, which
-// a revoke and a scope token's check are.
+// Each call the broker makes to GitHub writes the github_quota_refusal line Dispatch writes for each
+// attempt GitHub refuses for a rate limit, under the budget the call spends: the App's for a call its
+// JSON Web Token signs, which an installations listing, a token request and the read of the App a
+// Cloud KMS key version signs for are, Metadata's listing among them, though it counts no mint
+// attempt; the installation's for a call its token signs, which a revoke, a give-back's among them,
+// and a scope token's check are. An answer past what the broker reads is read from its headers.
 func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys, err := testKMSKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kms := kmssigntest.Start(t)
+	kms.AddVersion(kmsVersion(1), keys[0])
 	value := githubAppValue(t, "1", key)
-	limited := reply{status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}},
-		body: `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`}
+	limitedBy := func(status int, header http.Header, body string) reply {
+		header = header.Clone()
+		header.Set("X-Ratelimit-Resource", "core")
+		header.Set("X-Github-Request-Id", "F00D:1:2:3")
+		return reply{status: status, header: header, body: body}
+	}
+	limited := limitedBy(http.StatusForbidden, http.Header{}, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+	waitASecond := limitedBy(http.StatusTooManyRequests, http.Header{"Retry-After": {"1"}}, `{"message":"no"}`)
+	pastTheLimit := limitedBy(http.StatusTooManyRequests, http.Header{}, strings.Repeat(" ", 1<<20+1))
 	mint := func(check bool) func(context.Context, secrets.GitHubApp) {
 		return func(ctx context.Context, app secrets.GitHubApp) {
 			_, _ = app.Mint(ctx, secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme"), Check: check})
@@ -413,16 +430,28 @@ func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T)
 		replies []reply
 		call    func(context.Context, secrets.GitHubApp)
 		budget  string
+		lines   int
 	}{
-		{"a mint's installations listing", []reply{limited}, mint(false), "app-1"},
+		{"a mint's installations listing", []reply{limited}, mint(false), "app-1", 1},
 		{"Metadata's installations listing", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
 			_, _ = app.Metadata(ctx, secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme")})
-		}, "app-1"},
-		{"a token request", []reply{installed, limited}, mint(false), "app-1"},
-		{"a check's revoke", []reply{installed, tokenMinted, limited}, mint(true), "7"},
+		}, "app-1", 1},
+		{"an installations listing past what the broker reads", []reply{pastTheLimit}, mint(false), "app-1", 1},
+		{"a token request", []reply{installed, limited}, mint(false), "app-1", 1},
+		{"a token request refused at two attempts and then answered", []reply{installed, waitASecond, waitASecond, tokenMinted}, mint(false), "app-1", 2},
+		{"the read of the App a Cloud KMS key version signs for", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
+			app.KMS = &secrets.KMS{Signers: kms.Client()}
+			app.KMSKeyVersions = map[string]string{kmsSecretOf(kmsVersion(1)): kmsVersion(1)}
+			_ = app.CheckValue(ctx, kmsSecretOf(kmsVersion(1)), policy.TypeGitHubAppKMS, kmsAppValue(t, "1", kmsVersion(1)))
+		}, "app-1", 1},
+		{"a check's revoke", []reply{installed, tokenMinted, limited}, mint(true), "7", 1},
+		{"a give-back's revoke", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
+			app.GiveBack(ctx, "APP_KEY", `{"installations":{"acme":{"installation_id":7,"token":"token-7","expires_at":"2026-11-14T13:00:00Z"}}}`,
+				githubname.ValueInstallations)
+		}, "7", 1},
 		{"a scope token's check", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
 			_, _ = app.TokenLive(ctx, "token-7", 7)
-		}, "7"},
+		}, "7", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs logtest.Buffer
@@ -434,9 +463,13 @@ func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T)
 				t.Fatalf("the broker sent %v; want the %d requests its script answers", sent, len(tc.replies))
 			}
 			refusals := quotaRefusals(t, &logs)
-			if len(refusals) != 1 || refusals[0]["installation"] != tc.budget || refusals[0]["resource"] != githubrate.Core ||
-				refusals[0]["class"] != "secondary" || refusals[0]["request_id"] != "F00D:1:2:3" {
-				t.Fatalf("the broker wrote the refusal lines %v; want one secondary refusal of %s's core budget naming GitHub's request id", refusals, tc.budget)
+			if len(refusals) != tc.lines {
+				t.Fatalf("the broker wrote the refusal lines %v; want %d, one for each refused attempt", refusals, tc.lines)
+			}
+			for _, refusal := range refusals {
+				if refusal["installation"] != tc.budget || refusal["resource"] != githubrate.Core || refusal["class"] != "secondary" || refusal["request_id"] != "F00D:1:2:3" {
+					t.Fatalf("the broker wrote the refusal line %v; want a secondary refusal of %s's core budget naming GitHub's request id", refusal, tc.budget)
+				}
 			}
 		})
 	}

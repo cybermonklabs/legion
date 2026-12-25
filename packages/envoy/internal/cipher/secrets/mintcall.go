@@ -121,10 +121,11 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	return watchedMintCall(mint, client, request, what, who, want, limit, resendLost, answered, nil)
 }
 
-// watchedMintCall is mintCall that also hands refused each attempt's answer of a status other than
-// want, with its headers and its whole body.
+// watchedMintCall is mintCall that also hands refused each attempt's answer that is not the one it
+// wants, with its status, its headers, the bytes of its body it read, and whether those are the
+// whole body: one cut off or past limit is handed too.
 func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool,
-	answered func([]byte, error), refused func(status int, header http.Header, body []byte)) ([]byte, error) {
+	answered func([]byte, error), refused func(status int, header http.Header, body []byte, whole bool)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
 	}
@@ -132,8 +133,12 @@ func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 	for attempt := 1; ; attempt++ {
 		body, header, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
-		if status := (*mintStatusError)(nil); refused != nil && errors.As(err, &status) {
-			refused(status.code, header, body)
+		if refused != nil {
+			if status := (*mintStatusError)(nil); errors.As(err, &status) {
+				refused(status.code, header, body, true)
+			} else if code := answeredStatus(err); code != 0 {
+				refused(code, header, body, false)
+			}
 		}
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)

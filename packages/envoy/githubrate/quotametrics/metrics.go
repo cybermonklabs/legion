@@ -83,7 +83,8 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 			counted[refusalSeries{event.QuotaSource, event.Class}] = true
 		}
 		// A counter's first sample is its baseline to a reader of increase(), so each source's
-		// count is served at 0 from its first observed answer: its first refusal then counts.
+		// count is served at 0 from its first observed answer: a refusal after a scrape read that 0
+		// then counts, though one before it still starts the series above 0.
 		for _, source := range snapshot.Sources {
 			for _, kind := range [...]githubrate.LimitKind{githubrate.PrimaryLimit, githubrate.SecondaryLimit} {
 				if class := kind.RefusalClass(); !counted[refusalSeries{source, class}] {

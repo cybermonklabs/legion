@@ -493,12 +493,13 @@ func (q *QuotaObserver) recordObservation(answer QuotaResponse, inspected bool) 
 // LogRefusal writes the lines the quota observer writes for an answer GitHub refused with a 403 or
 // a 429, QuotaRefusalMsg for a rate limit and QuotaInspectionGapMsg for a body it could not read,
 // in a process that keeps no observer, such as the secrets broker for its own calls. installation
-// is as ObserveResponse takes it, and body is the whole body.
-func LogRefusal(log *slog.Logger, installation, path string, status int, header http.Header, body []byte, at time.Time) {
+// is as ObserveResponse takes it, and body holds the body's first bytes, all of them when
+// complete: an answer whose body is not complete is read from its headers alone.
+func LogRefusal(log *slog.Logger, installation, path string, status int, header http.Header, body []byte, complete bool, at time.Time) {
 	if !isRefusalStatus(status) {
 		return
 	}
-	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, true)}
+	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, complete)}
 	observeHTTPQuotaBody(response, quotaResponseHeaders(installation, path, response, at), false, func(answer QuotaResponse, inspected bool) {
 		logObservation(log, answer, inspected)
 	})
