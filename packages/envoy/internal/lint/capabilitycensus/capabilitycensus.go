@@ -232,7 +232,11 @@ func (c *checker) judge(table Census, shared []sharedFact) ([]finding, holdings)
 	inventory := r.inventory(rows, layers, table.Admission)
 	findings = append(findings, r.scopedSetterFaults()...)
 	findings = append(findings, r.admissionFaults(table.Admission)...)
-	reaches, faults := r.judgeReach(judges, step)
+	handlers := map[string]*node{}
+	for _, each := range rows {
+		handlers[each.name] = each.handler
+	}
+	reaches, faults := r.judgeReach(judges, step, handlers)
 	findings = append(findings, faults...)
 	findings = append(findings, r.unknown(inventory)...)
 	findings = append(findings, r.mappingFaults(table)...)

@@ -42,7 +42,7 @@ func (w *walk) rules(origin string, handlers []*node) []rule {
 	}
 	for _, n := range slices.SortedFunc(maps.Keys(w.visited), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
 		if n.api && (!n.inherits || w.dispatchedTo(n)) {
-			ruleOf(n, w.made(n))
+			ruleOf(n, slices.DeleteFunc(w.made(n), func(refusal made) bool { return w.skippedAt(n, refusal.at) }))
 		}
 	}
 	for _, n := range slices.SortedFunc(maps.Keys(w.values), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {

@@ -42,6 +42,10 @@ func (s *server) handleForms(w http.ResponseWriter, r *http.Request) {
 		heldPinWrite(&pinnedMove{state: r.Method}),
 		heldDeeperWrite(&pinnedMove{state: r.Method}),
 		reachWrite(&pinnedMove{state: r.Method}),
+		wholeWrite(&pinnedMove{state: r.Method}),
+		wholeWritesWrite(&pinnedMove{state: r.Method}),
+		wholeMovedWrite(&pinnedMove{state: r.Method}),
+		wholeUnreadWrite(&pinnedMove{state: r.Method}),
 		tablesWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesSettleWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesUnreadWrite(r.Context(), nil, &tablesMove{key: r.Method}),
@@ -159,6 +163,18 @@ func (s *server) judgeForms(input string) (*ruleAtCall, error) {
 		return nil, err
 	}
 	if err := reachJudged(input); err != nil {
+		return nil, err
+	}
+	if err := wholeJudged(input); err != nil {
+		return nil, err
+	}
+	if err := wholeWritesJudged(input); err != nil {
+		return nil, err
+	}
+	if err := wholeMovedJudged(input); err != nil {
+		return nil, err
+	}
+	if err := wholeUnreadJudged(input); err != nil {
 		return nil, err
 	}
 	if err := tablesJudged(context.Background(), nil, input); err != nil {

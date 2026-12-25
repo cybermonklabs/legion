@@ -32,6 +32,7 @@ type reach struct {
 	judge, layers          map[string]bool
 	atCall                 map[string][]code
 	judgeDrops, layerDrops map[string][]string
+	bindings               []binding
 }
 
 type run struct {
@@ -82,6 +83,7 @@ type walk struct {
 	rowWatches       map[*node][]rowWatch
 	storedFor        map[*node][]edge
 	stopsAt          map[*node]bool
+	skips            map[*node][]span
 }
 
 type edge struct {
@@ -264,12 +266,18 @@ func (w *walk) enter(n *node) {
 	delete(w.storedFor, n)
 	w.convert(w.run.c.convertedBy(n))
 	for _, c := range n.calls {
+		if c.expr != nil && w.skippedAt(n, c.expr.Pos()) {
+			continue
+		}
 		if c.atCall {
 			w.atCalls = append(w.atCalls, w.run.atCallOf(n, c.expr))
 		}
 		w.enterCall(n, c)
 	}
 	for _, literal := range n.literals {
+		if w.skippedAt(n, literal.at) {
+			continue
+		}
 		if !w.judging || !w.run.handed(n, literal) {
 			w.walk(literal)
 		}
@@ -433,7 +441,7 @@ func (r *run) inventory(rows []row, layers *node, admission Admission) map[strin
 	return inventory
 }
 
-func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]reach, []finding) {
+func (r *run) judgeReach(judges map[string]judge, judgeStep *node, handlers map[string]*node) (map[string]reach, []finding) {
 	var faults []finding
 	reaches := map[string]reach{}
 	step := r.judgeWalkFrom(judgeStep)
@@ -446,7 +454,8 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]r
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
 		w := r.judgeWalkFrom(judges[route].node)
 		w.cut = cut
-		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes(), judgeDrops: w.carried().dropped, layerDrops: layerDrops}
+		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes(), judgeDrops: w.carried().dropped, layerDrops: layerDrops,
+			bindings: r.bindings(judges[route].node, handlers[route], cut)}
 		faults = append(faults, r.atCallFaults(w)...)
 		r.atCalled(w)
 	}
@@ -466,8 +475,10 @@ func (r *run) atCalled(w *walk) {
 func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string]reach, judges map[string]judge) []finding {
 	var findings []finding
 	declared := map[string]token.Pos{}
+	handlers := map[string]*node{}
 	for _, each := range rows {
 		declared[each.name] = each.at
+		handlers[each.name] = each.handler
 	}
 	unreached := map[*node][]string{}
 	layerRules := map[*node]rule{}
@@ -483,15 +494,33 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 		}
 		for _, found := range inventory[route] {
 			switch {
+			case found.origin == fromHandler && len(judged.bindings) > 0:
 			case found.origin == fromHandler && !judged.judge[found.node.name]:
 				message := fmt.Sprintf("%s: %s, from its handler, is not reached from its judge", route, found.String(r.c)) + droppedText(judged.judgeDrops[found.node.name])
 				if found.inline {
-					message += "; the handler makes it inline, so it fails until it moves into a predicate that the handler and the judge both call"
+					message += inlineAdvice
 				}
 				findings = append(findings, r.c.findingAt(found.node, checkRule, message+". "+ruleAdvice))
 			case found.origin == fromLayers && !layers[found.node.name]:
 				unreached[found.node] = append(unreached[found.node], route)
 				layerRules[found.node] = found
+			}
+		}
+		for _, bound := range judged.bindings {
+			for _, found := range r.bindingRules(route, handlers[route], bound) {
+				if bound.reached[found.node.name] {
+					continue
+				}
+				message := fmt.Sprintf("%s: %s, from its handler, is not reached from its judge %s", route, found.String(r.c), bound.judge.function()) +
+					droppedText(bound.drops[found.node.name])
+				if !bound.paired {
+					message += "; the census cannot pair this judge with a branch of the write (an if on the same method, or a type switch with the " +
+						"same cases, in the declared judge and the handler), so it holds each judge of the route to every rule the write runs"
+				}
+				if found.inline {
+					message += inlineAdvice
+				}
+				findings = append(findings, r.c.findingAt(found.node, checkRule, message+". "+ruleAdvice))
 			}
 		}
 	}
@@ -517,7 +546,8 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 const (
 	ruleAdvice = "Call the predicate that decides the rule from the route's judge (declareCapabilityJudge) as the write calls it, or name it at-call (ruleAtCallOf) " +
 		"where only the write itself or an outside read decides it; a stop the walk shows goes into capabilitycensus.Stops with its reason"
-	layerAdvice = "Call the predicate that decides the rule from judgeStep, in the order routeLayers applies its wrapper; a stop the walk shows goes into capabilitycensus.Stops with its reason"
+	layerAdvice  = "Call the predicate that decides the rule from judgeStep, in the order routeLayers applies its wrapper; a stop the walk shows goes into capabilitycensus.Stops with its reason"
+	inlineAdvice = "; the handler makes it inline, so it fails until it moves into a predicate that the handler and the judge both call"
 )
 
 func (r *run) unknown(inventory map[string][]rule) []finding {

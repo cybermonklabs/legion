@@ -180,6 +180,7 @@ type corpusSite struct {
 type corpusTranslation struct {
 	reason, later, code string
 	holds               map[string]string
+	whole               map[string]WholeHold
 }
 
 type corpusResult struct {
@@ -368,6 +369,26 @@ var corpusTables = map[string]corpusTable{
 				"and holds to the write's position", later: "api.pinnedPlan", code: "516eda5781fb8d0a", holds: map[string]string{
 				"api.reachJudged": "1713313f4cd6bd36", "api.reachWrite": "890797bd88893ec0", "api.pinnedRefusal": "f2d04ebce7d4238f",
 				"api.pinnedDeeper": "d8d67bf2f919c263", "api.pinnedLabelled": "11280855e79453b0"}},
+			{"api.wholeProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "7b9f34fe00fc2340", holds: map[string]string{
+				"api.wholeJudged": "1c34295ce1b12c27", "api.wholeWrite": "4f45199578e9665d"}, whole: map[string]WholeHold{
+				"api.pinnedRefusal": {Reason: "a corpus row of the judgecarry tree: no function beneath writes into the move", Code: "f2d04ebce7d4238f",
+					Beneath: "3e41bd801a2e98cc"}}},
+			{"api.wholeWritesProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "06c650175c79bc71", holds: map[string]string{
+				"api.wholeWritesJudged": "5a2f7f4486667429", "api.wholeWritesWrite": "5f3abfa9c3ffc49c"}, whole: map[string]WholeHold{
+				"api.stateRefusal": {Reason: "a corpus row of the judgecarry tree: its claim that nothing beneath writes into what the plan reads is false",
+					Code: "fa28b77c3f27fff4", Beneath: "746e2d8f59184b89"}}},
+			{"api.wholeUnreadProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "17075e9bb2455deb", holds: map[string]string{
+				"api.wholeUnreadJudged": "60734a23cbd804c9", "api.wholeUnreadWrite": "a0cbb28ea22fcf6f"}, whole: map[string]WholeHold{
+				"api.labelRefusal": {Reason: "a corpus row of the judgecarry tree: the labels it trims neither pinnedPlan nor a function beneath it reads",
+					Code: "fa414dd3e959f024", Beneath: "f04888e6fa07a147"}}},
+			{"api.wholeMovedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "979787c05e9115a9", holds: map[string]string{
+				"api.wholeMovedJudged": "c29cf0a1d8879ef4", "api.wholeMovedWrite": "43016070f30a4d71"}, whole: map[string]WholeHold{
+				"api.pinnedRefusal": {Reason: "a corpus row of the judgecarry tree: no function beneath writes into the move", Code: "f2d04ebce7d4238f",
+					Beneath: "0123456789abcdef"}}},
 			{"api.heldPinProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
 				"and holds to the write's position", later: "api.pinnedPlan", code: "c37cc86734ebfa90", holds: map[string]string{
 				"api.heldPinJudged": "fd1c2eb5bf59fbc7", "api.heldPinWrite": "c54cc2cb734a3e44", "api.pinnedRefusal": "0123456789abcdef",
@@ -798,19 +819,26 @@ var corpusTables = map[string]corpusTable{
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		atCalls: map[corpusSite][]string{
-			{function: "api.server.judgeHeld", form: "ruleAtCallOf", ordinal: 1}:    {"plantstore.Store.Hold"},
-			{function: "api.server.judgeStamped", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Stamp"},
-			{function: "api.server.judgeMarked", form: "ruleAtCallOf", ordinal: 1}:  {"plantstore.Store.Mark"},
-			{function: "api.server.sealAtCall", form: "ruleAtCallOf", ordinal: 1}:   {"plantstore.Store.Seal"},
-			{function: "api.server.judgeLocked", form: "ruleAtCallOf", ordinal: 1}:  {"plantstore.Store.Lock"},
-			{function: "api.server.judgeNoted", form: "ruleAtCallOf", ordinal: 1}:   {"plantstore.Store.Note"},
+			{function: "api.server.judgeHeld", form: "ruleAtCallOf", ordinal: 1}:          {"plantstore.Store.Hold"},
+			{function: "api.server.judgeStamped", form: "ruleAtCallOf", ordinal: 1}:       {"plantstore.Store.Stamp"},
+			{function: "api.server.judgeMarked", form: "ruleAtCallOf", ordinal: 1}:        {"plantstore.Store.Mark"},
+			{function: "api.server.sealAtCall", form: "ruleAtCallOf", ordinal: 1}:         {"plantstore.Store.Seal"},
+			{function: "api.server.judgeLocked", form: "ruleAtCallOf", ordinal: 1}:        {"plantstore.Store.Lock"},
+			{function: "api.server.judgeNoted", form: "ruleAtCallOf", ordinal: 1}:         {"plantstore.Store.Note"},
+			{function: "api.server.judgeBranchedClose", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Close"},
+			{function: "api.server.judgeReopenedClose", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Reopen"},
+			{function: "api.server.judgeReopenedPlain", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Reopen"},
+			{function: "api.server.judgeArchivedClose", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Archive"},
 		},
 		atCallReasons: map[string]string{
-			"plantstore.Store.Hold":  "a corpus rule of the atcall tree",
-			"plantstore.Store.Stamp": "a corpus rule of the atcall tree",
-			"plantstore.Store.Mark":  "a corpus rule of the atcall tree",
-			"plantstore.Store.Seal":  "a corpus rule of the atcall tree",
-			"plantstore.Store.Lock":  "a corpus rule of the atcall tree",
+			"plantstore.Store.Hold":    "a corpus rule of the atcall tree",
+			"plantstore.Store.Stamp":   "a corpus rule of the atcall tree",
+			"plantstore.Store.Mark":    "a corpus rule of the atcall tree",
+			"plantstore.Store.Seal":    "a corpus rule of the atcall tree",
+			"plantstore.Store.Lock":    "a corpus rule of the atcall tree",
+			"plantstore.Store.Close":   "a corpus rule of the atcall tree",
+			"plantstore.Store.Reopen":  "a corpus rule of the atcall tree",
+			"plantstore.Store.Archive": "a corpus rule of the atcall tree",
 		},
 	},
 	"holds": {
