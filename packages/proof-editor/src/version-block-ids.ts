@@ -21,10 +21,13 @@ export function versionBlockIds(tree: DocumentJSON, schema: Schema): DocumentJSO
 
   let serial = 0;
   const assign = (node: DocumentJSON): DocumentJSON => {
+    const children = node.content;
+    if (children === undefined) return node;
     const id = node.attrs?.[BLOCK_ID_ATTR];
     let attrs = node.attrs;
     if (
       node.type !== "doc" &&
+      children.length > 0 &&
       Object.hasOwn(schema.nodes[node.type]?.spec.attrs ?? {}, BLOCK_ID_ATTR) &&
       (typeof id !== "string" || id === "")
     ) {
@@ -34,8 +37,11 @@ export function versionBlockIds(tree: DocumentJSON, schema: Schema): DocumentJSO
       } while (used.has(available));
       attrs = { ...attrs, [BLOCK_ID_ATTR]: available };
     }
-    if (attrs === node.attrs && node.content === undefined) return node;
-    return { ...node, attrs, content: node.content?.map(assign) };
+    const content = children.map(assign);
+    if (attrs === node.attrs && content.every((child, index) => child === children[index])) {
+      return node;
+    }
+    return attrs === node.attrs ? { ...node, content } : { ...node, attrs, content };
   };
   return assign(tree);
 }
