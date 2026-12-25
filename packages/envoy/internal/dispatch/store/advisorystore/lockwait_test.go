@@ -3,7 +3,9 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -603,7 +605,12 @@ func (c writeCounter) Write(p []byte) (int, error) {
 // one round trip and opens no scope to prepare them in: the probe of which statements the
 // connection prepared (unprepared) answers from pgx's own map and sends nothing. The round trips are
 // counted at the socket, since the scope's statements go out past the tracer (prepareUnderLift);
-// the first take on the connection, which opens the scope, shows the count sees them.
+// the first take on the connection, which opens the scope, shows the count sees them. That first
+// take prepares under the lift exactly the k statements a waiting take sends around its lock
+// (sentPart.queue: the save, the lift with its clock, the timed lock and the restore), and makes at
+// most k + 2 round trips more than the same statements make sent in one pgx batch on a new
+// connection, which prepares them in one round trip of its own before the batch: the scope's
+// opening, one prepare each and the scope's end.
 func TestATakeThatWaitsOnAConnectionThatPreparedItsStatementsSendsOneRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -637,11 +644,35 @@ func TestATakeThatWaitsOnAConnectionThatPreparedItsStatementsSendsOneRoundTrip(t
 		must(t, tx.Commit(ctx))
 		return sent
 	}
-	if cold := wait(); cold <= 1 {
-		t.Fatalf("the first take on the connection sent %d round trips, want its scope's and its prepares' before its batch", cold)
+	cold := wait()
+	waiting := []string{SaveStatementTimeout, liftWithClock, timed[prepareBlockedSQL], RestoreStatementTimeout}
+	if lifted := slices.Sorted(maps.Keys(liftedTexts(conn.Conn().PgConn()))); !slices.Equal(lifted, slices.Sorted(slices.Values(waiting))) {
+		t.Fatalf("the first take on the connection prepared under its lift %q, want the %d statements a waiting take sends, %q", lifted, len(waiting), waiting)
 	}
-	if warm := wait(); warm != 1 {
+	warm := wait()
+	if warm != 1 {
 		t.Fatalf("a take that waits sent %d round trips on a connection that had prepared its statements, want 1: its batch alone", warm)
+	}
+	fresh, err := pool.Acquire(ctx)
+	must(t, err)
+	t.Cleanup(fresh.Release)
+	tx, err := fresh.Begin(ctx)
+	must(t, err)
+	batch := &pgx.Batch{}
+	for _, sql := range []string{clockSQL, SaveStatementTimeout, liftWithClock, timed[prepareBlockedSQL], RestoreStatementTimeout} {
+		if sql == timed[prepareBlockedSQL] {
+			batch.Queue(sql, int64(7304))
+			continue
+		}
+		batch.Queue(sql)
+	}
+	before := writes.Load()
+	must(t, tx.SendBatch(ctx, batch).Close())
+	plain := writes.Load() - before
+	must(t, tx.Commit(ctx))
+	if k := int64(len(waiting)); cold-plain > k+2 {
+		t.Fatalf("the first take on the connection sent %d round trips, %d more than its statements sent in one pgx batch on a new connection, want at most %d more: one each to open and end its scope and one for each of its %d prepares",
+			cold, cold-plain, k+2, k)
 	}
 }
 
