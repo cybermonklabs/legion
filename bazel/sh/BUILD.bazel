@@ -35,3 +35,12 @@ cc_binary(
 )
 
 all_files()
+
+sh_binary(
+    name = "row328_shm_under",
+    srcs = ["row328-shm-under.sh"],
+    data = [
+        "row328-sample.py",
+        ":test_path_ci",
+    ],
+)
