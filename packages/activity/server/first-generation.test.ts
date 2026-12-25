@@ -28,6 +28,7 @@ function source(): Sources {
     async *activity() {},
     async *intervals() {},
     async *markers() {},
+    async *stageMarkers() {},
     async coverage() {
       return [];
     },
@@ -60,6 +61,7 @@ test("a refresh names each stage it starts, in the order of the published list",
     "reading transcript spans",
   ];
   expect(seen).toEqual(refreshOperations.filter((operation) => !skipped.includes(operation)));
+  expect(seen).toContain("reading stage marks");
 });
 
 test("a progress callback that throws neither stops the refresh nor holds the model", async () => {

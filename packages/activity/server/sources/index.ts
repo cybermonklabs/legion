@@ -267,6 +267,14 @@ export function createSources(
           yield* read(queries.compactions, params, decode, signal);
       }
     },
+    stageMarkers(cut, project, signal) {
+      return read(
+        queries.stageMarkers,
+        { ...parameters(cut), project },
+        decoder("marker", marker),
+        signal
+      );
+    },
     changedSessions(cut, signal) {
       const params = parameters(cut);
       if (cut.previous === null)

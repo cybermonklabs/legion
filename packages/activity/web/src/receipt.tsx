@@ -87,7 +87,7 @@ export function CoverageNotice({
         {receipt.workRule && <p className="coverage-rule">{receipt.workRule}</p>}
         <ul>
           {receipt.coverage.map((item) => (
-            <li key={JSON.stringify([item.source, item.host])}>
+            <li key={JSON.stringify([item.source, item.host, item.detail])}>
               <strong>{item.source}</strong> ·{" "}
               {item.host ??
                 (item.source === "legacy trial membership" ? "Not configured" : "Source-wide")}{" "}

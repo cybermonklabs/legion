@@ -196,6 +196,14 @@ const membershipClaimsStamp: Migration = {
   presentWhen:
     "SELECT 1 FROM pragma_table_info('generation') WHERE name = 'membership_claims_generation_id'",
 };
+// Projects whose stage marks the last refreshes could not read, and since when, so a note can say
+// since when the marks are missing. The writer deletes a project's row when its read works again.
+const stageMarksMissing: Migration = {
+  id: "core.017",
+  sql: `CREATE TABLE stage_marks_missing (
+    project TEXT PRIMARY KEY, since INTEGER NOT NULL
+  ) WITHOUT ROWID, STRICT;`,
+};
 // How long each recent refresh took, from its cut to its publication, for the receipt's age limit.
 // A writer from before this table publishes without a row, which only leaves the times older.
 const refreshTimes: Migration = {
@@ -221,6 +229,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     sessionSpans,
     membershipClaims,
     membershipClaimsStamp,
+    stageMarksMissing,
     refreshTimes,
     ...migrations,
   ];

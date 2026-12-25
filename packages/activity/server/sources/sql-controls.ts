@@ -144,8 +144,8 @@ const tables: Record<string, string> = {
     ('${experimentHost}','${experimentSession}','r6-2026-12-22.2','ok',4,81,0,7,[('model',${time(59_000)},${time(61_000)},'whole',1)]))`,
   "events.session_intervals_cuts": `values('taken_at DateTime64(3), cut_loads Int64, cut_inval Int64',
     (${time(100_000)},40,70), (${time(125_000)},60,80))`,
-  "events.stage_visits_public": `values('issue_key String, vid String, stage String, started_at Nullable(DateTime64(3)), result String',
-    ('DEMO-1','visit-id','review',${time(123)},'done'))`,
+  "events.stage_visits_public": `values('project String, issue_key String, vid String, stage String, started_at Nullable(DateTime64(3)), result String',
+    ('DEMO','DEMO-1','visit-id','review',${time(123)},'done'))`,
   "events.issue_pull_requests_public": `values('issue_key String, repo String, number UInt64, opened_at Nullable(DateTime64(3)), merged_at Nullable(DateTime64(3)), closed_at Nullable(DateTime64(3))',
     ('DEMO-1','example/example',1,${time(100)},${time(200)},NULL))`,
   // The store has no `claim_periods` column until the store adds it.
