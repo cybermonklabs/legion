@@ -1174,6 +1174,11 @@ _MULTIPROCESS_PHASES = [
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
     ),
     (
+        "define_repeated_recovery",
+        ["define-repeated-recovery"],
+        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+    ),
+    (
         "sign_in",
         ["sign-in"],
         ["e2e/signin.multiprocess.e2e.ts"],
