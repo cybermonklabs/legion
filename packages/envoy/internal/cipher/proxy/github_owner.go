@@ -111,10 +111,14 @@ func (c *githubOwnerCache) keep(id int64, fullName, token string, now time.Time)
 }
 
 // githubOwnerLookup asks GitHub under the bound App's installation tokens. Every lookup is
-// recorded by line, just like a forwarded call.
+// recorded by line, just like a forwarded call. Each one GitHub answers counts on
+// broker_airlock_github_calls_total (askRepositoryOwner) under call, the grant and the profile of
+// the call the lookup is sent for, and under the value generation's installation of the slot whose
+// token it carries (githubInstallation.valueInstallation), which the forwarded call counts by.
 type githubOwnerLookup struct {
 	s    *Server
 	line func(ownerAsk)
+	call githubCall
 }
 
 // ownerAsk records one repository lookup under an installation slot of the bound App.
@@ -135,6 +139,7 @@ func (app boundGitHubApp) installations() []githubInstallation {
 		if token := app.value.Slots[slot]; installation && token != "" {
 			installations = append(installations, githubInstallation{
 				slot: slot, account: account, token: token, installation: app.value.GitHubScopes[slot].InstallationID,
+				valueInstallation: app.value.Installations[slot].ID,
 			})
 		}
 	}
@@ -151,7 +156,9 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	}
 	var unanswered error
 	for _, value := range installations {
-		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token)
+		call := l.call
+		call.installation = value.valueInstallation
+		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token, call)
 		if l.line != nil {
 			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}
 			if err != nil {
@@ -177,8 +184,10 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 }
 
 // askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, and the
-// full_name of a 200 response. A failed request or a 200 without OWNER/REPO returns an error.
-func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string) (int, string, githubRate, error) {
+// full_name of a 200 response. A failed request or a 200 without OWNER/REPO returns an error. An
+// answer GitHub gave counts on broker_airlock_github_calls_total under call, by the rule
+// githubCallTransport counts a forwarded call by; a request GitHub did not answer counts nothing.
+func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string, call githubCall) (int, string, githubRate, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.gitHubAPIHost+"/repositories/"+strconv.FormatInt(repositoryID, 10), nil)
 	if err != nil {
 		return 0, "", githubRate{}, err
@@ -188,6 +197,9 @@ func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, tok
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
 		return 0, "", githubRate{}, errors.New(upstreamReason(err))
+	}
+	if s.githubCalls != nil {
+		s.githubCalls.count(call, request, answer.StatusCode)
 	}
 	defer answer.Body.Close()
 	rate := githubRateOf(answer.Header)
