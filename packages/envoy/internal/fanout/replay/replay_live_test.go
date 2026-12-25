@@ -274,9 +274,8 @@ type replay struct {
 	terms   map[uint64]int
 	orev    map[int]uint64
 	retired map[int]bool
-	// rebuilding is each model term whose owner runs a rebuild the replay steps, and starting each
-	// of those whose activation starts its owner once that rebuild ends (reactivate).
-	rebuilding, starting map[int]bool
+	// rebuilding is each model term whose owner runs a rebuild the replay steps.
+	rebuilding map[int]bool
 	// absorbed is set while the router arm's owner has run, within its own run, a rebuild the model
 	// is still stepping: the comparison waits for the model's rebuild to end.
 	absorbed bool
@@ -353,7 +352,7 @@ func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig,
 	r := &replay{
 		t: t, w: w, kind: kind, name: name, profile: states[0].profile, trace: states,
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
-		retired: map[int]bool{}, rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
+		retired: map[int]bool{}, rebuilding: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
 		restartedMailboxSnaps: map[int]mailboxSnap{}, restartedNotificationSnaps: map[int]testnats.StreamSnapshot{},
 		unrouted: unroutedSources(kind, states), excused: map[int]bool{}, deposed: map[int]bool{}, turnPass: map[streamSeq]bool{},
