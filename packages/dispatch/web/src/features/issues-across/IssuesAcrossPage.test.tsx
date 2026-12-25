@@ -428,7 +428,9 @@ test.each([true, false])(
   }
 );
 
-test("a row that grows above the view moves the scroll without reading the next page", async () => {
+async function withRowSizes(
+  run: (resize: (row: HTMLElement, height: number) => void) => Promise<void>
+): Promise<void> {
   const observers: ((entries: ResizeObserverEntry[]) => void)[] = [];
   const original = window.ResizeObserver;
   window.ResizeObserver = class {
@@ -439,16 +441,41 @@ test("a row that grows above the view moves the scroll without reading the next 
     unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
-  const grown = new Set<string>();
+  const heights = new Map<string, number>();
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
     configurable: true,
     get() {
       const key = this.getAttribute("data-issue-row");
       if (key === null) return offsetHeight?.get?.call(this);
-      return grown.has(key) ? 80 : 48;
+      return heights.get(key) ?? 48;
     },
   });
   try {
+    await run((row, height) => {
+      const key = row.getAttribute("data-issue-row");
+      if (key === null) throw new Error("not an issue row");
+      heights.set(key, height);
+      act(() => {
+        for (const observe of observers) {
+          observe([{ target: row } as unknown as ResizeObserverEntry]);
+        }
+      });
+    });
+  } finally {
+    window.ResizeObserver = original;
+  }
+}
+
+function lastDrawnIndex(): number {
+  return Math.max(
+    ...screen
+      .getAllByRole("row", { name: /^AA-\d+ Work / })
+      .map((row) => Number(row.getAttribute("data-index")))
+  );
+}
+
+test("a row that grows above the view moves the scroll without reading the next page", () =>
+  withRowSizes(async (resize) => {
     window.localStorage.setItem(PREVIEW_KEY, "on");
     const items = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
     const { client, reads } = renderPage(items);
@@ -462,25 +489,38 @@ test("a row that grows above the view moves the scroll without reading the next 
       expect(client.isFetching()).toBe(0);
     });
     const [row] = screen.getAllByRole("row", { name: /^AA-\d+ Work / });
-    const key = row?.getAttribute("data-issue-row");
-    if (row === undefined || key === null || key === undefined) throw new Error("no drawn row");
+    if (row === undefined) throw new Error("no drawn row");
     await act(async () => {
       await Bun.sleep(300);
     });
     const before = scroller.scrollTop;
-    grown.add(key);
-    act(() => {
-      for (const observe of observers) {
-        observe([{ target: row } as unknown as ResizeObserverEntry]);
-      }
-    });
+    resize(row, 80);
     expect(scroller.scrollTop).toBeGreaterThan(before);
     await act(async () => {
       scroller.dispatchEvent(new Event("scroll"));
       await Bun.sleep(300);
     });
     expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
-  } finally {
-    window.ResizeObserver = original;
-  }
-});
+  }));
+
+test("a live edit that shortens a drawn row draws one more row without reading the next page", () =>
+  withRowSizes(async (resize) => {
+    window.localStorage.setItem(PREVIEW_KEY, "on");
+    viewportHeight = 3240;
+    const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+    const { client, reads } = renderPage(items);
+    expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await act(async () => {
+      await Bun.sleep(300);
+    });
+    const scroller = screen.getByTestId("issues-across-scroll");
+    expect(lastDrawnIndex()).toBe(79);
+    resize(screen.getByRole("row", { name: "AA-10 Work AA-10" }), 16);
+    await act(async () => {
+      await Bun.sleep(300);
+    });
+    expect(lastDrawnIndex()).toBeGreaterThanOrEqual(80);
+    expect(scroller.scrollTop).toBe(0);
+    expect(reads).toEqual(["?limit=100&offset=0&open=true&sort=rank"]);
+  }));

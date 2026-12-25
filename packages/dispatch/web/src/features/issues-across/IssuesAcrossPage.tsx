@@ -147,21 +147,51 @@ function IssuesAcrossTable({
     state: TABLE_STATE,
     viewKey: "open-rank",
   });
-  const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
-  const lastDrawnBefore = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    const before = lastDrawnBefore.current;
-    lastDrawnBefore.current = lastDrawn;
-    if (lastDrawn === undefined || (before !== undefined && lastDrawn <= before)) return;
+  const { scrollRef } = layout;
+  const { virtualizer } = model;
+  const lastDrawn = virtualizer.getVirtualItems().at(-1)?.index;
+  const nearEnd = useRef<(drawn: number) => void>(() => {});
+  nearEnd.current = (drawn) => {
     if (
       hasMore &&
       !loadingMore &&
       moreError === undefined &&
-      lastDrawn >= rows.length - NEAR_END_ROWS
+      drawn >= rows.length - NEAR_END_ROWS
     ) {
       onLoadMore();
     }
-  }, [hasMore, lastDrawn, loadingMore, moreError, onLoadMore, rows.length]);
+  };
+  const firstDrawSeen = useRef(false);
+  useEffect(() => {
+    if (firstDrawSeen.current || lastDrawn === undefined) return;
+    firstDrawSeen.current = true;
+    nearEnd.current(lastDrawn);
+  }, [lastDrawn]);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    let top = scroller.scrollTop;
+    let drawn = virtualizer.getVirtualItems().at(-1)?.index;
+    let frame: number | undefined;
+    const check = () => {
+      frame = undefined;
+      const nextTop = scroller.scrollTop;
+      const nextDrawn = virtualizer.getVirtualItems().at(-1)?.index;
+      const advanced =
+        nextTop > top && nextDrawn !== undefined && (drawn === undefined || nextDrawn > drawn);
+      top = nextTop;
+      drawn = nextDrawn;
+      if (advanced) nearEnd.current(nextDrawn);
+    };
+    const onScroll = () => {
+      if (frame === undefined) frame = requestAnimationFrame(check);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [scrollRef, virtualizer]);
 
   return (
     <AllInContext.Provider value={issues.length === total}>
