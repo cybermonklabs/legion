@@ -177,7 +177,7 @@ func goodHistory() *resultsHistoryInput {
 				Own:     &historyResult{Issue: "SIDE-1", Commit: histSide, Merge: historySHA(25), Kind: historyResultSideOwn},
 				TakenAt: histAt.Add(5 * time.Second), StoredAt: histAt.Add(6 * time.Second)},
 			{Repo: "acme/widgets", Branch: "main", Tip: histLate0, Kind: historyStepLatePush, Default: true, Issues: []string{"LATE-1"},
-				TakenAt: histAt.Add(27 * time.Second), Until: histAt.Add(28 * time.Second), Overtaken: true},
+				TakenAt: histAt.Add(27 * time.Second), Until: histAt.Add(28 * time.Second), LateRedelivery: true},
 			{Repo: "acme/widgets", Branch: "main", Tip: histLate1, Kind: historyStepLatePush, Default: true, Issues: []string{"LATE-1"},
 				Own:     &historyResult{Issue: "LATE-1", Commit: histOwn1, Merge: historySHA(26), Kind: historyResultMoveOwn},
 				TakenAt: histAt.Add(28 * time.Second), StoredAt: histAt.Add(29 * time.Second)},
@@ -492,7 +492,9 @@ func TestGetSendsChargeOnlyRequestsNamingTheReadIssueBetweenQuietBrackets(t *tes
 }
 
 // Control 1: a results read that answers unread for an expected subject of a whole head's CI
-// fails the line, on either route; a plan that expects no subject leaves it unmeasured.
+// fails the line, on either route. A subject whose CI the answer leaves without a state is no
+// answer about that head's CI: it is missing evidence, as a missing subject is, on one route
+// alone as well. A plan that expects no subject leaves the line unmeasured.
 func TestCIUnreadAtAWholeHeadFails(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{historyRouteV1, historyRouteV2} {
@@ -501,6 +503,13 @@ func TestCIUnreadAtAWholeHeadFails(t *testing.T) {
 		m := wantHistoryState(t, historyMeasuresOf(h), "results.answers.ci_unread_whole_heads", measureFail, "a whole head's CI unread on "+route)
 		if m.Value == nil || *m.Value != 1 || !strings.Contains(m.Reason, histWhole) || !strings.Contains(m.Reason, route) {
 			t.Errorf("results.answers.ci_unread_whole_heads is %+v, want 1 naming the head and %s", m, route)
+		}
+
+		h = goodHistory()
+		h.Answers[historyCaptureHead].Issues[0].Routes[route] = historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-fed", histF1, "at_basis", ""), histCI("")}}
+		m = wantHistoryState(t, historyMeasuresOf(h), "results.answers.ci_unread_whole_heads", measureUnmeasured, "a whole head's subject with no CI state on "+route)
+		if !strings.Contains(m.Reason, histWhole) || !strings.Contains(m.Reason, route) {
+			t.Errorf("results.answers.ci_unread_whole_heads is %+v, want it naming the subject at %s on %s", m, histWhole, route)
 		}
 	}
 	h := goodHistory()
@@ -537,10 +546,11 @@ func TestAnswersThatDifferFromMainFail(t *testing.T) {
 }
 
 // The stale no, judged from the stale push's stored tip until the next move reaches the fake: a
-// read with no stored answer at one tip before and after it answers unknown not_recorded and
-// sends nothing; the first read once the answer is stored answers as main does; a result still
-// unstored at the end fails. Unsettled reads and reads after the interval are not judged; a
-// failed reference or no recorded state leaves the line unmeasured.
+// read with no stored answer at one tip before and after it answers unknown, with the reason the
+// copy's unread row carries (not_recorded for intake's read bound, read_failed for a refused
+// read of GitHub), and sends nothing; the first read once the answer is stored answers as main
+// does; a result still unstored at the end fails. Unsettled reads and reads after the interval
+// are not judged; a failed reference or no recorded state leaves the line unmeasured.
 func TestTheStaleNoLineFailsEachBreach(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -548,7 +558,9 @@ func TestTheStaleNoLineFailsEachBreach(t *testing.T) {
 		fault func(h *resultsHistoryInput)
 		want  measureState
 	}{
-		{"an unstored read that answered read_failed", func(h *resultsHistoryInput) { h.Window.Reads[2].Answer = histStaleAnswer("unknown", "read_failed") }, measureFail},
+		{"an unstored read that answered a reason its state does not give", func(h *resultsHistoryInput) {
+			h.Window.Reads[2].Answer = histStaleAnswer("unknown", "repository_unreadable")
+		}, measureFail},
 		{"an unstored read that answered known", func(h *resultsHistoryInput) { h.Window.Reads[3].Answer = histStaleAnswer("other_commit", "") }, measureFail},
 		{"an unstored read that sent a request", func(h *resultsHistoryInput) {
 			h.Access.Reads["loadgen-results-history/stale/4"] = historyAccessLine{Status: 200, GitHubCalls: new(int64(1))}
@@ -587,6 +599,89 @@ func TestTheStaleNoLineFailsEachBreach(t *testing.T) {
 		if c.name == "a result never restored" && !strings.Contains(m.Reason, h.StaleTip.Until.Sub(h.StaleTip.StoredAt).String()) {
 			t.Errorf("results.stale_no names %q, want the interval's length", m.Reason)
 		}
+	}
+}
+
+// A read with no stored answer must answer unknown with the reason its own stored state gives,
+// read in the copy's order: an unread row names its reason though it carries no on-branch
+// answer (a read_bound row not_recorded, a read_failed row read_failed), and a row that is not
+// unread but holds no answer at the tip (no row at all, no on-branch answer, a comparison
+// against another tip) answers not_recorded. A read answering another of those reasons fails,
+// and readings that disagree on the reason leave the read unsettled, reported, not judged.
+func TestTheStaleNoTakesTheReasonItsStoredStateGives(t *testing.T) {
+	t.Parallel()
+	row := func(unread, comparedTip string, onBranch *bool) *historyStaleState {
+		return &historyStaleState{At: histAt, Tip: histTip, Row: true, OnBranch: onBranch, ComparedTip: comparedTip, UnreadReason: unread}
+	}
+	for _, c := range []struct {
+		name           string
+		before, after  *historyStaleState
+		answer, reason string
+		want           measureState
+	}{
+		{"no row at all", &historyStaleState{At: histAt, Tip: histTip}, &historyStaleState{At: histAt, Tip: histTip}, "unknown", "not_recorded", measurePass},
+		{"intake's read bound", row("read_bound", histTip, nil), row("read_bound", histTip, nil), "unknown", "not_recorded", measurePass},
+		{"a failed read of GitHub", row("read_failed", histTip, nil), row("read_failed", histTip, nil), "unknown", "read_failed", measurePass},
+		{"a failed read answered not_recorded", row("read_failed", histTip, nil), row("read_failed", histTip, nil), "unknown", "not_recorded", measureFail},
+		{"a read bound answered read_failed", row("read_bound", histTip, nil), row("read_bound", histTip, nil), "unknown", "read_failed", measureFail},
+		{"a row compared against another tip", row("", histF1, new(false)), row("", histF1, new(false)), "unknown", "not_recorded", measurePass},
+		{"a row with no on-branch answer", row("", histTip, nil), row("", histTip, nil), "unknown", "not_recorded", measurePass},
+		{"a row holding the answer, answered unknown", row("", histTip, new(false)), row("", histTip, new(false)), "unknown", "not_recorded", measureFail},
+		{"readings that disagree on the reason", row("read_bound", histTip, nil), row("read_failed", histTip, nil), "unknown", "not_recorded", measurePass},
+	} {
+		h := goodHistory()
+		h.Window.Reads[2].StateBefore, h.Window.Reads[2].StateAfter = c.before, c.after
+		h.Window.Reads[2].Answer = histStaleAnswer(c.answer, c.reason)
+		wantHistoryState(t, historyMeasuresOf(h), "results.stale_no", c.want, c.name)
+	}
+}
+
+// The fake's log is bounded: it holds every comparison, whatever its age, and drops the oldest
+// requests of the other classes, counting them since it started. A drop costs the census and
+// the late-push control nothing, which both say in their reason. For the serial charging, what
+// decides is the sequence census of each read's own span, not that lifetime count: a span whose
+// sequences run unbroken lost nothing and is charged, though the fake dropped much earlier and
+// though the span holds comparisons alone or no other class at all; a span missing a sequence
+// lost a row the charging would have read, and leaves the per-dependency lines unmeasured
+// naming the gap.
+func TestTheChargedReadsFollowTheirSpansSequencesNotTheFakesDropCount(t *testing.T) {
+	t.Parallel()
+	h := goodHistory()
+	h.Window.RequestsDropped = 4
+	ms := historyMeasuresOf(h)
+	for _, id := range []string{"results.get.comparison_census", "results.moves.late_push"} {
+		m := wantHistoryState(t, ms, id, measurePass, "the fake dropped requests of other classes")
+		if !strings.Contains(m.Reason, "dropped 4 requests") || !strings.Contains(m.Reason, "every comparison") {
+			t.Errorf("%s is %+v, want it naming the 4 dropped requests and the comparisons the fake keeps", id, m)
+		}
+	}
+	wantHistoryState(t, ms, "results.get.sends.ci", measurePass, "a drop the capture's own spans do not show")
+
+	h = goodHistory()
+	head := h.Answers[historyCaptureHead]
+	head.RequestsDropped = 40_000
+	for i := range head.Requests {
+		head.Requests[i].Class = historyCompareClass
+	}
+	h.Answers[historyCaptureHead] = head
+	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measurePass, "spans of comparisons alone after an older drop")
+
+	h = goodHistory()
+	head = h.Answers[historyCaptureHead]
+	head.RequestsDropped = 40_000
+	head.Requests[0].Class = historyCompareClass
+	h.Answers[historyCaptureHead] = head
+	wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measurePass, "a span whose first row is the retained comparison")
+
+	h = goodHistory()
+	head = h.Answers[historyCaptureHead]
+	head.RequestsDropped = 40_000
+	span := *h.Answers[historyCaptureHead].Reads[0].Serial
+	head.Requests = slices.Delete(slices.Clone(head.Requests), 1, 2)
+	h.Answers[historyCaptureHead] = head
+	m := wantHistoryState(t, historyMeasuresOf(h), "results.get.sends.ci", measureUnmeasured, "a span missing one of its sequences")
+	if !strings.Contains(m.Reason, "1 of them gone") || !strings.Contains(m.Reason, fmt.Sprintf("requests %d to %d", span.BeforeFrom+1, span.AfterTo)) {
+		t.Errorf("results.get.sends.ci is %+v, want it naming the one row gone from the span of the fake's requests %d to %d", m, span.BeforeFrom+1, span.AfterTo)
 	}
 }
 
@@ -707,7 +802,7 @@ func historyMovesFixture() (resultsHistoryPlan, map[string]string) {
 // of its tip and the next move reaching the fake: an own result that answers off the branch then
 // fails; one that was not no before the move, or that no read of each route saw, leaves the line
 // unmeasured; reads between the fake's move and the store, and after the next move, are not
-// judged; an overtaken move is excluded.
+// judged; the planned late redelivery, which the plan gives no result of its own, is excluded.
 func TestTheMovesLineJudgesEachDefaultMoveByItsOwnResult(t *testing.T) {
 	t.Parallel()
 	offBranch := func(id int64, route string, at time.Time) historyRead {
@@ -735,9 +830,9 @@ func TestTheMovesLineJudgesEachDefaultMoveByItsOwnResult(t *testing.T) {
 				return r.Class == historyReadMoved && r.Issue == "FED-1" && r.Route == historyRouteV2
 			})
 		}, measureUnmeasured},
-		{"a move Dispatch never stored and nothing overtook", func(h *resultsHistoryInput) { h.Moves[3].StoredAt = time.Time{} }, measureUnmeasured},
+		{"a stored move whose tip branch_tips never named", func(h *resultsHistoryInput) { h.Moves[3].StoredAt = time.Time{} }, measureUnmeasured},
 		{"a move with no own result", func(h *resultsHistoryInput) { h.Moves[0].Own = nil }, measureUnmeasured},
-		{"an overtaken move with no own result", func(h *resultsHistoryInput) { h.Moves[2].Own = nil }, measurePass},
+		{"the planned late redelivery, which has no own result", func(h *resultsHistoryInput) { h.Moves[2].Own = nil }, measurePass},
 		{"no move the fake took", func(h *resultsHistoryInput) {
 			h.MovesUnread = resultsHistoryWindowFile + " holds no move the fake took"
 		}, measureUnmeasured},
@@ -768,6 +863,9 @@ func TestTheLatePushControlNeedsEachObservation(t *testing.T) {
 			h.Answers[historyCaptureMain].Issues[5].Routes[historyRouteV1] = historyRouteAnswer{Status: 200, Checks: []historyCheck{histAfter("r-late", histLate0, "other_commit", "")}}
 		}, measureFail},
 		{"no request log", func(h *resultsHistoryInput) { h.Window.Requests = nil }, measureUnmeasured},
+		{"the request log read failed", func(h *resultsHistoryInput) {
+			h.Window.Requests, h.Window.RequestsUnread = nil, "the fake's request log of the window: Get \"/_githubfake/requests?after=12\": answered 500"
+		}, measureUnmeasured},
 		{"every branch_tips reading failed", func(h *resultsHistoryInput) {
 			for i := range h.Window.LatePush.Tips {
 				h.Window.LatePush.Tips[i] = historyTipReading{At: histAt, Error: "timeout"}
@@ -845,6 +943,9 @@ func TestTheComparisonCensusMatchesEachClaimInTheFakesLog(t *testing.T) {
 		{"a skew above the tolerance", func(h *resultsHistoryInput) { h.Window.Skew[0].Date = histAt.Add(3 * time.Second) }, measureUnmeasured},
 		{"no clock reading", func(h *resultsHistoryInput) { h.Window.Skew = nil }, measureUnmeasured},
 		{"no request log", func(h *resultsHistoryInput) { h.Window.Requests = nil }, measureUnmeasured},
+		{"the request log read failed", func(h *resultsHistoryInput) {
+			h.Window.Requests, h.Window.RequestsUnread = nil, "the fake's request log of the window: Get \"/_githubfake/requests?after=12\": answered 500"
+		}, measureUnmeasured},
 		{"no GET in the window", func(h *resultsHistoryInput) { h.Access.Get.InWindow, h.Access.Get.Claims = 0, nil }, measureUnmeasured},
 		{"no claim", func(h *resultsHistoryInput) { h.Access.Get.Claims = nil }, measurePass},
 	} {
@@ -1001,11 +1102,11 @@ func TestJudgeInputReadsTheResultsHistoryPart(t *testing.T) {
 	for _, m := range h.Moves {
 		byTip[m.Tip] = m
 	}
-	if m := byTip[histTip]; !m.Default || m.Own == nil || m.Own.Commit != histF1 || !m.TakenAt.Equal(histAt.Add(-2*time.Second)) || m.Overtaken {
-		t.Errorf("the push's move is %+v, want the default branch's, its own result, taken at the fake's time", m)
+	if m := byTip[histTip]; !m.Default || m.Own == nil || m.Own.Commit != histF1 || !m.TakenAt.Equal(histAt.Add(-2*time.Second)) || m.LateRedelivery {
+		t.Errorf("the push's move is %+v, want the default branch's, its own result, taken at the fake's time and judged, not left out", m)
 	}
-	if m := byTip[histLate0]; !m.Overtaken || !m.StoredAt.IsZero() {
-		t.Errorf("the late push's move is %+v, want overtaken: never stored, and the later push stored", m)
+	if m := byTip[histLate0]; !m.LateRedelivery || m.Own != nil || !m.StoredAt.IsZero() {
+		t.Errorf("the late push's move is %+v, want the planned late redelivery: the plan gives it no result of its own, and branch_tips never named it", m)
 	}
 	if got := h.Access.Get; got.Lines != 4 || got.Routes[historyRouteV1] != 3 || got.Routes[historyRouteV2] != 1 || got.Differing != 1 || got.NonComparison != 1 || !strings.Contains(got.First, "dispatch/1.0") {
 		t.Errorf("the results GET lines sum to %+v, want 4 lines of the build under test (3 of v1), 1 that sent a request no comparison", got)

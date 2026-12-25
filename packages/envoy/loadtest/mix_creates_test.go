@@ -116,7 +116,7 @@ func TestAReplayedSpecCarriesACopiedSpecsText(t *testing.T) {
 			rng := rand.New(rand.NewPCG(3, 9))
 			var req mixRequest
 			for range 64 {
-				if req = d.draw(rng); req.body.(map[string]any)["spec"] == source {
+				if req, _ = d.draw(rng); req.body.(map[string]any)["spec"] == source {
 					break
 				}
 			}
@@ -189,7 +189,8 @@ func TestTheReplaysCreatesTakeEachCopiedSpecOnceBeforeAnyTwice(t *testing.T) {
 		last = d
 		wg.Go(func() {
 			for seed := range uint64(arrivals) {
-				for _, req := range d.drawCopies(seed) {
+				reqs, _ := d.drawCopies(seed)
+				for _, req := range reqs {
 					spec, _ := req.body.(map[string]any)["spec"].(string)
 					drawn <- spec
 				}
@@ -207,7 +208,8 @@ func TestTheReplaysCreatesTakeEachCopiedSpecOnceBeforeAnyTwice(t *testing.T) {
 	if len(seen) != len(pools.specs) {
 		t.Fatalf("%d creates carried %d distinct specs, want the pool's %d", drawers*arrivals*copies, len(seen), len(pools.specs))
 	}
-	if spec, _ := last.drawCopies(arrivals)[0].body.(map[string]any)["spec"].(string); seen[spec] == 0 {
+	lastCopies, _ := last.drawCopies(arrivals)
+	if spec, _ := lastCopies[0].body.(map[string]any)["spec"].(string); seen[spec] == 0 {
 		t.Errorf("the create after the pool's 20 carried %q, a spec of none of them", spec)
 	}
 }
@@ -306,7 +308,7 @@ func TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid(t *testing.T) {
 	refused, controls := 0, 0
 	var seeds, seedRefusals int
 	for range 30 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		control := req
 		control.body = maps.Clone(req.body.(map[string]any))
 		delete(control.body.(map[string]any), "force")
@@ -376,7 +378,7 @@ func TestTheReplaysCreatesAskForForceAtTheDaysShare(t *testing.T) {
 	forced := 0
 	const draws = 400
 	for range draws {
-		if d.draw(r).body.(map[string]any)["force"] == true {
+		if req, _ := d.draw(r); req.body.(map[string]any)["force"] == true {
 			forced++
 		}
 	}
@@ -385,7 +387,7 @@ func TestTheReplaysCreatesAskForForceAtTheDaysShare(t *testing.T) {
 	}
 	refused := 0
 	for range 40 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		status := c.send(t, mr, req)
 		switch {
 		case req.body.(map[string]any)["force"] == true && status/100 != 2:

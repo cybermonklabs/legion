@@ -17,7 +17,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	_ "unsafe"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -485,7 +484,7 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 		const rulesetClass = "GET /repos/{owner}/{repo}/rulesets/{id}"
 		before := countsOf(t, base)
-		if err := sweepGitHubReadiness(reconcile, ctx); err != nil {
+		if err := reconcile.SweepGitHubReadiness(ctx); err != nil {
 			t.Fatalf("the readiness sweep of %s over the fake: %v; it logged %s", swept, err, logged.String())
 		}
 		if sum(countsOf(t, base).Requests[rulesetClass]) == sum(before.Requests[rulesetClass]) {
@@ -549,9 +548,6 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 	})
 }
-
-//go:linkname sweepGitHubReadiness github.com/sjawhar/envoy/internal/dispatch/delivery.(*WindowReconcile).sweepGitHubReadiness
-func sweepGitHubReadiness(*delivery.WindowReconcile, context.Context) error
 
 func appClient(t *testing.T, base string, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -118,6 +120,73 @@ var serverStartLoops = map[string]string{
 	"webhookSweeper: redeliver.OpenState":                                "NATS connection upkeep",
 }
 
+var serverLeaseLoops = map[string]string{
+	"settlement resumption":                "settlement resumption",
+	"search term statistics":               "term statistics refresh",
+	"reference excerpts":                   "reference excerpt reconciliation",
+	"document compaction":                  "compaction sweep",
+	"edit notices":                         "edit notices",
+	"HNSW freeze":                          "HNSW freeze",
+	"block index":                          "block index reconciliation",
+	"refs forms":                           "refs forms reconciliation",
+	"issue ask repair":                     "issue ask repair",
+	"webhook redelivery":                   "webhook redelivery sweep",
+	"CI reconcile":                         "CI reconcile",
+	"merge window reconcile":               "merge window reconcile",
+	"merge window GitHub readiness repair": "merge window GitHub readiness repair",
+	"merge window GitHub readiness sweep":  "merge window GitHub readiness sweep",
+	"merge window":                         "merge window",
+	"CI verify":                            "CI verify",
+	"architecture import":                  "architecture import",
+	"delivery reconcile":                   "delivery reconcile",
+	"maintenance sweep":                    "maintenance sweep",
+	"process registry prune":               "registry prune",
+	"embeddings project key fill":          "embedding project-key fill",
+	"meaning vectors fill":                 "meaning vectors fill",
+	"search items fill":                    "search items fill",
+	"text tree fill":                       "display tree fill",
+	"check states":                         "check states settler",
+	"boot repairs":                         "boot repairs",
+	"Legion facts":                         "Legion facts",
+}
+
+func serverLeases(dir string) (map[string][]string, error) {
+	fset := token.NewFileSet()
+	files, err := gosource.ParseDir(fset, dir, gosource.BuildSelected)
+	if err != nil {
+		return nil, err
+	}
+	leases := map[string][]string{}
+	for _, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || err != nil {
+				return err == nil
+			}
+			if fn, named := call.Fun.(*ast.Ident); !named || fn.Name != "reserve" {
+				return true
+			}
+			p := fset.Position(call.Pos())
+			at := filepath.Base(p.Filename) + ":" + strconv.Itoa(p.Line)
+			var lit *ast.BasicLit
+			if len(call.Args) == 1 {
+				lit, _ = call.Args[0].(*ast.BasicLit)
+			}
+			if lit == nil || lit.Kind != token.STRING {
+				err = fmt.Errorf("%s: reserve takes a lease named by something other than one string literal", at)
+				return false
+			}
+			var name string
+			if name, err = strconv.Unquote(lit.Value); err != nil {
+				return false
+			}
+			leases[name] = append(leases[name], at)
+			return true
+		})
+	}
+	return leases, err
+}
+
 var backgroundDrains = []struct {
 	name, loop, pkg, function string
 }{
@@ -183,17 +252,37 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 			t.Errorf("serverStartLoops names %s (%s), which no start of %s holds", key, loop, serverCommand)
 		}
 	}
+	leases, err := serverLeases(serverCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leases) < len(serverLeaseLoops)/2 {
+		t.Fatalf("UNKNOWN: %s reserves %d leases by this reading, under half of the %d serverLeaseLoops names, so the reading missed them", serverCommand, len(leases), len(serverLeaseLoops))
+	}
+	for _, name := range slices.Sorted(maps.Keys(leases)) {
+		loop, ok := serverLeaseLoops[name]
+		if !ok {
+			t.Errorf("%v: %s reserves the lease %q, which serverLeaseLoops names no loop of: name its loop there, and class the loop in background_loops.go", leases[name], serverCommand, name)
+			continue
+		}
+		started[loop] = append(started[loop], leases[name]...)
+	}
+	for name, loop := range serverLeaseLoops {
+		if leases[name] == nil {
+			t.Errorf("serverLeaseLoops names the lease %q (%s), which %s does not reserve", name, loop, serverCommand)
+		}
+	}
 	for _, loop := range slices.Sorted(maps.Keys(started)) {
 		switch of := classes[loop]; {
 		case len(of) == 0 || len(of) == 1 && of[0] == "":
-			t.Errorf("%s, started at %v, has no class: give it a raise, the phase that raises it, or why it is out of R20 (background_loops.go)", loop, started[loop])
+			t.Errorf("%s, started or leased at %v, has no class: give it a raise, the phase that raises it, or why it is out of R20 (background_loops.go)", loop, started[loop])
 		case len(of) > 1:
 			t.Errorf("%s has %d classes in background_loops.go, %q: a loop has exactly one", loop, len(of), of)
 		}
 	}
 	for _, loop := range slices.Sorted(maps.Keys(classes)) {
 		if started[loop] == nil {
-			t.Errorf("background_loops.go classes %s, which no start of %s starts", loop, serverCommand)
+			t.Errorf("background_loops.go classes %s, which no start or lease of %s names", loop, serverCommand)
 		}
 	}
 	reasons := map[string]string{}

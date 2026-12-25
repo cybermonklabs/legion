@@ -286,17 +286,21 @@ type historyTry struct {
 }
 
 type historyWindowRecord struct {
-	Schema   int                              `json:"schema"`
-	Started  time.Time                        `json:"started"`
-	Ended    time.Time                        `json:"ended"`
-	Steps    []historyStepRun                 `json:"steps"`
-	Results  []historyWrite                   `json:"results"`
-	Reads    []historyRead                    `json:"reads"`
-	Rules    map[string]githubfake.RuleCounts `json:"rules"`
-	Moves    []githubfake.MoveRecord          `json:"moves"`
-	LatePush *historyLatePush                 `json:"late_push,omitempty"`
-	Requests []githubfake.RequestRecord       `json:"requests"`
-	Skew     []historySkew                    `json:"skew"`
+	Schema          int                              `json:"schema"`
+	Started         time.Time                        `json:"started"`
+	Ended           time.Time                        `json:"ended"`
+	Steps           []historyStepRun                 `json:"steps"`
+	Results         []historyWrite                   `json:"results"`
+	Reads           []historyRead                    `json:"reads"`
+	Rules           map[string]githubfake.RuleCounts `json:"rules"`
+	Moves           []githubfake.MoveRecord          `json:"moves"`
+	LatePush        *historyLatePush                 `json:"late_push,omitempty"`
+	Requests        []githubfake.RequestRecord       `json:"requests"`
+	RequestsUnread  string                           `json:"requests_unread,omitempty"`
+	RequestsFrom    int64                            `json:"requests_from,omitempty"`
+	RequestsSeq     int64                            `json:"requests_seq,omitempty"`
+	RequestsDropped int64                            `json:"requests_dropped,omitempty"`
+	Skew            []historySkew                    `json:"skew"`
 }
 
 type historyStepRun struct {
@@ -353,13 +357,15 @@ const (
 )
 
 type historyAnswers struct {
-	Schema   int                        `json:"schema"`
-	Label    string                     `json:"label"`
-	Build    string                     `json:"build"`
-	At       time.Time                  `json:"at"`
-	Issues   []historyIssueAnswers      `json:"issues"`
-	Reads    []historyRead              `json:"reads"`
-	Requests []githubfake.RequestRecord `json:"requests,omitempty"`
+	Schema          int                        `json:"schema"`
+	Label           string                     `json:"label"`
+	Build           string                     `json:"build"`
+	At              time.Time                  `json:"at"`
+	Issues          []historyIssueAnswers      `json:"issues"`
+	Reads           []historyRead              `json:"reads"`
+	Requests        []githubfake.RequestRecord `json:"requests,omitempty"`
+	RequestsDropped int64                      `json:"requests_dropped,omitempty"`
+	RequestsFrom    int64                      `json:"requests_from,omitempty"`
 }
 
 type historyIssueAnswers struct {

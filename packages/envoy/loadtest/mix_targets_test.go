@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type targetCopy struct {
@@ -78,7 +80,11 @@ func writeTargetCopy(t *testing.T) targetCopy {
 func (c targetCopy) drawn(t *testing.T, method, route, caller string, statuses map[string]float64) (*mixRun, mixRequest) {
 	t.Helper()
 	mr, d := c.drawer(t, method, route, caller, statuses)
-	return mr, d.draw(rand.New(rand.NewPCG(3, 9)))
+	req, ok := d.draw(rand.New(rand.NewPCG(3, 9)))
+	if !ok {
+		t.Fatalf("%s %s drew no target", method, route)
+	}
+	return mr, req
 }
 
 func (c targetCopy) drawer(t *testing.T, method, route, caller string, statuses map[string]float64) (*mixRun, *mixDrawer) {
@@ -387,7 +393,7 @@ func TestTheReplaysWorkflowWritesMoveTheirRecords(t *testing.T) {
 			r := rand.New(rand.NewPCG(5, 7))
 			var sent string
 			for i := range w.sends {
-				req := d.draw(r)
+				req, _ := d.draw(r)
 				before := c.value(t, events)
 				status := c.send(t, mr, req)
 				after := c.value(t, events)
@@ -434,7 +440,7 @@ func TestTheReplaysRetroRunsFeedItsRatings(t *testing.T) {
 	r := rand.New(rand.NewPCG(11, 13))
 	drawOf := func(route string) mixRequest {
 		for range 400 {
-			if req := d.draw(r); req.entry.Route == route && !req.idle {
+			if req, ok := d.draw(r); req.entry.Route == route && ok {
 				return req
 			}
 		}
@@ -454,11 +460,11 @@ func TestTheReplaysRetroRunsFeedItsRatings(t *testing.T) {
 	t.Logf("the copy's retro: %s", rate())
 	idle := 0
 	for range 40 {
-		req := d.draw(r)
+		req, ok := d.draw(r)
 		if req.entry.Route != rating {
 			continue
 		}
-		if req.idle {
+		if !ok {
 			idle++
 			continue
 		}
@@ -481,6 +487,32 @@ func TestTheReplaysRetroRunsFeedItsRatings(t *testing.T) {
 	t.Logf("the fed run: %s", rate())
 }
 
+// TestTheReplaysTargetLoadRefusesAnItemNotOfItsRoutesShape: the replay reads each item's held
+// value once, as it loads the copy's pools, into the shape its route's writes read. A plan whose
+// generation is no number fails the load, naming the plan's route and the plan, where the replay
+// sent before the next run of that plan at generation 1, a number the plan never held. The control
+// is the same copy before the plan's generation changed, whose plans load.
+func TestTheReplaysTargetLoadRefusesAnItemNotOfItsRoutesShape(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writeWorkflowCopy(t, c)
+	const plans = "PUT /api/v1/issues/{key}/plans/{id}"
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{targetRoute(plans, accesslog.KindSession, landing)}}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}},
+		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}}
+	if _, err := prepareAsTheRunDoes(t, c.database, doc, rec); err != nil {
+		t.Fatalf("UNKNOWN: the copy's plans load with %v before the plan's generation changes", err)
+	}
+	if _, err := c.database.Pool.Exec(context.Background(), `update workflow_nodes set attributes = jsonb_set(attributes, '{generation}', '"one"')
+		where kind = 'plan' and id = $1`, workflowDefaultPlan); err != nil {
+		t.Fatal(err)
+	}
+	_, err := prepareAsTheRunDoes(t, c.database, doc, rec)
+	if err == nil || !strings.Contains(err.Error(), plans) || !strings.Contains(err.Error(), workflowDefaultPlan) {
+		t.Errorf(`a copy holding plan %s at generation "one" loaded its plans with %v, want a refusal naming %s and the plan`, workflowDefaultPlan, err, plans)
+	}
+}
+
 // TestTheReplaysOncePoolsRefillFromTheCopy: once the copy's open questions are answered, the
 // replay draws no answer of an answered question: an answer then goes out on no item and asks the
 // run to read the pool again. The read finds the question an ask opened since, and the next
@@ -495,8 +527,8 @@ func TestTheReplaysOncePoolsRefillFromTheCopy(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 7))
 	answered := 0
 	for range 12 {
-		req := d.draw(r)
-		if req.idle {
+		req, ok := d.draw(r)
+		if !ok {
 			continue
 		}
 		if now := c.value(t, state, pathID(route, req.path)); now != "open" {
@@ -514,13 +546,13 @@ func TestTheReplaysOncePoolsRefillFromTheCopy(t *testing.T) {
 	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-2/asks", "", map[string]any{"question": "Which drain runs next?", "urgency": "low",
 		"options": options, "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
 	asked := c.value(t, `select id::text from asks where kind = 'question' and state = 'open'`)
-	if req := d.draw(r); !req.idle {
+	if req, ok := d.draw(r); ok {
 		t.Fatalf("before the pool was read again the replay drew POST %s", req.path)
 	}
 	mr.refillTargets(context.Background(), c.url)
-	req := d.draw(r)
-	if req.idle || pathID(route, req.path) != asked {
-		t.Fatalf("after the pool was read again the replay drew %q (idle %t), want an answer of %s", req.path, req.idle, asked)
+	req, ok := d.draw(r)
+	if !ok || pathID(route, req.path) != asked {
+		t.Fatalf("after the pool was read again the replay drew %q (a target %t), want an answer of %s", req.path, ok, asked)
 	}
 	if status := c.send(t, mr, req); status/100 != 2 || c.value(t, state, asked) == "open" {
 		t.Errorf("POST %s was answered %d and left the question %s", req.path, status, c.value(t, state, asked))
@@ -583,7 +615,7 @@ func TestTheReplaysHolderAndGateWritesChangeTheirRecords(t *testing.T) {
 		r := rand.New(rand.NewPCG(5, 7))
 		var req mixRequest
 		for i := range 4 {
-			req = d.draw(r)
+			req, _ = d.draw(r)
 			key := strings.Split(req.path, "/")[4]
 			before := c.value(t, w.state, key)
 			status := c.send(t, mr, req)
@@ -618,12 +650,17 @@ func writeResultCopy(t *testing.T, c targetCopy) {
 // TestTheReplaysResultsNameACheckOfTheirIssue: a result names a check of a Verification document
 // of its issue, at a commit, with the evidence its kind needs (a before_merge pass names its
 // negative control): the replay draws a check a session's result recorded on an open issue and
-// sends that result's evidence, and the result lands and adds a result of the issue; its dry run
-// is answered 200 and adds none. The control is the body the replay sent before, naming check
-// "check" at a commit of its marker: refused, adding nothing.
+// sends that result's evidence, and the result lands, adds a result of the issue and is counted
+// committed once by the commit trigger (db_count 1), not lost; its dry run is answered 200 and
+// adds none. The control is the body the replay sent before, naming check "check" at a commit of
+// its marker: refused, adding nothing.
 func TestTheReplaysResultsNameACheckOfTheirIssue(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
+	ctx := context.Background()
+	if _, err := c.database.Pool.Exec(ctx, commitTriggerSQL); err != nil {
+		t.Fatal(err)
+	}
 	writeResultCopy(t, c)
 	results := `select count(*)::text from check_results where issue_key = $1`
 	for _, w := range []struct {
@@ -648,6 +685,240 @@ func TestTheReplaysResultsNameACheckOfTheirIssue(t *testing.T) {
 		status := c.send(t, mr, req)
 		if after := c.value(t, results, key); status != w.status || (after != before) != w.recorded {
 			t.Errorf("POST %s %v was answered %d and moved %s's results from %s to %s, want %d and a result %t", req.path, req.body, status, key, before, after, w.status, w.recorded)
+		}
+		if !w.recorded {
+			continue
+		}
+		commits, err := readCommits(ctx, c.url, 7159, mr.markers())
+		if err != nil {
+			t.Fatal(err)
+		}
+		eff := mr.effects(7159, commits, mixFrames{})
+		if len(eff.Writes) != 1 || eff.Writes[0].DBCount != 1 {
+			t.Errorf("the recorded result's effects writes are %+v (commit rows %+v), want one committed once (db_count 1)", eff.Writes, commits)
+		}
+		wantEffect(t, effectsMeasuresByID(t, eff), measureEffectsLost, measurePass, 0)
+	}
+}
+
+// TestTheReplaysResultsNameTheirCheckByItsDocument: a check's block id is unique within its
+// Verification document, not over the issue and its ancestors, whose documents the server
+// resolves a bare id over. With ED-2 a child of ED-1 and each holding a Verification document
+// with check c1, the replay's result of ED-2 names the check by its document's reference and
+// lands. The control is the bare id the replay sent before, which the server refuses as
+// ambiguous.
+func TestTheReplaysResultsNameTheirCheckByItsDocument(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writer := map[string]any{"kind": "session", "id": "ses-writer"}
+	editTestOK(t, c.handler, http.MethodPatch, "/api/v1/issues/ED-2", "alice", map[string]any{"parent": "ED-1"})
+	for _, key := range []string{"ED-1", "ED-2"} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", "", map[string]any{"name": "verification.md", "content": resultCheckDocument, "actor": writer})
+	}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-2/results", "", map[string]any{"check": "dispatch://ED-2/artifact/verification-md#b-c1",
+		"commit": strings.Repeat("ab", 20), "verdict": "pass", "negative_control": "Drop the read's route: it answers 404.", "observed": "It answered 200.", "actor": writer})
+	results := `select count(*)::text from check_results where issue_key = 'ED-2'`
+	mr, req := c.drawn(t, http.MethodPost, "/api/v1/issues/{key}/results", accesslog.KindSession, landing)
+	control := req
+	control.body = maps.Clone(req.body.(map[string]any))
+	control.body.(map[string]any)["check"] = "c1"
+	before := c.value(t, results)
+	code := c.send(t, mr, control)
+	if after := c.value(t, results); code/100 != 4 || after != before {
+		t.Errorf("the control POST %s naming the bare check c1 was answered %d and moved ED-2's results from %s to %s, want 4xx and none", control.path, code, before, after)
+	}
+	status := c.send(t, mr, req)
+	if after := c.value(t, results); req.path != "/api/v1/issues/ED-2/results" || status != http.StatusCreated || after == before {
+		t.Errorf("POST %s naming check %v was answered %d and moved ED-2's results from %s to %s, want 201 and a result", req.path, req.body.(map[string]any)["check"], status, before, after)
+	}
+}
+
+// TestTheReplaysSecondRunOnOneDatabaseWritesNewRecords: the pre-window phase and the window are
+// two loadgen processes on one database, each counting a record's uses from zero. A run's new
+// plan, new step run and holder replacement are its own: of two setups with their own nonces on
+// one database, each drawing the same record first, the second's write lands and appends an
+// event as the first's does. The control is the first setup's write, which appends its event.
+func TestTheReplaysSecondRunOnOneDatabaseWritesNewRecords(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writeWorkflowCopy(t, c)
+	events := `select count(*)::text from events`
+	for _, w := range []struct {
+		route  string
+		spread mixKeySpread
+	}{
+		{"/api/v1/issues/{key}/plans/{id}", spreadOf("id", []string{workflowDefaultPlan})},
+		{"/api/v1/issues/{key}/steps/{id}", spreadOf("id", []string{workflowEndedStep})},
+		{"/api/v1/issues/{key}/role-holders", spreadOf("key", []string{"ED-1"})},
+	} {
+		for run, nonce := range []int64{314159265, 271828182} {
+			route := targetRoute(http.MethodPut+" "+w.route, accesslog.KindSession, landing)
+			route.Keys = []mixKeySpread{w.spread}
+			mr, d := c.drawerFor(t, route)
+			d.nonce = nonce
+			req, ok := d.draw(rand.New(rand.NewPCG(5, 7)))
+			if !ok {
+				t.Fatalf("setup %d drew no %s", run+1, w.route)
+			}
+			before := c.value(t, events)
+			status := c.send(t, mr, req)
+			if after := c.value(t, events); status != http.StatusOK || after == before {
+				t.Errorf("setup %d's PUT %s %v was answered %d and moved the events from %s to %s, want 200 and an event", run+1, req.path, req.body, status, before, after)
+			}
+		}
+	}
+}
+
+// TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent: on a copy at multiple 10, a once-only
+// pool runs out once its items are written: the answers of the copy's two open questions in each
+// replica. A question an ask opens since has no replica twin of the copy's derived id, so a read
+// of the pool again holds none of it. Every arrival of the window after that is offered, sent
+// on no item and counted unsent, and the route is unmeasured. The control is the twenty answers
+// before, each sent and landing.
+func TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, c.database), copyOptions{Multiple: 10, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := targetRoute("POST /api/v1/asks/{id}/answer", mixPersonKind, landing)
+	route.RequestsPerDay = 40 * 86400
+	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, *rec)
+	r := rand.New(rand.NewPCG(5, 7))
+	answered := 0
+	for range 40 {
+		req, ok := d.draw(r)
+		if !ok {
+			break
+		}
+		if status := c.send(t, mr, req); status/100 != 2 {
+			t.Fatalf("POST %s was answered %d", req.path, status)
+		}
+		answered++
+	}
+	if answered != 20 {
+		t.Fatalf("the replay answered %d questions before its pool ran out, want the copy's 2 open ones in each of 10 replicas", answered)
+	}
+	options := []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which drain runs next?", "urgency": "low",
+		"options": options, "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
+	mr.refillTargets(ctx, c.url)
+	st := &step{cfg: runConfig{rngSeed: 1, duration: time.Second}, lg: newLogger("test", io.Discard), ids: mr.setup.sessionIDs()}
+	st.cfg.ep.pg = c.url
+	st.mix = mr
+	st.openWindow(time.Now())
+	load, done := st.runMix(ctx, newAPI(c.server.URL, mixAgentToken, 4), &population{requestStream: requestStream})
+	testwait.Receive(t, "the run's window to end", done)
+	e := mr.record(load.recs.snapshot(), nil, nil, mixSocketCounts{}).Entries[0]
+	if e.Offered == 0 || e.Sent != 0 || e.Unsent != e.Offered-e.Dropped || !e.Unmeasured {
+		t.Errorf("after the pool ran out the window offered %d answers, sent %d, left %d unsent and dropped %d (unmeasured %t), want every arrival offered and unsent",
+			e.Offered, e.Sent, e.Unsent, e.Dropped, e.Unmeasured)
+	}
+}
+
+// TestTheReplaysTargetsAreOnesTheDrawnCredentialWrites: a project that records proven sessions
+// takes holders only on a credential that proves its session, and the deployment's shared token,
+// like a person who is no member, reads no private project's document, question, result or
+// comment. Holder writes on the shared token draw no issue of such a project or of a private one;
+// edits, retractions and comment edits on the shared token and a person's answers draw no item of
+// a private project, and neither do the answers and retractions drawn as the day's refusals: none
+// of forty draws, or of the draws until a once-only pool runs out, names one, and the first three
+// that land are answered 2xx. A copy whose only such items are private leaves each of those routes
+// with no target, which the plan refuses by name.
+func TestTheReplaysTargetsAreOnesTheDrawnCredentialWrites(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	for _, p := range []struct{ key, name string }{{"PV", "Proven"}, {"PR", "Private"}} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": p.key, "name": p.name})
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": p.key, "title": "Hold the line", "spec": "# Spec\n\nThe service reads the queue.\n"})
+	}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+c.specOf(t, "PR-1")+"/edits", "alice",
+		map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}})
+	writer := map[string]any{"kind": "session", "id": "ses-writer"}
+	options := []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}
+	for _, question := range []string{"Which queue is private?", "Which lane is private?"} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/PR-1/asks", "", map[string]any{"question": question, "urgency": "low", "options": options, "actor": writer})
+	}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/asks/"+c.value(t, `select min(id::text) from asks where issue_key = 'PR-1'`)+"/answer", "alice",
+		map[string]any{"expected_edited_at": nil, "selected": []string{"Yes"}})
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/PR-1/comments", "", map[string]any{"body": "A session's private comment.", "actor": writer})
+	for _, session := range []string{"ses-private", "ses-private-retracted"} {
+		id := c.value(t, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+			role, commit_sha, verdict, session, actor) values ('PR-1', 'PR-1', $1::uuid, 'check-1', 1, 'sha', 'tester', repeat('f', 40), 'pass', $2, jsonb_build_object('kind', 'session', 'id', $2::text))
+			returning id::text`, c.specOf(t, "PR-1"), session)
+		if session != "ses-private-retracted" {
+			continue
+		}
+		if _, err := c.database.Pool.Exec(ctx, `insert into check_result_retractions (result_id, reason, session, actor) values ($1, 'wrong', $2, jsonb_build_object('kind', 'session', 'id', $2::text))`, id, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stmt := range []string{`update projects set proven_sessions = true where key = 'PV'`, `update projects set visibility = 'private', owner = 'alice' where key = 'PR'`} {
+		if _, err := c.database.Pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}, {Project: "PV", Issues: 1}, {Project: "PR", Issues: 1}},
+		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}}
+	private := strings.Split(c.value(t, `select string_agg(id, ',') from (select id::text from artifacts where issue_key = 'PR-1'
+		union all select id::text from asks where issue_key = 'PR-1' union all select id::text from comments where issue_key = 'PR-1'
+		union all select id::text from check_results where issue_key = 'PR-1') items (id)`), ",")
+	names := func(path string) bool {
+		return strings.Contains(path, "/PV-") || strings.Contains(path, "/PR-") || slices.ContainsFunc(private, func(id string) bool { return strings.Contains(path, id) })
+	}
+	const answers, retractions = "POST /api/v1/asks/{id}/answer", "POST /api/v1/results/{id}/retract"
+	for _, w := range []struct {
+		mount, caller  string
+		refusals, once bool
+	}{
+		{answers, mixPersonKind, true, false},
+		{retractions, accesslog.KindSession, true, false},
+		{"PUT /api/v1/issues/{key}/role-holders", accesslog.KindSession, false, false},
+		{"POST /api/v1/artifacts/{id}/edits", accesslog.KindSession, false, false},
+		{answers, mixPersonKind, false, true},
+		{retractions, accesslog.KindSession, false, true},
+		{"PATCH /api/v1/comments/{id}", accesslog.KindSession, false, false},
+	} {
+		statuses := landing
+		if w.refusals {
+			statuses = refused
+		}
+		mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{targetRoute(w.mount, w.caller, statuses)}}, rec)
+		r := rand.New(rand.NewPCG(5, 7))
+		for i := range 40 {
+			req, ok := d.draw(r)
+			if !ok && w.once && i > 0 {
+				break
+			}
+			if !ok {
+				t.Fatalf("draw %d of %s found no target", i+1, w.mount)
+			}
+			if names(req.path) {
+				t.Fatalf("draw %d of %s (a refusal: %t) as %s names %s, which the credential cannot write", i+1, w.mount, w.refusals, cmpWho(req), req.path)
+			}
+			if i >= 3 || w.refusals {
+				continue
+			}
+			if status := c.send(t, mr, req); status/100 != 2 {
+				t.Fatalf("draw %d, %s %s, was answered %d", i+1, req.method, req.path, status)
+			}
+		}
+	}
+	if _, err := c.database.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'alice' where key = 'ED'`); err != nil {
+		t.Fatal(err)
+	}
+	mounts := []string{"POST /api/v1/artifacts/{id}/edits", answers, retractions, "PATCH /api/v1/comments/{id}"}
+	var routes []mixRoute
+	for _, mount := range mounts {
+		routes = append(routes, targetRoute(mount, accesslog.KindSession, landing))
+	}
+	_, err := prepareAsTheRunDoes(t, c.database, mixDocument{Schema: mixSchema, Routes: routes}, rec)
+	for _, mount := range mounts {
+		if err == nil || !strings.Contains(err.Error(), mount) || !strings.Contains(err.Error(), mixTargetSpecs[mount].what) {
+			t.Errorf("a copy whose items of %s are all private planned it with %v, want a refusal naming the route and its target", mount, err)
 		}
 	}
 }
@@ -674,8 +945,8 @@ func TestTheReplaysApprovalRequestsAskOfDocumentsNotYetApproved(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 7))
 	var sent []mixRequest
 	for i := range 12 {
-		req := d.draw(r)
-		if req.idle {
+		req, ok := d.draw(r)
+		if !ok {
 			continue
 		}
 		id := pathID(route, req.path)
@@ -705,8 +976,10 @@ func TestTheReplaysApprovalRequestsAskOfDocumentsNotYetApproved(t *testing.T) {
 
 // TestTheReplaysCommentEditKeepsACredentialThatCarriesItsAuthor: a session's comment edit the day
 // made on a personal token goes out on that token, naming the comment's author session in its
-// body, and lands: a personal token carries the session its body names. The control is the
-// credential the replay sent before for every matched session edit, the shared token.
+// body, and lands: the request the run sends carries the personal token, and the server records
+// the edit as the author session of the token's person. The control is the credential the replay
+// sent before for every matched session edit, the shared token, which the server also takes but
+// records with no person.
 func TestTheReplaysCommentEditKeepsACredentialThatCarriesItsAuthor(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
@@ -715,23 +988,44 @@ func TestTheReplaysCommentEditKeepsACredentialThatCarriesItsAuthor(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := storeMixPersonalToken(ctx, c.database.Pool, c.value(t, `select email from people order by email limit 1`), personal); err != nil {
+	owner := c.value(t, `select email from people order by email limit 1`)
+	if err := storeMixPersonalToken(ctx, c.database.Pool, owner, personal); err != nil {
 		t.Fatal(err)
 	}
+	presented := make(chan string, 1)
+	wire := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case presented <- r.Header.Get("Authorization"):
+		default:
+		}
+		c.handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(wire.Close)
 	route := targetRoute("PATCH /api/v1/comments/{id}", accesslog.KindSession, landing)
 	route.Peers.Credentials = map[string]mixCount{accesslog.KindToken: {Requests: 1000}}
 	mr, d := c.drawerFor(t, route)
 	mr.setup.credentials = mixCredentials{accesslog.KindToken: &callerCredential{token: personal}}
-	req := d.draw(rand.New(rand.NewPCG(3, 9)))
-	if req.credential != accesslog.KindToken {
-		t.Errorf("the session's comment edit PATCH %s presents %q, want the personal token its line named", req.path, req.credential)
+	req, ok := d.draw(rand.New(rand.NewPCG(3, 9)))
+	if !ok {
+		t.Fatal("the replay drew no comment to edit")
 	}
+	actor, _ := req.body.(map[string]any)["actor"].(map[string]any)
+	author, _ := actor["id"].(string)
 	state := `select body from comments where id = $1::uuid`
 	id := pathID("/api/v1/comments/{id}", req.path)
 	before := c.value(t, state, id)
-	status := c.send(t, mr, req)
-	if after := c.value(t, state, id); status/100 != 2 || after == before {
-		t.Errorf("PATCH %s presenting %s as %v was answered %d and left the comment %q", req.path, req.credential, req.body.(map[string]any)["actor"], status, after)
+	recs := newCollector[reqRec](1)
+	mr.send(ctx, newAPI(wire.URL, mixAgentToken, 1), req, true, recs)
+	sent := recs.snapshot()
+	if len(sent) != 1 || sent[0].status/100 != 2 || c.value(t, state, id) == before {
+		t.Fatalf("PATCH %s as %s was answered %+v and left the comment %q", req.path, author, sent, c.value(t, state, id))
+	}
+	if got := <-presented; got != "Bearer "+personal {
+		t.Errorf("PATCH %s went out with Authorization %.20q, want the personal token its line named", req.path, got)
+	}
+	recorded := c.value(t, `select actor->>'id' || ' ' || coalesce(actor->>'owner', '') from events where type = 'comment.edited' order by id desc limit 1`)
+	if want := author + " " + owner; author == "" || recorded != want {
+		t.Errorf("the server recorded the edit as %q, want the author session and the token's person %q", recorded, want)
 	}
 }
 
@@ -775,7 +1069,8 @@ func TestTheReplaysTargetsKeepTheMixsSpread(t *testing.T) {
 		const draws = 3000
 		named := map[string]int{}
 		for range draws {
-			named[strings.Split(d.draw(r).path, "/")[4]]++
+			req, _ := d.draw(r)
+			named[strings.Split(req.path, "/")[4]]++
 		}
 		share := float64(named[top]) / draws
 		delete(named, top)

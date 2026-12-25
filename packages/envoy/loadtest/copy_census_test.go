@@ -16,7 +16,9 @@ import (
 // TestCopyCensusCountsAndWriteTargetsExact verifies every census count, project/status breakdown,
 // search coverage window count, size distribution, age band, named-day write_targets (through
 // Dispatch's own coalesce(e.project_key, i.project_key, ar.project_key) join), and
-// census-<recovery point>.md rendering against exact hand-computed expectations.
+// census-<recovery point>.md rendering against exact hand-computed expectations. The private
+// project PRIV, whose key public rows also name (dispatch://PRIV-1), is renamed, and the record
+// and its census name it by its new key alone.
 func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -133,6 +135,10 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
+	if len(rec.PrivateProjects) != 1 || rec.PrivateProjects[0] == "PRIV" {
+		t.Fatalf("the copy names the private projects %v, want PRIV renamed", rec.PrivateProjects)
+	}
+	priv := rec.PrivateProjects[0]
 
 	gotKinds := map[string]int64{}
 	for _, k := range rec.Kinds {
@@ -159,8 +165,8 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	for _, ps := range rec.Census.IssuesByProjectStatus {
 		gotProjStatus[ps.Project+"/"+ps.Status] = ps.Clone
 	}
-	if gotProjStatus["ACME/triage"] != 7 || gotProjStatus["ACME/done"] != 2 || gotProjStatus["PRIV/triage"] != 1 {
-		t.Errorf("issues_by_project_status = %+v, want ACME/triage=7 ACME/done=2 PRIV/triage=1", gotProjStatus)
+	if gotProjStatus["ACME/triage"] != 7 || gotProjStatus["ACME/done"] != 2 || gotProjStatus[priv+"/triage"] != 1 || gotProjStatus["PRIV/triage"] != 0 {
+		t.Errorf("issues_by_project_status = %+v, want ACME/triage=7 ACME/done=2 %s/triage=1", gotProjStatus, priv)
 	}
 
 	gotSearch := map[string]int64{}
@@ -195,9 +201,9 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	for _, wt := range rec.WriteTargets.Targets {
 		wtMap[wt.EventType+"/"+wt.Project] = wt.Count
 	}
-	if wtMap["issue.created/ACME"] != 9 || wtMap["issue.created/PRIV"] != 1 {
-		t.Errorf("write_targets issue.created = ACME:%d PRIV:%d, want exact 9 and 1 (all=%+v)",
-			wtMap["issue.created/ACME"], wtMap["issue.created/PRIV"], rec.WriteTargets.Targets)
+	if wtMap["issue.created/ACME"] != 9 || wtMap["issue.created/"+priv] != 1 || wtMap["issue.created/PRIV"] != 0 {
+		t.Errorf("write_targets issue.created = ACME:%d %s:%d, want exact 9 and 1 (all=%+v)",
+			wtMap["issue.created/ACME"], priv, wtMap["issue.created/"+priv], rec.WriteTargets.Targets)
 	}
 
 	copyJSONBytes, err := os.ReadFile(filepath.Join(outDir, copyRecordFile))
@@ -218,10 +224,13 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Fatalf("read %s: %v", censusMDPath, err)
 	}
 	md := string(mdBytes)
-	for _, wantSubstr := range []string{"# Dispatch Clone Census", "## Item Counts (R1)", "## Write Targets", "`ACME`", "`PRIV`"} {
+	for _, wantSubstr := range []string{"# Dispatch Clone Census", "## Item Counts (R1)", "## Write Targets", "`ACME`", "`" + priv + "`"} {
 		if !strings.Contains(md, wantSubstr) {
 			t.Errorf("census markdown missing %q", wantSubstr)
 		}
+	}
+	if strings.Contains(md, "`PRIV`") {
+		t.Errorf("census markdown names the private key PRIV")
 	}
 }
 

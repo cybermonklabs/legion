@@ -43,8 +43,11 @@ From the repository root:
 --results-history runs the results history of cluster.sh's replay-mix on this machine, the run
 Verification v29's c-results-load asks for: the listener takes GitHub's webhooks with a throwaway
 secret and the copy's listener's GitHub settings, and runs with ENVOY_GITHUB_BODIES=on, so each
-pull request, review and push envelope carries GitHub's body; before the window loadgen
-results-history-plan of seeded-heads.json, loadgen results-history-feed (the history told to the
+pull request, review and push envelope carries GitHub's body; BINARY is stopped once the copy's
+heads are written, so loadgen results-history-written puts the run's own left-out issue into the
+database while no server runs (v29 asks for it before the server starts), and started again on the
+same database, NATS, listener and fake; then, before the window, loadgen results-history-plan of
+seeded-heads.json and that record (-written), loadgen results-history-feed (the history told to the
 fake, CI, events and Verification documents through the listener), the history fill at its
 placement, loadgen results-history-feed -results and the before capture (loadgen
 results-history-capture -label before); loadgen results-history-window beside the run; then the
@@ -199,7 +202,9 @@ dispatch_env=(PATH="$PATH" HOME="$run/home" XDG_CONFIG_HOME="$run/home" XDG_DATA
   DISPATCH_APP_CLIENT_ID="Iv1.$(openssl rand -hex 8)" DISPATCH_APP_PEM_B64="$pem_b64"
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_port")
 dispatch_start() {
-  env -i "${dispatch_env[@]}" "$1" >"$2" 2>&1 &
+  # Appends, so a restart on the same log (the one the step keeps as the head build's) holds the
+  # access lines of every server that ran before it too.
+  env -i "${dispatch_env[@]}" "$1" >>"$2" 2>&1 &
   dispatch_pid=$!
   pids+=("$dispatch_pid")
   for _ in $(seq 1 240); do
@@ -302,7 +307,16 @@ history_capture() {
     { echo "results-load $label: the $1 capture failed (see $run/results-history-capture-$1.log)" >&2; return 1; }
 }
 if [ "$history" = true ]; then
-  "$loadgen" results-history-plan -heads "$run/seeded-heads.json" -out "$step/results-history-plan.json" >"$run/results-history-plan.log" 2>&1 ||
+  # The left-out issue Verification v29 asks the harness to write for the run goes in while no
+  # server runs: BINARY is stopped for it and started again on the same database, NATS, listener
+  # and fake, so nothing of Dispatch's has read the issue's head before the window.
+  kill -TERM "$dispatch_pid" 2>/dev/null && wait "$dispatch_pid" 2>/dev/null || true
+  "$loadgen" results-history-written -pg-file "$run/pg-url" -heads "$run/seeded-heads.json" \
+    -out "$step/results-history-written.json" >"$run/results-history-written.log" 2>&1 ||
+    echo "results-load $label: loadgen results-history-written failed (see $run/results-history-written.log); its record says why and the judge fails results.withheld" >&2
+  dispatch_start "$dispatch" "$run/dispatch.log"
+  "$loadgen" results-history-plan -heads "$run/seeded-heads.json" -written "$step/results-history-written.json" \
+    -out "$step/results-history-plan.json" >"$run/results-history-plan.log" 2>&1 ||
     die "loadgen results-history-plan failed (see $run/results-history-plan.log)"
   history_feed
 fi

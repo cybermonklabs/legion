@@ -861,17 +861,6 @@ jobs:
       version: ${{ needs.envoy_archive_build.outputs.version }}
       notes: ${{ needs.envoy_archive_build.outputs.notes == 'true' }}
 
-  # The loadtest image, built, pushed and attested in loadtest-image.yaml. No publisher needs this
-  # call, so a loadtest failure stops no release.
-  loadtest:
-    uses: ./.github/workflows/loadtest-image.yaml
-    permissions:
-      contents: read
-      actions: read
-      packages: write
-      attestations: write
-      id-token: write
-
 
   infra_publish:
     needs: [infra_build, nats_hub_build]

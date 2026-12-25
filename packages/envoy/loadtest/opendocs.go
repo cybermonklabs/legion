@@ -25,6 +25,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
@@ -122,6 +123,7 @@ type openDocsDocument struct {
 	id      string
 	stored  *int64
 	pick    string
+	deletes int64
 }
 
 type openDocsDriveSocket struct {
@@ -167,6 +169,10 @@ lower end), and refuses, naming each row short of documents, before any socket o
 -fallback <file>, a second file of artifact ids, the documents the size match leaves short take
 those ids in their order instead, each id once and none -docs gave a document, whatever their size,
 and the drive reads each one's stored size for the report; it refuses only when those run out too.
+It then reads each picked document's count of deletes (the delete_count of its text read): a
+document deleted and restored stands at a count above 0, and Dispatch admits a socket to it only
+from a page with the document-delete capability that sends that count, so the drive dials that
+document's sockets with `+contracts.WebCapabilitiesParam+`=`+contracts.WebCapabilityDocumentDelete+` and delete_count=<count>.
 
 Then it opens every socket, at most -dial-concurrency dials at a time. Socket k of document d is an
 editor (loadgen run -editors) that logs in as <person-prefix>-<d>-<k>: in the X-Dispatch-User header,
@@ -308,8 +314,8 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 	dr.report.SeedingStarted = openDocsStamp(time.Now())
 	if *docsFrom == "seed" {
 		err = dr.seed(ctx)
-	} else {
-		err = dr.pick(ctx, ids)
+	} else if err = dr.pick(ctx, ids); err == nil {
+		err = dr.readDeletes(ctx)
 	}
 	if err != nil {
 		return errors.Join(err, dr.write())
@@ -414,6 +420,28 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 
 func (dr *openDocsDrive) storedSize(ctx context.Context, id string) (int64, error) {
 	return openDocsFetchArtifactSizeAt(ctx, dr.api.client, dr.api.base, dr.api.token, id, openDocsNewestVersion)
+}
+
+func (dr *openDocsDrive) readDeletes(ctx context.Context) error {
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(openDocsSeedWorkers)
+	for _, doc := range dr.docs {
+		g.Go(func() error {
+			res := dr.api.callRetry(gctx, "GET", "/api/v1/artifacts/"+doc.id+"/text", who{}, nil)
+			if !res.ok() {
+				return fmt.Errorf("read the count of deletes of document %s (row %d): %d %s %v", doc.id, doc.row, res.status, trunc(res.body), res.err)
+			}
+			var text struct {
+				DeleteCount int64 `json:"delete_count"`
+			}
+			if err := json.Unmarshal(res.body, &text); err != nil {
+				return fmt.Errorf("decode the text of document %s (row %d): %w", doc.id, doc.row, err)
+			}
+			doc.deletes = text.DeleteCount
+			return nil
+		})
+	}
+	return g.Wait()
 }
 
 func openDocsSpecText(r *rand.Rand, title string, target int) string {
@@ -573,6 +601,9 @@ func (dr *openDocsDrive) hold(ctx context.Context) {
 	for d, doc := range dr.docs {
 		ed := &editorDoc{key: doc.id, artifactID: doc.id, editors: doc.sockets, anyParagraph: true}
 		url := base + "/ws/doc/" + doc.id + "?schema_version=" + schema
+		if doc.deletes > 0 {
+			url += "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete + "&delete_count=" + strconv.FormatInt(doc.deletes, 10)
+		}
 		for k := range doc.sockets {
 			sockets = append(sockets, &openDocsDriveSocket{doc: d, login: fmt.Sprintf("%s-%d-%d", dr.prefix, d, k), url: url, ed: ed})
 		}

@@ -1,6 +1,3 @@
-# image-candidate.yaml on main matches runs by this name, and a branch's dispatch runs the branch's
-# own copy of this file, so a new name would stop the publication of every branch's images until
-# that branch merges main.
 name: Build a Listener test image
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 on:
@@ -46,22 +43,6 @@ jobs:
         with:
           name: listener-candidate-${{ matrix.arch }}
           path: ${{ runner.temp }}/listener-${{ matrix.arch }}.oci.tar
-          if-no-files-found: error
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          DOCKER_BUILD_SUMMARY: 'false'
-        with:
-          context: .
-          file: packages/envoy/docker/Dockerfile
-          target: loadtest
-          platforms: linux/${{ matrix.arch }}
-          provenance: false
-          outputs: type=oci,dest=${{ runner.temp }}/loadtest-${{ matrix.arch }}.oci.tar
-          build-args: LEGION_COMMIT=${{ github.sha }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: loadtest-candidate-${{ matrix.arch }}
-          path: ${{ runner.temp }}/loadtest-${{ matrix.arch }}.oci.tar
           if-no-files-found: error
       - name: Check this job holds no credential
         run: .github/scripts/release-push.sh no-credential

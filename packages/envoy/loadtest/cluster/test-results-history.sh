@@ -136,6 +136,13 @@ results_history_state_write() {
   resolve_runner_pod
   put_loadgen
   put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
+  # The copy's bring-up writes the run's left-out issue before its Dispatch starts, which a copy
+  # brought up with --results-history does; the parts that drive the replay's phases start here.
+  # A copy with no GitHub fake refuses that flag, so its state holds no such record.
+  [ "$kind" = no-fake ] || {
+    OPT[results-history]=1
+    results_history_write_issue copy
+  }
 }
 
 source "$LOADTEST_CLUSTER_SH"
@@ -211,7 +218,9 @@ results_history_phases_run() {
   name=\${POS[0]}
   results_history_check_opts replay-mix
   use_run
-  trap 'replay_deleted_watch_cancel; results_history_listener_restore' EXIT
+  # cmd_replay_mix's own EXIT trap, read from cluster.sh, so the driver cannot keep a trap the
+  # command has dropped; the part results-history-written-copy drives the real one.
+  eval "\$(awk '/^cmd_replay_mix\(\) \{/ { on = 1 } on && /^  trap / { print; exit }' "$cluster")"
   exit_on_signal
   results_history_run_check
   dir=\$RUN_DIR/steps/\$name
@@ -287,19 +296,27 @@ done
 [ -z "$missing" ] || fail "up's run directory holds$missing, and the helper's does not"
 [ "$(stat -c %a "$run_dir/state.json")" = "$(stat -c %a "$real_dir/state.json")" ] ||
   fail "the helper's state.json is mode $(stat -c %a "$run_dir/state.json"), not up's $(stat -c %a "$real_dir/state.json")"
+pass "the state helper writes run state.json, the lock and the runner's loadgen and envoy-dispatch as the real up of a copy with the GitHub fake leaves them, so the parts that drive the results history alone need no up (its other two kinds are held to a real up of their own in results-history-up-state-kinds)"
+}
 
+part_results_history_up_state_kinds() {
+
+pod_up "$tmp/root-results-history-up-state-nofake-real"
+results_history_state_shape "$run_dir/state.json" >"$tmp/up-state-nofake-real.json"
 results_history_state "$tmp/root-results-history-up-state-nofake" no-fake
 results_history_state_shape "$run_dir/state.json" >"$tmp/up-state-nofake.json"
-got=$(jq -r --slurpfile h "$helper" '(($h[0] | keys) - keys) + (($h[0].secrets | keys) - (.secrets | keys)) | join(" ")' "$tmp/up-state-nofake.json")
-[ "$got" = "github_fake cancel_app_pem_b64 github_app_pem_b64 github_webhook_secret" ] ||
-  fail "the helper's no-fake state drops '$got', not the GitHub fake and the three secrets it needs alone"
+diff -u "$tmp/up-state-nofake-real.json" "$tmp/up-state-nofake.json" >"$tmp/up-state-nofake.diff" ||
+  fail "the helper's no-fake state is not that of a real up with no --github-fake: $(head -n 40 "$tmp/up-state-nofake.diff")"
 
+export "${dsn_sentinel_env[@]}"
+pod_up "$tmp/root-results-history-up-state-cloudsql-real" --github-fake 0 --github-fake-image "$results_history_fimg" \
+  --merge-window-no-record "the test's merge window worker has no record of the day" "${cloudsql_args[@]}"
+results_history_state_shape "$run_dir/state.json" >"$tmp/up-state-cloudsql-real.json"
 results_history_state "$tmp/root-results-history-up-state-cloudsql" cloudsql
 results_history_state_shape "$run_dir/state.json" >"$tmp/up-state-cloudsql.json"
-got=$(jq -r --slurpfile h "$helper" '[to_entries[] | select(.value != ($h[0][.key])) | .key] | join(" ")' "$tmp/up-state-cloudsql.json")
-[ "$got" = "cloudsql database" ] ||
-  fail "the helper's cloudsql state changes '$got', not the database and its address alone"
-pass "the state helper writes run state.json, the lock and the runner's loadgen and envoy-dispatch as the real up leaves them, so the parts that drive the results history alone need no up; its no-fake state drops the GitHub fake and its secrets alone, and its cloudsql state changes the database and its address alone"
+diff -u "$tmp/up-state-cloudsql-real.json" "$tmp/up-state-cloudsql.json" >"$tmp/up-state-cloudsql.diff" ||
+  fail "the helper's cloudsql state is not that of a real up --database cloudsql: $(head -n 40 "$tmp/up-state-cloudsql.diff")"
+pass "the state helper's other two kinds are each what a real up brought up that way leaves: a copy with no GitHub fake, and one whose database is outside the Postgres pod"
 }
 
 part_results_history_run() {
@@ -322,11 +339,12 @@ results_history_calls "$tmp/results-history-phases.sh" results_history_phases_ru
   fail "replay_mix_arms_fire no longer fires the fill, which the part drives in its place: $(results_history_calls "$cluster" replay_mix_arms_fire | tr '\n' ' ')"
 { [ "$(results_history_order ci_lane_setup)" -lt "$(results_history_order results_history_listener)" ] &&
   [ "$(results_history_order results_history_listener)" -lt "$(results_history_order replay_pr_subscribers_start)" ] &&
-  [ "$(results_history_order results_history_written)" -lt "$(results_history_order results_history_prewindow)" ]; } ||
-  fail "replay_mix_run does not set the listener's bodies beside the CI lane's setup before the pull request subscribers, and write the left-out issue before the fill (cluster.sh lines: ci lane $(results_history_order ci_lane_setup), listener $(results_history_order results_history_listener), subscribers $(results_history_order replay_pr_subscribers_start), written $(results_history_order results_history_written), pre-window $(results_history_order results_history_prewindow))"
+  [ "$(results_history_order results_history_written)" -lt "$(results_history_order results_history_prewindow)" ] &&
+  [ "$(results_history_calls "$cluster" copy_run | grep -c '^results_history_write_issue$')" = 1 ]; } ||
+  fail "replay_mix_run does not set the listener's bodies beside the CI lane's setup before the pull request subscribers and take the written issue's record before the fill, or copy_run no longer writes that issue (cluster.sh lines: ci lane $(results_history_order ci_lane_setup), listener $(results_history_order results_history_listener), subscribers $(results_history_order replay_pr_subscribers_start), written $(results_history_order results_history_written), pre-window $(results_history_order results_history_prewindow))"
 
 bodies=$(rline 'set env deployment/listener ENVOY_GITHUB_BODIES=on')
-written=$(results_history_start results-history-written-rh1)
+written=$(rline 'cp /work/copy/results-history-written.json /work/steps/rh1/results-history-written.json')
 plan=$(rline ' sh results-history-plan-rh1 /work/loadgen results-history-plan ')
 feed=$(results_history_start results-history-feed-rh1) fill=$(results_history_fill_line)
 results=$(results_history_start results-history-results-rh1) before=$(results_history_start results-history-capture-before-rh1)
@@ -335,7 +353,7 @@ head_at=$(results_history_start results-history-capture-head-rh1)
 judge=$(rline 'loadgen judge-input')
 steps=(
   "the listener's GitHub bodies|$bodies" "the listener's roll to them|$(results_history_after "${bodies:-$base}" 'rollout status deployment/listener')"
-  "the written left-out issue|$written" "the plan|$plan" "the feed of CI, events and documents|$feed" "the fill's start|$fill"
+  "the written left-out issue the copy wrote, taken into the step|$written" "the plan|$plan" "the feed of CI, events and documents|$feed" "the fill's start|$fill"
   "the results written before the window|$results" "the before capture|$before" "the window's driver|$window"
   "the wait for the window's driver|$window_wait" "the head capture|$head_at"
   "the listener's restore|$(rline 'set env deployment/listener ENVOY_GITHUB_BODIES-')" "judge-input|$judge"
@@ -353,7 +371,7 @@ jq -e '.setting == "ENVOY_GITHUB_BODIES" and .before == null and .set == "on" an
   fail "results-history-listener.json does not record the setting before, the value set and the restore: $(cat "$run_dir/steps/rh1/results-history-listener.json" 2>/dev/null)"
 
 for want in \
-  "results-history-written-rh1 /work/loadgen results-history-written -pg-file /work/secrets/results-history-written-rh1.*/pg-url -heads /work/copy/seeded-heads.json -out /work/steps/rh1/results-history-written.json" \
+  "results-history-written /work/loadgen results-history-written -pg-file /work/secrets/results-history-written.*/pg-url -heads /work/copy/seeded-heads.json -out /work/copy/results-history-written.json" \
   "results-history-plan-rh1 /work/loadgen results-history-plan -heads /work/copy/seeded-heads.json -written /work/steps/rh1/results-history-written.json -out /work/steps/rh1/results-history-plan.json" \
   "results-history-feed-rh1 /work/loadgen results-history-feed -plan /work/steps/rh1/results-history-plan.json -fake http://github-fake.$ns.svc:9022 -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/results-history-feed-rh1.*/github-webhook-secret -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/results-history-feed-rh1.*/dispatch-token -out /work/steps/rh1/results-history-feed.json" \
   "results-history-results-rh1 /work/loadgen results-history-feed -plan /work/steps/rh1/results-history-plan.json -fake http://github-fake.$ns.svc:9022 -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/results-history-results-rh1.*/github-webhook-secret -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/results-history-results-rh1.*/dispatch-token -results -out /work/steps/rh1/results-history-feed.json" \
@@ -396,13 +414,83 @@ while IFS= read -r got; do
 done < <(grep '^results-history-' "$fake/job-files-shipped")
 [ -z "$missing" ] ||
   fail "job-files ships$missing, which never reached the runner's step directory: $(tr '\n' ' ' <"$fake/judge-input-files")"
-for want in results-history-listener.json results-history-written.json results-history-fill.json results-history-feed.json \
-  results-history-window.json results-history-answers-before.json results-history-answers-head.json results-history-unread-head.json; do
-  grep -qx "$want" "$fake/job-files-shipped" || missing+=" $want"
+# The other direction, from the step's own evidence rather than a copy of what cluster.sh ships:
+# every results-history file the run staged for the judge must be shipped, but the plan and the
+# jobs' logs: loadgen judge-input carries the plan's own digest in judge-input.json, and the logs
+# are the runner's, not the judge's input.
+for got in $(grep '^results-history-' "$fake/judge-input-files"); do
+  case $got in
+    results-history-plan.json | *.log) continue ;;
+  esac
+  grep -qxF -- "$got" "$fake/job-files-shipped" || missing+=" $got"
 done
 [ -z "$missing" ] ||
   fail "job-files ships no$missing, which the step wrote: $(tr '\n' ' ' <"$fake/job-files-shipped")"
-pass "on the helper's state the results history runs replay_mix_run's own phases in its order: the listener's bodies set and recorded, the left-out issue written before the fill, the plan of the seeded heads and that record, the feed, the fill, the results before the window, the before capture, the window's driver and its wait, the head capture, the listener's restore and the judge's input; its jobs read the copy's tokens, DSN and webhook secret by file, and every results-history file job-files ships is one that reached the runner's step directory, the listener's and the written issue's records among them"
+pass "on the helper's state the results history runs replay_mix_run's own phases in its order: the listener's bodies set and recorded, the copy's written left-out issue taken into the step before the fill, the plan of the seeded heads and that record, the feed, the fill, the results before the window, the before capture, the window's driver and its wait, the head capture, the listener's restore and the judge's input; its jobs read the copy's tokens, DSN and webhook secret by file, and every results-history file job-files ships is one that reached the runner's step directory, the listener's and the written issue's records among them"
+}
+
+part_results_history_written_copy() {
+
+local pr written up_at before got reuse_file=$tmp/results-history-reuse-copy.json stop_at
+results_history_state "$tmp/root-results-history-written-copy"
+rm -f -- "$fake/runner/work/copy/results-history-written.json"
+rm -f -- "$fake/runner-starts"
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --results-history
+((RC == 0)) || fail "copy --results-history exited $RC: $(tail -n 5 "$tmp/out")"
+pr=$(rline 'pr-heads') written=$(results_history_start results-history-written)
+up_at=$(results_history_after "${written:-$base}" 'scale deployment dispatch --replicas 1')
+before=$(awk -v b="$base" -v w="${written:-0}" 'NR > b && NR < w && index($0, "scale deployment dispatch --replicas 1") { print NR; exit }' "$fake/kubectl.log")
+{ [ -n "$pr" ] && [ -n "$written" ] && [ -n "$up_at" ] && ((pr < written && written < up_at)) && [ -z "$before" ]; } ||
+  fail "copy --results-history did not write the left-out issue after loadgen pr-heads and before the copy's Dispatch first started (kubectl.log lines: pr-heads ${pr:-none}, written ${written:-none}, Dispatch's start ${up_at:-none}, a start before the write ${before:-none})"
+got=$(grep '^results-history-written ' "$fake/runner-starts") || fail "copy --results-history started no loadgen results-history-written"
+# shellcheck disable=SC2053 # the right side is a glob: the * stands for the job's secrets directory
+[[ $got == "results-history-written /work/loadgen results-history-written -pg-file /work/secrets/results-history-written."*"/pg-url -heads /work/copy/seeded-heads.json -out /work/copy/results-history-written.json" ]] ||
+  fail "the writer is not loadgen results-history-written on the copy's DSN and heads, into the copy's own record: $got"
+[ -s "$fake/runner/work/copy/results-history-written.json" ] ||
+  fail "the writer's record did not reach the runner's copy directory: $(find "$fake/runner/work/copy" -maxdepth 1 -printf '%f ' 2>/dev/null)"
+grep -qF -- "results-history-written pg-url 600 700 postgres://%64%69%73%70%61%74%63%68:" "$fake/runner-credentials" ||
+  fail "the writer read no DSN of mode 600 in a directory of mode 700: $(grep '^results-history-written ' "$fake/runner-credentials")"
+
+run_cluster copy --namespace "$ns" "${copy_args[@]}"
+((RC == 0)) || fail "copy without --results-history exited $RC: $(tail -n 5 "$tmp/out")"
+[ "$(grep -c '^results-history-written ' "$fake/runner-starts")" = 1 ] ||
+  fail "copy without --results-history wrote a left-out issue: $(grep '^results-history-written ' "$fake/runner-starts")"
+
+jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
+rm -f -- "$fake/runner-starts" "$fake/runner/work/copy/results-history-written.json"
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --results-history
+((RC == 0)) || fail "start --reuse-copy --results-history exited $RC: $(tail -n 5 "$tmp/out")"
+written=$(results_history_start results-history-written)
+stop_at=$(awk -v b="$base" -v w="${written:-0}" 'NR > b && NR < w && index($0, "scale deployment dispatch --replicas 0") { print NR; exit }' "$fake/kubectl.log")
+up_at=$(results_history_after "${written:-$base}" 'scale deployment dispatch --replicas 1')
+before=$(awk -v s="${stop_at:-0}" -v w="${written:-0}" 'NR > s && NR < w && index($0, "scale deployment dispatch --replicas 1") { print NR; exit }' "$fake/kubectl.log")
+{ [ -n "$written" ] && [ -n "$stop_at" ] && [ -n "$up_at" ] && ((stop_at < written && written < up_at)) && [ -z "$before" ] &&
+  [ -s "$fake/runner/work/copy/results-history-written.json" ]; } ||
+  fail "start --reuse-copy --results-history did not scale the reused copy's Dispatch to 0, write the left-out issue and only then start it (kubectl.log lines: stop ${stop_at:-none}, written ${written:-none}, start ${up_at:-none}, a start between ${before:-none})"
+
+results_history_state "$tmp/root-results-history-written-nofake" no-fake
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --results-history
+{ ((RC != 0)) && results_history_names "$tmp/out" --results-history --github-fake &&
+  [ -z "$(awk -v b="$base" 'NR > b && / (create|apply) /' "$fake/kubectl.log")" ] &&
+  ! grep -q '^results-history-written ' "$fake/runner-starts" 2>/dev/null; } ||
+  fail "copy --results-history on a copy with no GitHub fake was taken, made something or started the writer, or its refusal does not name the flag and --github-fake: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --results-history
+{ ((RC != 0)) && results_history_names "$tmp/out" --results-history --github-fake; } ||
+  fail "start --reuse-copy --results-history on a copy with no GitHub fake was taken, or its refusal does not name the flag and --github-fake: exit $RC: $(tail -n 3 "$tmp/out")"
+
+results_history_state "$tmp/root-results-history-written-missing"
+rm -f -- "$fake/runner/work/copy/results-history-written.json"
+run_cluster replay-mix --namespace "$ns" nowritten "${results_history_args[@]}" --results-history
+{ ((RC != 0)) && results_history_names "$tmp/out" 'copy --results-history' results-history-written.json &&
+  ! grep -qE '^results-history-(plan|feed)-nowritten ' "$fake/runner-starts"; } ||
+  fail "a copy holding no written left-out issue did not stop replay-mix before its first job, or the refusal does not name the flag that writes it: exit $RC: $(tail -n 3 "$tmp/out")"
+{ [ -n "$(rline 'set env deployment/listener ENVOY_GITHUB_BODIES=on')" ] && [ ! -e "$fake/listener-bodies" ] &&
+  jq -e '.restored == "ENVOY_GITHUB_BODIES-"' "$run_dir/steps/nowritten/results-history-listener.json" >/dev/null; } ||
+  fail "replay-mix's own exit trap did not put the listener's setting back when a step stopped the run: $(cat "$run_dir/steps/nowritten/results-history-listener.json" 2>/dev/null)"
+pass "copy --results-history writes the run's left-out issue after loadgen pr-heads and before the copy's Dispatch first starts, and start --reuse-copy --results-history scales a reused copy's Dispatch to 0 for it and only then starts it, each into the copy's own record with the DSN read by file; a copy without the flag writes none; a copy with no GitHub fake refuses the flag before it makes anything, in either command; and replay-mix --results-history on a copy that holds no such record stops before its first job, naming the flag, its own exit trap putting the listener's setting back"
 }
 
 part_results_history_main_capture() {

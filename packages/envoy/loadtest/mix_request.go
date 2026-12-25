@@ -27,7 +27,6 @@ type mixRequest struct {
 	sources            []string
 	scheduleMinute     *mixMinuteCounts
 	landed             func()
-	idle               bool
 }
 
 type mixDrawer struct {
@@ -65,14 +64,14 @@ func (s *mixSetup) drawnPerSecond() float64 {
 	return t
 }
 
-func (d *mixDrawer) drawCopies(seed uint64) []mixRequest {
-	out := make([]mixRequest, d.s.opt.phaseCopies)
-	for k := range out {
+func (d *mixDrawer) drawCopies(seed uint64) (copies []mixRequest, held []bool) {
+	copies, held = make([]mixRequest, d.s.opt.phaseCopies), make([]bool, d.s.opt.phaseCopies)
+	for k := range copies {
 		d.s.pin = k + 1
-		out[k] = d.draw(rand.New(rand.NewPCG(seed, seed^mixCopySalt)))
+		copies[k], held[k] = d.draw(rand.New(rand.NewPCG(seed, seed^mixCopySalt)))
 	}
 	d.s.pin = 0
-	return out
+	return copies, held
 }
 
 const mixCopySalt = 0x6a09e667f3bcc909
@@ -87,7 +86,7 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 	return d.s.entries[len(d.s.entries)-1]
 }
 
-func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
+func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
 	e := d.pick(r.Float64())
 	req := mixRequest{entry: e, method: e.Method, caller: e.callerKind(r.Float64())}
@@ -120,15 +119,19 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	var cvals, csrcs map[string]string
 	var crem int
 	var issueKey string
-	if e.correlation == correlateTarget {
-		target, cvals, csrcs, crem, issueKey = d.correlateTarget(r, e, req.caller == mixPersonKind)
+	switch e.correlation {
+	case correlateTarget:
+		target, cvals, csrcs, crem, issueKey = d.correlateTarget(r, e, &req)
 		if target == nil {
-			req.idle = true
-			return req
+			return req, false
 		}
-		req.actAs(target)
 		req.landed = target.landed
-	} else {
+	case correlateVersion:
+		var held bool
+		if cvals, csrcs, crem, held = d.correlateVersion(r, e); !held {
+			return req, false
+		}
+	default:
 		cvals, csrcs, crem, issueKey = d.correlate(r, e)
 	}
 	req.remapped += crem
@@ -200,25 +203,47 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	if query != "" {
 		req.path += "?" + query
 	}
-	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && mixDaemonWrites[e.Method+" "+e.Route] {
-		req.daemonProject, _, _ = strings.Cut(issueKey, "-")
-	}
+	session := req.writeAs(target, e.Method+" "+e.Route, issueKey)
 	if e.Kind == kindWrite {
 		if gen := mixBodyGens[e.Method+" "+e.Route]; gen != nil {
 			if d.marker != nil {
 				req.marker = d.marker()
 			}
-			session := ""
-			switch {
-			case target != nil && target.session != "" && !target.refused && req.caller == accesslog.KindSession:
-				session = target.session
-			case req.caller == accesslog.KindSession || req.caller == accesslog.KindSharedToken:
-				session = writeSession(e.Method+" "+e.Route, req.reader, issueKey, req.credential)
-			}
 			req.body, req.target = gen(s, e, r, mixBodyIn{marker: markerTag(d.nonce, req.marker), session: session, target: target})
 		}
 	}
-	return req
+	return req, true
+}
+
+func (req *mixRequest) writeAs(t *mixTarget, mount, issueKey string) (session string) {
+	switch {
+	case t == nil || t.refused:
+	case t.person != "":
+		req.caller, req.who, req.reader = mixPersonKind, who{person: t.person}, t.person
+		req.credential, req.anonymous, req.conditional = "", false, false
+	case t.session != "" && (t.bound || req.caller != mixPersonKind):
+		if req.caller == mixPersonKind || req.credential == accesslog.KindBrokerToken {
+			req.who, req.conditional, req.credential = who{}, false, accesslog.KindSharedToken
+		}
+		req.caller = accesslog.KindSession
+	}
+	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && mixDaemonWrites[mount] {
+		req.daemonProject, _, _ = strings.Cut(issueKey, "-")
+	}
+	switch {
+	case t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession:
+		return t.session
+	case req.caller == accesslog.KindSession || req.caller == accesslog.KindSharedToken:
+		return writeSession(mount, req.reader, issueKey, req.credential)
+	}
+	return ""
+}
+
+func (req mixRequest) credentialKey() string {
+	if req.daemonProject != "" {
+		return daemonCredentialKey(req.daemonProject)
+	}
+	return req.credential
 }
 
 func writeSession(mount, reader, issueKey, credential string) string {

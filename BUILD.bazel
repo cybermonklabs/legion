@@ -30,7 +30,6 @@ tool_harness_test(
         ".github/workflows/dispatch-grant-backfill.yaml",
         ".github/workflows/image-candidate.yaml",
         ".github/workflows/image-candidate-build.yaml",
-        ".github/workflows/loadtest-image.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",

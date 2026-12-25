@@ -200,7 +200,7 @@ func TestTheHistoryCIDeliveriesAreTheFakesCIOfEachHead(t *testing.T) {
 			}
 		}
 		for _, d := range deliveries {
-			if answer := poster.postBody(context.Background(), d.event, d.guid, d.body); answer != strconv.Itoa(http.StatusOK) {
+			if answer, _ := poster.postBody(context.Background(), d.event, d.guid, d.body); answer != strconv.Itoa(http.StatusOK) {
 				t.Errorf("the listener answered the %s of %s#%d %s; want 200", d.event, head.Repo, head.Number, answer)
 			}
 		}
@@ -211,7 +211,7 @@ func TestTheHistoryCIDeliveriesAreTheFakesCIOfEachHead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if answer := poster.postBody(context.Background(), d.event, d.guid, d.body); answer != strconv.Itoa(http.StatusOK) {
+		if answer, _ := poster.postBody(context.Background(), d.event, d.guid, d.body); answer != strconv.Itoa(http.StatusOK) {
 			t.Errorf("the listener answered the %s %s of %s %s; want 200", e.Kind, e.Action, e.Repo, answer)
 		}
 	}

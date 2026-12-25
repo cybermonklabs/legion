@@ -387,15 +387,18 @@ func (w *historyWindow) step(ctx, probes context.Context, s historyStep, n int) 
 			errs = append(errs, err.Error())
 			continue
 		}
-		answer := w.poster.postBody(ctx, d.event, d.guid, d.body)
+		answer, sent := w.poster.postBody(ctx, d.event, d.guid, d.body)
+		if sent.IsZero() {
+			sent = w.now()
+		}
 		run.Deliveries[e.Kind+" "+answer]++
 		if e.Kind == "push" && run.PushedAt.IsZero() {
-			run.PushedAt = w.now().UTC()
+			run.PushedAt = sent.UTC()
 		}
 		if s.Kind == historyStepLatePush && e.Kind == "push" && s.Move != nil && e.After != s.Move.Tip {
 			branch := strings.TrimPrefix(e.Ref, "refs/heads/")
 			w.mu.Lock()
-			w.rec.LatePush = &historyLatePush{Repo: e.Repo, Branch: branch, Before: e.Before, After: e.After, DeliveredAt: w.now().UTC(),
+			w.rec.LatePush = &historyLatePush{Repo: e.Repo, Branch: branch, Before: e.Before, After: e.After, DeliveredAt: sent.UTC(),
 				Answer: answer, Tips: []historyTipReading{}}
 			w.mu.Unlock()
 			w.watchLateTip(probes, e.Repo, branch)
@@ -439,19 +442,20 @@ func (w *historyWindow) step(ctx, probes context.Context, s historyStep, n int) 
 func (w *historyWindow) requests(ctx context.Context, after int64, keep func(githubfake.RequestRecord) bool) ([]githubfake.RequestRecord, int64, error) {
 	kept := []githubfake.RequestRecord{}
 	for {
-		var page []githubfake.RequestRecord
-		if err := w.fake.get(ctx, githubfake.RequestsPath+"?after="+strconv.FormatInt(after, 10), &page); err != nil {
-			return kept, after, err
+		var answer githubfake.RequestsAnswer
+		if err := w.fake.get(ctx, githubfake.RequestsPath+"?after="+strconv.FormatInt(after, 10), &answer); err != nil {
+			return nil, after, err
 		}
-		if len(page) == 0 {
+		w.rec.RequestsDropped = answer.Dropped
+		if len(answer.Requests) == 0 {
 			return kept, after, nil
 		}
-		for _, r := range page {
+		for _, r := range answer.Requests {
 			if keep(r) {
 				kept = append(kept, r)
 			}
 		}
-		after = page[len(page)-1].Seq
+		after = answer.Requests[len(answer.Requests)-1].Seq
 	}
 }
 
@@ -491,11 +495,13 @@ func (w *historyWindow) staleResults() map[string]historyResult {
 
 func (w *historyWindow) run(ctx context.Context, start time.Time) historyWindowRecord {
 	w.rec = historyWindowRecord{Schema: resultsHistorySchema, Started: start.UTC(), Steps: []historyStepRun{}, Results: []historyWrite{}, Reads: []historyRead{},
-		Requests: []githubfake.RequestRecord{}, Skew: []historySkew{}}
+		Skew: []historySkew{}}
 	w.stale = w.staleResults()
 	_, before, err := w.requests(ctx, 0, func(githubfake.RequestRecord) bool { return false })
+	w.rec.RequestsFrom, w.rec.RequestsSeq = before, before
 	if err != nil {
-		w.lg.Printf("read the fake's request log before the window: %v", err)
+		w.rec.RequestsUnread = fmt.Sprintf("the fake's request log before the window: %v", err)
+		w.lg.Printf("read %s", w.rec.RequestsUnread)
 	}
 	w.skew(ctx)
 	end := start.Add(w.duration)
@@ -526,8 +532,15 @@ func (w *historyWindow) run(ctx context.Context, start time.Time) historyWindowR
 	if err := w.fake.get(ctx, githubfake.MovesPath, &w.rec.Moves); err != nil {
 		w.lg.Printf("read the fake's moves: %v", err)
 	}
-	if w.rec.Requests, _, err = w.requests(ctx, before, func(r githubfake.RequestRecord) bool { return r.Class == historyCompareClass }); err != nil {
-		w.lg.Printf("read the fake's request log of the window: %v", err)
+	if w.rec.RequestsUnread == "" {
+		var last int64
+		w.rec.Requests, last, err = w.requests(ctx, before, func(r githubfake.RequestRecord) bool { return r.Class == historyCompareClass })
+		w.rec.RequestsSeq = last
+		if err != nil {
+			w.rec.Requests = nil
+			w.rec.RequestsUnread = fmt.Sprintf("the fake's request log of the window: %v", err)
+			w.lg.Printf("read %s", w.rec.RequestsUnread)
+		}
 	}
 	w.rec.Ended = w.now().UTC()
 	return w.rec

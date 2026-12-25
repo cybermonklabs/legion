@@ -9,9 +9,10 @@ import (
 
 func prewindowRun(m int, baseOf func(def backgroundLoopDef) int64, start func(def backgroundLoopDef, base int64) int64, stops []float64, baseStop float64) reportBackground {
 	last := time.Date(2026, 12, 20, 10, 10, 0, 0, time.UTC)
+	baseLast := last.Add(-time.Hour)
 	base := &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1,
-		Prewindow: &backgroundPrewindow{Duration: "10m", LastWrite: last.Add(-time.Hour),
-			Pods: []reportPrewindowPod{{Pod: "base-a", Deployment: "dispatch", SecondsAfterLastWrite: baseStop}}}}
+		Prewindow: &backgroundPrewindow{Duration: "10m", LastWrite: baseLast,
+			Pods: []reportPrewindowPod{{Pod: "base-a", Deployment: "dispatch", GoneAt: baseLast.Add(time.Duration(baseStop * float64(time.Second))), SecondsAfterLastWrite: baseStop}}}}
 	startFile := &backgroundFile{Phase: backgroundPhaseStart, Multiple: float64(m)}
 	count := func(def backgroundLoopDef, n int64) backgroundLoop {
 		l := backgroundLoop{Loop: def.name, Owed: n, Unit: def.unit, Class: def.class.String()}
@@ -25,7 +26,8 @@ func prewindowRun(m int, baseOf func(def backgroundLoopDef) int64, start func(de
 		base.Loops = append(base.Loops, count(def, b))
 		startFile.Loops = append(startFile.Loops, count(def, start(def, b)))
 	}
-	p := &reportPrewindow{Multiple: m, Duration: "10m", LastWrite: last, Base: base}
+	p := &reportPrewindow{Multiple: m, Duration: "10m", LastWrite: last, Base: base, Rooms: &prewindowRooms{Multiple: m, Sockets: 5,
+		BySize: prewindowRoomPick{Rooms: 3}, Fallback: prewindowRoomPick{Rooms: 1}, StoppedAt: last.Add(30 * time.Second), RoomsAtStop: 4, SocketsAtStop: 5}}
 	for i, s := range stops {
 		p.Pods = append(p.Pods, reportPrewindowPod{Pod: "dispatch-" + string(rune('a'+i)), Deployment: "dispatch",
 			GoneAt: last.Add(time.Duration(s * float64(time.Second))), SecondsAfterLastWrite: s})
@@ -249,6 +251,91 @@ func TestThePrewindowStartBandHoldsBothOfItsEnds(t *testing.T) {
 				t.Errorf("a start of %d judges %s %s with value %g and limit %g", c.start, m.ID, m.State, *m.Value, *m.Limit)
 			}
 		}
+	}
+}
+
+// Each stop is judged as the time between two instants, the pod's gone_at and the phase's last
+// write: a pod gone exactly 120 s after the last write is within the compaction tail and one a
+// nanosecond later is past it, and the two runs' latest stops exactly 60 s apart are within a
+// minute, though their seconds, subtracted as floats, come to more.
+func TestThePhasesStopsAreJudgedAsDurations(t *testing.T) {
+	t.Parallel()
+	const podStop, apart = "background.pod.dispatch-a.stop_after_last_write", "background.pods.latest_stop_apart"
+	for _, c := range []struct {
+		this, base time.Duration
+		id         string
+		want       measureState
+	}{
+		{120 * time.Second, 100 * time.Second, podStop, measurePass},
+		{120*time.Second + time.Nanosecond, 100 * time.Second, podStop, measureFail},
+		{64036666264, 4036666264, apart, measurePass},
+		{64036666265, 4036666264, apart, measureFail},
+	} {
+		bg := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+		p, b := bg.Prewindow, bg.Prewindow.Base.Prewindow
+		p.Pods[0].GoneAt, p.Pods[0].SecondsAfterLastWrite = p.LastWrite.Add(c.this), c.this.Seconds()
+		b.Pods[0].GoneAt, b.Pods[0].SecondsAfterLastWrite = b.LastWrite.Add(c.base), c.base.Seconds()
+		got := measureState("missing")
+		for _, m := range prewindowMeasures(bg) {
+			if m.ID == c.id {
+				got = m.State
+			}
+		}
+		if got != c.want {
+			t.Errorf("a stop %s after the last write, the base's %s after its, judges %s %s, want %s", c.this, c.base, c.id, got, c.want)
+		}
+	}
+}
+
+// The phase is judged on the rooms the open-documents drive held as step 4 stopped the api and
+// rooms pods: every room it held still connected passes, and a room short or none fails. A phase
+// whose step holds no report of the drive leaves the line unmeasured naming the file, and a run
+// that declares the phase and holds no such file leaves the part unwritten.
+func TestThePhaseIsJudgedOnTheRoomsItHeldAtTheStop(t *testing.T) {
+	t.Parallel()
+	const id = "background.rooms.held_at_stop"
+	for _, c := range []struct {
+		name     string
+		atStop   int
+		noReport bool
+		want     measureState
+	}{
+		{"every room held", 4, false, measurePass},
+		{"a room closed before the stop", 3, false, measureFail},
+		{"the drive lost before the stop", 0, false, measureFail},
+		{"no report of the drive", 0, true, measureUnmeasured},
+	} {
+		bg := prewindowRun(10, hundred, timesBase(10), []float64{40}, 40)
+		if c.noReport {
+			bg.Prewindow.Rooms = nil
+		} else {
+			bg.Prewindow.Rooms.RoomsAtStop = c.atStop
+		}
+		measures := prewindowMeasures(bg)
+		var judged *measure
+		for _, m := range measures {
+			if m.ID == id {
+				judged = &m
+			}
+		}
+		switch {
+		case judged == nil:
+			t.Errorf("%s: the phase is judged by no %s line", c.name, id)
+			continue
+		case judged.State != c.want || !judged.Gated:
+			t.Errorf("%s: %s is %s (gated %t, %q), want %s and gated", c.name, id, judged.State, judged.Gated, judged.Reason, c.want)
+		case c.noReport && !strings.Contains(judged.Reason, prewindowRoomsFile):
+			t.Errorf("%s: %s is unmeasured for %q, which does not name %s", c.name, id, judged.Reason, prewindowRoomsFile)
+		}
+		if code, ids := reportExit(measures); (code == exitAllPass) != (c.want == measurePass) {
+			t.Errorf("%s: the phase exits %d naming %v", c.name, code, ids)
+		}
+	}
+
+	step := t.TempDir()
+	writeJudgeStepJSON(t, step, prewindowFile, prewindowRecord{Multiple: 10})
+	if got := unwrittenFiles(step, partPhase); !slices.Equal(got, []string{prewindowRoomsFile}) {
+		t.Errorf("a step that holds phase.json alone leaves the phase's %v unwritten, want %s", got, prewindowRoomsFile)
 	}
 }
 

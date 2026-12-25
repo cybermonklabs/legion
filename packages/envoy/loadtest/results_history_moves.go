@@ -25,20 +25,20 @@ func (h *resultsHistoryInput) movesMeasure() measure {
 		return v.measure(measureResultsMovesNoReused)
 	}
 	examined, pending := 0, 0
-	var overtaken []string
+	var exempt []string
 	for _, m := range h.Moves {
 		if !m.Default {
 			continue
 		}
 		switch {
-		case m.Overtaken:
-			overtaken = append(overtaken, m.name())
+		case m.LateRedelivery:
+			exempt = append(exempt, m.name())
 			continue
 		case m.TakenAt.IsZero():
 			v.unknown = append(v.unknown, "the fake never took the move "+m.name())
 			continue
 		case m.StoredAt.IsZero():
-			v.unknown = append(v.unknown, "branch_tips never named the move "+m.name()+", and no later stored move overtook it")
+			v.unknown = append(v.unknown, "branch_tips never named the move "+m.name()+", which is no planned late redelivery")
 			continue
 		case m.Own == nil:
 			v.unknown = append(v.unknown, "the plan gives the move "+m.name()+" no result of its own")
@@ -92,10 +92,10 @@ func (h *resultsHistoryInput) movesMeasure() measure {
 		}
 	}
 	if examined == 0 && len(v.unknown) == 0 && len(v.violations) == 0 {
-		v.none = "the plan moves no default branch but by overtaken pushes"
+		v.none = "the plan moves no default branch but by its late redelivery"
 	}
-	v.passed = fmt.Sprintf("over %d default-branch moves, each by its own result on both routes; %d overtaken moves excluded (%s); %d reads between the fake's move and its store not judged",
-		examined, len(overtaken), strings.Join(overtaken, "; "), pending)
+	v.passed = fmt.Sprintf("over %d default-branch moves, each by its own result on both routes; %d planned late redeliveries excluded (%s); %d reads between the fake's move and its store not judged",
+		examined, len(exempt), strings.Join(exempt, "; "), pending)
 	return v.measure(measureResultsMovesNoReused)
 }
 
@@ -118,12 +118,15 @@ func (h *resultsHistoryInput) latePushMeasure() measure {
 	if v.none != "" {
 		return v.measure(measureResultsMovesLatePush)
 	}
-	if h.Window.Requests == nil {
+	switch {
+	case h.Window.RequestsUnread != "":
+		v.unknown = append(v.unknown, fmt.Sprintf("the fake's request log could not be read whole, to sequence %d: %s", h.Window.RequestsSeq, h.Window.RequestsUnread))
+	case h.Window.Requests == nil:
 		v.unknown = append(v.unknown, resultsHistoryWindowFile+" holds no request log of the fake")
-	} else if !slices.ContainsFunc(h.Window.Requests, func(r githubfake.RequestRecord) bool {
+	case !slices.ContainsFunc(h.Window.Requests, func(r githubfake.RequestRecord) bool {
 		return r.Class == historyCompareClass && slices.Contains(r.Commits, late.Before) && slices.Contains(r.Commits, late.After) &&
 			!r.At.Before(late.DeliveredAt.Add(-historyCensusTolerance))
-	}) {
+	}):
 		v.violations = append(v.violations, fmt.Sprintf("the fake's log holds no comparison of %s and %s after the late push's delivery at %s",
 			late.Before, late.After, late.DeliveredAt.UTC().Format(time.RFC3339)))
 	}
@@ -151,8 +154,8 @@ func (h *resultsHistoryInput) latePushMeasure() measure {
 		v.unknown = append(v.unknown, fmt.Sprintf("no reading of branch_tips after the late push's delivery (%d failed)", len(late.Tips)))
 	}
 	v.violations = append(v.violations, h.equalsMain(h.Late.Issue, h.Late.Commit, &v.unknown)...)
-	v.passed = fmt.Sprintf("the late push of %s to %s, delivered at %s, was compared at intake, branch_tips named %s in %d readings after it, and its result at %s stands as main's",
-		late.Branch, late.After, late.DeliveredAt.UTC().Format(time.RFC3339), overtaking, read, h.Late.Commit)
+	v.passed = fmt.Sprintf("the late push of %s to %s, delivered at %s, was compared at intake, branch_tips named %s in %d readings after it, and its result at %s stands as main's; the fake dropped %d requests of the classes other than the comparison from its log, and holds every comparison whatever its age",
+		late.Branch, late.After, late.DeliveredAt.UTC().Format(time.RFC3339), overtaking, read, h.Late.Commit, h.Window.RequestsDropped)
 	return v.measure(measureResultsMovesLatePush)
 }
 

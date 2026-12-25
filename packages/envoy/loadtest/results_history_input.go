@@ -73,17 +73,17 @@ type historyStaleTip struct {
 }
 
 type historyMoveFact struct {
-	Repo      string         `json:"repo"`
-	Branch    string         `json:"branch"`
-	Tip       string         `json:"tip"`
-	Kind      string         `json:"kind"`
-	Default   bool           `json:"default,omitempty"`
-	Own       *historyResult `json:"own,omitempty"`
-	Issues    []string       `json:"issues,omitempty"`
-	TakenAt   time.Time      `json:"taken_at,omitzero"`
-	StoredAt  time.Time      `json:"stored_at,omitzero"`
-	Until     time.Time      `json:"until,omitzero"`
-	Overtaken bool           `json:"overtaken,omitempty"`
+	Repo           string         `json:"repo"`
+	Branch         string         `json:"branch"`
+	Tip            string         `json:"tip"`
+	Kind           string         `json:"kind"`
+	Default        bool           `json:"default,omitempty"`
+	Own            *historyResult `json:"own,omitempty"`
+	Issues         []string       `json:"issues,omitempty"`
+	TakenAt        time.Time      `json:"taken_at,omitzero"`
+	StoredAt       time.Time      `json:"stored_at,omitzero"`
+	Until          time.Time      `json:"until,omitzero"`
+	LateRedelivery bool           `json:"late_redelivery,omitempty"`
 }
 
 type historyAccess struct {

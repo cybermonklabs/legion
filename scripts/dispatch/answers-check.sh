@@ -33,21 +33,23 @@
 # Each row: `answer` and `evidence` are not empty, and neither holds the word PENDING (a row that
 # waits for a run is not answered; its fault is `pending: ` and the first 80 characters of its
 # evidence); a rejected answer (its `answer` or `parent_answer` begins "reject") must carry
-# `rejected_by`, a `dispatch://<KEY>/comment/<uuid>` link, its uuid lowercase hex in groups of 8,
-# 4, 4, 4 and 12 digits joined by `-`, as Dispatch writes one. Each Go test name the evidence holds
-# (`Test`, an upper-case letter, then letters, digits and `_`) must be declared as a top-level
-# function by a `_test.go` file that the current directory's git repository tracks (an untracked
-# file is in no commit), outside any directory named `testdata` (the go command builds no test
-# there), as the working copy holds it, so run it at the head: a line of that file begins
-# `func <Name>(` outside a comment and a string literal, raw strings included. A name that no such
-# file declares is the fault `evidence names <Name>, which no test of the tree declares`. The
-# repository is read once, and only when a row names a test: `git grep -z` lists each such file
-# that has a line beginning `func <Name>(` for a named test, its names delimited by NUL, so a name
-# may hold a newline, and awk reads those files.
-# `holders` is an array of strings, each string a holder; any other value, an array that holds a
-# null included, is the fault `holders is not an array of strings: ` and its JSON. With
-# --no-proposals (the docs_answers form, whose rows answer a folded issue's findings) a row may
-# omit `holders`; otherwise an absent `holders` is that fault, with the JSON `null`.
+# `rejected_by`, a `dispatch://<KEY>/comment/<uuid>` link, KEY an issue's key (a project's key, `-`
+# and the issue's number), its uuid lowercase hex in groups of 8, 4, 4, 4 and 12 digits joined by
+# `-`, as Dispatch writes one. Each Go test name the evidence holds (`Test`, an upper-case letter,
+# then letters, digits and `_`) must be declared as a top-level function by a `_test.go` file that
+# the current directory's git repository tracks (an untracked file is in no commit), outside any
+# directory named `testdata` (the go command builds no test there), as the working copy holds it,
+# so run it at the head: a line of that file begins `func <Name>(` outside a comment and a string
+# literal, raw strings included. A name that no such file declares is the fault `evidence names
+# <Name>, which no test of the tree declares`. The repository is read once, and only when a row
+# names a test: `git grep -z` lists each such file that has a line beginning `func <Name>(` for a
+# named test, its names delimited by NUL, so a name may hold a newline, and awk reads those files.
+# `holders` is an array of strings, each string one holder: a string that holds a quote, a
+# backslash or a control character, a newline included, is a holder of no known form, named by its
+# JSON. Any other value, an array that holds a null included, is the fault `holders is not an array
+# of strings: ` and its JSON. With --no-proposals (the docs_answers form, whose rows answer a
+# folded issue's findings) a row may omit `holders`; otherwise an absent `holders` is that fault,
+# with the JSON `null`.
 # Each holder names the version the row read as the last part of its link, `@v<n>`; a holder
 # with no version is wrong. A holder has one of two forms:
 #   dispatch://<KEY>/spec#b-<block>@v<n>
@@ -373,7 +375,8 @@ evidence_tests "$(jq -r '.[] | .evidence // ""' <<<"$table_json")"
 row_problems() {
   local idx=${row_index[$1]} answer evidence parent rejected_by holder name flat
   local pending_re='(^|[^A-Za-z0-9_])PENDING([^A-Za-z0-9_]|$)'
-  local comment_re='^dispatch://[A-Z0-9][A-Z0-9-]*/comment/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  local comment_re='^dispatch://[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/comment/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  local json_plain_re='^"([^"\\]*)"$'
   answer=$(jq -r ".[$idx].answer // \"\"" <<<"$table_json")
   evidence=$(jq -r ".[$idx].evidence // \"\"" <<<"$table_json")
   parent=$(jq -r ".[$idx].parent_answer // \"\"" <<<"$table_json")
@@ -405,9 +408,13 @@ row_problems() {
     return 0
   fi
   while IFS= read -r holder; do
-    check_holder "$holder"
+    if [[ $holder =~ $json_plain_re ]]; then
+      check_holder "${BASH_REMATCH[1]}"
+    else
+      REASON="holder $holder is of no known form"
+    fi
     [ -z "$REASON" ] || problems+=("$REASON")
-  done < <(jq -r ".[$idx].holders[]" <<<"$table_json")
+  done < <(jq -c ".[$idx].holders[]" <<<"$table_json")
 }
 
 n=${#doc_ids[@]}

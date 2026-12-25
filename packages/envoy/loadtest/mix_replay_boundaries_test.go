@@ -144,3 +144,22 @@ func TestNormalMixStillSendsSessionMessages(t *testing.T) {
 			calls.Load(), st.mix.msgSent.Load(), st.mix.msgOK.Load(), st.mix.messages.Sessions)
 	}
 }
+
+// A run of one entry of the mix alone (-mix-only) sends that entry and no message to a session.
+func TestAMixOfOneEntrySendsNoSessionMessages(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	st := &step{cfg: runConfig{duration: 50 * time.Millisecond, rngSeed: 1}, ids: []string{"session-1"},
+		lg: newLogger("test", io.Discard)}
+	st.mix = newMixRun(&mixSetup{opt: mixReplayOptions{only: "GET /api/v2/issues/{key}"}}, st.lg)
+	st.openWindow(time.Now())
+	st.startMessages(context.Background(), newAPI(srv.URL, "", 4)).Wait()
+	if calls.Load() != 0 || st.mix.msgSent.Load() != 0 || st.mix.messages.Sessions != 0 {
+		t.Errorf("-mix-only: %d calls, %d sent, %d message sessions; want none", calls.Load(), st.mix.msgSent.Load(), st.mix.messages.Sessions)
+	}
+}

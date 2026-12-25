@@ -4,8 +4,9 @@
 // endpoint class took (the latency sample, github-latency.json), and counts each request
 // by endpoint class and token class, and by the dependency of a results answer it reads
 // (DependencyOf), and each installation's charged calls by counter and hour, and logs each request
-// it counts with when it came and what it names (RequestRecord). The load test's judge reads those
-// counts at CountsPath and that log at RequestsPath.
+// it counts with when it came and what it names (RequestRecord), every comparison of them and the
+// newest RequestsKept of the rest. The load test's judge reads those counts at CountsPath and that
+// log at RequestsPath.
 //
 // It answers the X-RateLimit-* headers the server's counter (githubrate.Counter) reads, with the
 // limits of production's installation, to each token that spends a budget of its own: an
@@ -197,7 +198,7 @@ type Fake struct {
 	tokens       map[string]*installation
 	requests     map[string]map[string]int
 	dependencies map[string]int
-	requestLog   []RequestRecord
+	requestLog   requestLog
 	unhandled    int
 	created      int64
 	users        map[string]budgets
@@ -406,10 +407,10 @@ func (f *Fake) count(matched route, r *http.Request, token, app string, reads re
 	if app != "" {
 		f.apps[app]++
 	}
-	f.requestLog = append(f.requestLog, RequestRecord{
-		Seq: int64(len(f.requestLog) + 1), At: received, Class: matched.class, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery,
+	f.requestLog.add(RequestRecord{
+		At: received, Class: matched.class, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery,
 		Dependency: reads.dependency, Repository: reads.repository, Commits: reads.commits, Pulls: reads.pulls,
-	})
+	}, requestsKeeps(matched))
 }
 
 func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
@@ -601,7 +602,7 @@ func (f *Fake) Counts() Counts {
 	defer f.mu.Unlock()
 	counts := Counts{
 		Started: f.started, Requests: make(map[string]map[string]int, len(f.requests)), Unhandled: f.unhandled,
-		LastRequest:   int64(len(f.requestLog)),
+		LastRequest:   f.requestLog.seq,
 		Dependencies:  make(map[string]int, len(dependencies)),
 		Installations: make(map[string]InstallationCounts, len(f.installations)), Apps: maps.Clone(f.apps),
 	}

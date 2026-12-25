@@ -1,7 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, mix_day, legion_sample, identity_no_record, file_store_no_record, file_store_why, stand_in_args, other_stand_in_args, embed_args, replay_mix_file, cloudsql_args, copy_args and commit_ok, and its replay_mix_setup sets run
 
-# Writes the stand-ins' samples to the paths its caller's locals name.
 stand_ins_samples() {
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, Dispatch'"'"'s request lines of the routes that call the broker", "lines": [' \
   '"time=2026-11-30T10:00:00Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/credential-requests status=200 elapsed_ms=156 db_ms=2 db_wait_ms=76 roster_wait_ms=0"]}' >"$broker_sample"

@@ -68,7 +68,9 @@ rule's matches and refusals, and each installation's charged calls by counter (c
 hour, and serves those counts as JSON at %s, which loadgen run -github-fake reads at the
 window's start and end into github-fake.json. It keeps a log of every request it counts: when it
 came, its class, path and query, its dependency, and the repository, commits and pull requests it
-names, which a GET of %s?after=<seq> answers, at most %d after that seq at a time. It logs
+names, which a GET of %s?after=<seq> answers, at most %d after that seq at a time, beside
+the count of the requests it dropped. It keeps every comparison and the newest %d requests of the
+other classes, so an hour of a run cannot grow the log past the memory of its pod. It logs
 to standard error the address it listens on, its latency, each installation and the heads it read,
 then one line for each request it has no route for, each limit switch, each making of the heads'
 CI, each history, move, merge group and rule it takes. It counts neither a GET of its counts, a
@@ -79,7 +81,7 @@ cluster.sh up --github-fake sample|0 --github-fake-image <ref> runs it as the De
 github-fake of the loadtest image, reading the copy's database, and results-load.sh runs it beside
 its stack.`,
 	CoreLimit, GraphQLLimit, LimitsPath, CIMadePath, MergesPath, HistoryPath, MovesPath, MergeGroupsPath, RulesPath, CIMadePath,
-	TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, strings.Join(dependencies, ", "), CountsPath, RequestsPath, RequestsPage)
+	TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, strings.Join(dependencies, ", "), CountsPath, RequestsPath, RequestsPage, RequestsKept)
 
 // Flags are github-fake's flags on a flag set (RegisterFlags), read once the set has parsed
 // (Command).

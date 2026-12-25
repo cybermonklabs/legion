@@ -166,15 +166,19 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 	}
 }
 
-// TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple writes, through the server, two lenses on
-// the spec of an issue of the private project PRIVLENS: one whose verdict is prose and one whose
-// verdict a person typed as JSON text, {"status":"ProprietaryHarbor"}. The store holds each verdict
-// in its node's attributes, which the lens read takes, and in its verdict value tuple. A lens of the
+var copyVerdictWord = regexp.MustCompile(`[A-Za-z]{3,}`)
+
+// TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple writes, through the server, three lenses on
+// the spec of an issue of the private project PRIVLENS: one whose verdict is prose and two whose
+// verdict a person typed as JSON text, {"status":"ProprietaryHarbor"} and {"do not deploy":true},
+// the second of words of the server's code and a value no string. The store holds each verdict in
+// its node's attributes, which the lens read takes, and in its verdict value tuple. A lens of the
 // public project PUBLENS holds the word ProprietaryHarbor too, so the id rule, which replaces only
-// words no public row holds, leaves that word to the text scrub. After the private scrub neither
-// private lens holds its verdict's words in its node or in its tuple, each holds a verdict of its
-// verdict's length, the public lens keeps its verdict, and the private issue's events still name
-// the issue's status as written, a value of the server's that the copy keeps in an event.
+// words no public row holds, leaves that word to the text scrub. After the private scrub no private
+// lens holds a word of its verdict in its node or in its tuple, so a person's text is prose
+// whatever its shape, each holds a verdict of its verdict's length, the public lens keeps its
+// verdict, and the private issue's events still name the issue's status as written, a value of the
+// server's that the copy keeps in an event.
 func TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -183,6 +187,7 @@ func TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple(t *testing.T) {
 	const (
 		prose  = "Keep one region near ProprietaryHarbor."
 		typed  = `{"status":"ProprietaryHarbor"}`
+		words  = `{"do not deploy":true}`
 		public = "ProprietaryHarbor stays in the open."
 	)
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PUBLENS","name":"Public lenses"}`)
@@ -214,7 +219,7 @@ func TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple(t *testing.T) {
 	}
 	publicLens := lensOn(issueOf("PUBLENS"), public)
 	privateIssue := issueOf("PRIVLENS")
-	privateLenses := map[string]string{lensOn(privateIssue, prose): prose, lensOn(privateIssue, typed): typed}
+	privateLenses := map[string]string{lensOn(privateIssue, prose): prose, lensOn(privateIssue, typed): typed, lensOn(privateIssue, words): words}
 	var status string
 	if err := database.Pool.QueryRow(ctx, `select status from issues where key = $1`, privateIssue).Scan(&status); err != nil {
 		t.Fatal(err)
@@ -237,8 +242,13 @@ func TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple(t *testing.T) {
 	for lens, verdict := range privateLenses {
 		node, tuple := verdicts(lens)
 		for where, held := range map[string]string{"node's attributes": node, "verdict tuple": tuple} {
-			if strings.Contains(held, "ProprietaryHarbor") || len(held) != len(verdict) {
-				t.Errorf("the private lens %s holds the verdict %q in its %s after the scrub, want one of %d bytes without the words of %q", lens, held, where, len(verdict), verdict)
+			if len(held) != len(verdict) {
+				t.Errorf("the private lens %s holds the verdict %q in its %s after the scrub, want one of %d bytes", lens, held, where, len(verdict))
+			}
+			for _, word := range copyVerdictWord.FindAllString(verdict, -1) {
+				if strings.Contains(held, word) {
+					t.Errorf("the private lens %s holds the verdict %q in its %s after the scrub, which keeps %q of %q", lens, held, where, word, verdict)
+				}
 			}
 		}
 	}

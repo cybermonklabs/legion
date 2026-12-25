@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -188,7 +189,7 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
-			if slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
+			if _, kept := rule.KeptCols[c.name]; kept || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
 				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name)) {
 				continue
 			}
@@ -256,12 +257,26 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	tables := copyIDTables(schema, byTable)
 	x := &copyPrivateIDs{seed: seed, keep: maps.Clone(copyServerVocabulary), words: map[string]string{}, keys: map[string]string{}, taken: map[string]bool{}}
 	x.keep["author"] = true
-	for _, name := range repoNames {
+	rows, err := pool.Query(ctx, `
+		select n.attributes->>'role' from workflow_nodes n where jsonb_typeof(n.attributes->'role') = 'string'
+		union select t.to_id from workflow_tuples t where t.kind = 'role' and t.to_kind = 'value'
+		union select substr(c.field, length($1) + 1) from legion_current c where starts_with(c.field, $1)
+		union select substr(o.field, length($1) + 1) from legion_observations o where starts_with(o.field, $1)
+		union select k from issue_facts f cross join lateral jsonb_object_keys(case jsonb_typeof(f.idle_by_role) when 'object' then f.idle_by_role else '{}' end) k`,
+		legion.ClaimFieldPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("read the role names the copy keeps: %w", err)
+	}
+	roles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the role names the copy keeps: %w", err)
+	}
+	for _, name := range slices.Concat(repoNames, copyHandoffPhases, copyRoles, copyInteractionSources, roles) {
 		for _, word := range copyWords(name) {
 			x.keep[word] = true
 		}
 	}
-	rows, err := pool.Query(ctx, `
+	rows, err = pool.Query(ctx, `
 		select pg_get_constraintdef(c.oid) from pg_constraint c
 		 where c.contype = 'c' and c.connamespace = 'public'::regnamespace
 		   and not exists (select from pg_inherits h join pg_class p on p.oid = h.inhrelid
@@ -350,17 +365,28 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
-	var keyRenames []copyRename
 	for _, word := range private {
-		if privateKeys[word] {
-			x.keys[word] = x.image(word)
-			keyRenames = append(keyRenames, copyRename{old: word, new: x.keys[word]})
-			continue
+		if !privateKeys[word] {
+			x.words[word] = x.image(word)
 		}
-		x.words[word] = x.image(word)
+	}
+	rows, err = tx.Query(ctx, `select key from projects where key = any($1::text[]) order by key`, privateProjects)
+	if err != nil {
+		return nil, fmt.Errorf("read the private projects' keys: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the private projects' keys: %w", err)
+	}
+	for _, key := range held {
+		x.keys[key] = x.image(key)
 	}
 	if err := x.avoidHeld(ctx, tx, tables); err != nil {
 		return nil, err
+	}
+	keyRenames := make([]copyRename, len(held))
+	for i, key := range held {
+		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
 	}
 
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
@@ -758,7 +784,23 @@ func (x *copyPrivateIDs) renameRecord(rec *copyRecord) {
 	for i, w := range rec.WriteTargets.Targets {
 		rec.WriteTargets.Targets[i].Project, rec.WriteTargets.Targets[i].EventType = x.key(w.Project), x.text(w.EventType)
 	}
+	for _, ranked := range [][]copyLargeIssue{rec.Largest.Clone, rec.Largest.Copy} {
+		for i := range ranked {
+			ranked[i].Key, ranked[i].Source = x.issueKey(ranked[i].Key), x.issueKey(ranked[i].Source)
+			for j := range ranked[i].Replicas {
+				ranked[i].Replicas[j].Key = x.issueKey(ranked[i].Replicas[j].Key)
+			}
+		}
+	}
 	rec.PrivateProjects = x.renamedKeys(rec.PrivateProjects)
+}
+
+func (x *copyPrivateIDs) issueKey(key string) string {
+	project, number, ok := strings.Cut(key, "-")
+	if !ok {
+		return key
+	}
+	return x.key(project) + "-" + number
 }
 
 func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() error, error) {

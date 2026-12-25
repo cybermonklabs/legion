@@ -313,7 +313,8 @@ func historySendLanes(ctx context.Context, lanes []historyLane, poster webhookPo
 						tally.fail(err)
 						continue
 					}
-					tally.add(d.event, poster.postBody(ctx, d.event, d.guid, d.body))
+					answer, _ := poster.postBody(ctx, d.event, d.guid, d.body)
+					tally.add(d.event, answer)
 				}
 			}
 		})

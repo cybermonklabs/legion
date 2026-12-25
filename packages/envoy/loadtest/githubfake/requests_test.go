@@ -2,6 +2,7 @@ package githubfake_test
 
 import (
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,13 +14,18 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-func requestLog(t *testing.T, base string, after int64) []githubfake.RequestRecord {
+func requestsAfter(t *testing.T, base string, after int64) githubfake.RequestsAnswer {
 	t.Helper()
 	response, body := call(t, http.MethodGet, base+githubfake.RequestsPath+"?after="+strconv.FormatInt(after, 10), "", nil, nil)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("GET %s?after=%d answered %d %s", githubfake.RequestsPath, after, response.StatusCode, body)
 	}
-	return decode[[]githubfake.RequestRecord](t, body)
+	return decode[githubfake.RequestsAnswer](t, body)
+}
+
+func requestLog(t *testing.T, base string, after int64) []githubfake.RequestRecord {
+	t.Helper()
+	return requestsAfter(t, base, after).Requests
 }
 
 func movedClass(t *testing.T, before, after githubfake.Counts) string {
@@ -41,8 +47,10 @@ func movedClass(t *testing.T, before, after githubfake.Counts) string {
 // it, its path and query as sent, and the repository, commits and pull request numbers it names,
 // a comparison's two sides and a GraphQL query's variables among them; a rule's refusal is logged.
 // A request the fake has no route or no answer for, and a request to its own paths, is neither
-// logged nor moves last_request. A GET after a seq answers only the later ones, and an after that
-// is no count, or another method, is refused.
+// logged nor moves last_request. A GET after a seq answers only the later ones: from the oldest
+// after 0, the newest alone after the seq below it, and none after a seq above every one the log
+// holds, the highest a reader can ask for included. An after that is no count, or another method,
+// is refused.
 func TestTheRequestLogListsEachCountedRequest(t *testing.T) {
 	t.Parallel()
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone})
@@ -120,9 +128,11 @@ func TestTheRequestLogListsEachCountedRequest(t *testing.T) {
 			beforeOthers.LastRequest, end.LastRequest, end.Unhandled-beforeOthers.Unhandled)
 	}
 
-	logged := requestLog(t, base, start.LastRequest)
-	if len(logged) != len(want) || end.LastRequest != start.LastRequest+int64(len(want)) {
-		t.Fatalf("the log after %d answered %d requests, last_request %d; want the %d sent, %+v", start.LastRequest, len(logged), end.LastRequest, len(want), logged)
+	answered := requestsAfter(t, base, start.LastRequest)
+	logged := answered.Requests
+	if len(logged) != len(want) || end.LastRequest != start.LastRequest+int64(len(want)) || answered.Dropped != 0 {
+		t.Fatalf("the log after %d answered %d requests and %d dropped, last_request %d; want the %d sent and none dropped, %+v",
+			start.LastRequest, len(logged), answered.Dropped, end.LastRequest, len(want), logged)
 	}
 	for i, got := range logged {
 		w := want[i]
@@ -139,6 +149,18 @@ func TestTheRequestLogListsEachCountedRequest(t *testing.T) {
 	}
 	if none := requestLog(t, base, end.LastRequest); len(none) != 0 {
 		t.Errorf("the log after last_request %d answered %+v; want none", end.LastRequest, none)
+	}
+	oldest := requestLog(t, base, 0)
+	if len(oldest) == 0 || oldest[0].Seq != 1 {
+		t.Errorf("the log after 0 answered %+v; want it from the first request the fake counted", oldest)
+	}
+	if newest := requestLog(t, base, end.LastRequest-1); len(newest) != 1 || newest[0].Seq != end.LastRequest {
+		t.Errorf("the log after %d answered %+v; want the newest request alone, %d", end.LastRequest-1, newest, end.LastRequest)
+	}
+	highest := requestsAfter(t, base, math.MaxInt64)
+	if len(highest.Requests) != 0 || highest.Dropped != answered.Dropped {
+		t.Errorf("the log after the highest seq a reader can ask for answered %d requests and %d dropped; want none and the %d dropped it answers for every other seq",
+			len(highest.Requests), highest.Dropped, answered.Dropped)
 	}
 	for _, asked := range []string{"-1", "x"} {
 		if response, body := call(t, http.MethodGet, base+githubfake.RequestsPath+"?after="+asked, "", nil, nil); response.StatusCode != http.StatusBadRequest {
@@ -188,6 +210,117 @@ func TestTheRequestLogAnswersAPageAtATime(t *testing.T) {
 	}
 	if !slices.Equal(seqs, want) || pages < 2 {
 		t.Errorf("the log's pages listed %d seqs over %d pages; want 1 to %d once each in order over more than one page", len(seqs), pages, sent)
+	}
+}
+
+func wholeRequestLog(t *testing.T, base string) []githubfake.RequestRecord {
+	t.Helper()
+	var rows []githubfake.RequestRecord
+	for after := int64(0); ; {
+		page := requestLog(t, base, after)
+		if len(page) == 0 {
+			return rows
+		}
+		rows = append(rows, page...)
+		if last := page[len(page)-1].Seq; last > after {
+			after = last
+			continue
+		}
+		t.Fatalf("the log's page after %d ends at %d; want a later seq", after, page[len(page)-1].Seq)
+	}
+}
+
+// The log is bounded, so an hour of a run cannot grow it past its pod's memory: past the cap it
+// holds every comparison, whatever its age, and the newest requests of the other classes, each
+// older one dropped and counted in the answer's dropped. The cap holds: more requests of the
+// other classes leave as many held as before, raise dropped by as many, and drop no comparison.
+// The log stays in seq order, and the requests it holds of the other classes are the last sent.
+func TestTheRequestLogKeepsEveryComparisonAndTheNewestOthers(t *testing.T) {
+	t.Parallel()
+	fake, err := githubfake.New(githubfake.Options{Repositories: repositories, Latency: githubfake.LatencyNone})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	s1, s2 := strings.Repeat("a1", 20), strings.Repeat("b2", 20)
+	comparePath := "/repos/acme/widgets/compare/" + s1 + "..." + s2
+	var compares, others []int64
+	seq := int64(0)
+	send := func(path string, compared bool) {
+		t.Helper()
+		answered := httptest.NewRecorder()
+		fake.ServeHTTP(answered, httptest.NewRequest(http.MethodGet, path, nil))
+		if answered.Code != http.StatusOK {
+			t.Fatalf("GET %s answered %d %s", path, answered.Code, answered.Body.String())
+		}
+		seq++
+		if compared {
+			compares = append(compares, seq)
+		} else {
+			others = append(others, seq)
+		}
+	}
+	const batch = 10_000
+	send(comparePath, true)
+	for rounds := 0; requestsAfter(t, server.URL, seq).Dropped == 0; rounds++ {
+		if rounds == 20 {
+			t.Fatalf("UNKNOWN: the log dropped none of the %d requests sent", seq)
+		}
+		for range batch {
+			send("/rate_limit", false)
+		}
+		send(comparePath, true)
+	}
+	held := func(when string) (gotCompares, gotOthers []int64, dropped int64) {
+		t.Helper()
+		sent := map[int64]bool{}
+		for _, at := range compares {
+			sent[at] = true
+		}
+		rows := wholeRequestLog(t, server.URL)
+		for i, row := range rows {
+			if i > 0 && rows[i-1].Seq >= row.Seq {
+				t.Fatalf("%s the log answered the seq %d after %d; want them in order", when, row.Seq, rows[i-1].Seq)
+			}
+			if sent[row.Seq] {
+				gotCompares = append(gotCompares, row.Seq)
+			} else {
+				gotOthers = append(gotOthers, row.Seq)
+			}
+		}
+		return gotCompares, gotOthers, requestsAfter(t, server.URL, seq).Dropped
+	}
+
+	gotCompares, gotOthers, dropped := held("past the cap")
+	if !slices.Equal(gotCompares, compares) {
+		t.Errorf("past the cap the log holds the comparisons %v; want every one of the %d sent", gotCompares, len(compares))
+	}
+	if dropped == 0 || dropped != int64(len(others)-len(gotOthers)) {
+		t.Errorf("past the cap the log holds %d of the %d requests of the other classes sent and answers %d dropped; want the rest dropped, and some",
+			len(gotOthers), len(others), dropped)
+	}
+	if newest := others[len(others)-len(gotOthers):]; !slices.Equal(gotOthers, newest) {
+		t.Errorf("past the cap the log holds the requests %d to %d of the other classes; want the newest sent, %d to %d",
+			gotOthers[0], gotOthers[len(gotOthers)-1], newest[0], newest[len(newest)-1])
+	}
+	if highest := requestsAfter(t, server.URL, math.MaxInt64); len(highest.Requests) != 0 || highest.Dropped != dropped {
+		t.Errorf("past the cap the log after the highest seq a reader can ask for answered %d requests and %d dropped; want none and the %d dropped it holds",
+			len(highest.Requests), highest.Dropped, dropped)
+	}
+
+	const more = 1_000
+	for range more {
+		send("/rate_limit", false)
+	}
+	send(comparePath, true)
+	againCompares, againOthers, againDropped := held("after " + strconv.Itoa(more) + " more")
+	if len(againOthers) != len(gotOthers) || againDropped != dropped+more {
+		t.Errorf("after %d more requests of the other classes the log holds %d of them and answers %d dropped; want the %d it held and %d dropped",
+			more, len(againOthers), againDropped, len(gotOthers), dropped+more)
+	}
+	if !slices.Equal(againCompares, compares) {
+		t.Errorf("after %d more requests the log holds the comparisons %v; want every one of the %d sent", more, againCompares, len(compares))
 	}
 }
 

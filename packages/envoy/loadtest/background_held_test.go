@@ -111,9 +111,6 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 	}
 }
 
-// startableDeliveryIntakes is a start of the server's delivery intakes (delivery.StartIntakes) on c's
-// stream and database with the merge-group cancels cancels and a GitHub App that answers nothing:
-// each call starts them, binding their durables as the server does, and answers their stop.
 func startableDeliveryIntakes(t *testing.T, c backgroundCopy, cancels []cancel.Entry) func() (stop func()) {
 	t.Helper()
 	github := httptest.NewServer(http.NotFoundHandler())
@@ -148,8 +145,6 @@ func startableDeliveryIntakes(t *testing.T, c backgroundCopy, cancels []cancel.E
 	}
 }
 
-// awaitDeliveryIntakeIdle waits until the delivery intake's durable is bound and holds no message
-// undelivered or unacknowledged.
 func awaitDeliveryIntakeIdle(t *testing.T, c backgroundCopy) {
 	t.Helper()
 	testwait.UntilPolling(t, testwait.Poll, "the delivery intake to take every message it holds", func() (*natsgo.ConsumerInfo, bool) {

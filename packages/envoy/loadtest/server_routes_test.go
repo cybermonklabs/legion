@@ -220,7 +220,7 @@ func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(11, 13))
 	for range 40 * len(s.entries) {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		e := req.entry
 		mount := e.Method + " " + e.Route
 		sent[mount]++

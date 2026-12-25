@@ -610,7 +610,7 @@ func (h *resultsHistoryInput) ciUnreadMeasure() measure {
 				v.unknown = append(v.unknown, missing)
 				continue
 			}
-			found := false
+			seen, stated := false, false
 			for _, c := range answer.Checks {
 				if c.BlockID != s.Check {
 					continue
@@ -619,17 +619,24 @@ func (h *resultsHistoryInput) ciUnreadMeasure() measure {
 					if subject.Basis.Commit != s.SHA || (subject.Basis.Repo != "" && !strings.EqualFold(subject.Basis.Repo, s.Repo)) {
 						continue
 					}
-					found = true
-					if subject.CIState == historyCIUnread {
+					seen = true
+					switch subject.CIState {
+					case "":
+						v.unknown = append(v.unknown, fmt.Sprintf("the head capture's %s answer of %s holds the subject at %s under check %s with no CI state, which is no answer about its CI", route, s.Issue, s.SHA, s.Check))
+					case historyCIUnread:
+						stated = true
 						v.violations = append(v.violations, fmt.Sprintf("%s %s check %s at %s", s.Issue, route, s.Check, s.SHA))
+					default:
+						stated = true
 					}
 				}
 			}
-			if !found {
+			switch {
+			case !seen:
 				v.unknown = append(v.unknown, fmt.Sprintf("the head capture's %s answer of %s holds no subject at %s under check %s", route, s.Issue, s.SHA, s.Check))
-				continue
+			case stated:
+				examined++
 			}
-			examined++
 		}
 	}
 	v.passed = fmt.Sprintf("over the %d expected subjects of whole heads on both routes (%d read)", len(h.CISubjects), examined) + note
@@ -677,8 +684,29 @@ func (h *resultsHistoryInput) differFromMainMeasure() measure {
 	return v.measure(measureAnswersDifferFromMain)
 }
 
-func historyStateAbsent(s historyStaleState) bool {
-	return !s.Row || s.OnBranch == nil || s.UnreadReason != "" || s.ComparedTip != s.Tip
+const historyUnreadReadBound = "read_bound"
+
+// historyAbsentReason is the reason a results read gives for a result the copy holds no answer
+// to at the branch's tip, read from the stored state itself. The row's unread reason is read
+// first, since an unread row carries no on-branch answer and still names the tip it was
+// compared against: a row a failed read of GitHub left behind answers read_failed, and every
+// other absence (no row, the row intake's read bound left unread, another unread reason, a row
+// compared against another tip, a row with no on-branch answer) answers not_recorded. An empty
+// reason means the state holds an answer at its tip.
+func historyAbsentReason(s historyStaleState) string {
+	switch {
+	case !s.Row:
+		return historyReasonNotRecorded
+	case s.UnreadReason == historyComparedReadFailed:
+		return historyComparedReadFailed
+	case s.UnreadReason == historyUnreadReadBound:
+		return historyReasonNotRecorded
+	case s.UnreadReason != "":
+		return historyReasonNotRecorded
+	case s.OnBranch == nil || s.ComparedTip != s.Tip:
+		return historyReasonNotRecorded
+	}
+	return ""
 }
 
 func (h *resultsHistoryInput) staleNoMeasure() measure {
@@ -724,17 +752,18 @@ func (h *resultsHistoryInput) staleNoMeasure() measure {
 		if r.Answer != nil {
 			standings = historyStandingsAt(*r.Answer, result.Commit)
 		}
+		wantReason, sameReason := historyAbsentReason(b), historyAbsentReason(b) == historyAbsentReason(a)
 		switch {
-		case b.Tip == a.Tip && historyStateAbsent(b) && historyStateAbsent(a):
+		case b.Tip == a.Tip && sameReason && wantReason != "":
 			absent++
 			last[r.Issue], lastAt[r.Issue] = true, r.At
 			if len(standings) == 0 {
 				v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s holds no result at %s", r.ID, r.Route, r.Issue, result.Commit))
 			}
 			for _, s := range standings {
-				if s.Answer != historyAnswerUnknown || s.Reason != historyReasonNotRecorded {
-					v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s answered the result at %s %s (%s) while no answer was stored at the tip %s, not unknown %s",
-						r.ID, r.Route, r.Issue, result.Commit, s.Answer, s.Reason, b.Tip, historyReasonNotRecorded))
+				if s.Answer != historyAnswerUnknown || s.Reason != wantReason {
+					v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s answered the result at %s %s (%s), where the stored state at the tip %s (row %t, unread %q) says unknown %s",
+						r.ID, r.Route, r.Issue, result.Commit, s.Answer, s.Reason, b.Tip, b.Row, b.UnreadReason, wantReason))
 				}
 			}
 			switch line, found := h.lineOf(r.Class, r.ID); {
@@ -743,7 +772,7 @@ func (h *resultsHistoryInput) staleNoMeasure() measure {
 			case *line.GitHubCalls != 0:
 				v.violations = append(v.violations, fmt.Sprintf("stale read %d (%s) of %s sent %d GitHub requests while no answer was stored", r.ID, r.Route, r.Issue, *line.GitHubCalls))
 			}
-		case b.Tip == a.Tip && !historyStateAbsent(b) && !historyStateAbsent(a):
+		case b.Tip == a.Tip && sameReason:
 			last[r.Issue], lastAt[r.Issue] = false, r.At
 			restored[r.Issue] = true
 			key := r.Issue + " " + r.Route

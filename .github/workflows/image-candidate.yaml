@@ -24,11 +24,11 @@ jobs:
       packages: write
     env:
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-      REGISTRY: ghcr.io/${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository }}/envoy
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: '*-candidate-*'
+          pattern: listener-candidate-*
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/oci
@@ -38,25 +38,18 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish the Listener and loadtest test images
+      - name: Publish the Listener test image
         run: |
           [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
-          for pair in envoy=listener loadtest=loadtest; do
-            image=$REGISTRY/${pair%%=*}
-            name=${pair#*=}
-            if [ "$name" = loadtest ] && ! compgen -G "$RUNNER_TEMP/oci/loadtest-*.oci.tar" > /dev/null; then
-              continue
-            fi
-            sources=()
-            for arch in amd64 arm64; do
-              archive="$RUNNER_TEMP/oci/$name-$arch.oci.tar"
-              digest=$(tar -xOf "$archive" index.json |
-                jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
-              ref="$image@$digest"
-              skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$ref"
-              sources+=("$ref")
-            done
-            ref="$image:test-$HEAD_SHA"
-            docker buildx imagetools create --tag "$ref" "${sources[@]}"
-            printf '`%s`\n' "$ref" >> "$GITHUB_STEP_SUMMARY"
+          sources=()
+          for arch in amd64 arm64; do
+            archive="$RUNNER_TEMP/oci/listener-$arch.oci.tar"
+            digest=$(tar -xOf "$archive" index.json |
+              jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+            ref="$IMAGE@$digest"
+            skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$ref"
+            sources+=("$ref")
           done
+          ref="$IMAGE:test-$HEAD_SHA"
+          docker buildx imagetools create --tag "$ref" "${sources[@]}"
+          printf '`%s`\n' "$ref" >> "$GITHUB_STEP_SUMMARY"

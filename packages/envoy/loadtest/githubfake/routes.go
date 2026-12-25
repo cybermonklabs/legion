@@ -133,7 +133,7 @@ var routes = compile([]route{
 		}
 		return emptyListAnswer(c)
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/compare/{basehead}", sample: compareClass, dependency: comparisonDependency, answer: func(c *call) answer {
+	{method: "GET", pattern: comparePattern, sample: compareClass, dependency: comparisonDependency, answer: func(c *call) answer {
 		if told, ok := c.toldComparison(); ok {
 			return told
 		}

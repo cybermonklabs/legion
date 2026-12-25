@@ -192,6 +192,7 @@ func (c historyCapture) capture(ctx context.Context, issues []historyIssue) (his
 		if err := requests.start(ctx); err != nil {
 			return answers, err
 		}
+		answers.RequestsFrom = requests.last
 		serial = min(c.serial, len(jobs))
 		bracket := historyBracketLeast
 		for i := range jobs[:serial] {
@@ -200,7 +201,7 @@ func (c historyCapture) capture(ctx context.Context, issues []historyIssue) (his
 				return answers, err
 			}
 		}
-		answers.Requests = requests.rows
+		answers.Requests, answers.RequestsDropped = requests.rows, requests.dropped
 	}
 	next := make(chan int)
 	var wg sync.WaitGroup
@@ -325,10 +326,11 @@ func getHistoryRoute(ctx context.Context, client *http.Client, base, token, rout
 }
 
 type historyRequestLog struct {
-	base   string
-	client *http.Client
-	rows   []githubfake.RequestRecord
-	last   int64
+	base    string
+	client  *http.Client
+	rows    []githubfake.RequestRecord
+	last    int64
+	dropped int64
 }
 
 func (l *historyRequestLog) start(ctx context.Context) error {
@@ -347,15 +349,16 @@ func (l *historyRequestLog) start(ctx context.Context) error {
 
 func (l *historyRequestLog) sync(ctx context.Context) error {
 	for {
-		var page []githubfake.RequestRecord
+		var page githubfake.RequestsAnswer
 		if err := l.get(ctx, githubfake.RequestsPath+"?after="+strconv.FormatInt(l.last, 10), &page); err != nil {
 			return err
 		}
-		if len(page) == 0 {
+		l.dropped = max(l.dropped, page.Dropped)
+		if len(page.Requests) == 0 {
 			return nil
 		}
-		l.rows = append(l.rows, page...)
-		l.last = page[len(page)-1].Seq
+		l.rows = append(l.rows, page.Requests...)
+		l.last = page.Requests[len(page.Requests)-1].Seq
 	}
 }
 

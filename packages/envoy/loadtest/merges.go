@@ -39,21 +39,22 @@ const mergeActor = "loadgen-merges"
 var mergeLabels = []string{"non-task"}
 
 type mergesRecord struct {
-	PerDay        float64 `json:"merges_per_day"`
-	Seed          uint64  `json:"seed"`
-	Repo          string  `json:"repo"`
-	WorkflowPath  string  `json:"workflow_path"`
-	SettingsGiven bool    `json:"settings_given,omitempty"`
-	OpenHeads     int     `json:"open_heads"`
-	Views         int     `json:"views"`
-	ViewsAnswered int64   `json:"views_answered"`
-	Merges        int     `json:"merges"`
-	Copies        int     `json:"copies,omitempty"`
-	Envelopes     int     `json:"envelopes"`
-	Acked         int     `json:"acked"`
-	Duplicates    int     `json:"duplicates"`
-	Unacked       int     `json:"unacked"`
-	FirstError    string  `json:"first_error,omitempty"`
+	PerDay        float64    `json:"merges_per_day"`
+	Seed          uint64     `json:"seed"`
+	Repo          string     `json:"repo"`
+	WorkflowPath  string     `json:"workflow_path"`
+	SettingsGiven bool       `json:"settings_given,omitempty"`
+	OpenHeads     int        `json:"open_heads"`
+	Views         int        `json:"views"`
+	ViewsAnswered int64      `json:"views_answered"`
+	Merges        int        `json:"merges"`
+	Copies        int        `json:"copies,omitempty"`
+	Envelopes     int        `json:"envelopes"`
+	Acked         int        `json:"acked"`
+	Duplicates    int        `json:"duplicates"`
+	Unacked       int        `json:"unacked"`
+	FirstError    string     `json:"first_error,omitempty"`
+	LastSent      *time.Time `json:"last_sent,omitempty"`
 }
 
 func mergeArrivals(r *rand.Rand, perDay float64, from, to time.Time) []time.Time {
@@ -215,11 +216,13 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 					fail(err)
 					continue
 				}
+				sent := time.Now()
 				future, err := d.publish(msg)
 				if err != nil {
 					fail(err)
 					continue
 				}
+				rec.LastSent = &sent
 				futures = append(futures, future)
 			}
 		}

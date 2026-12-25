@@ -218,6 +218,8 @@ func readPhaseRun(path string, multiple float64) (*backgroundPrewindow, error) {
 
 type phaseWrites struct {
 	from, to, last time.Time
+	sum            summary
+	merges         *mergesRecord
 	sender         *webhooksSummary
 }
 
@@ -230,12 +232,34 @@ func readPhaseWrites(writes string) (phaseWrites, error) {
 	if w.from, w.to, err = stepWindow(meta); err != nil {
 		return phaseWrites{}, fmt.Errorf("the pre-window phase's writes: %w", err)
 	}
+	if w.sum, err = readStepSummary(writes); err != nil {
+		return phaseWrites{}, fmt.Errorf("the pre-window phase's writes: %w", err)
+	}
+	merges, found, err := readStepFile[mergesRecord](filepath.Join(writes, mergesFile), "pre-window phase's merges", "a merges record", true)
+	if err != nil {
+		return phaseWrites{}, err
+	}
+	if found {
+		w.merges = &merges
+	}
 	if w.sender, err = readStepWebhooks(filepath.Join(writes, webhooksFile)); err != nil {
 		return phaseWrites{}, err
 	}
-	w.last = w.to
-	if w.sender != nil && w.sender.LastSent != nil && w.sender.LastSent.After(w.last) {
-		w.last = *w.sender.LastSent
+	sends := []*time.Time{w.sum.Requests.LastSent}
+	if w.merges != nil {
+		sends = append(sends, w.merges.LastSent)
+	}
+	if w.sender != nil {
+		sends = append(sends, w.sender.LastSent)
+	}
+	for _, sent := range sends {
+		if sent != nil && sent.After(w.last) {
+			w.last = *sent
+		}
+	}
+	if w.last.IsZero() {
+		return phaseWrites{}, fmt.Errorf("the pre-window phase's writes in %s record no send: neither its run (%s requests.last_sent), its merges driver (%s last_sent) nor its webhook sender (%s last_sent) sent a write the copy took",
+			writes, summaryFileName, mergesFile, webhooksFile)
 	}
 	return w, nil
 }
@@ -297,23 +321,12 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 	if err != nil {
 		return nil, err
 	}
-	sum, err := readStepSummary(writesDir)
-	if err != nil {
-		return nil, fmt.Errorf("the pre-window phase's writes: %w", err)
-	}
 	p.WritesSeconds = writes.to.Sub(writes.from).Seconds()
-	for _, e := range replayEntries(sum) {
+	for _, e := range replayEntries(writes.sum) {
 		p.Writes += e.Offered
 	}
 	p.WritesPerSecond = float64(p.Writes) / p.WritesSeconds
-	p.LastWrite, p.Webhooks = writes.last, writes.sender
-	merges, mergesFound, err := readStepFile[mergesRecord](filepath.Join(writesDir, mergesFile), "pre-window phase's merges", "a merges record", true)
-	if err != nil {
-		return nil, err
-	}
-	if mergesFound {
-		p.Merges = &merges
-	}
+	p.LastWrite, p.Merges, p.Webhooks = writes.last, writes.merges, writes.sender
 	if p.Pods, err = podStops(path, rec.Pods, p.LastWrite); err != nil {
 		return nil, err
 	}
@@ -457,7 +470,7 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		fmt.Fprintf(b, "Rooms: loadgen open-docs held the reading's documents %d times, %s and %s, with %d sockets, every one synced at %s; "+
 			"as step 4 stopped the api and rooms pods, at %s, %d of the %d rooms and %d of the %d sockets were connected.\n",
 			r.Multiple, r.BySize.text("by the reading's sizes"), r.Fallback.text("from the copy's documents that hold a mention or an ask block, whatever their size"), r.Sockets,
-			r.HoldingAt, r.StoppedAt.UTC().Format(time.RFC3339), r.RoomsAtStop, r.BySize.Rooms+r.Fallback.Rooms, r.SocketsAtStop, r.Sockets)
+			r.HoldingAt, r.StoppedAt.UTC().Format(time.RFC3339Nano), r.RoomsAtStop, r.BySize.Rooms+r.Fallback.Rooms, r.SocketsAtStop, r.Sockets)
 	} else {
 		fmt.Fprintf(b, "Rooms: the step holds no %s, so the rooms the phase held are unrecorded.\n", prewindowRoomsFile)
 	}
@@ -534,11 +547,11 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 			}
 		}
 	}
-	fmt.Fprintf(b, "\nStep 4 stopped every api and rooms pod at once. The phase's last write is taken at %s (the end of its writes' arrivals or the sender's last delivery), and each stop at the first poll that found the pod gone, so each time is no shorter than the pod's own.\n\n", p.LastWrite.UTC().Format(time.RFC3339))
+	fmt.Fprintf(b, "\nStep 4 stopped every api and rooms pod at once. The phase's last write is taken at %s (the latest send of its run, its merges driver or its webhook sender), and each stop at the first poll that found the pod gone, so each time is no shorter than the pod's own.\n\n", p.LastWrite.UTC().Format(time.RFC3339Nano))
 	fmt.Fprintln(b, "| pod | deployment | gone at | seconds after the last write |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- |")
 	for _, pod := range p.Pods {
-		fmt.Fprintf(b, "| %s | %s | %s | %.0f |\n", pod.Pod, pod.Deployment, pod.GoneAt.UTC().Format(time.RFC3339), pod.SecondsAfterLastWrite)
+		fmt.Fprintf(b, "| %s | %s | %s | %.1f |\n", pod.Pod, pod.Deployment, pod.GoneAt.UTC().Format(time.RFC3339Nano), pod.SecondsAfterLastWrite)
 	}
 	renderWebhooksMarkdown(b, "Step 3's webhook sender", p.Webhooks)
 	renderWebhooksMarkdown(b, "The window's webhook sender", bg.Webhooks)

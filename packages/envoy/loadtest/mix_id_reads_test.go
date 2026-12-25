@@ -469,7 +469,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	seen := map[string]bool{}
 	var last mixRequest
 	for range 50 {
-		req := drawer.draw(random)
+		req, _ := drawer.draw(random)
 		project := strings.Split(strings.Split(req.path, "/")[4], "-")[0]
 		if req.credential != accesslog.KindBrokerToken || req.daemonProject != project {
 			t.Fatalf("daemon write to %s chose credential %s, project %q", req.path, req.credential, req.daemonProject)

@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -20,7 +21,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -657,6 +668,238 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 				t.Errorf("a row checks %s, as which the fake answers no request the server's code sends", class)
 			}
 		}
+	})
+	t.Run("actual REST consumers", func(t *testing.T) {
+		client := appClient(t, base)
+		ctx := t.Context()
+		token, err := client.RepositoryToken(ctx, "acme", "widgets")
+		if err != nil {
+			t.Fatalf("RepositoryToken over the fake: %v", err)
+		}
+
+		t.Run("installation catalog", func(t *testing.T) {
+			if id, slug, err := client.AppIdentity(ctx); err != nil || id != 1 || slug != "githubfake" {
+				t.Errorf("AppIdentity read %d %q, %v; want 1 githubfake", id, slug, err)
+			}
+			installations, err := client.ReadInstallations(ctx)
+			if err != nil {
+				t.Fatalf("ReadInstallations over the fake: %v", err)
+			}
+			var accounts []string
+			for _, installation := range installations {
+				accounts = append(accounts, installation.AccountLogin)
+				if installation.ID <= 0 || installation.AppID != 1 || installation.AppSlug != "githubfake" || !installation.Live() ||
+					installation.Granted["contents"] != "read" || installation.Granted["actions"] != "write" || installation.Granted["pull_requests"] != "write" {
+					t.Errorf("ReadInstallations read %+v; want the live fake App with contents read, actions and pull_requests write", installation)
+				}
+				names, err := client.ReadInstallationRepositoriesByID(ctx, installation.ID)
+				if err != nil {
+					t.Fatalf("ReadInstallationRepositoriesByID(%d): %v", installation.ID, err)
+				}
+				want := map[string][]string{"acme": {"acme/gadgets", "acme/widgets"}, "globex": {"globex/plant"}}[installation.AccountLogin]
+				if !slices.Equal(names, want) {
+					t.Errorf("ReadInstallationRepositoriesByID(%d) read %v; want %v", installation.ID, names, want)
+				}
+			}
+			if !slices.Equal(accounts, []string{"acme", "globex"}) {
+				t.Errorf("ReadInstallations read accounts %v; want [acme globex]", accounts)
+			}
+			if installed, err := client.Installed(ctx, "initech", "printer"); err != nil || installed {
+				t.Errorf("Installed of an absent owner read %t, %v; want false", installed, err)
+			}
+		})
+
+		t.Run("OAuth user", func(t *testing.T) {
+			oauth := githuboauth.New("Iv1.githubfake", "secret", base, base)
+			if user, err := oauth.User(ctx, userToken); err != nil || user.ID <= 0 || user.Login == "" {
+				t.Errorf("User read %+v, %v; want a numeric id and a login", user, err)
+			}
+			if _, err := oauth.User(ctx, ""); !errors.Is(err, githuboauth.ErrRefused) {
+				t.Errorf("User with no token: %v; want ErrRefused", err)
+			}
+		})
+
+		t.Run("repository data", func(t *testing.T) {
+			if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil ||
+				repository.FullName != "acme/widgets" || repository.DefaultBranch != "main" || repository.Fork {
+				t.Errorf("Repository read %+v, %v; want acme/widgets on main, not a fork", repository, err)
+			}
+			if authority, err := client.RepositoryAuthorityREST(ctx, githubapp.InstallationCredential(token), "acme", "widgets"); err != nil ||
+				authority.ID <= 0 || authority.Visibility != "PUBLIC" {
+				t.Errorf("RepositoryAuthorityREST read %+v, %v; want a public repository with an id", authority, err)
+			}
+			if sha, err := client.Ref(ctx, token, "acme", "widgets", "main"); err != nil || !wholeSHA.MatchString(sha) {
+				t.Errorf("Ref of main read %q, %v; want a whole commit", sha, err)
+			}
+			if sha, err := client.Branch(ctx, token, "acme", "widgets", "release/v1"); err != nil || !wholeSHA.MatchString(sha) {
+				t.Errorf("Branch of release/v1 read %q, %v; want a whole commit", sha, err)
+			}
+			if commit, err := client.GitCommit(ctx, token, "acme", "widgets", headSHA); err != nil || !wholeSHA.MatchString(commit.Tree) ||
+				commit.Message != "Commit "+headSHA || len(commit.Parents) != 0 || !commit.CommittedAt.IsZero() {
+				t.Errorf("GitCommit read %+v, %v; want the commit's root tree and message, with no parents or committer date", commit, err)
+			}
+			if dir, err := client.Dir(ctx, token, "acme", "widgets", headSHA, "docs/notes", notes.IsNote); err != nil ||
+				!wholeSHA.MatchString(dir.SHA) || len(dir.Files) != 0 {
+				t.Errorf("Dir read %+v, %v; want an empty tree with a whole sha", dir, err)
+			}
+			listing := githubapp.Dir{Files: []githubapp.DirFile{{Name: "a.md", Path: "docs/notes/a.md", SHA: headSHA}}}
+			files, err := client.DirFiles(ctx, token, "acme", "widgets", listing)
+			if content, found := files["a.md"]; err != nil || len(files) != 1 || !found || len(content) != 0 {
+				t.Errorf("DirFiles read %v, %v; want a.md decoded from an empty base64 blob", files, err)
+			}
+			if content, err := client.File(ctx, token, "acme", "widgets", headSHA, "docs/notes/a.md"); err != nil || len(content) != 0 {
+				t.Errorf("File read %q, %v; want an empty base64 file", content, err)
+			}
+		})
+
+		t.Run("comment identity", func(t *testing.T) {
+			before := time.Now().UTC()
+			comment, err := client.CreateIssueComment(ctx, token, "acme", "widgets", 7, "closing")
+			if err != nil {
+				t.Fatalf("CreateIssueComment over the fake: %v", err)
+			}
+			if comment.ID <= 0 || comment.Body != "closing" || comment.UserLogin != "githubfake[bot]" || comment.AppID != 1 ||
+				comment.CreatedAt.Before(before) || comment.CreatedAt.After(time.Now()) ||
+				comment.HTMLURL != "https://github.com/acme/widgets/pull/7#issuecomment-"+strconv.FormatInt(comment.ID, 10) {
+				t.Errorf("CreateIssueComment read %+v; want the posted comment, its URL and creation time, authored by githubfake[bot] through App 1", comment)
+			}
+		})
+
+		t.Run("pull request merge answers", func(t *testing.T) {
+			commit, err := client.SquashMergePullRequest(ctx, token, "acme", "widgets", 7, headSHA, "")
+			if err != nil || !wholeSHA.MatchString(commit) {
+				t.Fatalf("SquashMergePullRequest read %q, %v; want a whole merge commit", commit, err)
+			}
+			request, err := client.MergePullRequestAsync(ctx, token, "acme", "widgets", 7, headSHA)
+			if err != nil || request == "" {
+				t.Fatalf("MergePullRequestAsync read %q, %v; want a request id", request, err)
+			}
+			if state, err := client.MergeRequestStatus(ctx, token, "acme", "widgets", 7, request); err != nil ||
+				state.Status != "merged" || state.SHA != commit || state.Message != "" {
+				t.Errorf("MergeRequestStatus read %+v, %v; want merged at %s with no message", state, err, commit)
+			}
+			if labels, err := client.AddIssueLabel(ctx, token, "acme", "widgets", 7, "merge-window:held"); err != nil ||
+				!slices.Equal(labels, []string{"merge-window:held"}) {
+				t.Errorf("AddIssueLabel read %v, %v; want [merge-window:held]", labels, err)
+			}
+			if labels, err := client.RemoveIssueLabel(ctx, token, "acme", "widgets", 7, "merge-window:held"); err != nil || len(labels) != 0 {
+				t.Errorf("RemoveIssueLabel read %v, %v; want no labels", labels, err)
+			}
+		})
+
+		t.Run("check run answers", func(t *testing.T) {
+			if run, err := client.CheckRun(ctx, token, "acme", "widgets", 42); err != nil ||
+				run.ID != 42 || run.Name != "check" || run.AppID != 1 || !wholeSHA.MatchString(run.HeadSHA) {
+				t.Errorf("CheckRun read %+v, %v; want run 42 named check, of App 1, at a whole commit", run, err)
+			}
+			if id, err := client.CreateCheckRun(ctx, token, "acme", "widgets", githubapp.CheckRunPost{
+				Name: "merge-window", HeadSHA: headSHA, Status: "in_progress",
+			}); err != nil || id <= 0 {
+				t.Errorf("CreateCheckRun read %d, %v; want a positive run id", id, err)
+			}
+			runs, err := client.CommitCheckRuns(ctx, token, "acme", "widgets", headSHA, 10, nil)
+			if err != nil || len(runs) != 5 {
+				t.Fatalf("CommitCheckRuns read %d runs, %v; want the sample's 5 runs", len(runs), err)
+			}
+			for _, run := range runs {
+				if run.GetID() <= 0 || run.GetName() == "" || run.GetHeadSHA() != headSHA || run.GetStatus() != "completed" ||
+					run.GetConclusion() != "success" || run.GetApp().GetID() != 15368 || run.GetCheckSuite().GetID() <= 0 ||
+					run.GetStartedAt().IsZero() || run.GetCompletedAt().IsZero() {
+					t.Errorf("CommitCheckRuns read %+v; want a completed successful GitHub Actions run at the head, with its suite and times", run)
+				}
+			}
+			if messages, err := client.CheckRunAnnotationMessages(ctx, token, "acme", "widgets", 42); err != nil || len(messages) != 0 {
+				t.Errorf("CheckRunAnnotationMessages read %v, %v; want no annotations", messages, err)
+			}
+		})
+
+		t.Run("workflow reads", func(t *testing.T) {
+			if path, err := client.WorkflowPath(ctx, token, "acme", "widgets", "ci.yaml"); err != nil || path != ".github/workflows/ci.yaml" {
+				t.Errorf("WorkflowPath read %q, %v; want .github/workflows/ci.yaml", path, err)
+			}
+			run, err := delivery.FetchWorkflowRun(ctx, clock.Real(), client, "acme", "widgets", 77)
+			if err != nil {
+				t.Fatalf("FetchWorkflowRun over the fake: %v", err)
+			}
+			started := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			if run.RunID != 77 || run.RunAttempt == nil || *run.RunAttempt != 1 || !wholeSHA.MatchString(run.HeadSHA) ||
+				run.Path != ".github/workflows/ci.yaml" || run.Status != "completed" || run.Conclusion == nil || *run.Conclusion != "success" ||
+				run.Repository != "acme/widgets" || run.HeadBranch == nil || *run.HeadBranch != "main" || run.Event == nil || *run.Event != "push" ||
+				!run.StartedAt.Equal(started) || !run.HeadCommitAt.Equal(started) || run.CompletedAt == nil || !run.CompletedAt.Equal(started.Add(10*time.Minute)) {
+				t.Errorf("FetchWorkflowRun read %+v; want completed successful attempt 1 of run 77, for ci.yaml on acme/widgets main, with its start and completion times", run)
+			}
+			runs, err := delivery.ListWorkflowEventRuns(ctx, client, "acme", "widgets", "ci.yaml", "push", started, started.Add(24*time.Hour))
+			if err != nil || len(runs) != 0 {
+				t.Errorf("ListWorkflowEventRuns read %v, %v; want no workflow runs in the listing", runs, err)
+			}
+			if jobs, whole, err := delivery.ListWorkflowRunJobs(ctx, clock.Real(), client, "acme", "widgets", 77); err != nil || !whole || len(jobs) != 0 {
+				t.Errorf("ListWorkflowRunJobs read %v, whole %t, %v; want a whole empty listing", jobs, whole, err)
+			}
+			if jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, clock.Real(), client, "acme", "widgets", 77, 2); err != nil || len(jobs) != 0 {
+				t.Errorf("ListWorkflowRunAttemptJobs read %v, %v; want no jobs", jobs, err)
+			}
+			if artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, clock.Real(), client, "acme", "widgets", 77, ""); err != nil || len(artifacts) != 0 {
+				t.Errorf("ListWorkflowRunArtifacts read %v, %v; want no artifacts", artifacts, err)
+			}
+		})
+
+		t.Run("CI repair objects", func(t *testing.T) {
+			database := storetest.Open(t)
+			readAt := time.Now().UTC()
+			var raws []cievents.Raw
+			for _, object := range []lanerepair.Object{
+				{Kind: contracts.GithubWorkflowRun, Repo: "acme/widgets", ID: 77},
+				{Kind: contracts.GithubWorkflowRun, Repo: "acme/widgets", ID: 77, Attempt: 2},
+				{Kind: contracts.GithubWorkflowJob, Repo: "acme/widgets", ID: 88},
+			} {
+				answers, err := cievents.Readers()[object.Kind](ctx, client, token, object)
+				if err != nil {
+					t.Fatalf("the CI repair read %+v: %v", object, err)
+				}
+				for _, answer := range answers {
+					envelope := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+						Kind: answer.Kind, Repo: object.Repo, ObjectID: answer.ID, Attempt: object.Attempt,
+						Reason: contracts.RepairOverdue, BoundaryEpoch: backfillEpoch, ReadAt: readAt,
+						Status: answer.Status, Phase: answer.Phase, Body: answer.Body,
+					})
+					data, err := json.Marshal(envelope)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raws = append(raws, cievents.Raw{Subject: envelope.Topic, Data: data, StreamEpoch: backfillEpoch, StreamSeq: uint64(len(raws) + 1), PublishedAt: readAt})
+				}
+			}
+			cieventstest.Apply(t, database.Pool, raws...)
+			started := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			for _, attempt := range []int{1, 2} {
+				var repository, sha, path, event, branch, status, conclusion string
+				var began, updated time.Time
+				if err := database.Pool.QueryRow(ctx, `select repo, head_sha, path, event, head_branch, status, conclusion, run_started_at, updated_at
+					from ci_workflow_runs where run_id = 77 and run_attempt = $1`, attempt).
+					Scan(&repository, &sha, &path, &event, &branch, &status, &conclusion, &began, &updated); err != nil {
+					t.Fatalf("read the CI repair's stored attempt %d of run 77: %v", attempt, err)
+				}
+				if repository != "acme/widgets" || !wholeSHA.MatchString(sha) || path != ".github/workflows/ci.yaml" ||
+					event != "push" || branch != "main" || status != "completed" || conclusion != "success" ||
+					!began.Equal(started) || !updated.Equal(started.Add(10*time.Minute)) {
+					t.Errorf("the CI repair stored attempt %d as %s %s %s %s %s %s %s %s %s; want the completed successful ci.yaml push on acme/widgets main, with its head and times",
+						attempt, repository, sha, path, event, branch, status, conclusion, began, updated)
+				}
+			}
+			var run int64
+			var attempt int
+			var sha, status, conclusion string
+			var began, completed time.Time
+			if err := database.Pool.QueryRow(ctx, `select run_id, run_attempt, head_sha, status, conclusion, started_at, completed_at
+				from ci_workflow_jobs where job_id = 88`).Scan(&run, &attempt, &sha, &status, &conclusion, &began, &completed); err != nil {
+				t.Fatalf("read the CI repair's stored job 88: %v", err)
+			}
+			if run != 88 || attempt != 1 || !wholeSHA.MatchString(sha) || status != "completed" || conclusion != "success" ||
+				!began.Equal(started) || !completed.Equal(started.Add(10*time.Minute)) {
+				t.Errorf("the CI repair stored job 88 as run %d attempt %d at %s, %s %s, %s to %s; want run 88 attempt 1, completed with success, with its head and times",
+					run, attempt, sha, status, conclusion, began, completed)
+			}
+		})
 	})
 }
 

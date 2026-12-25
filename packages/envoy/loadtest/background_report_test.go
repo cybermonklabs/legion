@@ -155,8 +155,8 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 		"| embedding queue | covered, re-marked | 1500 | 1600 | 16100 | — | 1650 | 9.76 |",
 		"| outbox | covered, by the pre-window phase | 30 | 0 | 2000 | — | 200 | 10.00 |",
 		"| outbox | 30 | 0 | 12 s | 120 s | waits for the publisher |",
-		"| dispatch-a | dispatch | 2026-12-20T10:10:40Z | 35 |",
-		"| dispatch-b | dispatch | 2026-12-20T10:11:15Z | 70 |",
+		"| dispatch-a | dispatch | 2026-12-20T10:10:40Z | 35.0 |",
+		"| dispatch-b | dispatch | 2026-12-20T10:11:15Z | 70.0 |",
 		"Step 3's webhook sender (loadgen webhooks): 120 deliveries each delivery 10 times",
 		"It dropped 30 deliveries at its cap of 256 in flight. It left out these events of the day's record: deployment_status (14 deliveries that day: no covered loop reads it).",
 		"It dropped 0 deliveries at its cap of 256 in flight. It left out no event of the day's record.",
@@ -396,6 +396,78 @@ func TestThePrewindowReaderRefusesAnIncompletePhase(t *testing.T) {
 	}
 }
 
+func TestThePhasesLastWriteIsTheLatestSendOfItsWriters(t *testing.T) {
+	t.Parallel()
+	writesStart := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	plannedEnd := writesStart.Add(10*time.Minute + 600*time.Millisecond)
+	stamp := func(at time.Time) string { return at.Format(time.RFC3339Nano) }
+	withLastSent := func(t *testing.T, path string, v any, at time.Time) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(path) == summaryFileName {
+			m["requests"].(map[string]any)["last_sent"] = stamp(at)
+		} else {
+			m["last_sent"] = stamp(at)
+		}
+		writeStepJSON(t, path, m)
+	}
+	for _, c := range []struct {
+		latest              string
+		run, merges, sender time.Duration
+	}{
+		{"the run", 0, -2 * time.Second, -time.Second},
+		{"the merges driver", -time.Second, 0, -2 * time.Second},
+		{"the webhook sender", -2 * time.Second, -time.Second, 0},
+	} {
+		t.Run(c.latest, func(t *testing.T) {
+			step, ws, start := prewindowStep(t)
+			last := writesStart.Add(10 * time.Minute)
+			writes := filepath.Join(step, prewindowWritesDir)
+			writeStepJSON(t, filepath.Join(writes, "meta.json"), metaFile{Step: "phase", WindowStart: writesStart, WindowEnd: plannedEnd})
+			withLastSent(t, filepath.Join(writes, summaryFileName), summary{Mix: &mixRecord{Entries: []mixEntryRecord{{Name: "POST /api/v1/issues", Offered: 6000}}}}, last.Add(c.run))
+			withLastSent(t, filepath.Join(writes, mergesFile), mergesRecord{PerDay: 100, Merges: 3, Copies: 10}, last.Add(c.merges))
+			withLastSent(t, filepath.Join(writes, webhooksFile), webhooksSummary{Hour: "peak", Copies: 10, Started: writesStart, Ended: plannedEnd, Deliveries: 30}, last.Add(c.sender))
+			gone := last.Add(120*time.Second + 400*time.Millisecond)
+			writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{Multiple: 10, Duration: "10m", EmbedPending: 1500,
+				Pods: []prewindowPod{{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: last.Add(30 * time.Second), GoneAt: gone}}})
+			p, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !p.LastWrite.Equal(last) {
+				t.Errorf("the phase's last write is %s, want %s, %s's last send", stamp(p.LastWrite), stamp(last), c.latest)
+			}
+			id := "background.pod.dispatch-a.stop_after_last_write"
+			var judged *measure
+			for _, m := range prewindowMeasures(reportBackground{Start: start, Prewindow: p}) {
+				if m.ID == id {
+					judged = &m
+				}
+			}
+			switch {
+			case judged == nil:
+				t.Errorf("the phase is judged by no %s line", id)
+			case judged.State != measureFail:
+				t.Errorf("a pod found gone at %s, 120.4 s after the last send at %s, judges %s %s (%s)", stamp(gone), stamp(last), id, judged.State, judged.Reason)
+			}
+		})
+	}
+
+	step, ws, _ := prewindowStep(t)
+	writes := filepath.Join(step, prewindowWritesDir)
+	writeStepJSON(t, filepath.Join(writes, webhooksFile), webhooksSummary{Hour: "peak", Copies: 10, Started: writesStart, Ended: plannedEnd})
+	if _, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "record no send") {
+		t.Errorf("a phase none of whose writers records a send read with %v, want a refusal saying its writes record no send", err)
+	}
+}
+
 // The phase's rooms come from the open-documents drive's report, which step 4 leaves as
 // phase-rooms.json: the report names how many rooms the drive held by the reading's sizes and how
 // many from the copy's documents that hold a mention or an ask block, each with their sizes, the
@@ -455,5 +527,41 @@ func TestTheReportNamesThePhasesRoomsByHowEachWasPicked(t *testing.T) {
 	writeStepJSON(t, filepath.Join(step, prewindowRoomsFile), drive)
 	if _, err := read(); err == nil || !strings.Contains(err.Error(), `document d picked "seed"`) {
 		t.Errorf("a rooms file holding a seeded document read with %v, want a refusal naming it", err)
+	}
+}
+
+// The phase's rooms are counted at step 4's first scale of an api and rooms Deployment, the
+// earliest scaled_at of phase.json's pods: a socket that closed after it, though before a later
+// Deployment's scale, was connected at the stop, and one that closed before it was not. A rooms
+// file beside a phase.json that records no pod's stop is refused, naming it.
+func TestThePhasesRoomsAreCountedAtItsFirstStop(t *testing.T) {
+	t.Parallel()
+	step, ws, _ := prewindowStep(t)
+	first := time.Date(2026, 12, 20, 10, 10, 20, 0, time.UTC)
+	stamp := func(d time.Duration) string { return first.Add(d).Format(time.RFC3339Nano) }
+	holding := stamp(-time.Minute)
+	size := int64(1000)
+	writeStepJSON(t, filepath.Join(step, prewindowRoomsFile), openDocsReport{Multiple: 10, HoldingAt: &holding, Documents: []openDocsReportDocument{
+		{ID: "a", StoredBytes: &size, Sockets: 1, Pick: openDocsPickSize},
+		{ID: "b", StoredBytes: &size, Sockets: 1, Pick: openDocsPickSize},
+	}, Sockets: []openDocsReportSocket{
+		{Doc: "a", Caller: "opendocs-0-0", Opened: stamp(-2 * time.Minute), Closed: stamp(400 * time.Millisecond)},
+		{Doc: "b", Caller: "opendocs-1-0", Opened: stamp(-2 * time.Minute), Closed: stamp(-300 * time.Millisecond)},
+	}})
+	writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{Multiple: 10, Duration: "10m", EmbedPending: 1500, Pods: []prewindowPod{
+		{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: first.Add(time.Second), GoneAt: first.Add(30 * time.Second)},
+		{Pod: "dispatch-b", Deployment: "dispatch-rooms", ScaledAt: first, GoneAt: first.Add(40 * time.Second)},
+	}})
+	p, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := p.Rooms; r == nil || !r.StoppedAt.Equal(first) || r.SocketsAtStop != 1 || r.RoomsAtStop != 1 {
+		t.Errorf("the rooms are %+v, want counted at the first scale, %s, with the socket that closed 0.4 s after it connected and the one that closed 0.3 s before it not", r, stamp(0))
+	}
+
+	writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{Multiple: 10, Duration: "10m", EmbedPending: 1500})
+	if _, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "records no stop of the api and rooms pods") {
+		t.Errorf("a rooms file beside a phase.json of no pod's stop read with %v, want a refusal saying it records no stop", err)
 	}
 }

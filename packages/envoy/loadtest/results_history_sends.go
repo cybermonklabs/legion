@@ -63,8 +63,13 @@ func (h *resultsHistoryInput) serialCharges(labels ...string) historySerialCharg
 			s := *r.Serial
 			out.reads++
 			what := fmt.Sprintf("%s capture read %d (%s %s)", label, r.ID, r.Issue, r.Route)
+			// The fake takes the next sequence for every request it counts, so a span whose rows
+			// run from one sequence to the next lost nothing, whatever the fake has dropped from
+			// the old end of its log since it started, and a span missing a sequence lost a row
+			// the charging would have had to read.
 			if got := int64(len(historyRowsIn(rows, s.BeforeFrom, s.AfterTo))); got != s.AfterTo-s.BeforeFrom {
-				out.unknown = append(out.unknown, fmt.Sprintf("%s: the capture holds %d of the fake's requests %d to %d around it", what, got, s.BeforeFrom+1, s.AfterTo))
+				out.unknown = append(out.unknown, fmt.Sprintf("%s: the capture holds %d of the fake's requests %d to %d around it, %d of them gone from its log (the fake dropped %d of the classes other than the comparison since it started)",
+					what, got, s.BeforeFrom+1, s.AfterTo, s.AfterTo-s.BeforeFrom-got, a.RequestsDropped))
 				continue
 			}
 			names, tied := h.Names[r.Issue]
@@ -215,6 +220,8 @@ func (h *resultsHistoryInput) censusMeasure() measure {
 		v.none = fmt.Sprintf("the fake's clock and Dispatch's differ by %s, above the census's tolerance of %s", skew, historyCensusTolerance)
 	case h.Access.Get.InWindow == 0:
 		v.none = "the step's Dispatch logs hold no results GET in the window"
+	case h.Window.RequestsUnread != "":
+		v.none = fmt.Sprintf("the fake's request log could not be read whole, to sequence %d: %s", h.Window.RequestsSeq, h.Window.RequestsUnread)
 	case len(claims) > 0 && h.Window.Requests == nil:
 		v.none = resultsHistoryWindowFile + " holds no request log of the fake"
 	}
@@ -292,7 +299,7 @@ func (h *resultsHistoryInput) censusMeasure() measure {
 			v.violations = nil
 		}
 	}
-	v.passed = fmt.Sprintf("over %d window GETs claiming comparisons of %d results GETs in the window (%d of issues the plan does not name, tied by time alone), each matched by fixed comparisons in the fake's log within %s of its span; clock skew %s; %d ambiguous; %d with more comparisons than claimed: %s",
-		len(claims), h.Access.Get.InWindow, outside, historyCensusTolerance, skew, len(ambiguous), len(extra), historyExamplesOf(extra))
+	v.passed = fmt.Sprintf("over %d window GETs claiming comparisons of %d results GETs in the window (%d of issues the plan does not name, tied by time alone), each matched by fixed comparisons in the fake's log within %s of its span; clock skew %s; %d ambiguous; %d with more comparisons than claimed: %s; the fake dropped %d requests of the classes other than the comparison from its log, and holds every comparison whatever its age",
+		len(claims), h.Access.Get.InWindow, outside, historyCensusTolerance, skew, len(ambiguous), len(extra), historyExamplesOf(extra), h.Window.RequestsDropped)
 	return v.measure(measureGetComparisonCensus)
 }

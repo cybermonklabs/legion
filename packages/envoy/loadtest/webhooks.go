@@ -15,6 +15,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"slices"
@@ -463,7 +464,7 @@ type webhooksSent struct {
 	Answered map[string]int `json:"answered"`
 }
 
-func (r *webhooksRecord) add(event, action, answer string, at time.Time) {
+func (r *webhooksRecord) add(event, action, answer string, sent time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := event + " " + action
@@ -476,9 +477,8 @@ func (r *webhooksRecord) add(event, action, answer string, at time.Time) {
 	s.Answered[answer]++
 	r.Answered[answer]++
 	r.Deliveries++
-	if r.LastSent == nil || at.After(*r.LastSent) {
-		last := at
-		r.LastSent = &last
+	if !sent.IsZero() && (r.LastSent == nil || sent.After(*r.LastSent)) {
+		r.LastSent = &sent
 	}
 }
 
@@ -488,18 +488,26 @@ type webhookPoster struct {
 	secret   string
 }
 
-func (p webhookPoster) post(ctx context.Context, d webhookDraw) string {
+func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, sent time.Time) {
 	body, err := json.Marshal(webhookBodies[d.event](d))
 	if err != nil {
-		return "error"
+		return "error", time.Time{}
 	}
 	return p.postBody(ctx, d.event, d.guid(), body)
 }
 
-func (p webhookPoster) postBody(ctx context.Context, event, guid string, body []byte) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.listener, bytes.NewReader(body))
+func (p webhookPoster) postBody(ctx context.Context, event, guid string, body []byte) (answer string, sent time.Time) {
+	var wrote atomic.Int64
+	trace := &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				wrote.Store(time.Now().UnixNano())
+			}
+		},
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, p.listener, bytes.NewReader(body))
 	if err != nil {
-		return "error"
+		return "error", time.Time{}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "GitHub-Hookshot/loadgen")
@@ -507,12 +515,16 @@ func (p webhookPoster) postBody(ctx context.Context, event, guid string, body []
 	req.Header.Set("X-GitHub-Delivery", guid)
 	req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(p.secret, body))
 	resp, err := p.client.Do(req)
-	if err != nil {
-		return "error"
+	answer = "error"
+	if err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		answer = strconv.Itoa(resp.StatusCode)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	return strconv.Itoa(resp.StatusCode)
+	if w := wrote.Load(); w != 0 {
+		sent = time.Unix(0, w).UTC()
+	}
+	return answer, sent
 }
 
 type webhookHistory struct {
@@ -581,10 +593,10 @@ func (h *webhookHistory) draw(repo, action string, seq int64) (githubfake.Pull, 
 	return pull, err == nil
 }
 
-func (h *webhookHistory) post(ctx context.Context, poster webhookPoster, d webhookDraw) string {
+func (h *webhookHistory) post(ctx context.Context, poster webhookPoster, d webhookDraw) (string, time.Time) {
 	pull, ok := h.draw(d.head.Repo, d.action, d.seq)
 	if !ok {
-		return "unbuilt"
+		return "unbuilt", time.Time{}
 	}
 	var body map[string]any
 	var err error
@@ -595,11 +607,11 @@ func (h *webhookHistory) post(ctx context.Context, poster webhookPoster, d webho
 			Merged: d.action == "closed" && pull.State == "merged", MergeCommit: pull.MergeCommit, At: pull.MergedAt}, d.at)
 	}
 	if err != nil {
-		return "unbuilt"
+		return "unbuilt", time.Time{}
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return "unbuilt"
+		return "unbuilt", time.Time{}
 	}
 	return poster.postBody(ctx, d.event, d.guid(), payload)
 }
@@ -731,7 +743,8 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		if base {
 			wg.Go(func() {
 				for _, d := range draws {
-					rec.add(d.event, d.action, w.deliver(ctx, d), d.at)
+					answer, sent := w.deliver(ctx, d)
+					rec.add(d.event, d.action, answer, sent)
 					inflight.Add(-1)
 				}
 			})
@@ -740,13 +753,14 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		for _, d := range draws {
 			wg.Go(func() {
 				defer inflight.Add(-1)
-				rec.add(d.event, d.action, w.deliver(ctx, d), d.at)
+				answer, sent := w.deliver(ctx, d)
+				rec.add(d.event, d.action, answer, sent)
 			})
 		}
 	}
 }
 
-func (w webhookRun) deliver(ctx context.Context, d webhookDraw) string {
+func (w webhookRun) deliver(ctx context.Context, d webhookDraw) (string, time.Time) {
 	if w.history != nil && webhookHistoryBuilds[d.event] && w.history.models(d.head.Repo) {
 		return w.history.post(ctx, w.poster, d)
 	}

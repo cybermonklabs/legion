@@ -3,14 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -394,5 +399,114 @@ func TestMinuteFailuresCountsEachRequestInTheMinuteItBegan(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("minutes:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now().UTC()
+		mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+		entry := &mixEntry{Name: "POST /api/v1/issues", Method: http.MethodPost, Route: "/api/v1/issues", Kind: kindWrite}
+		sendWith := func(recs *collector[reqRec], rt apiTestTransport) {
+			a := &api{base: "http://dispatch.example", token: "tok", client: &http.Client{Transport: rt}}
+			mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, recs)
+		}
+		lastSentOf := func(t *testing.T, recs []reqRec) (*time.Time, string) {
+			t.Helper()
+			b, err := json.Marshal(summarizeRequests(recs, 0, nil, 1, 120))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				LastSent *time.Time `json:"last_sent"`
+			}
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatal(err)
+			}
+			return got.LastSent, string(b)
+		}
+
+		recs := newCollector[reqRec](8)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			time.Sleep(2 * time.Second)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
+		})
+		first := recs.snapshot()
+		if len(first) != 1 || first[0].at != t0.UnixNano() {
+			t.Fatalf("first record start = %v, want %d", first, t0.UnixNano())
+		}
+		if got, _ := lastSentOf(t, first); got == nil || !got.Equal(t0.Add(2*time.Second)) {
+			t.Errorf("after answered write at +2s (started at +0s), requests.last_sent = %v, want %s", got, t0.Add(2*time.Second).Format(time.RFC3339Nano))
+		}
+
+		time.Sleep(3 * time.Second)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			time.Sleep(time.Second)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return nil, io.ErrUnexpectedEOF
+		})
+		time.Sleep(4 * time.Second)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
+			}
+			return nil, errors.New("broken pipe")
+		})
+		time.Sleep(time.Second)
+		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, recs)
+
+		recs.add(reqRec{route: "GET /ws/live", status: http.StatusSwitchingProtocols, at: t0.Add(20 * time.Second).UnixNano()})
+		want := t0.Add(6 * time.Second)
+		if got, _ := lastSentOf(t, recs.snapshot()); got == nil || !got.Equal(want) {
+			t.Errorf("after written-but-unanswered at +6s, unsent at +10s/+11s, and websocket open at +20s, requests.last_sent = %v, want %s", got, want.Format(time.RFC3339Nano))
+		}
+
+		unsent := newCollector[reqRec](4)
+		sendWith(unsent, func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
+			}
+			return nil, errors.New("broken pipe")
+		})
+		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, unsent)
+		if _, raw := lastSentOf(t, unsent.snapshot()); strings.Contains(raw, `"last_sent"`) {
+			t.Errorf("a run that wrote no request gives a last send: %s", raw)
+		}
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/reset" {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	entry := &mixEntry{Name: "POST /api/v1/issues", Method: http.MethodPost, Route: "/api/v1/issues", Kind: kindWrite}
+	a := newAPI(srv.URL, "tok", 4)
+	recs := newCollector[reqRec](4)
+	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/ok"}, true, recs)
+	beforeReset := time.Unix(0, time.Now().UnixNano()).UTC()
+	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/reset"}, true, recs)
+	afterReset := time.Unix(0, time.Now().UnixNano()).UTC()
+	mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/refused"}, true, recs)
+	snap := recs.snapshot()
+	if len(snap) != 3 || snap[1].status != 0 || snap[1].wrote == 0 || snap[2].wrote != 0 {
+		t.Fatalf("real transport records = %+v, want answered, written-but-reset (status 0, wrote > 0), and refused (wrote 0)", snap)
+	}
+	sum := summarizeRequests(snap, 0, nil, 1, 120)
+	wantReset := time.Unix(0, snap[1].wrote).UTC()
+	if sum.LastSent == nil || !sum.LastSent.Equal(wantReset) || sum.LastSent.Before(beforeReset) || sum.LastSent.After(afterReset) {
+		t.Errorf("real transport requests.last_sent = %v, want %s in [%s, %s]", sum.LastSent, wantReset.Format(time.RFC3339Nano), beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
 	}
 }

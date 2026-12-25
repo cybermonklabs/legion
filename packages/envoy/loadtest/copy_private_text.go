@@ -94,20 +94,10 @@ var copyAttributeKinds = map[pmdoc.BlockAttributeKind]copyAttribute{
 	pmdoc.BlockAttributeBlockList:  {Why: "canonical block references"},
 }
 
-func privateText(value string, seed uint64) string {
-	if trimmed := strings.TrimSpace(value); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		var decoded any
-		if json.Unmarshal([]byte(value), &decoded) == nil {
-			seq := seed
-			if out, err := json.Marshal(scrubJSONValue(decoded, "", &seq)); err == nil {
-				return string(out)
-			}
-		}
+func privateValue(value string, kept copyKept, classes map[string]copyAttribute, name string, kind pmdoc.BlockAttributeKind, choices []string, seed uint64) string {
+	if out, ok := kept.value(name, value); ok {
+		return out
 	}
-	return replacePrivateString(value, seed)
-}
-
-func privateValue(value string, classes map[string]copyAttribute, name string, kind pmdoc.BlockAttributeKind, choices []string, seed uint64) string {
 	if class, ok := classes[name]; ok {
 		if class.Prose {
 			return replacePrivateString(value, seed)
@@ -128,7 +118,7 @@ func privateValue(value string, classes map[string]copyAttribute, name string, k
 			return value
 		}
 	}
-	return privateText(value, seed)
+	return replacePrivateString(value, seed)
 }
 
 func privateNodeWhere(tuples string, hasProjectKey bool) string {
@@ -170,6 +160,7 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 	for _, nodes := range slices.Sorted(maps.Keys(tuplesOf)) {
 		table := tuplesOf[nodes]
 		rule := copyRules[table]
+		kept := copyKept{fields: copyRules[nodes].KeptJSONFields, seed: seedBase}
 		if len(rule.PKCols) != 1 {
 			return fmt.Errorf("the tuple table %s names %d key columns (PKCols), and the copy updates its values by one", table, len(rule.PKCols))
 		}
@@ -194,8 +185,8 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 		var name, value, kind string
 		var choices []string
 		if _, err := pgx.ForEachRow(rows, []any{&seq, &name, &value, &kind, &choices}, func() error {
-			if kept := privateValue(value, copyStoreAttributes[nodes], name, pmdoc.BlockAttributeKind(kind), choices, hashScrubSeed(seedBase, table, "to_id", uint64(seq))); kept != value {
-				changes = append(changes, change{seq, kept})
+			if out := privateValue(value, kept, copyStoreAttributes[nodes], name, pmdoc.BlockAttributeKind(kind), choices, hashScrubSeed(seedBase, table, "to_id", uint64(seq))); out != value {
+				changes = append(changes, change{seq, out})
 			}
 			return nil
 		}); err != nil {
@@ -229,6 +220,7 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 			return fmt.Errorf("copyStoreAttributes classifies %s, and no rule names it as a tuple table's nodes (ValueTuplesOf)", nodes)
 		}
 		classes := copyStoreAttributes[nodes]
+		kept := copyKept{fields: copyRules[nodes].KeptJSONFields, seed: seedBase}
 		_, hasProject := types[nodes]["project_key"]
 		rows, err := pool.Query(ctx, fmt.Sprintf(`select n.kind, n.id, n.attributes from %s n where %s order by n.kind, n.id`,
 			quoteIdent(nodes), privateNodeWhere(tuples, hasProject)), privateProjects)
@@ -253,11 +245,10 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 				switch v := held[name].(type) {
 				case string:
 					next := v
-					switch {
-					case classified && class.Prose:
+					if out, ok := kept.value(name, v); ok {
+						next = out
+					} else if !classified || class.Prose {
 						next = replacePrivateString(v, seed)
-					case !classified:
-						next = privateText(v, seed)
 					}
 					if next != v {
 						held[name], changed = next, true

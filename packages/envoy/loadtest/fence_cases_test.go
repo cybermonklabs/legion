@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
@@ -20,14 +21,15 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 		d := scanMarkdown(c.Text)
 		if c.Reads == "prose" {
 			opener := strings.TrimSpace(line)
+			_, _, opens := pmdoc.ParseTypedDirectiveOpen(opener)
 			switch {
-			case closesTypedBlock(opener):
-			case strings.HasPrefix(opener, ":::"):
+			case opens:
 				probed := append(slices.Clone(lines[:c.Line+1]), append([]string{"", "# Probe"}, lines[c.Line+1:]...)...)
 				probe := end + len("\n\n")
 				if slices.Contains(sectionStarts(strings.Join(probed, "\n")), probe) {
-					t.Errorf("%s: sectionStarts(%q) opens no directive block on line %d (%q): a heading the block holds starts a section, as if the line were code", c.Name, c.Text, c.Line, line)
+					t.Errorf("%s: sectionStarts(%q) opens no directive block on line %d (%q), which the server opens one at: a heading the block holds starts a section", c.Name, c.Text, c.Line, line)
 				}
+			case len(opener) >= 3 && strings.Trim(opener, ":") == "":
 			case !d.lines[c.Line].editable:
 				t.Errorf("%s: scanMarkdown(%q) reads line %d (%q) as one it cannot edit, want it prose", c.Name, c.Text, c.Line, line)
 			}

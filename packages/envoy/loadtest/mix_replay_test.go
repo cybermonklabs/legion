@@ -293,7 +293,7 @@ func TestTheReplayDrivesEachFormAtItsSavedRate(t *testing.T) {
 			d := newMixDrawer(s, s.sessionIDs(), 0, nil)
 			r := rand.New(rand.NewPCG(1, 1))
 			for range 5000 {
-				req := d.draw(r)
+				req, _ := d.draw(r)
 				switch req.entry {
 				case summary:
 					if req.path != "/api/v1/priorities?summary=true" {
@@ -327,7 +327,7 @@ func TestAChangeAddsARouteAtAShareOfAnother(t *testing.T) {
 	d := newMixDrawer(s, s.sessionIDs(), 0, nil)
 	r := rand.New(rand.NewPCG(1, 1))
 	for range 20000 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		if req.entry != v2 {
 			continue
 		}
@@ -416,6 +416,104 @@ func TestMixOnlyOnAPollRouteUsesThatRoutesRate(t *testing.T) {
 	}
 	if diff := s.totalPerSecond() - s.pollsPerSecond; diff < 0 {
 		t.Errorf("totalPerSecond - pollsPerSecond = %g, want >= 0", diff)
+	}
+}
+
+// TestMixOnlyRunsAtItsOwnEntrysPeak: under -mix-hour peak, -mix-only runs its one entry at that
+// entry's busiest hour, and the run's tenfold is of that entry, not of the whole mix's lines,
+// whose busiest hour is another.
+func TestMixOnlyRunsAtItsOwnEntrysPeak(t *testing.T) {
+	t.Parallel()
+	peakAt := func(hour int, n float64) mixHours {
+		var h mixHours
+		for i := range h {
+			h[i] = n
+		}
+		h[hour] = 2 * n
+		return h
+	}
+	busy := readRoute(http.MethodGet, "/api/v1/issues/{key}", 25*3600, spreadOf("key", []string{"FIXT-1"}))
+	busy.RequestsPerHour = peakAt(14, 3600)
+	quiet := readRoute(http.MethodGet, "/api/v1/priorities", 25*360)
+	quiet.RequestsPerHour = peakAt(3, 360)
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{busy, quiet}}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "FIXT", Issues: 10}}}
+	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourPeak, rngSeed: 1}
+	whole, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if whole.hour != 14 {
+		t.Fatalf("UNKNOWN: the whole mix runs at hour %d, want its busiest, 14", whole.hour)
+	}
+	o.only = "GET /api/v1/priorities"
+	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.entries) != 1 || s.hour != 3 || !within(s.entries[0].total, 720.0/3600, 1e-9) {
+		t.Errorf("-mix-only %s runs at hour %d at %g/s, want its own busiest hour 3 at %g/s", o.only, s.hour, s.entries[0].total, 720.0/3600)
+	}
+	if s.tenfold.Hour != 3 || !within(s.tenfold.PerSecond, 720.0/3600, 1e-9) {
+		t.Errorf("-mix-only %s records the tenfold %+v, want hour 3 at %g/s, its own lines' busiest", o.only, s.tenfold, 720.0/3600)
+	}
+}
+
+// TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay: a copy of a dump moves every
+// timestamp forward by its time shift, so the uploads and the creates of the mix's day sit in that
+// day moved by the shift. The upload sizes and the share of forced creates are read over the moved
+// day: a file version and a near-copy check at its first instant, in its middle and just before its
+// end are read, and one just before its start and one at its end, the controls at each end, are not.
+func TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay(t *testing.T) {
+	t.Parallel()
+	database, _, keys := copyWithIssues(t, 1)
+	ctx := context.Background()
+	day := mixSource{From: time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)}
+	const shift = 2 * time.Hour
+	from, to := day.From.Add(shift), day.To.Add(shift)
+	var file string
+	if err := database.Pool.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'ACME', 'diagram', 'diagram.bin', 'file', '{"kind":"user","id":"alice"}'::jsonb) returning id::text`, keys[0]).Scan(&file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from near_copy_checks`); err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range []struct {
+		at    time.Time
+		size  int
+		force bool
+	}{
+		{from.Add(-time.Second), 1001, false},
+		{from, 1002, true},
+		{from.Add(12 * time.Hour), 1003, false},
+		{to.Add(-time.Second), 1004, true},
+		{to, 1005, true},
+	} {
+		if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, mime, size, sha256, created_at)
+			values ($1::uuid, $2, 'application/octet-stream', $3, $4, $5)`, file, i+1, row.size, fmt.Sprintf("day-sum-%d", i), row.at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256,
+			issue_key, refuse_score, nudge_score, created_at) values ('ACME', 'session', 'ses-writer', 'passed', $1, 'A create', '', $2, 0.8, 0.6, $3)`,
+			row.force, keys[0], row.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload := readRoute(http.MethodPost, "/api/v1/issues/{key}/artifacts", 2*mixRefuseAbove, spreadOf("key", keys))
+	upload.Kind = kindWrite
+	create := readRoute(http.MethodPost, "/api/v1/issues", 2*mixRefuseAbove)
+	create.Kind = kindWrite
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: day, Routes: []mixRoute{upload, create}}
+	rec := copyRecord{Multiple: 1, TimeShiftSeconds: shift.Seconds(), Source: copySource{Kind: copySourceDump},
+		ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}},
+		WriteTargets: copyWriteTargets{Targets: []copyWriteTarget{{EventType: evIssueCreated, Project: "ACME", Count: 1}}}}
+	s := planAsTheRunDoes(t, database, doc, rec)
+	if sizes, want := slices.Sorted(slices.Values(s.pools.uploadSizes)), []int{1002, 1003, 1004}; !slices.Equal(sizes, want) {
+		t.Errorf("the dump's copy read the upload sizes %v, want %v, those of its day moved by the copy's shift of %s", sizes, want, shift)
+	}
+	if want := 2.0 / 3; !within(s.pools.forcedCreates, want, 1e-9) {
+		t.Errorf("the dump's copy read a forced-create share of %.3f, want %.3f, two of the three creates of its day moved by %s", s.pools.forcedCreates, want, shift)
 	}
 }
 
@@ -920,7 +1018,7 @@ func TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles(t *testing.T) {
 	bodied := map[string]bool{}
 	r := rand.New(rand.NewPCG(7, 0x6669))
 	for range 300000 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		reqPath := strings.SplitN(req.path, "?", 2)[0]
 		for i, seg := range strings.Split(strings.TrimPrefix(reqPath, "/"), "/") {
 			if strings.ContainsAny(seg, "{}") {
@@ -1132,7 +1230,7 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 9))
 	seen := map[string]int{}
 	for range 4000 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		p, name := req.path, req.entry.Route
 		seen[name]++
 		switch name {

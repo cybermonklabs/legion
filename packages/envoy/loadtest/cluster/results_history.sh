@@ -9,6 +9,7 @@ RESULTS_HISTORY_LISTENER_FILE=results-history-listener.json
 RESULTS_HISTORY_BODIES=ENVOY_GITHUB_BODIES
 RESULTS_HISTORY_ANSWERS_PREFIX=results-history-answers-
 RESULTS_HISTORY_JOB_SECONDS=7200
+RESULTS_HISTORY_WRITTEN_SECONDS=600
 RESULTS_HISTORY_WARMUP_SECONDS=30
 RESULTS_HISTORY_CAPTURE_CONCURRENCY=8
 RESULTS_FILL_PROGRAM=/usr/local/bin/envoy-dispatch
@@ -161,19 +162,40 @@ results_history_listener_restore() {
   [ -z "$ship" ] || runner_put "$dir/$RESULTS_HISTORY_LISTENER_FILE" "/work/steps/$name/$RESULTS_HISTORY_LISTENER_FILE"
 }
 
-results_history_written() {
-  local name=$1 job=results-history-written-$1 secrets rc
+# The bring-up's check of --results-history: the heads the written issue's history is placed among
+# are the ones the GitHub fake answers, so a copy with no fake has no run to write it for.
+results_history_copy_check() {
+  [ -n "${OPT[results-history]:-}" ] || return 0
+  [ -z "$(state '.github_fake // empty | .latency')" ] || return 0
+  die "$1: --results-history writes this run's left-out issue into the copy, for a replay-mix --results-history that feeds and reads the one history the GitHub fake answers, and run $RUN names no --github-fake; bring the copy up with up --github-fake, or leave --results-history out; nothing was changed"
+}
+
+# The left-out issue Verification v29 asks the harness to write for the run, written where the
+# copy's own Dispatch is still at 0 replicas and its database already holds the copy: between
+# loadgen pr-heads, which writes the heads it reads, and the start of the copy's Dispatch.
+results_history_write_issue() {
+  local cmd=$1 job=results-history-written secrets rc
   [ -n "${OPT[results-history]:-}" ] || return 0
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  note "replay-mix $name: the results history: writing this run's left-out issue into the copy's database, before the run's Dispatch starts (loadgen results-history-written)"
+  note "$cmd: the results history: writing this run's left-out issue into the copy's database, before the copy's Dispatch starts (loadgen results-history-written)"
   runner_start -C "$secrets" "$job" /work/loadgen results-history-written -pg-file "$secrets/pg-url" -heads "$COPY_DIR/seeded-heads.json" \
-    -out "/work/steps/$name/$RESULTS_HISTORY_WRITTEN_FILE"
-  rc=$(runner_wait "$job" "$RESULTS_HISTORY_JOB_SECONDS" "$RUN_DIR/steps/$name")
+    -out "$COPY_DIR/$RESULTS_HISTORY_WRITTEN_FILE"
+  rc=$(runner_wait "$job" "$RESULTS_HISTORY_WRITTEN_SECONDS" "$RUN_DIR/logs")
   if [ "$rc" = 0 ]; then
-    note "replay-mix $name: the results history's written issue: $(tr '\n' ' ' <"$RUN_DIR/steps/$name/$job.log" 2>/dev/null)"
+    note "$cmd: the results history's written issue: $(tr '\n' ' ' <"$RUN_DIR/logs/$job.log" 2>/dev/null)"
   else
-    note "replay-mix $name: the results history: loadgen results-history-written ended with $rc, so the run holds no written left-out issue and results.withheld fails naming why: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
+    note "$cmd: the results history: loadgen results-history-written ended with $rc, so the copy holds no written left-out issue of its own and results.withheld fails naming why: $(tail -n 5 "$RUN_DIR/logs/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/logs/$job.log)"
   fi
+}
+
+results_history_written() {
+  local name=$1
+  [ -n "${OPT[results-history]:-}" ] || return 0
+  runner_exec test -s "$COPY_DIR/$RESULTS_HISTORY_WRITTEN_FILE" ||
+    die "replay-mix $name: the results history stopped the run before load: the copy holds no $COPY_DIR/$RESULTS_HISTORY_WRITTEN_FILE. Verification v29 asks for a left-out issue written fresh for the run before its server starts, and the copy's Dispatch has served since its own bring-up, so only that bring-up can write it: bring the copy up with cluster.sh copy --results-history (or tenfold --results-history, or start --reuse-copy --results-history), which writes it between loadgen pr-heads and the copy's Dispatch; nothing was started"
+  runner_exec cp "$COPY_DIR/$RESULTS_HISTORY_WRITTEN_FILE" "/work/steps/$name/$RESULTS_HISTORY_WRITTEN_FILE" ||
+    die "replay-mix $name: the results history stopped the run before load: copying the copy's $RESULTS_HISTORY_WRITTEN_FILE into the step failed"
+  note "replay-mix $name: the results history: the left-out issue the copy's bring-up wrote, before its Dispatch started, is the step's $RESULTS_HISTORY_WRITTEN_FILE, which the plan reads"
 }
 
 results_history_plan() {

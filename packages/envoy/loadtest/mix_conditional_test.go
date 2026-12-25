@@ -16,7 +16,7 @@ func TestOnlyAPersonsGetIsConditional(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 1))
 	var personGets, otherGets int
 	for range 20000 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		if req.method != "GET" || req.entry.poll {
 			if req.conditional {
 				t.Fatalf("%s %s is conditional, but only a GET other than the answers poll may be", req.method, req.entry.Name)

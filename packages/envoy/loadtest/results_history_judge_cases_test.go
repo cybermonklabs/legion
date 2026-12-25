@@ -311,7 +311,8 @@ func TestTheCaptureReadsEveryUnreadHomeTheFixtureCreates(t *testing.T) {
 }
 
 // The capture keeps each row of the fake's request log as the fake wrote it, a dependency it has
-// not seen before included, and pages the log until it answers no row.
+// not seen before included, pages the log until it answers no row, and keeps the sequence it
+// started from and how many requests the fake has dropped from its log.
 func TestTheCaptureKeepsEveryRowOfTheFakesRequestLog(t *testing.T) {
 	t.Parallel()
 	var sent atomic.Int64
@@ -322,10 +323,10 @@ func TestTheCaptureKeepsEveryRowOfTheFakesRequestLog(t *testing.T) {
 		case r.URL.Path == githubfake.RequestsPath:
 			after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 			if last := sent.Load(); after < last {
-				_, _ = fmt.Fprintf(w, `[{"seq":%d,"at":"2026-12-01T12:10:00Z","class":"POST /graphql","path":"/graphql","dependency":"a_dependency_of_a_later_fake","repo":"acme/widgets"}]`, after+1)
+				_, _ = fmt.Fprintf(w, `{"requests":[{"seq":%d,"at":"2026-12-01T12:10:00Z","class":"POST /graphql","path":"/graphql","dependency":"a_dependency_of_a_later_fake","repo":"acme/widgets"}],"dropped":3}`, after+1)
 				return
 			}
-			_, _ = fmt.Fprint(w, `[]`)
+			_, _ = fmt.Fprint(w, `{"requests":[],"dropped":3}`)
 		default:
 			sent.Add(1)
 		}
@@ -347,6 +348,9 @@ func TestTheCaptureKeepsEveryRowOfTheFakesRequestLog(t *testing.T) {
 		if row.Seq != int64(i+1) || row.Dependency != "a_dependency_of_a_later_fake" || row.Repository != "acme/widgets" {
 			t.Errorf("row %d is %+v, want the fake's own sequence, dependency and repository", i, row)
 		}
+	}
+	if a.RequestsDropped != 3 || a.RequestsFrom != 0 {
+		t.Errorf("the capture records %d dropped requests from sequence %d, want the fake's 3 dropped and the sequence it started from", a.RequestsDropped, a.RequestsFrom)
 	}
 	for _, r := range a.Reads {
 		if r.Serial == nil || r.Serial.AfterTo > int64(len(a.Requests)) {
@@ -374,5 +378,65 @@ func TestCompleteReadsOfFilledIssuesCountOnlyAfterTheFill(t *testing.T) {
 		r.At = c.at
 		h.Window.Reads = append(h.Window.Reads, r)
 		wantHistoryState(t, historyMeasuresOf(h), "results.complete_reads.not_known", c.want, c.name)
+	}
+}
+
+// Only the planned late redelivery is left out of line 5: an ordinary push whose tip branch_tips
+// never named leaves the line unmeasured, naming that move, though the forced push after it was
+// stored and its own result reads healthy. With the push's tip stored, the same run passes.
+func TestAnUnstoredOrdinaryMoveIsNotExcusedByALaterStoredMove(t *testing.T) {
+	t.Parallel()
+	t0 := histAt
+	for _, c := range []struct {
+		name   string
+		stored time.Time
+		want   measureState
+	}{
+		{"the push's tip stored", t0.Add(2 * time.Second), measurePass},
+		{"the push's tip dropped", time.Time{}, measureUnmeasured},
+	} {
+		plan, sha := historyMovesFixture()
+		plan.Schema = resultsHistorySchema
+		plan.Issues = []historyIssue{
+			{Key: "PUSH-1", Class: historyClassFed, Repo: "acme/widgets", Moved: true, Capture: true},
+			{Key: "FORCE-1", Class: historyClassFed, Repo: "acme/widgets", Moved: true, Capture: true},
+		}
+		plan.Window = []historyStep{
+			{At: 0.3, Kind: historyStepPush, Move: &githubfake.Move{Repository: "acme/widgets", Branch: "main", Tip: sha["F1"]}, Issues: []string{"PUSH-1"},
+				Own: &historyResult{Issue: "PUSH-1", Check: "after", Commit: sha["F1"], Merge: sha["M"], Kind: historyResultMoveOwn}},
+			{At: 0.5, Kind: historyStepForced, Move: &githubfake.Move{Repository: "acme/widgets", Branch: "main", Tip: sha["X"]}, Issues: []string{"FORCE-1"},
+				Own: &historyResult{Issue: "FORCE-1", Check: "after", Commit: sha["X"], Merge: sha["M"], Kind: historyResultMoveOwn}},
+		}
+		atBasis := func(issue, id, commit string) []historyRead {
+			var out []historyRead
+			for i, route := range historyRoutes {
+				at := t0.Add(5 * time.Second)
+				if issue == "FORCE-1" {
+					at = t0.Add(65 * time.Second)
+				}
+				out = append(out, historyRead{ID: int64(len(out)+i) + 1, Class: historyReadMoved, Route: route, Issue: issue, At: at, Status: 200,
+					Answer: &historyRouteAnswer{Status: 200, Checks: []historyCheck{lineCaseAfter(sha["M"], id, commit, "at_basis", "")}}})
+			}
+			return out
+		}
+		reads := append(atBasis("PUSH-1", "r-push", sha["F1"]), atBasis("FORCE-1", "r-force", sha["X"])...)
+		for i := range reads {
+			reads[i].ID = int64(i + 1)
+		}
+		window := historyWindowRecord{Schema: resultsHistorySchema, Ended: t0.Add(2 * time.Minute),
+			Moves: []githubfake.MoveRecord{{Repository: "acme/widgets", Branch: "main", Tip: sha["F1"], At: t0},
+				{Repository: "acme/widgets", Branch: "main", Tip: sha["X"], At: t0.Add(time.Minute)}},
+			Steps: []historyStepRun{{Kind: historyStepPush, Repo: "acme/widgets", Branch: "main", Tip: sha["F1"], PushedAt: t0, StoredAt: c.stored},
+				{Kind: historyStepForced, Repo: "acme/widgets", Branch: "main", Tip: sha["X"], PushedAt: t0.Add(time.Minute), StoredAt: t0.Add(62 * time.Second)}},
+			Reads: reads}
+		before := lineCaseAnswers(historyCaptureBefore, map[string]historyRouteAnswer{
+			"PUSH-1":  {Status: 200, Checks: []historyCheck{lineCaseAfter(sha["M"], "r-push", sha["F1"], "other_commit", "")}},
+			"FORCE-1": {Status: 200, Checks: []historyCheck{lineCaseAfter(sha["M"], "r-force", sha["X"], "other_commit", "")}},
+		})
+		h := lineCaseStep(t, map[string]any{resultsHistoryPlanFile: plan, resultsHistoryWindowFile: window, historyAnswersFile(historyCaptureBefore): before})
+		m := wantHistoryState(t, historyMeasuresOf(h), "results.moves.no_reused", c.want, c.name)
+		if c.want == measureUnmeasured && !strings.Contains(m.Reason, sha["F1"]) {
+			t.Errorf("results.moves.no_reused is %+v, want it naming the move to %s that branch_tips never named", m, sha["F1"])
+		}
 	}
 }

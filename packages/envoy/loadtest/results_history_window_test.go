@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -244,6 +245,10 @@ func TestTheWindowRecordsTheLateRedeliveryAndTheCensusInputs(t *testing.T) {
 				reading, rec.LatePush.DeliveredAt, late[1])
 		}
 	}
+	if rec.Requests == nil || rec.RequestsUnread != "" || rec.RequestsSeq < rec.RequestsFrom {
+		t.Errorf("the window read the fake's log from %d to %d into %v and says %q; want its rows, no reason and a span that does not run backwards",
+			rec.RequestsFrom, rec.RequestsSeq, rec.Requests, rec.RequestsUnread)
+	}
 	for _, r := range rec.Requests {
 		if r.Class != historyCompareClass {
 			t.Errorf("the window kept the request %+v of the fake's log; want its comparisons alone", r)
@@ -258,5 +263,163 @@ func TestTheWindowRecordsTheLateRedeliveryAndTheCensusInputs(t *testing.T) {
 	}
 	if sources["fake"] != 2 || sources["dispatch"] != 2 {
 		t.Errorf("the window read the clocks %v; want the fake's and Dispatch's at the start and the end", sources)
+	}
+}
+
+// A request log the window cannot read whole leaves the record's requests unset and says why, so
+// the census reads it as missing evidence rather than as a log holding the rows of one page.
+func TestAnUnreadRequestLogLeavesTheRecordsRequestsUnset(t *testing.T) {
+	t.Parallel()
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := mustPlanSeeded(t, historyFixtureSeeded(300), 1, 20, 10)
+	fake := historyFakeServer(t, sample)
+	var pages atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, githubfake.RequestsPath) && pages.Add(1) > 1 {
+			http.Error(w, "the log page timed out", http.StatusGatewayTimeout)
+			return
+		}
+		answer, err := http.Get(fake + r.URL.RequestURI())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = answer.Body.Close() }()
+		w.WriteHeader(answer.StatusCode)
+		_, _ = io.Copy(w, answer.Body)
+	}))
+	t.Cleanup(proxy.Close)
+	ctx := context.Background()
+	if err := newHistoryFakeClient(fake).post(ctx, githubfake.HistoryPath, plan.History); err != nil {
+		t.Fatalf("tell the fake the history: %v", err)
+	}
+	listener := &historyListenerSpy{secret: "secret"}
+	listenerSrv := httptest.NewServer(listener)
+	t.Cleanup(listenerSrv.Close)
+	_, dispatchSrv := newHistoryDispatchSpy(t)
+	w := &historyWindow{plan: plan, idx: newHistoryIndex(plan.History), fake: newHistoryFakeClient(proxy.URL), dispatch: newHistoryDispatch(dispatchSrv.URL, "dispatch-token"),
+		poster:   webhookPoster{client: listenerSrv.Client(), listener: listenerSrv.URL, secret: "secret"},
+		duration: 300 * time.Millisecond, completeRate: 0, staleEvery: time.Hour, movedEvery: time.Hour, withheldEvery: time.Hour,
+		storedEvery: time.Hour, storedLongest: time.Hour, lateWatch: time.Hour, now: time.Now, sleep: sleepUntil, lg: log.New(io.Discard, "", 0)}
+	rec := w.run(ctx, time.Now())
+	if rec.Requests != nil || rec.RequestsUnread == "" {
+		t.Errorf("the record holds %d requests and says %q; want no rows at all and the reason the log could not be read whole", len(rec.Requests), rec.RequestsUnread)
+	}
+	if read := pages.Load(); read < 2 {
+		t.Errorf("the window read the request log %d times; want the read before the window and the read of its comparisons", read)
+	}
+	if rec.RequestsSeq != 0 {
+		t.Errorf("the record says the log was read as far as %d; want 0, since no page of the window's comparisons came back whole", rec.RequestsSeq)
+	}
+}
+
+// The fake's log holds every comparison and only the newest of every other class, and says how
+// many it dropped; the window record keeps that count, so a log short because the fake dropped
+// rows is as plain to the judge as one it could not read.
+func TestTheWindowRecordsTheRequestsTheFakeDropped(t *testing.T) {
+	t.Parallel()
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := mustPlanSeeded(t, historyFixtureSeeded(300), 1, 20, 10)
+	fake := historyFakeServer(t, sample)
+	const dropped = 7
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer, err := http.Get(fake + r.URL.RequestURI())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = answer.Body.Close() }()
+		body, err := io.ReadAll(answer.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, githubfake.RequestsPath) && answer.StatusCode == http.StatusOK {
+			var told githubfake.RequestsAnswer
+			if err := json.Unmarshal(body, &told); err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			told.Dropped = dropped
+			if body, err = json.Marshal(told); err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+		w.WriteHeader(answer.StatusCode)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(proxy.Close)
+	ctx := context.Background()
+	if err := newHistoryFakeClient(fake).post(ctx, githubfake.HistoryPath, plan.History); err != nil {
+		t.Fatalf("tell the fake the history: %v", err)
+	}
+	listener := &historyListenerSpy{secret: "secret"}
+	listenerSrv := httptest.NewServer(listener)
+	t.Cleanup(listenerSrv.Close)
+	_, dispatchSrv := newHistoryDispatchSpy(t)
+	w := &historyWindow{plan: plan, idx: newHistoryIndex(plan.History), fake: newHistoryFakeClient(proxy.URL), dispatch: newHistoryDispatch(dispatchSrv.URL, "dispatch-token"),
+		poster:   webhookPoster{client: listenerSrv.Client(), listener: listenerSrv.URL, secret: "secret"},
+		duration: 300 * time.Millisecond, completeRate: 0, staleEvery: time.Hour, movedEvery: time.Hour, withheldEvery: time.Hour,
+		storedEvery: time.Hour, storedLongest: time.Hour, lateWatch: time.Hour, now: time.Now, sleep: sleepUntil, lg: log.New(io.Discard, "", 0)}
+	rec := w.run(ctx, time.Now())
+	if rec.RequestsDropped != dropped || rec.RequestsUnread != "" || rec.Requests == nil {
+		t.Errorf("the record says %d requests dropped, %q unread and holds %v; want the fake's %d dropped, no reason and its rows",
+			rec.RequestsDropped, rec.RequestsUnread, rec.Requests, dropped)
+	}
+}
+
+// The read that takes the log's end before the window opens is the watermark every later read is
+// measured from, so its failure leaves the whole log unread: the record says so and holds no rows,
+// and the read at the end of the window does not overwrite the reason with an empty slice, which
+// would pass the census on a log nobody could place.
+func TestAFailedWatermarkLeavesTheWholeRequestLogUnread(t *testing.T) {
+	t.Parallel()
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := mustPlanSeeded(t, historyFixtureSeeded(300), 1, 20, 10)
+	fake := historyFakeServer(t, sample)
+	var pages atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, githubfake.RequestsPath) && pages.Add(1) == 1 {
+			http.Error(w, "the log is not serving yet", http.StatusServiceUnavailable)
+			return
+		}
+		answer, err := http.Get(fake + r.URL.RequestURI())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = answer.Body.Close() }()
+		w.WriteHeader(answer.StatusCode)
+		_, _ = io.Copy(w, answer.Body)
+	}))
+	t.Cleanup(proxy.Close)
+	ctx := context.Background()
+	if err := newHistoryFakeClient(fake).post(ctx, githubfake.HistoryPath, plan.History); err != nil {
+		t.Fatalf("tell the fake the history: %v", err)
+	}
+	listener := &historyListenerSpy{secret: "secret"}
+	listenerSrv := httptest.NewServer(listener)
+	t.Cleanup(listenerSrv.Close)
+	_, dispatchSrv := newHistoryDispatchSpy(t)
+	w := &historyWindow{plan: plan, idx: newHistoryIndex(plan.History), fake: newHistoryFakeClient(proxy.URL), dispatch: newHistoryDispatch(dispatchSrv.URL, "dispatch-token"),
+		poster:   webhookPoster{client: listenerSrv.Client(), listener: listenerSrv.URL, secret: "secret"},
+		duration: 300 * time.Millisecond, completeRate: 0, staleEvery: time.Hour, movedEvery: time.Hour, withheldEvery: time.Hour,
+		storedEvery: time.Hour, storedLongest: time.Hour, lateWatch: time.Hour, now: time.Now, sleep: sleepUntil, lg: log.New(io.Discard, "", 0)}
+	rec := w.run(ctx, time.Now())
+	if rec.Requests != nil || !strings.Contains(rec.RequestsUnread, "before the window") {
+		t.Errorf("the record holds %v and says %q; want no rows and the reason naming the read before the window", rec.Requests, rec.RequestsUnread)
+	}
+	if read := pages.Load(); read < 2 {
+		t.Errorf("the fake's log was read %d times; want the later reads to go through, so the record's emptiness is the watermark's failure and not a log nobody read", read)
 	}
 }
