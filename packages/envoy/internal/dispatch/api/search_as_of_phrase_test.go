@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"text/tabwriter"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -209,11 +210,20 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
 		}
 	}
-	w.fill(t, cut)
+	phase := time.Now()
+	w.settle(t)
+	t.Logf("PHRASE_SETUP settle %s", time.Since(phase))
+	phase = time.Now()
+	fillOfflineTextVersionsPast(t, w.database, cut)
+	t.Logf("PHRASE_SETUP fill %s", time.Since(phase))
+	phase = time.Now()
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
+	t.Logf("PHRASE_SETUP vacuum and analyze %s", time.Since(phase))
+	phase = time.Now()
 	phraseBoundCorpus(t, w.database, cut)
+	t.Logf("PHRASE_SETUP proof of the corpus %s", time.Since(phase))
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + keywords(phrase).Encode()
