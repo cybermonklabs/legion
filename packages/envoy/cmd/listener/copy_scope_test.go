@@ -84,6 +84,24 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 		{"the listener's notice", func(reader string) (string, natsgo.Header, []byte) {
 			return native.NoticePrefix + "PRIV." + reader, nil, envelope(contracts.LegacyAgentSubject(reader), "envoy")
 		}, false, false, false},
+		{"a role-marked copy on Dispatch's form", func(reader string) (string, natsgo.Header, []byte) {
+			return formSubject(t, "INFRA", reader), nil, role(contracts.AgentSubject("INFRA", reader), "PRIV.reviewer")
+		}, false, false, false},
+		{"a role-marked copy on the merge-state form", func(reader string) (string, natsgo.Header, []byte) {
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(reader), "scope-judge-merge-state-role")
+			item.Source, item.Payload, item.Role = "github", `{"kind":"merge_state","repo":"acme/pub"}`, "PRIV.reviewer"
+			return native.GithubMergeStatePrefix + reader + ".acme.pub.1", nil, marshalListenerEnvelope(t, item)
+		}, false, false, false},
+		{"a role-marked copy on the broker's wake", func(reader string) (string, natsgo.Header, []byte) {
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(reader), "scope-judge-wake-role")
+			item.Source, item.Role = "envoy", "PRIV.reviewer"
+			return native.BrokerWakePrefix + reader, nil, marshalListenerEnvelope(t, item)
+		}, false, false, false},
+		{"a role-marked copy on the listener's notice", func(reader string) (string, natsgo.Header, []byte) {
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(reader), "scope-judge-notice-role")
+			item.Source, item.Role = "envoy", "PRIV.reviewer"
+			return native.NoticePrefix + "INFRA." + reader, nil, marshalListenerEnvelope(t, item)
+		}, false, false, false},
 		{"the three-token agent subject", func(reader string) (string, natsgo.Header, []byte) {
 			own := contracts.LegacyAgentSubject(reader)
 			return own, nil, envelope(own, "agent")

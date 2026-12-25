@@ -129,15 +129,7 @@ func (s copyScope) originVerdict(repositories *edgeRepositories, projects []stri
 		return framePasses()
 	}
 	if form, ok := contracts.PerSessionFormOf(s.origin); ok {
-		switch form.Kind {
-		case contracts.PerSessionFormBrokerWake:
-			return framePasses()
-		case contracts.PerSessionFormMergeState:
-			if repositories == nil {
-				return frameAnswerUnknownVerdict()
-			}
-			return repositories.relayVerdict(projects, s.origin, s.data)
-		}
+		return perSessionFormVerdict(repositories, projects, form.Kind, s.origin, s.data)
 	}
 	for _, project := range topicNamedProjects(s.origin) {
 		if !slices.Contains(projects, project) {

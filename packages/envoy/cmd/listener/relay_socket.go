@@ -488,7 +488,7 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		if marked, reason := bus.RelayGapOf(msg.Header); marked {
 			socket.owePendingGap(reason)
 		}
-	case verdict.reason == withheldScopeSubject:
+	case verdict.reason == withheldScopeSubject, verdict.reason == withheldShownFormSubject:
 		if socket.repositories != nil {
 			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
 		}

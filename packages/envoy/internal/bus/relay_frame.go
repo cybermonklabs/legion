@@ -95,16 +95,13 @@ func RelayFrameSubjects(stored, origin string) (shown, scope string) {
 	if form, ok := contracts.PerSessionFormOf(stored); ok {
 		return contracts.LegacyAgentSubject(form.Session), stored
 	}
-	if origin != stored && IsRelayScopeSubject(origin) {
+	if origin != stored && isRelayScopeSubject(origin) {
 		return stored, origin
 	}
 	return stored, ""
 }
 
-// IsRelayScopeSubject reports whether subject is one the relay may name in
-// RelayHeaderScopeSubject: a per-session form, or a project or no-project agent subject
-// (notifications.agent.<project>.<session>, notifications.agent._.<session>).
-func IsRelayScopeSubject(subject string) bool {
+func isRelayScopeSubject(subject string) bool {
 	if _, ok := contracts.PerSessionFormOf(subject); ok {
 		return true
 	}
@@ -118,6 +115,22 @@ func IsRelayScopeSubject(subject string) bool {
 	}
 	project, _, _ := contracts.SubjectProject(subject)
 	return token == contracts.NoProject || project == token
+}
+
+// IsRelayFramePair reports whether RelayFrameSubjects gives shown and scope, "" for none, for a
+// copy stored on some subject with the origin KeepOf trusts on it: the pair a relay can write.
+func IsRelayFramePair(shown, scope string) bool {
+	stored, origin := shown, scope
+	switch form, ok := contracts.PerSessionFormOf(scope); {
+	case scope == "":
+		origin = shown
+	case ok && contracts.LegacyAgentSubject(form.Session) == shown:
+		stored = scope
+	case !originHeaderTrusted(shown):
+		return false
+	}
+	gotShown, gotScope := RelayFrameSubjects(stored, origin)
+	return gotShown == shown && gotScope == scope
 }
 
 var relayFrameHeaderBase, relayScopeLineBytes = largestRelayFrameHeader()

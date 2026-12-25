@@ -43,9 +43,6 @@ func newScopeRig(t *testing.T, configure ...func(*sessionRelays)) *scopeRig {
 	return &scopeRig{relaySocketRig: rig, cfg: owner.harness.config}
 }
 
-// open registers sessionID at the owning relay, which admits relay, and opens its socket on a
-// token naming socket. The tap is a silent subscriber of the relay subject, which sees each
-// frame as the relay writes it, before the socket judges it.
 func (rig *scopeRig) open(t *testing.T, sessionID string, relay, socket []string) (*relaySocketClient, *sessionStandIn) {
 	t.Helper()
 	token := "scope-token-of-" + sessionID
@@ -78,8 +75,6 @@ func (rig *scopeRig) store(t *testing.T, subject string, item contracts.Envelope
 	return stored
 }
 
-// handOver stores item on subject as previous's message and hands it over to successor as the
-// takeover pass hands over a direct message.
 func (rig *scopeRig) handOver(t *testing.T, previous, successor, subject string, item contracts.Envelope) {
 	t.Helper()
 	message := rig.store(t, subject, item, nil)
@@ -92,8 +87,6 @@ func (rig *scopeRig) handOver(t *testing.T, previous, successor, subject string,
 	}
 }
 
-// keepAndDrain keeps item on role's lane under origin, as a takeover keeps a copy it read on
-// origin, and drains the lane to the role's holder.
 func keepAndDrain(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, origin string, item contracts.Envelope) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -120,8 +113,6 @@ func requireHosted(t *testing.T, client *relaySocketClient, eventID string) rela
 	return frame
 }
 
-// requireWithheldAtTheSocket holds that the relay sent the copy with scope in its header and the
-// socket kept it from the host: the marker stored after it is the host's next frame.
 func (rig *scopeRig) requireWithheldAtTheSocket(t *testing.T, client *relaySocketClient, tap *sessionStandIn, sessionID, eventID, scope string) {
 	t.Helper()
 	sent := tapNext(t, tap)

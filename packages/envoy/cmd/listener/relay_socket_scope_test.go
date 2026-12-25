@@ -19,6 +19,7 @@ import (
 const (
 	scopeSubjectHeader  = "Envoy-Scope-Subject"
 	scopeSubjectRefusal = "scope_subject"
+	scopeNoticeLimit    = 4 << 10
 )
 
 func hostFrameNamesScope(frame relayFrameRead) []string {
@@ -44,7 +45,7 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stream's identity: %v", err)
 	}
-	rig := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
+	rig := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: []bus.ConnectOption{bus.WithMaxPayloadCap(scopeNoticeLimit)}})
 	met := metrics.New()
 	rig.sockets.repositories = &edgeRepositories{withheld: newEdgeWithheldCounter(met)}
 	publisher := testnats.Connect(t, url)
@@ -65,21 +66,34 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 			if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
 				t.Fatalf("flush the receipts' watch: %v", err)
 			}
-			data := func(shown string) ([]byte, uint64) {
+			stored := func(shown string) ([]byte, uint64) {
 				t.Helper()
-				original := marshalListenerEnvelope(t, listenerTestEnvelope(shown, "scope-refused-"+id.New()))
+				item := listenerTestEnvelope(shown, "scope-refused-"+id.New())
+				if branch == "a claimed notice" {
+					item.PayloadSummary = strings.Repeat("s", scopeNoticeLimit)
+				}
+				original := marshalListenerEnvelope(t, item)
 				ack, err := owner.JS().Publish(shown, original)
 				if err != nil {
 					t.Fatalf("store a message on %s: %v", shown, err)
 				}
+				return original, ack.Sequence
+			}
+			frameData := func(shown string, original []byte, seq uint64, header natsgo.Header) []byte {
+				t.Helper()
 				if branch == "an ordinary frame" {
-					return original, ack.Sequence
+					return original
 				}
-				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: shown, Data: original}, streamID, 1<<20+1, 1<<20, 1<<20, relayNoticeTestIssuedAt)
+				headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
+				if frame := int64(len(original)) + headerBytes; frame <= scopeNoticeLimit {
+					t.Fatalf("UNKNOWN: the message at %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is no message too large to relay", seq, frame, scopeNoticeLimit)
+				}
+				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: seq, Subject: shown, Data: original}, streamID,
+					int64(len(original))+headerBytes, scopeNoticeLimit, scopeNoticeLimit-headerBytes, relayNoticeTestIssuedAt)
 				if err != nil {
-					t.Fatalf("build the notice of the message at %d: %v", ack.Sequence, err)
+					t.Fatalf("build the notice of the message at %d: %v", seq, err)
 				}
-				return notice, ack.Sequence
+				return notice
 			}
 			next := func(gap bool) {
 				t.Helper()
@@ -115,63 +129,73 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 				}
 			}
 			for _, row := range []struct {
-				name  string
-				shown string
-				scope func(natsgo.Header)
+				name   string
+				shown  string
+				scope  func(natsgo.Header)
+				reason string
 			}{
-				{"named twice", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{form, form} }},
-				{"named in another case", agent, func(h natsgo.Header) { h["Envoy-Scope-subject"] = []string{form} }},
+				{"named twice", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{form, form} }, scopeSubjectRefusal},
+				{"named in another case", agent, func(h natsgo.Header) { h["Envoy-Scope-subject"] = []string{form} }, scopeSubjectRefusal},
 				{"named in its own case and another", agent, func(h natsgo.Header) {
 					h[scopeSubjectHeader] = []string{form}
 					h["ENVOY-SCOPE-SUBJECT"] = []string{form}
-				}},
-				{"empty", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{""} }},
+				}, scopeSubjectRefusal},
+				{"empty", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{""} }, scopeSubjectRefusal},
 				{"a subject that is neither a form nor a project agent subject", agent, func(h natsgo.Header) {
 					h[scopeSubjectHeader] = []string{"notifications.dispatch.issue." + relaySocketProject + "-1.comment.created"}
-				}},
+				}, scopeSubjectRefusal},
 				{"a three-token agent subject", agent, func(h natsgo.Header) {
 					h[scopeSubjectHeader] = []string{contracts.LegacyAgentSubject("ses_scope_refused_previous")}
-				}},
-				{"a form's prefix naming no session", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{native.NoticePrefix + relaySocketProject} }},
-				{"the frame's own Envoy-Subject", projectAgent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{projectAgent} }},
+				}, scopeSubjectRefusal},
+				{"a form's prefix naming no session", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{native.NoticePrefix + relaySocketProject} }, scopeSubjectRefusal},
+				{"the frame's own Envoy-Subject", projectAgent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{projectAgent} }, scopeSubjectRefusal},
+				{"a project agent subject beside another project's agent subject, which no origin is trusted on", contracts.AgentSubject(relaySocketOtherProject, session), func(h natsgo.Header) {
+					h[scopeSubjectHeader] = []string{projectAgent}
+				}, scopeSubjectRefusal},
+				{"no scope subject on a frame shown under a per-session form", form, func(natsgo.Header) {}, withheldShownFormSubject},
 			} {
 				for _, gap := range []bool{false, true} {
-					before := withheldCount(t, met, scopeSubjectRefusal)
-					payload, seq := data(row.shown)
+					before := withheldCount(t, met, row.reason)
+					original, seq := stored(row.shown)
 					header := bus.RelayFrameHeader(row.shown, seq, streamID, 1, time.Now(), gap, bus.RelayGapRetention)
 					row.scope(header)
-					if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: payload}); err != nil {
+					if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: frameData(row.shown, original, seq, header)}); err != nil {
 						t.Fatalf("%s, gap %t: publish the frame: %v", row.name, gap, err)
 					}
 					select {
 					case answer := <-answers:
-						if string(answer.Data) != bus.RelayReplyDone || answer.Header.Get(relayHeaderAnswerReason) != scopeSubjectRefusal {
-							t.Fatalf("%s, gap %t: the socket answered %q with reason %q, want done with %s", row.name, gap, answer.Data, answer.Header.Get(relayHeaderAnswerReason), scopeSubjectRefusal)
+						if string(answer.Data) != bus.RelayReplyDone || answer.Header.Get(relayHeaderAnswerReason) != row.reason {
+							t.Fatalf("%s, gap %t: the socket answered %q with reason %q, want done with %s", row.name, gap, answer.Data, answer.Header.Get(relayHeaderAnswerReason), row.reason)
 						}
 					case frame := <-client.frames:
-						t.Fatalf("%s, gap %t: the socket delivered the frame to its host: %s", row.name, gap, frame.raw)
+						t.Errorf("%s, gap %t: the socket delivered the frame to its host: %.300s", row.name, gap, frame.raw)
+						client.pub(frame.Reply, bus.RelayReplyDone)
+						select {
+						case <-answers:
+						case <-time.After(listenerWaitBound(t)):
+							t.Fatalf("%s, gap %t: the host's answer to the delivered frame never reached the relay's receipt subject", row.name, gap)
+						}
+						continue
 					case <-time.After(listenerWaitBound(t)):
 						t.Fatalf("%s, gap %t: the socket neither answered the frame nor delivered it", row.name, gap)
 					}
-					if got := withheldCount(t, met, scopeSubjectRefusal); got != before+1 {
-						t.Errorf("%s, gap %t: the socket counted %d refusals under %s, want %d", row.name, gap, got, scopeSubjectRefusal, before+1)
+					if got := withheldCount(t, met, row.reason); got != before+1 {
+						t.Errorf("%s, gap %t: the socket counted %d refusals under %s, want %d", row.name, gap, got, row.reason, before+1)
 					}
 					next(gap)
 				}
 			}
-			payload, seq := data(agent)
+			original, seq := stored(agent)
 			header := bus.RelayFrameHeader(agent, seq, streamID, 1, time.Now(), false, bus.RelayGapRetention)
 			header[scopeSubjectHeader] = []string{form}
-			if branch == "an ordinary frame" {
-				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: payload}); err != nil {
-					t.Fatalf("publish the frame of the session's own form: %v", err)
-				}
-				frame := nextMsgFrame(t, client)
-				if named := hostFrameNamesScope(frame); len(named) > 0 {
-					t.Errorf("the host's frame names %v, want the socket to strip every case of %s", named, scopeSubjectHeader)
-				}
-				client.pub(frame.Reply, bus.RelayReplyDone)
+			if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: frameData(agent, original, seq, header)}); err != nil {
+				t.Fatalf("publish the frame of the session's own form: %v", err)
 			}
+			frame := nextMsgFrame(t, client)
+			if named := hostFrameNamesScope(frame); len(named) > 0 {
+				t.Errorf("the host's frame names %v, want the socket to strip every case of %s", named, scopeSubjectHeader)
+			}
+			client.pub(frame.Reply, bus.RelayReplyDone)
 		})
 	}
 }

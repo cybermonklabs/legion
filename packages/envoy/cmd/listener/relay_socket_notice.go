@@ -49,7 +49,7 @@ func relayScopeSubject(shown string, header nats.Header) (string, bool) {
 	switch {
 	case !named:
 		return "", true
-	case len(values) != 1 || values[0] == shown || !bus.IsRelayScopeSubject(values[0]):
+	case len(values) != 1 || values[0] == "" || !bus.IsRelayFramePair(shown, values[0]):
 		return "", false
 	}
 	return values[0], true

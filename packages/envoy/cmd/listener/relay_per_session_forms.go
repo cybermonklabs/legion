@@ -10,16 +10,20 @@ func edgeFormVerdict(repositories *edgeRepositories, projects []string, scope co
 	if !scope.ownForm() {
 		return frameDrops(withheldAnotherSessionForm)
 	}
-	switch scope.form.Kind {
+	return perSessionFormVerdict(repositories, projects, scope.form.Kind, scope.subject, scope.data)
+}
+
+func perSessionFormVerdict(repositories *edgeRepositories, projects []string, kind contracts.PerSessionFormKind, subject string, data []byte) frameVerdict {
+	switch kind {
 	case contracts.PerSessionFormBrokerWake:
 		return framePasses()
 	case contracts.PerSessionFormMergeState:
 		if repositories == nil {
 			return frameAnswerUnknownVerdict()
 		}
-		return repositories.relayVerdict(projects, scope.subject, scope.data)
+		return repositories.relayVerdict(projects, subject, data)
 	}
-	if project, _, _ := contracts.SubjectProject(scope.subject); project != contracts.NoProject && !slices.Contains(projects, project) {
+	if project, _, _ := contracts.SubjectProject(subject); project != contracts.NoProject && !slices.Contains(projects, project) {
 		return frameDrops(withheldProjectNotHeld)
 	}
 	return framePasses()

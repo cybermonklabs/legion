@@ -105,15 +105,14 @@ func privateFrameProjects(scope copyScope) (named []string, unread string, issue
 	if scope.topicErr != nil {
 		return nil, frameKeyWithheld(scope.topicErr).reason, issue
 	}
-	dispatchForm := scope.ownDispatchForm()
 	agent := strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix)
-	if !agent || dispatchForm {
+	if !agent {
 		named = topicNamedProjects(scope.subject)
 	}
 	if scope.origin != scope.subject {
 		named = append(named, topicNamedProjects(scope.origin)...)
 	}
-	if agent || dispatchForm {
+	if agent || scope.isForm {
 		if scope.roleErr != nil {
 			return nil, frameKeyWithheld(scope.roleErr).reason, issue
 		}
@@ -125,7 +124,7 @@ func privateFrameProjects(scope copyScope) (named []string, unread string, issue
 		if topicErr != nil || markErr != nil {
 			return nil, withheldFrameUnread, issue
 		}
-		if dispatchForm || !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+		if scope.isForm || !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			named = append(named, topicNamedProjects(topic)...)
 		}
 		roles := []string{scope.frame.role}
