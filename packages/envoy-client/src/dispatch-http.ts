@@ -691,7 +691,6 @@ export interface DispatchWriteRetry {
   readonly inFlightWithinMs: number;
   readonly runPauseMs: number;
   readonly runWithinMs: number;
-  /** The moment, on now()'s clock, after which a write starts no attempt; unset, the client's construction plus inFlightWithinMs. */
   readonly lastAskAt?: number;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
