@@ -142,6 +142,21 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		}
 		sides.patches, sides.patchBase, sides.patchedBase = patches, baseSide, patchedBase
 	}
+	if patches != nil {
+		for _, conflict := range patches.Conflicts {
+			held, existsErr := r.Exists(ctx, upstream+":"+conflict.Path)
+			if existsErr == nil && !held {
+				merged.Tree, err = r.EditTree(ctx, merged.Tree, []gitx.Edit{{Path: conflict.Path, Delete: true}})
+				if err != nil {
+					return result, err
+				}
+				merged.Stages = slices.DeleteFunc(merged.Stages, func(s gitx.Stage) bool { return s.Path == conflict.Path })
+				merged.Conflicted = slices.DeleteFunc(merged.Conflicted, func(p string) bool { return p == conflict.Path })
+				patches.Unresolved = slices.DeleteFunc(patches.Unresolved, func(c transform.PatchConflict) bool { return c.Path == conflict.Path })
+				merged.Clean = len(merged.Stages) == 0
+			}
+		}
+	}
 	merged, unsplit, err := mergeWhole(ctx, r, moves, sides, merged, stdout)
 	if err != nil {
 		return result, err
