@@ -75,6 +75,9 @@ The writer stores those periods (`membership_claims`) and stamps them with the g
 The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them to place the session in time.
 A link enters a generation when its stored span or its session's transcript overlaps the window, so a session that works on after its stored end is still read.
 `belongingPeriods` in `server/model/session-spans.ts` is the one definition of that period, and each receipt states it in `workRule`.
+The writer stamps the observed spans (`session_spans`) with the generation that it publishes.
+`belongingPeriods(db, generation, members, kind)` and `sessionSpans(db, generation)` give SQL that reads the spans only when that stamp is the generation that the caller reads; otherwise they throw `StaleSessionSpansError`.
+Every read of the spans goes through them, so a page cannot count from the spans of another generation because it did not check the stamp.
 Each Timeline row counts a session once, for the period when it belongs to that row.
 This rule applies to session and coverage counts, density, state totals, roles, session rows, Timeline totals, and the sessions of the host receipt.
 At publish, Timeline stores each issue, experiment, project and all projects with its sessions' merged periods and its state totals per UTC hour, with work clipped to each session's measured frontier.
@@ -82,7 +85,9 @@ A read sums the whole hours of any window and decodes only the two partial hours
 A root set, a role and a session row apply the same rule at read time, and so does a read of a generation whose prepared rows another writer wrote.
 A session row shows the session's observed span, not the start and end of its membership row.
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
-The reader refuses a generation that a writer without observed spans published, until the next refresh.
+A rolled-back writer publishes without new spans.
+Until the next refresh, each read of its generation that needs the spans fails: `withSelection` answers `StaleSessionSpansError` with 503 `model_unavailable` ("The Timeline needs the next refresh before it can count sessions."), for the Timeline and for issue hours.
+A Timeline read checks the stamp before it reads anything else, also when it uses prepared rows.
 
 Issue hours uses the same membership periods and incomplete-work check as Timeline.
 Active effort counts model and tool intervals.
@@ -206,6 +211,7 @@ Windows include the start and exclude the end.
 A rolling window ends at the data cut of the generation that the request reads, not at the caller's clock.
 Read a selection through `withSelection` from `server/selection.ts`, or `withPage` from `server/pages.ts` for a list.
 They resolve the window and read the rows in one SQLite transaction, and `receipt.window` reports the bounds read.
+Read session spans and belonging periods only through `sessionSpans` and `belongingPeriods`, with the generation of the read; `withSelection` answers their refusal, and a route that must answer it in another way catches `StaleSessionSpansError` inside its read.
 The server binds the scope and verifies detail membership before a live transcript read.
 The request signal carries cancellation and the request deadline to the reader.
 The reader limits each live store query to the whole seconds left in the request.
@@ -229,6 +235,7 @@ Each of its read model reads uses one generation in one transaction, and a newer
 The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.
 Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.
 `admit` in `server/surfaces/ask/read.ts` accepts it only when it compiles as a subquery and its plan uses only read opcodes; `readModel` admits it again before it runs.
+While the generation's session spans are stale, each read of session links (the transcript route, the session-name check, a session read and the session tables of model SQL) answers 503 `source_unavailable`; the transcript coverage of the linked hosts is unknown, and a question that reads no session link still answers.
 The copy keeps temporary data in memory, and the result holds at most 50 rows and about 1 MB.
 Bun's SQLite does not enforce `PRAGMA hard_heap_limit`, so the main process kills a question's process when its resident memory passes 2 GiB.
 Cancel and the 90 s deadline also kill the child.

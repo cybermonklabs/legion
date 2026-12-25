@@ -1,8 +1,9 @@
+import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { AskResult } from "../../../shared/ask";
 import { issueKeySchema, type Receipt, selectionParams } from "../../../shared/contract";
 import { HttpError } from "../../http";
-import { belongingPeriods } from "../../model/session-spans";
+import { belongingPeriods, StaleSessionSpansError } from "../../model/session-spans";
 import { iso, type SelectionRead } from "../../selection";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
@@ -11,9 +12,12 @@ import type { ExploreRows, ExploreTable, ReadResult, ReadStatement, Value } from
 /** The belonging periods of the links of the issues in the CTE `issues` that overlap the window,
  * one row per period, as `from_at` and `to_at`. The span stored with a link is a copy that the
  * store does not update while a session runs, so Ask, like the Timeline, never reads it. A
- * claim-only link belongs only inside its claim periods, so it can have several periods. */
-export function periodsInWindow(issues: string) {
+ * claim-only link belongs only inside its claim periods, so it can have several periods. The SQL
+ * reads `generation`; it throws `StaleSessionSpansError` when the generation's spans are stale. */
+export function periodsInWindow(db: Database, generation: string, issues: string) {
   return `(SELECT * FROM (${belongingPeriods(
+    db,
+    generation,
     `SELECT m.* FROM memberships m JOIN ${issues} USING (issue_key)`,
     "issue"
   )}) WHERE from_at < $to AND to_at > $from)`;
@@ -21,10 +25,30 @@ export function periodsInWindow(issues: string) {
 
 /** The same links, one row per link: `from_at` and `to_at` are the start of its first belonging
  * period in the window and the end of its last one. */
-export function linksInWindow(issues: string) {
+export function linksInWindow(db: Database, generation: string, issues: string) {
   return `(SELECT issue_key, host, session_id, title, role, started_at, ended_at, evidence,
     min(from_at) AS from_at, max(to_at) AS to_at
-  FROM ${periodsInWindow(issues)} GROUP BY issue_key, host, session_id)`;
+  FROM ${periodsInWindow(db, generation, issues)} GROUP BY issue_key, host, session_id)`;
+}
+
+/** Ask's answer when the generation's session spans are stale: its links are unknown, not none. */
+export function linksUnknown(): HttpError {
+  return new HttpError(
+    503,
+    "source_unavailable",
+    "Session links need the next refresh before Ask can read them. The result is unknown."
+  );
+}
+
+/** Runs `read`, and answers stale session spans with `linksUnknown`. Without it, `withSelection`
+ * answers them as the Timeline does. */
+export function readingLinks<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (cause) {
+    if (cause instanceof StaleSessionSpansError) throw linksUnknown();
+    throw cause;
+  }
 }
 
 export type Query = AskResult["queries"][number];
@@ -71,6 +95,7 @@ export type Statements = Record<
 >;
 
 export function statements(
+  db: Database,
   read: SelectionRead,
   focus: readonly string[],
   sessions: readonly string[] = [],
@@ -84,6 +109,7 @@ export function statements(
     params,
     limit,
   });
+  let sessionStatement: ReadStatement | undefined;
   return {
     count: statement("count", "SELECT count(*) AS count FROM selected", 1),
     keys: statement(
@@ -98,19 +124,24 @@ FROM issues i JOIN selected USING (issue_key)
 ORDER BY i.issue_key`,
       shown
     ),
-    sessions: statement(
-      "sessions",
-      `SELECT m.issue_key AS issueKey, m.host, m.session_id AS sessionId, m.title, m.role,
+    // Built at the first read of it, which throws while the generation's session spans are stale,
+    // so a question that reads no session still runs.
+    get sessions() {
+      sessionStatement ??= statement(
+        "sessions",
+        `SELECT m.issue_key AS issueKey, m.host, m.session_id AS sessionId, m.title, m.role,
   m.from_at AS belongingFrom, m.to_at AS belongingTo, m.evidence, count(*) OVER () AS total
-FROM ${linksInWindow("selected")} m
+FROM ${linksInWindow(db, read.receipt.generation, "selected")} m
 WHERE (json_array_length($sessions) = 0 OR lower(m.session_id) IN (SELECT value FROM json_each($sessions)))
   AND ($sessionHost IS NULL OR m.host = $sessionHost)
 ORDER BY EXISTS (
   SELECT 1 FROM activity a WHERE a.host = m.host AND a.session_id = m.session_id
     AND a.at >= $from AND a.at < $to
 ) DESC, m.from_at DESC, m.issue_key, m.host, m.session_id`,
-      shown
-    ),
+        shown
+      );
+      return sessionStatement;
+    },
     dispatch: statement(
       "dispatch",
       `SELECT k.issue_key AS issueKey, k.id, k.at, k.kind, k.label, k.href, count(*) OVER () AS total
@@ -517,9 +548,33 @@ export async function transcriptOrUnknown(
   }
 }
 
-export function exploreTables(read: SelectionRead, focus: readonly string[]): ExploreTable[] {
+/** The selection tables for model SQL. While the generation's session spans are stale, a table
+ * that reads them is `unavailable`, with only its name and columns: SQL that reads no such table
+ * still runs, and SQL that reads one can be refused as unknown before it runs. */
+export type SelectionTables = {
+  tables: ExploreTable[];
+  unavailable: Pick<ExploreRows, "name" | "columns">[];
+};
+
+export function exploreTables(
+  db: Database,
+  read: SelectionRead,
+  focus: readonly string[]
+): SelectionTables {
   const { cte, params } = selected(read, focus);
-  return [
+  const generation = read.receipt.generation;
+  const unavailable: SelectionTables["unavailable"] = [];
+  // `columns` are the ones that `sql` selects.
+  const periodTable = (name: string, columns: readonly string[], sql: () => string) => {
+    try {
+      return [{ name, sql: sql(), params }];
+    } catch (cause) {
+      if (!(cause instanceof StaleSessionSpansError)) throw cause;
+      unavailable.push({ name, columns });
+      return [];
+    }
+  };
+  const tables: ExploreTable[] = [
     {
       name: "issues",
       sql: `${cte}\nSELECT i.issue_key, i.project, i.title, i.status FROM issues i JOIN selected USING (issue_key)`,
@@ -531,23 +586,23 @@ export function exploreTables(read: SelectionRead, focus: readonly string[]): Ex
 WHERE a.ancestor IN (SELECT issue_key FROM selected)`,
       params,
     },
-    {
-      name: "session_links",
-      sql: `${cte}\nSELECT m.issue_key, m.host, m.session_id, m.title, m.role,
+    ...periodTable(
+      "session_links",
+      ["issue_key", "host", "session_id", "title", "role", "started_at", "ended_at", "evidence"],
+      () => `${cte}\nSELECT m.issue_key, m.host, m.session_id, m.title, m.role,
   ${isoTime("m.from_at")} AS started_at, ${isoTime("m.to_at")} AS ended_at, m.evidence
-FROM ${linksInWindow("selected")} m`,
-      params,
-    },
-    {
-      name: "session_activity",
-      // Only activity inside a belonging period counts, not activity between two claims.
-      sql: `${cte},\nperiods AS (SELECT DISTINCT host, session_id, from_at, to_at
-  FROM ${periodsInWindow("selected")})
+FROM ${linksInWindow(db, generation, "selected")} m`
+    ),
+    // Only activity inside a belonging period counts, not activity between two claims.
+    ...periodTable(
+      "session_activity",
+      ["host", "session_id", "at", "events"],
+      () => `${cte},\nperiods AS (SELECT DISTINCT host, session_id, from_at, to_at
+  FROM ${periodsInWindow(db, generation, "selected")})
 SELECT DISTINCT a.host, a.session_id, ${isoTime("a.at")} AS at, a.count AS events
 FROM activity a JOIN periods p USING (host, session_id)
-WHERE a.at >= $from AND a.at < $to AND a.at >= p.from_at AND a.at < p.to_at`,
-      params,
-    },
+WHERE a.at >= $from AND a.at < $to AND a.at >= p.from_at AND a.at < p.to_at`
+    ),
     {
       name: "issue_events",
       sql: `${cte}\nSELECT k.issue_key, k.id, ${isoTime("k.at")} AS at, k.kind, k.label, k.href, k.host, k.session_id
@@ -555,6 +610,7 @@ FROM markers k JOIN selected USING (issue_key) WHERE k.at >= $from AND k.at < $t
       params,
     },
   ];
+  return { tables, unavailable };
 }
 
 export function pullTable(rows: readonly PullRow[]): ExploreRows {

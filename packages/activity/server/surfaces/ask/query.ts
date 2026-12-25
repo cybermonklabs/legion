@@ -3,7 +3,7 @@ import type { AskInput, AskResult } from "../../../shared/ask";
 import type { Selection } from "../../../shared/contract";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
-import { hasSessionSpans } from "../../model/session-spans";
+import { StaleSessionSpansError } from "../../model/session-spans";
 import { readHostCoverage, type SelectionRead, withSelection } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import {
@@ -17,11 +17,14 @@ import {
   issuesEvidence,
   keysOf,
   linksInWindow,
+  linksUnknown,
   type PullRead,
   pullsEvidence,
   pullTable,
   pullTableName,
+  readingLinks,
   readPulls,
+  type SelectionTables,
   type Statements,
   type StoreContext,
   selected,
@@ -224,11 +227,16 @@ export function createQuery({
   function readOnce(run: QueryRun, build: (read: SelectionRead) => ReadRequest["statements"]) {
     for (let attempt = 0; ; attempt++) {
       run.signal.throwIfAborted();
-      const read = withSelection(run.deps.model, run.selection, (resolved) => resolved);
+      // Build the statements in the selection's transaction, so that their read of session spans
+      // checks the generation that they name.
+      const { read, built } = withSelection(run.deps.model, run.selection, (resolved) => ({
+        read: resolved,
+        built: readingLinks(() => build(resolved)),
+      }));
       try {
         const result = reader(run.deps.model, {
           generation: read.receipt.generation,
-          statements: build(read),
+          statements: built,
         });
         return { read, result };
       } catch (cause) {
@@ -246,12 +254,7 @@ export function createQuery({
         "stale_generation",
         "The data changed twice during the question. Ask again."
       );
-    if (cause instanceof ReaderError && cause.code === "spans_unavailable")
-      return new HttpError(
-        503,
-        "source_unavailable",
-        "Session links need the next refresh before Ask can read them. The result is unknown."
-      );
+    if (cause instanceof ReaderError && cause.code === "spans_unavailable") return linksUnknown();
     return cause;
   }
 
@@ -286,26 +289,33 @@ export function createQuery({
 
   /** Transcript coverage for every host whose sessions the copy linked to the selected issues. */
   function linkedHostCoverage(run: QueryRun, read: SelectionRead): Coverage[] {
-    if (!hasSessionSpans(run.deps.model.db, read.receipt.generation))
-      return [
-        {
-          source: "transcripts",
-          host: null,
-          through: null,
-          state: "unknown",
-          detail: "Session spans are not ready for this snapshot, so the linked hosts are unknown.",
-        },
-      ];
     const { cte, params } = selected(read, run.focus);
     try {
       return withSelection(
         run.deps.model,
         run.selection,
-        (resolved) =>
-          readHostCoverage(run.deps.model.db, resolved, {
-            sql: `${cte}\nSELECT DISTINCT m.host, m.session_id FROM ${linksInWindow("selected")} m`,
+        (resolved) => {
+          let links: string;
+          try {
+            links = linksInWindow(run.deps.model.db, resolved.receipt.generation, "selected");
+          } catch (cause) {
+            if (!(cause instanceof StaleSessionSpansError)) throw cause;
+            return [
+              {
+                source: "transcripts",
+                host: null,
+                through: null,
+                state: "unknown",
+                detail:
+                  "Session spans are not ready for this snapshot, so the linked hosts are unknown.",
+              } satisfies Coverage,
+            ];
+          }
+          return readHostCoverage(run.deps.model.db, resolved, {
+            sql: `${cte}\nSELECT DISTINCT m.host, m.session_id FROM ${links} m`,
             bindings: params,
-          }),
+          });
+        },
         read.receipt.generation
       ).filter(({ source }) => source === "transcripts");
     } catch (cause) {
@@ -337,7 +347,13 @@ export function createQuery({
     };
     let all: Statements | undefined;
     const { read, result } = readOnce(run, (resolved) => {
-      all = statements(resolved, run.focus, run.parsed.sessions, run.parsed.sessionHost);
+      all = statements(
+        run.deps.model.db,
+        resolved,
+        run.focus,
+        run.parsed.sessions,
+        run.parsed.sessionHost
+      );
       const built = all;
       return (Object.keys(needs) as (keyof typeof needs)[])
         .filter((name) => needs[name] && !(name === "keys" && allIssues(run)))
@@ -469,10 +485,13 @@ export function createQuery({
     let sql = await writeSql(run);
     run.onReading();
     const snapshot = () => {
+      let explore: SelectionTables | undefined;
       const { read, result } = readOnce(run, (resolved) => {
-        const all = statements(resolved, run.focus);
+        explore = exploreTables(run.deps.model.db, resolved, run.focus);
+        const all = statements(run.deps.model.db, resolved, run.focus);
         return allIssues(run) ? [all.count] : [all.count, all.keys];
       });
+      if (!explore) throw new Error("The read built no selection tables.");
       const ctx: StoreContext = {
         read,
         store: run.store,
@@ -480,9 +499,9 @@ export function createQuery({
         traces: run.traces,
         signal: run.signal,
       };
-      return { read, result, ctx, tables: exploreTables(read, run.focus) };
+      return { read, result, ctx, ...explore };
     };
-    let { read, result, ctx, tables } = snapshot();
+    let { read, result, ctx, tables, unavailable } = snapshot();
     let republished = false;
     let readsPulls = false;
     let pulls: PullRead | undefined;
@@ -491,8 +510,11 @@ export function createQuery({
     for (let attempt = 0; !explored; attempt++) {
       let admitted = sql;
       try {
-        const plan = admit(run.deps.model, tables, [pullTable([])], sql);
+        // A table that reads stale session spans has only its columns here, so SQL that opens it
+        // compiles, and is refused before any read.
+        const plan = admit(run.deps.model, tables, [pullTable([]), ...unavailable], sql);
         admitted = plan.sql;
+        if (unavailable.some(({ name }) => plan.tables.includes(name))) throw linksUnknown();
         readsPulls = plan.tables.includes(pullTableName);
         if (readsPulls && !pulls)
           pulls = await readPulls(ctx, {
@@ -519,7 +541,7 @@ export function createQuery({
         // the copy must come from; read the new one once instead of failing the question.
         if (cause instanceof ReaderError && cause.code === "stale_generation" && !republished) {
           republished = true;
-          ({ read, result, ctx, tables } = snapshot());
+          ({ read, result, ctx, tables, unavailable } = snapshot());
           pulls = undefined;
           attempt--;
           continue;

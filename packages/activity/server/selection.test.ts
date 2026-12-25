@@ -291,7 +291,8 @@ test("experiment scope selects the members whose sessions belong in the window",
     model.db.run(`INSERT INTO session_spans VALUES ('modern', 'ends-at-from', 5, 10),
       ('legacy', 'start-only-before', 9, 12), ('modern', 'starts-at-to', 20, 25),
       ('legacy', 'stored-end-before', 1, 15), ('modern', 'overlaps', 10, 15)`);
-    const { members, bindings } = experimentScopeSql(experimentScope, 10, 20);
+    model.db.run("UPDATE generation SET id = 'g', session_spans_generation_id = 'g'");
+    const { members, bindings } = experimentScopeSql(model.db, "g", experimentScope, 10, 20);
     expect(
       model.db
         .query(`WITH ${members} SELECT experiment_id, host, session_id, from_at, to_at

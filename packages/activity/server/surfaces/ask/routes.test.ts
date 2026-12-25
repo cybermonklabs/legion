@@ -592,7 +592,11 @@ test("a named session over stale session spans fails as unknown", async () => {
         throw new Error("generation must not run");
       }
     )
-  ).rejects.toMatchObject({ code: "source_unavailable" });
+  ).rejects.toMatchObject({
+    status: 503,
+    code: "source_unavailable",
+    message: "Session links need the next refresh before Ask can read them. The result is unknown.",
+  });
 });
 
 // Fails if a question whose process cannot start stays counted as active until the deadline.

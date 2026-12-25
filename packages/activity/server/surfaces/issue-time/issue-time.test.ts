@@ -1178,7 +1178,10 @@ test("a failed split read reports global progress without claiming a selected ze
 
 test("an older writer keeps the daily fallback and cannot inherit another generation's receipt", async () => {
   await using app = await fixture({ coverageReply: [coverageRow] });
-  app.model.db.run("UPDATE generation SET id = 'older', work_sums_generation_id = 'older'");
+  // Every writer with issue time also stamps the session spans of the generation it publishes.
+  app.model.db.run(
+    "UPDATE generation SET id = 'older', work_sums_generation_id = 'older', session_spans_generation_id = 'older'"
+  );
   app.model.db.run("UPDATE issue_time_observed_days SET generation_id = 'older'");
   app.model.db.run("UPDATE issue_time_active_generation SET generation_id = 'older'");
   const response = await app.get(issueTime, { ...detail, generation: "older" });
@@ -1296,6 +1299,29 @@ test("a generation with no issue-time publication has no amounts", async () => {
   expect(await response.json()).toMatchObject({
     time: { state: "unavailable", reason: "generation_not_prepared" },
   });
+});
+
+// Fails if issue time counts from session spans that a rolled-back writer left from another
+// generation. Issue time never checked the spans itself: it answered from them until the read of
+// session periods refused them.
+test("issue time over stale session spans answers 503 as the Timeline does", async () => {
+  await using app = await fixture();
+  const reads: [string, Record<string, string>][] = [
+    [issueTime, detail],
+    [`${issueTime}/scope`, { root: "DEMO-1" }],
+  ];
+  for (const [path, query] of reads) expect((await app.get(path, query)).status).toBe(200);
+  app.model.db.run("UPDATE generation SET session_spans_generation_id = 'older-generation'");
+  for (const [path, query] of reads) {
+    const response = await app.get(path, query);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "model_unavailable",
+        message: "The Timeline needs the next refresh before it can count sessions.",
+      },
+    });
+  }
 });
 
 test.each([

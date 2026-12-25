@@ -10,7 +10,6 @@ import {
 } from "../../../shared/ask";
 import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
 import { defineRoute, HttpError } from "../../http";
-import { hasSessionSpans } from "../../model/session-spans";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
 import { StoreUnavailableError } from "../../sources/store";
@@ -20,7 +19,7 @@ import type {
   SurfaceDependencies,
   SurfaceProcess,
 } from "../../surface-modules";
-import { linksInWindow, shown } from "./evidence";
+import { linksInWindow, readingLinks, shown } from "./evidence";
 import { type JobUpdate, type RunMessage, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
 
@@ -381,18 +380,13 @@ export function routes(deps: SurfaceDependencies) {
             undefined,
             "session"
           );
-        const linked = withSelection(deps.model, selection, (read) => {
-          if (!hasSessionSpans(deps.model.db, read.receipt.generation))
-            throw new HttpError(
-              503,
-              "source_unavailable",
-              "Session links need the next refresh before Ask can read them. The result is unknown."
-            );
-          return {
+        const linked = withSelection(deps.model, selection, (read) =>
+          readingLinks(() => ({
             read,
             issue: deps.model.db
               .query<{ issue_key: string }, Record<string, string | number | null>>(
-                `WITH ${read.scoped} SELECT m.issue_key FROM ${linksInWindow("scoped")} m
+                `WITH ${read.scoped} SELECT m.issue_key
+               FROM ${linksInWindow(deps.model.db, read.receipt.generation, "scoped")} m
                WHERE m.host = $host AND m.session_id = $session
                ORDER BY m.issue_key LIMIT 1`
               )
@@ -401,8 +395,8 @@ export function routes(deps: SurfaceDependencies) {
               sql: "SELECT $host AS host, $session AS session_id",
               bindings: { host: host.data, session: session.data },
             }).filter(({ source }) => source === "transcripts"),
-          };
-        });
+          }))
+        );
         if (!linked.issue)
           throw new HttpError(
             404,

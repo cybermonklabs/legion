@@ -10,12 +10,11 @@ import {
 import { issueKeySchema, type Selection, selectionSchema } from "../../../shared/contract";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
-import { hasSessionSpans } from "../../model/session-spans";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceChannel, SurfaceDependencies } from "../../surface-modules";
-import { linksInWindow, type StoreTrace, selected } from "./evidence";
+import { linksInWindow, readingLinks, type StoreTrace, selected } from "./evidence";
 import { canBeFollowed, runQuery, withPrior } from "./query";
 import { checkQuestion, parseQuestion } from "./question";
 
@@ -102,24 +101,20 @@ function sessionsInSelection(
   host: string | null
 ) {
   return (ids: string[]) =>
-    withSelection(model, selection, (read) => {
-      if (!hasSessionSpans(model.db, read.receipt.generation))
-        throw new HttpError(
-          503,
-          "source_unavailable",
-          "Session links need the next refresh before Ask can read them. The result is unknown."
-        );
-      const { cte, params } = selected(read, focus);
-      return model.db
-        .query<{ session_id: string }, Record<string, string | number | null>>(
-          `${cte} SELECT DISTINCT lower(m.session_id) AS session_id
-           FROM ${linksInWindow("selected")} m
+    withSelection(model, selection, (read) =>
+      readingLinks(() => {
+        const { cte, params } = selected(read, focus);
+        return model.db
+          .query<{ session_id: string }, Record<string, string | number | null>>(
+            `${cte} SELECT DISTINCT lower(m.session_id) AS session_id
+           FROM ${linksInWindow(model.db, read.receipt.generation, "selected")} m
            WHERE lower(m.session_id) IN (SELECT value FROM json_each($ids))
              AND ($host IS NULL OR m.host = $host)`
-        )
-        .all({ ...params, ids: JSON.stringify(ids), host })
-        .map(({ session_id }) => session_id);
-    });
+          )
+          .all({ ...params, ids: JSON.stringify(ids), host })
+          .map(({ session_id }) => session_id);
+      })
+    );
 }
 
 /** Answers one question. Cancel and the deadline kill this process, which also stops its SQLite

@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
 import { HttpError } from "./http";
 import type { ReadModel, SurfacePreparation } from "./model";
-import { belongingPeriods } from "./model/session-spans";
+import { belongingPeriods, StaleSessionSpansError } from "./model/session-spans";
 
 export type Bindings = Record<string, number | string | null>;
 
@@ -184,12 +184,16 @@ function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
 /** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
  * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
 export function experimentScopeSql(
+  db: Database,
+  generation: string,
   scope: Extract<Scope, { kind: "experiments" }>,
   from: number,
   to: number
 ): { members: string; bindings: Bindings } {
   return {
     members: `scoped_experiment_members AS (SELECT * FROM (${belongingPeriods(
+      db,
+      generation,
       "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))",
       "experiment"
     )}) WHERE from_at < $to AND to_at > $from)`,
@@ -207,23 +211,35 @@ export type SelectionRead = {
 };
 
 // Read the selection and its data in the same SQLite transaction so the receipt describes those rows.
+// A read of session spans that the generation's writer did not write (`StaleSessionSpansError`)
+// answers 503; a reader that must answer it otherwise catches the error inside `read`.
 export function withSelection<T>(
   model: ReadModel,
   selection: Selection,
   read: (selection: SelectionRead) => T,
   expectedGeneration?: string
 ): T {
-  return model.db.transaction(() => {
-    const result = read(resolveSelection(model, selection, expectedGeneration));
-    if (
-      result != null &&
-      (typeof result === "object" || typeof result === "function") &&
-      "then" in result &&
-      typeof result.then === "function"
-    )
-      throw new TypeError("The selection reader must return synchronously.");
-    return result;
-  })();
+  try {
+    return model.db.transaction(() => {
+      const result = read(resolveSelection(model, selection, expectedGeneration));
+      if (
+        result != null &&
+        (typeof result === "object" || typeof result === "function") &&
+        "then" in result &&
+        typeof result.then === "function"
+      )
+        throw new TypeError("The selection reader must return synchronously.");
+      return result;
+    })();
+  } catch (cause) {
+    if (cause instanceof StaleSessionSpansError)
+      throw new HttpError(
+        503,
+        "model_unavailable",
+        "The Timeline needs the next refresh before it can count sessions."
+      );
+    throw cause;
+  }
 }
 
 function resolveSelection(

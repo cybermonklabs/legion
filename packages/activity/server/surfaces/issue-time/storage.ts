@@ -4,7 +4,7 @@ import { issueKeySchema } from "../../../shared/contract";
 import type { OmissionReason } from "../../../shared/issue-time";
 import { workTimeParts } from "../../../shared/timeline";
 import type { Migration, RefreshStep } from "../../model";
-import { belongingPeriods } from "../../model/session-spans";
+import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
   readWork,
   transcriptCoverage,
@@ -231,13 +231,13 @@ export function readSessionWork(db: Database, population: string, bindings: Bind
   return sessions;
 }
 
-const memberPeriods = belongingPeriods("SELECT * FROM memberships", "issue");
-
-function publishWindow(db: Database, { from, to, split }: PreparedWindow) {
+// Runs inside the publish of `generation`, after the core stamps its session spans with it.
+function publishWindow(db: Database, generation: string, { from, to, split }: PreparedWindow) {
   db.run("INSERT INTO issue_time_windows VALUES (?, ?, ?)", [from, to, split === null ? 1 : 0]);
   db.query<unknown, { from: number; to: number }>(
     `INSERT OR IGNORE INTO issue_time_members
-      SELECT $from, issue_key, host, session_id FROM (${memberPeriods})
+      SELECT $from, issue_key, host, session_id
+      FROM (${belongingPeriods(db, generation, "SELECT * FROM memberships", "issue")})
       WHERE from_at < $to AND to_at > $from`
   ).run({ from, to });
   if (split === null) return;
@@ -258,7 +258,7 @@ function publishWindow(db: Database, { from, to, split }: PreparedWindow) {
       NOT (h.transcript_through IS NULL OR (${workIncomplete})) AS certified
     FROM (SELECT DISTINCT host, session_id FROM issue_time_members WHERE from_at = $from) m
     LEFT JOIN verified_work_coverage w USING (host, session_id)
-    LEFT JOIN session_spans s USING (host, session_id)
+    LEFT JOIN ${sessionSpans(db, generation)} s USING (host, session_id)
     LEFT JOIN transcript_coverage h USING (host)`);
   const insertSession = db.query<
     unknown,
@@ -376,7 +376,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
               generation,
               JSON.stringify(coverage),
             ]);
-          for (const window of prepared) publishWindow(db, window);
+          for (const window of prepared) publishWindow(db, generation, window);
           db.run("INSERT INTO issue_time_active_generation VALUES (?)", [generation]);
           return undefined;
         };

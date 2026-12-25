@@ -9,7 +9,7 @@ import {
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
-import { belongingPeriods, hasSessionSpans } from "../../model/session-spans";
+import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
   readWork,
   transcriptCoverage,
@@ -90,6 +90,8 @@ export class TimelineRead {
   private readonly scoped: string;
   private readonly bindings: Bindings;
   private readonly db: Database;
+  /** The generation's session spans; reading them refuses a generation whose spans are stale. */
+  private readonly spans: string;
   private readonly indexesReady: boolean;
   private preparedRows?: boolean;
   private readonly points?: ActivityPointCache;
@@ -102,12 +104,9 @@ export class TimelineRead {
     this.selection = selection;
     this.receipt = { ...selection.receipt, workRule };
     this.db = model.db;
-    if (!hasSessionSpans(this.db, this.receipt.generation))
-      throw new HttpError(
-        503,
-        "model_unavailable",
-        "The Timeline needs the next refresh before it can count sessions."
-      );
+    // Every count reads session spans, also with prepared rows (the incomplete-work check reads
+    // each session's end), so the read refuses stale spans before it reads anything else.
+    this.spans = sessionSpans(this.db, this.receipt.generation);
     this.indexesReady = model.hasTimelineIndexes(this.receipt.generation);
     this.points = model.activityPointsFor(this.receipt.generation);
     if (to - from < activityResolutionMs) {
@@ -132,7 +131,13 @@ export class TimelineRead {
           "No experiment refresh has finished."
         );
       }
-      const { members, bindings } = experimentScopeSql(scope, from, to);
+      const { members, bindings } = experimentScopeSql(
+        this.db,
+        this.receipt.generation,
+        scope,
+        from,
+        to
+      );
       this.scoped = `${members}, scoped AS (SELECT DISTINCT experiment_id FROM scoped_experiment_members)`;
       this.bindings = { ...bindings, bucket: this.bucketMs };
     } else {
@@ -154,6 +159,8 @@ export class TimelineRead {
   /** Membership rows that match `filter`, one for each period in which its session belongs. */
   private members(filter: string): string {
     return belongingPeriods(
+      this.db,
+      this.receipt.generation,
       `SELECT * FROM ${this.memberTable} WHERE ${filter}`,
       this.memberKey === "issue_key" ? "issue" : "experiment"
     );
@@ -251,7 +258,7 @@ export class TimelineRead {
         SELECT p.rowKey, p.host, count(*) AS sessions,
           count(*) FILTER (WHERE ${workIncomplete}) AS unmeasured
         FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
-          LEFT JOIN session_spans s USING (host, session_id)
+          LEFT JOIN ${this.spans} s USING (host, session_id)
         GROUP BY p.rowKey, p.host
       )
       -- Counted per host first, so each host's transcript cut joins once, not once per session.
@@ -465,7 +472,7 @@ export class TimelineRead {
       `SELECT DISTINCT p.host, p.session_id AS sessionId, p.title, s.from_at AS startedAt, s.to_at AS endedAt,
         p.evidence
       FROM (${this.members(`${this.memberKey} = $issue AND role IS $role`)}) p
-      JOIN session_spans s USING (host, session_id)
+      JOIN ${this.spans} s USING (host, session_id)
       WHERE p.from_at < $to AND p.to_at > $from AND (s.from_at, p.host, p.session_id) > ($at, $host, $sessionId)
       ORDER BY s.from_at, p.host, p.session_id LIMIT $limit`,
       { issue, role: role === unrecordedRole ? null : role, at, host, sessionId, limit }

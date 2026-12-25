@@ -135,7 +135,7 @@ function live(
   return readWork(
     model.db,
     `WITH RECURSIVE population AS (SELECT rowKey, host, session_id, from_at, to_at
-      FROM (${belongingPeriods(members, kind)}))`,
+      FROM (${belongingPeriods(model.db, model.current()?.id ?? "", members, kind)}))`,
     { from, to }
   );
 }

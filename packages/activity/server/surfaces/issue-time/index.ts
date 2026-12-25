@@ -14,10 +14,17 @@ import {
 import { workTimeParts } from "../../../shared/timeline";
 import { defineRoute, HttpError, type Route, type RouteContext } from "../../http";
 import { surfacePreparation } from "../../model";
-import { belongingPeriods } from "../../model/session-spans";
+import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import { transcriptCoverage, verifiedWorkCoverage, workIncomplete } from "../../model/work-sums";
 import { identifier, param } from "../../pages";
-import { type Bindings, iso, readHostCoverage, scopeFilter, withSelection } from "../../selection";
+import {
+  type Bindings,
+  iso,
+  readHostCoverage,
+  type SelectionRead,
+  scopeFilter,
+  withSelection,
+} from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { workRule } from "../timeline/read";
 import {
@@ -134,7 +141,7 @@ function clocksMatch(active: number, waiting: number, otherActive: number, other
 
 function selectedTime(
   db: Database,
-  bounds: { to: number },
+  read: Pick<SelectionRead, "to" | "receipt">,
   population: string,
   targets: string,
   bindings: Bindings
@@ -193,7 +200,7 @@ function selectedTime(
       )) FILTER (WHERE p.active_ms IS NOT NULL) AS buckets
     FROM (SELECT DISTINCT host, session_id FROM population) m
     LEFT JOIN verified_work_coverage w ON (w.host, w.session_id) = (m.host, m.session_id)
-    LEFT JOIN session_spans s ON (s.host, s.session_id) = (m.host, m.session_id)
+    LEFT JOIN ${sessionSpans(db, read.receipt.generation)} s ON (s.host, s.session_id) = (m.host, m.session_id)
     LEFT JOIN transcript_coverage h ON h.host = m.host
     LEFT JOIN issue_time_active_session_checks c
       ON c.from_at = $from AND (c.host, c.session_id) = (m.host, m.session_id)
@@ -271,7 +278,7 @@ function selectedTime(
     return {
       source: "issue time",
       host,
-      through: details.length === 0 ? iso(bounds.to) : null,
+      through: details.length === 0 ? iso(read.to) : null,
       state: details.length === 0 ? "complete" : "partial",
       detail:
         details.length === 0
@@ -424,8 +431,9 @@ export function routes({ model }: SurfaceDependencies): Route[] {
           .get(from, to);
         if (window === null) return unavailable("window_not_prepared");
 
+        // Stale session spans answer 503 here (see `withSelection`), not a count from them.
         const population = `SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at
-          FROM (${belongingPeriods(`SELECT * FROM memberships WHERE issue_key IN (${targets})`, "issue")})
+          FROM (${belongingPeriods(db, receipt.generation, `SELECT * FROM memberships WHERE issue_key IN (${targets})`, "issue")})
           WHERE from_at < $to AND to_at > $from`;
         const members = `SELECT DISTINCT host, session_id FROM (${population})`;
         const bindings = { from, to, ...targetBindings };
