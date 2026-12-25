@@ -111,6 +111,62 @@ func TestReschedulePreservesThreeFailedLookBackoffs(t *testing.T) {
 	}
 }
 
+func TestRescheduleAllowsATimeAtOrAfterTheFailedClaimRetryFloor(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	for _, tc := range []struct {
+		name      string
+		elapsed   time.Duration
+		requested time.Duration
+		refused   bool
+		legacy    bool
+	}{
+		{"before floor", 30 * time.Minute, 2 * time.Hour, true, false},
+		{"at floor", time.Hour, 2*time.Hour + 10*time.Minute, false, false},
+		{"after floor", 3 * time.Hour, 4 * time.Hour, false, false},
+		{"failure without recorded floor", 3 * time.Hour, 4 * time.Hour, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := childCheckRig(t)
+			ordinary := checkOpened.Add(8 * time.Hour)
+			rig.apply("pending", intake.CheckReport{
+				Issue: issue, OpenedAt: checkOpened, Look: 1, Verdict: "pending",
+				Summary: "waiting for deployment", WakeAt: &ordinary,
+			})
+			rig.clock.now = checkOpened.Add(10 * time.Minute)
+			rig.apply("tester-failed-between-looks", failedClaim(issue, claim.RoleTester))
+			if check := productionCheck(t, rig.pool, issue); check.FailedLooks != 1 || check.WakeAt == nil || !check.WakeAt.Equal(ordinary) {
+				t.Fatalf("after the failure: %+v, want one failed claim and the original eight-hour wake", check)
+			}
+			floor := checkOpened.Add(2*time.Hour + 10*time.Minute)
+			if check := productionCheck(t, rig.pool, issue); check.RetryNotBefore == nil || !check.RetryNotBefore.Equal(floor) {
+				t.Fatalf("recorded retry floor = %v, want %s independently of the eight-hour wake", check.RetryNotBefore, floor)
+			}
+			if tc.legacy {
+				if _, err := rig.pool.Exec(t.Context(), "update production_checks set retry_not_before = null where issue = $1", issue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rig.clock.now = checkOpened.Add(tc.elapsed)
+			want := checkOpened.Add(tc.requested)
+			result := rig.apply("reschedule", intake.CheckWakeRescheduled{
+				Issue: issue, OpenedAt: checkOpened, Looks: 1, WakeAt: want,
+			})
+			if tc.refused {
+				if result.Refusal == nil || result.Refusal.Code != "CHECK_WAKE_BACKOFF" {
+					t.Fatalf("wake before the retry floor: %+v, want backoff refusal", result.Refusal)
+				}
+				want = ordinary
+			} else if result.Refusal != nil {
+				t.Fatalf("wake at %s after failure at %s: %+v, want it accepted", want, checkOpened.Add(10*time.Minute), result.Refusal)
+			}
+			if check := productionCheck(t, rig.pool, issue); check.WakeAt == nil || !check.WakeAt.Equal(want) || check.LookOpen || check.Looks != 1 {
+				t.Fatalf("after reschedule: %+v, want look 1 ended with wake %s", check, want)
+			}
+		})
+	}
+}
+
 func TestRescheduleCooldownPersistsAcrossLooks(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"

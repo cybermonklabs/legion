@@ -33,12 +33,20 @@ func (e *Engine) checkWakeRescheduled(ctx context.Context, tx pgx.Tx, fact intak
 	if held {
 		return refuse("CHECK_WAKE_START_HELD", "a retry to recheck this look's start hold is queued and keeps its time.")
 	}
-	if check.FailedLooks > 0 {
-		return refuse("CHECK_WAKE_BACKOFF", "the check's retry after a failed look keeps its ordinary backoff.")
-	}
 	current := check.BoundAt
 	if check.WakeAt != nil {
 		current = *check.WakeAt
+	}
+	if check.FailedLooks > 0 {
+		floor := check.RetryNotBefore
+		if floor == nil {
+			// The failure predates the stored retry floor. Keep the known next wake.
+			floor = &current
+		}
+		if fact.WakeAt.Before(*floor) {
+			return refuse("CHECK_WAKE_BACKOFF", fmt.Sprintf("the next retry after a failed look must be at or after %s.",
+				floor.UTC().Format(time.RFC3339Nano)))
+		}
 	}
 	if !fact.WakeAt.Before(current) || !fact.WakeAt.Before(check.BoundAt) {
 		return refuse("CHECK_WAKE_NOT_EARLIER", fmt.Sprintf("the new wake must be before both the next wake at %s and the check's bound at %s.",

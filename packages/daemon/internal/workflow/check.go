@@ -485,7 +485,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 	default:
 		return refused("CHECK_VERDICT_REQUIRED", fmt.Sprintf("a production check report names a verdict of pass, pending or fail, not %q; this report changed nothing", fact.Verdict)), nil
 	}
-	check.LookOpen, check.FailedLooks = false, 0
+	check.LookOpen, check.FailedLooks, check.RetryNotBefore = false, 0, nil
 	check.ResultFloor = max(check.ResultFloor, fact.ResultFloor)
 	if outcome == "" {
 		var wake time.Time
@@ -582,7 +582,9 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 
 func (e *Engine) endFailedLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
 	check.FailedLooks++
-	return e.endLook(ctx, tx, check, failedLookCause(check.FailedLooks), e.failedLookRetry(*check), false)
+	retry := e.failedLookRetry(*check)
+	check.RetryNotBefore = &retry
+	return e.endLook(ctx, tx, check, failedLookCause(check.FailedLooks), retry, false)
 }
 
 func failedLookCause(failed int) string {
@@ -593,18 +595,21 @@ func failedLookCause(failed int) string {
 }
 
 func (e *Engine) failedLookRetry(check record.ProductionCheck) time.Time {
+	now := e.now()
 	wait := CheckLookBound
-	for failed := 1; failed < check.FailedLooks && e.now().Add(wait).Before(check.BoundAt); failed++ {
+	for failed := 1; failed < check.FailedLooks && now.Add(wait).Before(check.BoundAt); failed++ {
 		wait *= 2
 	}
-	return e.now().Add(wait)
+	return now.Add(wait).Truncate(time.Microsecond)
 }
 
 func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
 	check.FailedLooks++
+	retry := e.failedLookRetry(*check)
+	check.RetryNotBefore = &retry
 	moved := false
-	if at := e.failedLookRetry(*check); check.WakeAt != nil && at.After(*check.WakeAt) {
-		check.WakeAt, moved = e.clampWake(*check, at), true
+	if check.WakeAt != nil && retry.After(*check.WakeAt) {
+		check.WakeAt, moved = e.clampWake(*check, retry), true
 	}
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err

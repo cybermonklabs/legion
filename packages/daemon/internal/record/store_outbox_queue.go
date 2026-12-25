@@ -230,9 +230,14 @@ func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) 
 }
 
 func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and not payload ? 'wakeAt'
-		and ((payload->>'openedAt')::timestamptz = $3 or
-			(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))`,
+	// A leased row's owner may be settling it outside the project lock. Do not wait
+	// for that row while the caller holds the fact gate.
+	if _, err := tx.Exec(ctx, `with unfenced as (
+		select id from outbox where kind = $1 and issue = $2 and not payload ? 'wakeAt'
+			and ((payload->>'openedAt')::timestamptz = $3 or
+				(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))
+		order by id for update nowait
+	) delete from outbox where id in (select id from unfenced)`,
 		string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0); err != nil {
 		return fmt.Errorf("drop the queued unfenced wakes of %s's check opened at %s: %w", check.Issue, check.OpenedAt, err)
 	}

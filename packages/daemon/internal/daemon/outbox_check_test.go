@@ -1,9 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1175,8 +1181,6 @@ func TestRescheduleFencesALeasedLegacyCheckWake(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	check := openCheck(issue, "a1b2c3d4")
 	check.LookOpen, check.Role, check.Looks = false, claim.RoleTester, 21
-	oldNamedWake := now.Add(24 * time.Hour)
-	check.WakeAt = &oldNamedWake
 	putProductionCheck(t, pool, records, check)
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
@@ -1186,12 +1190,64 @@ func TestRescheduleFencesALeasedLegacyCheckWake(t *testing.T) {
 	legacy := leaseCheckWake(t, pool, records, issue.Key, now, record.CheckWakeDue{
 		Look: check.Looks, OpenedAt: check.OpenedAt, Reason: "a wake queued by a release without wakeAt",
 	})
+	projected := func() *api.CheckView {
+		t.Helper()
+		view, err := store.ReadOnly(ctx, pool, "project the rescheduled check", func(ctx context.Context, tx pgx.Tx) (*api.CheckView, error) {
+			state, err := projection.Project(ctx, projection.Inputs{Store: records, Tx: tx, Project: issue.Project, Issue: issue.Key, Now: now})
+			if err != nil {
+				return nil, err
+			}
+			return state.Issues[issue.Key].Check, nil
+		})
+		if err != nil || view == nil {
+			t.Fatalf("projected check: %+v, %v", view, err)
+		}
+		return view
+	}
+	if view := projected(); !view.NextWakeAt.Equal(check.BoundAt) {
+		t.Fatalf("bound-only check displays %s, want %s", view.NextWakeAt, check.BoundAt)
+	}
 	want := now.Add(time.Hour)
-	result, err := intake.ApplyFact(ctx, pool, "test", "reschedule", intake.CheckWakeRescheduled{
-		Issue: issue.Key, OpenedAt: check.OpenedAt, Looks: 21, WakeAt: want,
-	}, engine)
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("reschedule: %+v, %v", result, err)
+	const token = "test-operator-token"
+	handler := api.NewServer("127.0.0.1", 0, api.Options{
+		Pool: pool, Record: records, Project: "legion", DispatchProject: issue.Project,
+		OperatorToken: token, Log: quietLogger(), Handlers: []intake.Handler{engine},
+	}).Handler
+	body, err := json.Marshal(api.OperatorCheckRescheduleRequest{
+		Issue: issue.Key, OpenedAt: check.OpenedAt, Looks: &check.Looks, WakeAt: want,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reschedule := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, api.OperatorCheckRescheduleRoute, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+	lock, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	var lockedID int64
+	if err := lock.QueryRow(ctx, "select id from outbox where id = $1 for update", legacy.ID).Scan(&lockedID); err != nil || lockedID != legacy.ID {
+		t.Fatalf("lock legacy wake row %d: got %d, %v", legacy.ID, lockedID, err)
+	}
+	attempt, cancelAttempt := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelAttempt()
+	if res := reschedule(attempt); res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "CHECK_WAKE_BUSY") || attempt.Err() != nil {
+		t.Errorf("reschedule with legacy row locked: status %d, response %s, context %v; want immediate CHECK_WAKE_BUSY", res.Code, res.Body, attempt.Err())
+	}
+	if got := readCheckOpenedAt(t, pool, records, check); got.WakeAt != nil || got.Looks != 21 || got.LookOpen {
+		t.Fatalf("contended reschedule changed the waiting check: %+v", got)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if res := reschedule(ctx); res.Code != http.StatusOK {
+		t.Fatalf("retry reschedule after unlocking: status %d, response %s", res.Code, res.Body)
 	}
 	var present bool
 	if err := pool.QueryRow(ctx, "select exists(select 1 from outbox where id = $1)", legacy.ID).Scan(&present); err != nil || present {
@@ -1204,6 +1260,136 @@ func TestRescheduleFencesALeasedLegacyCheckWake(t *testing.T) {
 	if got.Looks != 21 || got.LookOpen || got.WakeAt == nil || !got.WakeAt.Equal(want) {
 		t.Fatalf("legacy row opened look %d (open %t, next wake %v) at %s, want look 21 ended until %s",
 			got.Looks, got.LookOpen, got.WakeAt, now, want)
+	}
+	if view := projected(); !view.NextWakeAt.Equal(want) || view.LookOpen || view.Looks != 21 {
+		t.Fatalf("rescheduled check projects %+v, want waiting look 21 with next wake at %s", view, want)
+	}
+	var queuedID int64
+	if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = 'check_wake' and next_at = $2", issue.Key, want).Scan(&queuedID); err != nil {
+		t.Fatal(err)
+	}
+	// Use a fresh runner and engine that only share the persisted database.
+	rebuiltRecords := record.NewStore()
+	rebuilt := &outbox{pool: pool, dispatchProject: issue.Project, records: rebuiltRecords,
+		handlers: []intake.Handler{workflow.New(rebuiltRecords, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
+			Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)},
+		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		runs: func(lane record.OutboxLane) bool { return lane == record.LaneLifecycle }}
+	now = want.Add(-time.Microsecond)
+	if err := rebuilt.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCheckOpenedAt(t, pool, records, check); got.LookOpen || got.Looks != 21 {
+		t.Fatalf("rebuilt runner opened look %d before the wake at %s", got.Looks, want)
+	}
+	now = want
+	if err := rebuilt.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCheckOpenedAt(t, pool, records, check); !got.LookOpen || got.Looks != 22 || got.Last {
+		t.Fatalf("rebuilt runner at the due time: %+v, want ordinary look 22 open", got)
+	}
+	if err := pool.QueryRow(ctx, "select exists(select 1 from outbox where id = $1)", queuedID).Scan(&present); err != nil || present {
+		t.Fatalf("delivered wake row %d remains = %t, %v", queuedID, present, err)
+	}
+}
+
+type observedCheckWakeLease struct {
+	record.Store
+	entered chan struct{}
+}
+
+func (s observedCheckWakeLease) LockCheckWakeLease(ctx context.Context, tx pgx.Tx, issue string, id int64, token string, now time.Time) error {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	return s.Store.LockCheckWakeLease(ctx, tx, issue, id, token, now)
+}
+
+func TestContendedLegacyCheckWakeDoesNotBlockAnotherIssue(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records, legacyIssue := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	otherIssue := checkRoot()
+	otherIssue.Key, otherIssue.Tree = "LEGION-209", "LEGION-209"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	seed := func(issue record.Issue, wake time.Time) record.OutboxRow {
+		t.Helper()
+		putOutboxIssue(t, pool, records, issue)
+		check := openCheck(issue, "a1b2c3d4")
+		check.LookOpen, check.Role = false, claim.RoleTester
+		if !wake.IsZero() {
+			check.WakeAt = &wake
+		}
+		putProductionCheck(t, pool, records, check)
+		return leaseCheckWake(t, pool, records, issue.Key, now, record.CheckWakeDue{
+			Look: check.Looks, OpenedAt: check.OpenedAt, WakeAt: wake, Reason: "a due check wake",
+		})
+	}
+	legacy := seed(legacyIssue, time.Time{})
+	other := seed(otherIssue, now)
+	reached := make(chan struct{}, 1)
+	clock := func() time.Time { return now }
+	engine := workflow.New(observedCheckWakeLease{Store: records, entered: reached},
+		workflow.Config{Project: legacyIssue.Project, Steps: config.DesignGateRootIssues.Steps(), Clock: clock}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: legacyIssue.Project, records: records, handlers: []intake.Handler{engine},
+		log: quietLogger(), now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+
+	blocker, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(context.Background())
+	var locked int64
+	if err := blocker.QueryRow(ctx, "select id from outbox where id = $1 for update", legacy.ID).Scan(&locked); err != nil || locked != legacy.ID {
+		t.Fatalf("lock legacy row %d: got %d, %v", legacy.ID, locked, err)
+	}
+	legacyCtx, cancelLegacy := context.WithTimeout(ctx, 8*time.Second)
+	defer cancelLegacy()
+	finished := make(chan error, 1)
+	go func() { finished <- runner.execute(legacyCtx, legacy) }()
+	select {
+	case <-reached:
+	case <-legacyCtx.Done():
+		t.Fatal("legacy delivery did not reach its lease check")
+	}
+	otherCtx, cancelOther := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelOther()
+	if err := runner.execute(otherCtx, other); err != nil {
+		t.Errorf("unrelated timestamped wake blocked while legacy row %d was locked: %v", legacy.ID, err)
+	}
+	var deliveryErr error
+	select {
+	case deliveryErr = <-finished:
+		if fault.SQLState(deliveryErr) != "55P03" {
+			t.Fatalf("legacy delivery = %v, want PostgreSQL lock_not_available (55P03)", deliveryErr)
+		}
+	case <-otherCtx.Done():
+		t.Fatal("legacy delivery still holds the fact transaction while waiting for the row lock")
+	}
+	if got := readProductionCheck(t, pool, records, otherIssue.Key); !got.LookOpen || got.Looks != 2 {
+		t.Fatalf("unrelated check: %+v, want look 2 open before the legacy row unlocks", got)
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runner.settle(ctx, legacy, deliveryErr)
+	var retries int
+	var token string
+	if err := pool.QueryRow(ctx, "select next_at, attempts, lease_token from outbox where id = $1", legacy.ID).Scan(&now, &retries, &token); err != nil ||
+		retries != 1 || token != "" {
+		t.Fatalf("legacy wake retry: attempts %d, unleased %t, error %v", retries, token == "", err)
+	}
+	if err := runner.runRow(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if got := readProductionCheck(t, pool, records, legacyIssue.Key); !got.LookOpen || got.Looks != 2 {
+		t.Fatalf("legacy check after retry: %+v, want exactly one new look", got)
+	}
+	var present bool
+	if err := pool.QueryRow(ctx, "select exists(select 1 from outbox where id = $1)", legacy.ID).Scan(&present); err != nil || present {
+		t.Fatalf("retried legacy wake settled = %t, %v", !present, err)
 	}
 }
 

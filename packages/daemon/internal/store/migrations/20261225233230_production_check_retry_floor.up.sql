@@ -1,0 +1,16 @@
+-- 20261225233230_production_check_retry_floor.up.sql — record the earliest retry after a failed look.
+--
+-- The scheduled wake can be later than this floor. A prior release did not keep the failure time,
+-- so an existing failed check without a floor keeps its named wake or final bound until a report
+-- or another failure supplies new information.
+--
+-- The previous release names the columns it uses and can run with the new column present.
+-- Run the way back with all daemons sharing this database stopped. Dropping the column
+-- forgets the recorded floors. A roll-forward falls back to the persisted wake or final bound
+-- for failures that predate it.
+--
+-- begin;
+-- alter table production_checks drop column if exists retry_not_before;
+-- delete from schema_version where version = 20261225233230;
+-- commit;
+alter table production_checks add column retry_not_before timestamptz;
