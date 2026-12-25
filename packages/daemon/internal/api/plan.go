@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -107,7 +108,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute)
+	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute, req.Version)
 	if !ok {
 		return
 	}
@@ -421,9 +422,8 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 			version, artifactID))
 		return plan.Plan{}, false
 	case err != nil:
-		s.log.Warn("api: register_plan could not read the plan from Dispatch", "artifact", artifactID, "version", version, "error", err)
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf(
-			"Dispatch read of %s at version %d failed: %v; retry %s", artifactID, version, err, registerPlanRoute))
+		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute, err,
+			slog.String("artifact", artifactID), slog.Int("version", version))
 		return plan.Plan{}, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))

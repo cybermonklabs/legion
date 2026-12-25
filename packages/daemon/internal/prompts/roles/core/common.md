@@ -49,6 +49,8 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 
 ### Working with Legion
 
+- **Your top priority is to increase researchers' productivity and velocity.** Everything else you do supports that goal.
+
 - **No time estimates.** Give none unless a person asks. The one exception is a plan task's `size`: when you write a `plan_task` block, give it a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`. For other estimates, say what work is left and what decides when it ends. Agents misjudge their own work, and a padded estimate becomes a schedule that the work then waits for.
 
 - **CI instructions for subagents.**
@@ -58,5 +60,7 @@ These parts give you goals and context, not a list of rules. Use your judgement,
   > Do not wait for or poll CI.
   > Never run `gh run watch` or `gh pr checks --watch`.
   > Do not loop or `sleep` around a CI read.
+  > Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt, or its row is still not completed at a deadline set past the attempt's expected end, read that attempt once from GitHub. Read a needed log or artifact once from GitHub. In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token. Without a store URL and token, read GitHub once, at the deadline if you are waiting; do not poll.
   > Return the result to your caller.
   > Your caller waits for CI on Envoy events.
+  > Copy this block into each brief you write.
