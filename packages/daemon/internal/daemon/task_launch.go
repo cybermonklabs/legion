@@ -397,7 +397,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	start := withTaskLaunch(ctx, taskLaunchSpec{Task: launch.Task, DefaultBranch: defaultBranch, Definition: taskLaunchDefinition(snapshot, attempt), Placement: *confirmed.Placement, Snapshot: snapshot, Outside: issue != snapshot.Issue})
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
-	err = m.StartTaskProcess(start, func(ctx context.Context, generation uint64) error {
+	err = m.StartTaskProcess(start, runtime.PlaceKind(confirmed.Placement.Workspace), func(ctx context.Context, generation uint64) error {
 		current, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 		if err != nil {
 			return err

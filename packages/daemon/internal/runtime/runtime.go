@@ -573,6 +573,7 @@ type SpawnSpec struct {
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
 	Place             Place
+	JoinsIssueCopy    bool
 }
 
 type PlaceKind string

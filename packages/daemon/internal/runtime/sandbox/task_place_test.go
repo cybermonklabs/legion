@@ -138,6 +138,27 @@ func TestPlacedWorktreeStartsInTheIssueSandboxWithATaskCopyRequest(t *testing.T)
 	}
 }
 
+func TestPlacedIssueJoinerSkipsCodegraphWarmup(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	first := rootSpec(t)
+	issue := g.spawn(first)
+	if !slices.Contains(lastStart(t, g, first.Claim).Argv, "--warm-codegraph") {
+		t.Fatal("the first launch did not request CodeGraph warm-up")
+	}
+
+	joiner := workerSpec(t)
+	joiner.Place.Kind = runtime.PlaceIssue
+	joiner.JoinsIssueCopy = true
+	loc := g.spawn(joiner)
+	if loc.Sandbox.PodUID != issue.Sandbox.PodUID {
+		t.Fatalf("the joiner launched in pod %s, want %s", loc.Sandbox.PodUID, issue.Sandbox.PodUID)
+	}
+	if slices.Contains(lastStart(t, g, joiner.Claim).Argv, "--warm-codegraph") {
+		t.Error("the joiner requested CodeGraph warm-up in the first session's copy")
+	}
+}
+
 func TestLaunchCannotSupplyTheRuntimeTaskCopyRequest(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

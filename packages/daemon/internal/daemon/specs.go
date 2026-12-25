@@ -70,6 +70,8 @@ type specs struct {
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
 	mergedHeads             func(ctx context.Context, issue string) ([]string, error)
+	issueClaims             func(context.Context, string) ([]supervise.Claim, error)
+	issuePod                func(string) (string, bool)
 }
 
 func rolePromptPath(stateDir string, token claim.Token) string {
@@ -289,7 +291,32 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	maps.Copy(spec.Env, reviewerEnv)
+	if !spec.Place.OwnCopy() {
+		spec.JoinsIssueCopy = s.joinsIssueCopy(ctx, c.Issue, c.Token)
+	}
 	return spec, nil
+}
+
+func (s *specs) joinsIssueCopy(ctx context.Context, issue string, token claim.Token) bool {
+	if s.issuePod == nil {
+		return false
+	}
+	pod, read := s.issuePod(issue)
+	if !read || pod == "" {
+		return false
+	}
+	claims, err := s.issueClaims(ctx, issue)
+	if err != nil {
+		return false
+	}
+	for i := range claims {
+		peer := &claims[i]
+		if peer.Token != token && peer.Locator != nil && peer.Locator.Sandbox != nil &&
+			peer.Locator.Sandbox.PodUID == pod && peer.ProcessEndedAt().IsZero() && !peer.SessionRun.ProcessOwnCopy {
+			return true
+		}
+	}
+	return false
 }
 
 func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {

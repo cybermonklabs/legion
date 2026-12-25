@@ -88,8 +88,86 @@ func TestATaskLaunchStartsWhereItsBindingPlacedIt(t *testing.T) {
 	}
 }
 
-// The task text of a launch in a copy of the task's own names that copy's branch, so the role
-// works on the branch its process starts in; a launch in the issue's copy names no such line.
+func TestSpawnSpecJoinsOnlyALiveClaimInTheIssueCopy(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const issue, pod = "S1-2", "issue-pod"
+	first := supervise.Claim{
+		Token: mustClaimToken(t, issue, claim.RoleArchitect), Issue: issue, Tree: issue,
+		Role: claim.RoleArchitect, Generation: 1,
+	}
+	joiner := supervise.Claim{
+		Token: mustClaimToken(t, issue, claim.RoleImplementer), Issue: issue, Tree: issue,
+		Role: claim.RoleImplementer, Generation: 1,
+	}
+	first.Locator = &runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: first.Token, Incarnation: runtime.SandboxIncarnation(pod, first.Generation),
+		Sandbox: &runtime.SandboxLocator{
+			Namespace: "test", Name: "issue", PodUID: pod, Container: runtime.IssuePodContainer, Generation: first.Generation,
+		},
+	}
+	ended := first
+	ended.ProcessEnded = supervise.EndedProcess{
+		At: time.Now(), Generation: first.Generation, Incarnation: first.Locator.Incarnation,
+	}
+	worktree := first
+	worktree.SessionRun.ProcessOwnCopy = true
+	self := joiner
+	selfLoc := *first.Locator
+	selfLoc.Claim = self.Token
+	self.Locator = &selfLoc
+	unlaunched := first
+	unlaunched.Locator = nil
+
+	for _, path := range []struct {
+		name    string
+		context context.Context
+	}{
+		{"phase", t.Context()},
+		{"task", withTaskLaunch(t.Context(), placedLaunch("issue", nil))},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name   string
+				claims []supervise.Claim
+				pod    string
+				want   bool
+			}{
+				{"first launch", nil, pod, false},
+				{"joins live session", []supervise.Claim{first}, pod, true},
+				{"ended session", []supervise.Claim{ended}, pod, false},
+				{"worktree in the issue pod", []supervise.Claim{worktree}, pod, false},
+				{"different pod", []supervise.Claim{first}, "next-pod", false},
+				{"launching claim only", []supervise.Claim{self}, pod, false},
+				{"claim with no process", []supervise.Claim{unlaunched}, pod, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					s := specs{
+						stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, runtimeName: "kubernetes",
+						issueClaims: func(_ context.Context, key string) ([]supervise.Claim, error) {
+							if key != issue {
+								t.Fatalf("read the claims of %s, want %s", key, issue)
+							}
+							return tc.claims, nil
+						},
+						issuePod: func(string) (string, bool) { return tc.pod, true },
+					}
+					spec, err := s.SpawnSpec(path.context, joiner)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if spec.JoinsIssueCopy != tc.want {
+						t.Errorf("JoinsIssueCopy = %t, want %t", spec.JoinsIssueCopy, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestATaskInItsOwnCopyIsToldItsBranch(t *testing.T) {
 	t.Parallel()
 	launch := store.SavedTaskLaunch{}
@@ -139,8 +217,6 @@ func (*placedRelaunchClient) RetireReportLaunch(context.Context, string, string,
 	return report.Retirement{}, nil
 }
 
-// A placed task's process that dies is started again, as the next launch of the same attempt, in
-// the place its launch binding keeps, though the attempt's definition now says issue.
 func TestARelaunchOfAPlacedTaskStartsInItsBindingsPlace(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -173,6 +249,11 @@ func TestARelaunchOfAPlacedTaskStartsInItsBindingsPlace(t *testing.T) {
 	first, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
 	if err != nil || !found || first.ProcessGeneration == 0 {
 		t.Fatalf("the first launch = %+v, %t, %v, want one with a process", first, found, err)
+	}
+	saved, ok, err := st.ReadClaim(ctx, first.Claim)
+	if err != nil || !ok || !saved.SessionRun.ProcessOwnCopy {
+		t.Fatalf("the first claim's own-copy process marker = %t, found %t, error %v; want true",
+			saved.SessionRun.ProcessOwnCopy, ok, err)
 	}
 	m, unpin, exists, err := r.sup.MachineOf(ctx, first.Claim)
 	if err != nil || !exists {
@@ -215,8 +296,6 @@ type placedAttemptsClient struct {
 	sessions map[string]string
 }
 
-// ConfirmTaskLaunch answers each attempt with its own place, as Dispatch binds an attempt's first
-// launch from its definition: the first attempt in the task's own copy, the next in the issue's.
 func (c *placedAttemptsClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, _ uint64, binding report.Binding) (report.Confirmation, error) {
 	if issue != c.issue || binding.TeamRun != c.team || binding.BindingID == "" {
 		return report.Confirmation{}, &dispatch.Error{Status: 409}
