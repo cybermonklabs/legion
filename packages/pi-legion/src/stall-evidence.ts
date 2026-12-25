@@ -15,6 +15,7 @@ import {
   OWED_READ_BOUND_MS,
   readOwedWithin,
 } from "@legion/pi-shared/phase-reminder";
+import type { ToolExecutionEndEvent } from "@legion/pi-shared/pi-types";
 import type {
   StallEvidence,
   StallProcess,
@@ -465,24 +466,66 @@ function sameClaim(one: ClaimCapability, other: ClaimCapability): boolean {
   );
 }
 
+export function nativeToolDeadlineExpired(
+  event: ToolExecutionEndEvent,
+  toolName: string,
+  deadlineMs: number
+): boolean {
+  // Oh My Pi emits the deadline as an ordinary error result after skipping the tool_result hook.
+  if (
+    !("isError" in event) ||
+    event.isError !== true ||
+    !("toolName" in event) ||
+    event.toolName !== toolName ||
+    !("result" in event)
+  ) {
+    return false;
+  }
+  const result = event.result;
+  if (
+    typeof result !== "object" ||
+    result === null ||
+    !("content" in result) ||
+    !Array.isArray(result.content) ||
+    result.content.length !== 1
+  ) {
+    return false;
+  }
+  const [block]: unknown[] = result.content;
+  const expected =
+    `Tool call did not finish within its deadline of ${deadlineMs} ms. It was aborted, and any output it ` +
+    "produces later is discarded. It may have done part of its work: check its effects before you run it again.";
+  return (
+    typeof block === "object" &&
+    block !== null &&
+    "type" in block &&
+    block.type === "text" &&
+    "text" in block &&
+    block.text === expected
+  );
+}
+
+export function writeStallEvidence(
+  record: StallEvidenceRecord,
+  deps: Pick<StallTellerDeps, "appendEntry" | "log">
+): boolean {
+  try {
+    deps.appendEntry(STALL_WATCH_ENTRY, record);
+    return true;
+  } catch (error) {
+    deps.log.warn("legion: the stall watch could not write its record to the transcript", {
+      toolCallId: record.toolCallId,
+      kind: record.kind,
+      error: messageFor(error),
+    });
+    return false;
+  }
+}
+
 export function createStallTeller(deps: StallTellerDeps): {
   readonly tellOverdue: (evidence: StallEvidence) => Promise<StallTold>;
 } {
   const told = new Map<string, StallTold>();
-
-  const write = (record: StallEvidenceRecord): boolean => {
-    try {
-      deps.appendEntry(STALL_WATCH_ENTRY, record);
-      return true;
-    } catch (error) {
-      deps.log.warn("legion: the stall watch could not write its record to the transcript", {
-        toolCallId: record.toolCallId,
-        kind: record.kind,
-        error: messageFor(error),
-      });
-      return false;
-    }
-  };
 
   const owningArchitect = async (claim: ClaimCapability): Promise<string | undefined> => {
     try {
@@ -671,7 +714,7 @@ export function createStallTeller(deps: StallTellerDeps): {
         session: deps.session(),
         claim: deps.claim(),
       });
-      const evidenceWritten = write(record);
+      const evidenceWritten = writeStallEvidence(record, deps);
       deps.log.warn("legion: a tool call of this session has not returned", {
         toolCallId,
         tool: record.tool,

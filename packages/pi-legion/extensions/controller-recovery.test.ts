@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { stallSweepMs } from "@legion/pi-shared/stall-limits";
 import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -24,46 +23,56 @@ afterEach(async () => {
 const CALL_BOUND_MS = 500;
 const HELD_CALL_GUARD_MS = 55_000;
 const RECOVERY_GUARD_MS = 40_000;
-const STUCK_CALL_BOUND_MS = 60_000;
-const STEP_MS = 1_000;
+const HELD_CALL_BOUND_MS = 1_500;
 const STUCK_TOOL = "recovery_stuck_tool";
 const testDirectory = temporaryDirectories("controller-recovery");
 
 const heldToolExtension = `
 export default function (pi) {
-  const now = Date.now;
-  let offset = 0;
-  Date.now = () => now() + offset;
-  const result = { content: [{ type: "text", text: "The held tool returned." }], details: {} };
+  const gate = process.env.TEST_TOOL_GATE;
   pi.registerTool({
     name: ${JSON.stringify(STUCK_TOOL)}, label: "Stuck tool", description: "Does not settle on cancellation",
     parameters: { type: "object", properties: {} },
-    execute: async () => {
-      await fetch(process.env.TEST_TOOL_GATE);
-      return result;
+    execute: async (id, _input, signal) => {
+      signal.addEventListener("abort", () => {
+        void fetch(new URL("/abort", gate), {
+          method: "POST",
+          body: JSON.stringify({
+            id, name: signal.reason?.name, deadlineMs: signal.reason?.deadlineMs,
+          }),
+        }).catch(() => undefined);
+      }, { once: true });
+      await fetch(new URL("/hold", gate), { method: "POST", body: id });
+      return { content: [{ type: "text", text: "The held tool returned." }], details: {} };
     },
-  });
-  pi.on("tool_execution_start", (event) => {
-    if (event.toolName === ${JSON.stringify(STUCK_TOOL)}) offset = ${STUCK_CALL_BOUND_MS + 1};
-  });
-  pi.on("session_start", () => {
-    Date.now = now;
   });
 }
 `;
 
 test.skipIf(skip)(
-  "a controller call past the plugin watch bound stays in its original turn",
+  "a held controller tool records one local stall diagnostic after its native deadline",
   async () => {
     useRowGuard(HELD_CALL_GUARD_MS);
     let claimed: string | undefined;
     const ready = newHold();
     const releaseTool = newHold();
+    let toolCallId: string | undefined;
+    const aborts: unknown[] = [];
     const gate = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: async () => {
-        await releaseTool.wait();
+      fetch: async (request) => {
+        switch (new URL(request.url).pathname) {
+          case "/hold":
+            toolCallId = await request.text();
+            await releaseTool.wait();
+            break;
+          case "/abort":
+            aborts.push(await request.json());
+            break;
+          default:
+            return new Response(null, { status: 404 });
+        }
         return new Response(null, { status: 204 });
       },
     });
@@ -71,6 +80,18 @@ test.skipIf(skip)(
       releaseTool.release();
       await gate.stop(true);
     });
+    const writes: string[] = [];
+    const dispatch = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          writes.push(`${request.method} ${new URL(request.url).pathname}`);
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    cleanup.push(() => dispatch.stop(true));
     const extension = path.join(testDirectory("extensions"), "held-tool.ts");
     await writeFile(extension, heldToolExtension);
     const session = await startDaemonController(
@@ -83,8 +104,9 @@ test.skipIf(skip)(
       {
         extensions: [extension],
         environment: async () => ({
-          LEGION_STALL_CALL_BOUND_MS: String(STUCK_CALL_BOUND_MS),
-          LEGION_STALL_STEP_MS: String(STEP_MS),
+          DISPATCH_URL: dispatch.url.href,
+          DISPATCH_TOKEN: "fixture-token",
+          LEGION_STALL_CALL_BOUND_MS: String(HELD_CALL_BOUND_MS),
           TEST_TOOL_GATE: gate.url.href,
         }),
       }
@@ -104,28 +126,38 @@ test.skipIf(skip)(
     await session.until("the foreground tool to reach its gate", () =>
       releaseTool.reached() ? true : undefined
     );
-    const afterFormerLadder =
-      performance.now() + 2 * STEP_MS + 2 * stallSweepMs({ stepMs: STEP_MS });
-    await session.until("the controller to pass the former recovery steps", () =>
-      performance.now() >= afterFormerLadder ? true : undefined
+    const next = await session.nextTurn("the native deadline result while the tool is still held");
+    expect(conversation(next.request)).toContain(
+      `did not finish within its deadline of ${HELD_CALL_BOUND_MS} ms`
     );
-    expect(
-      (await session.transcriptLines()).filter((line) => line.includes(STALL_WATCH_ENTRY))
-    ).toEqual([]);
-    const held = await session.state();
-    expect(held.sessionId).toBe(before);
-    expect(held.isSettled).toBe(false);
+    expect(conversation(next.request)).not.toContain("The held tool returned.");
+    await session.until("the held tool to report its signal abortion", () => aborts[0]);
+    expect(toolCallId).toEqual(expect.any(String));
+    expect(aborts).toEqual([
+      { id: toolCallId, name: "ToolDeadlineExceededError", deadlineMs: HELD_CALL_BOUND_MS },
+    ]);
+    expect((await session.state()).sessionId).toBe(before);
     releaseTool.release();
-    const next = await session.nextTurn("the original call's result");
-    expect(conversation(next.request)).toContain("The held tool returned.");
     next.reply("I can continue the board review.");
     await session.until("the resumed turn to settle", async () =>
       (await session.state()).isSettled ? true : undefined
     );
     expect((await session.state()).sessionId).toBe(before);
-    console.error(
-      `Controller session ${String(before)} received the original held tool's result after the former watchdog steps.`
-    );
+    expect(writes).toEqual([]);
+    const diagnostics = (await session.transcriptLines())
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.type === "custom" && entry.customType === STALL_WATCH_ENTRY);
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          kind: "evidence",
+          session: "controller",
+          toolCallId,
+          tool: STUCK_TOOL,
+          allowedMs: HELD_CALL_BOUND_MS,
+        }),
+      }),
+    ]);
   },
   HELD_CALL_GUARD_MS
 );

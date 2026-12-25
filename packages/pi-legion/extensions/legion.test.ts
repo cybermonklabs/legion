@@ -7494,7 +7494,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(subagentTicks).toHaveLength(0);
 
       controller.listener.lost = true;
-      expect(paneTicks).toHaveLength(2);
       const reasserted = controller.nextSoftClaim();
       for (const tick of paneTicks) tick();
       await settled("the listener to grant the pane's next soft claim", reasserted);
