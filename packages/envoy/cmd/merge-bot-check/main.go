@@ -28,6 +28,7 @@ type options struct {
 	attempt                                                              int
 	members                                                              []causeMember
 	staging                                                              bool
+	refPrefix, since, until                                              string
 	githubTokenCommand                                                   string
 	jobMinutesFile                                                       string
 	mainRef                                                              string
@@ -162,6 +163,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "staging":
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
+		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as automation/merge-bot/; refuses --run and --sha")
+		fs.StringVar(&o.since, "since", "", "with --ref-prefix, the window's start, RFC 3339")
+		fs.StringVar(&o.until, "until", "", "with --ref-prefix, the window's end, RFC 3339, after --since")
 	case "cause":
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.IntVar(&o.attempt, "attempt", 1, "exact attempt to replay")
@@ -241,7 +245,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 		}
-		if (command.name == "staging" || command.name == "untouched") && o.run <= 0 {
+		if command.name == "staging" && o.refPrefix != "" {
+			since, sinceErr := time.Parse(time.RFC3339, o.since)
+			until, untilErr := time.Parse(time.RFC3339, o.until)
+			if o.run != 0 || o.sha != "" {
+				_, _ = fmt.Fprintln(stderr, "--ref-prefix reads a window and refuses --run and --sha")
+				return 2
+			}
+			if sinceErr != nil || untilErr != nil || !since.Before(until) {
+				_, _ = fmt.Fprintln(stderr, "--ref-prefix needs --since before --until, each RFC 3339")
+				return 2
+			}
+			if !strings.HasSuffix(o.refPrefix, "/") {
+				_, _ = fmt.Fprintln(stderr, "--ref-prefix must end in /, so it names no ref of another prefix")
+				return 2
+			}
+		}
+		if (command.name == "staging" && o.refPrefix == "" || command.name == "untouched") && o.run <= 0 {
 			_, _ = fmt.Fprintln(stderr, "--run is required")
 			return 2
 		}
