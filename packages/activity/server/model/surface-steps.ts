@@ -225,6 +225,10 @@ export function writeSurfaces(
       // The state is written in the savepoint too, so a failure here also rolls the write back.
       else keep.run(item.surface, generation, observedAt, item.completeFrom);
     } catch (error) {
+      // SQLite can roll back the whole transaction on its own (a full disk or temporary store,
+      // SQLITE_FULL, for one): then no savepoint is left to return to and nothing can publish,
+      // so the publish fails with SQLite's own cause, not one surface's.
+      if (!db.inTransaction) throw error;
       const code = error instanceof SQLiteError && error.code ? ` (${error.code})` : "";
       reason = `its write failed${code}`;
       console.error(`Activity could not write the ${item.surface} surface.`, error);

@@ -424,3 +424,30 @@ test("the writer's surfaces get the reader with the short retries", () => {
   ]);
   expect(registered).toEqual([surfaceRetryDelaysMs]);
 });
+
+test("when SQLite rolls back the whole transaction in a surface's write, the publish fails with SQLite's cause", async () => {
+  const model = openModel(":memory:", migrations);
+  const errors = quiet();
+  try {
+    const first = await model.refresh(source(), cut(1), signal(), [step("a")]);
+    // As on a full disk: the statement fails and SQLite ends the transaction itself.
+    const ends: RefreshStep = {
+      surface: "ends",
+      async prepare() {
+        return (db) => {
+          db.run("ROLLBACK");
+          db.run("INSERT INTO probe_days VALUES (1)");
+          db.run("INSERT INTO probe_days VALUES (1)");
+          return undefined;
+        };
+      },
+    };
+    await expect(model.refresh(source(), cut(2), signal(), [step("a"), ends])).rejects.toThrow(
+      "Activity refresh failed while publishing the generation (SQLITE_CONSTRAINT_PRIMARYKEY)."
+    );
+    expect(model.current()?.id).toBe(first.id);
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
