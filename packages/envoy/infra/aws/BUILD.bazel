@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
 
@@ -154,33 +153,17 @@ go_test(
     ],
 )
 
-_AWS_CLI_IMAGE = "//bazel/images:ci_dispatch_aws_cli"
-
-_PGVECTOR_IMAGE = "//bazel/images:ci_dispatch_pgvector"
-
-_POSTGRES_CLIENT_IMAGE = "//bazel/images:ci_dispatch_postgres_client"
-
 # keep
 go_tagged_test(
     name = "aws_natslive_test",
     size = "small",
     of = "aws_test",
     deadline = 60,
-    env = {
-        "DISPATCH_TEST_AWS_CLI_IMAGE": IMAGE_TAGS[_AWS_CLI_IMAGE],
-        "DISPATCH_TEST_PGVECTOR_IMAGE": IMAGE_TAGS[_PGVECTOR_IMAGE],
-        "DISPATCH_TEST_POSTGRES_CLIENT_IMAGE": IMAGE_TAGS[_POSTGRES_CLIENT_IMAGE],
-    },
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
+        "dispatch_script_shells",
         "jq",
-        "postgresql_server",
+        "postgresql16_server",
     ],
-)
-
-# keep
-exports_files(
-    ["dispatch_scripts_live_test.go"],
-    visibility = ["//.github/scripts:__pkg__"],
 )

@@ -31,26 +31,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The image pins also checked by .github/scripts/check-ci-images.sh.
-const PgvectorImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
-
 const PostgresClientImage = "ghcr.io/cybermonklabs/legion/ci@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
 
 const AWSCLIImage = "ghcr.io/cybermonklabs/legion/ci@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
 
-func requireDispatchScriptImageTag(t *testing.T, variable, pin string) {
-	t.Helper()
-	tag := os.Getenv(variable)
-	if tag == "" && os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "" {
-		return
-	}
-	repo, digest, _ := strings.Cut(pin, "@sha256:")
-	require.True(t, strings.HasPrefix(tag, repo+":") && strings.HasSuffix(tag, "-"+digest[:8]),
-		"%s must name the tag of %s, got %q", variable, pin, tag)
-}
-
-// The master and the two people's roles the oracle's server holds: the bootstrap's master
-// (masterUsername) and its connectRoles.
+// A managed server's master is not a superuser; trusted pgvector lets it install the extension.
+// The two connectRoles stand in for the people's logins.
 const (
 	masterRole   = "exampledb"
 	masterSecret = "master"
@@ -70,6 +56,8 @@ func requireRenderedImage(t *testing.T, children map[string]pulumitest.Registrat
 
 type rig struct {
 	root, bin, port string
+	bash, busybox   string
+	paths           *strings.Replacer
 }
 
 // testCA is a certificate authority of the test's own and the server certificate it issued for
@@ -106,7 +94,23 @@ func newTestCA(t *testing.T) testCA {
 
 func newScriptRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{root: t.TempDir(), bin: os.Getenv("PGBIN")}
+	r := &rig{
+		root: t.TempDir(), bin: os.Getenv("PGBIN"),
+		bash: os.Getenv("DISPATCH_TEST_BASH"), busybox: os.Getenv("DISPATCH_TEST_BUSYBOX"),
+	}
+	require.Regexp(t, `^[/a-zA-Z0-9._-]+$`, r.root, "test directory paths are embedded in shell source")
+	require.True(t, filepath.IsAbs(r.bash), "DISPATCH_TEST_BASH must name the pinned executable")
+	require.True(t, filepath.IsAbs(r.busybox), "DISPATCH_TEST_BUSYBOX must name the pinned executable")
+	r.paths = strings.NewReplacer(
+		"/work/", r.root+"/work/",
+		"/dump", r.root+"/dump",
+		"/tmp/dispatch.", r.root+"/tmp/dispatch.",
+		"/tmp/rds-ca-bundle.pem", r.root+"/tmp/rds-ca-bundle.pem",
+		"/home/envoy", r.root+"/home/envoy",
+		"/usr/local/bin/envoy-dispatch", r.root+"/usr/local/bin/envoy-dispatch",
+		"/srv/dispatch-web", r.root+"/srv/dispatch-web",
+		" /assets", " "+r.root+"/assets",
+	)
 	require.NoError(t, os.Chmod(r.root, 0o700))
 	for _, dir := range []string{"work/bin", "work/s3", "dump", "tmp", "usr/local/bin"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(r.root, dir), 0o755))
@@ -116,9 +120,6 @@ func newScriptRig(t *testing.T) *rig {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	requireDispatchScriptImageTag(t, "DISPATCH_TEST_AWS_CLI_IMAGE", AWSCLIImage)
-	requireDispatchScriptImageTag(t, "DISPATCH_TEST_PGVECTOR_IMAGE", PgvectorImage)
-	requireDispatchScriptImageTag(t, "DISPATCH_TEST_POSTGRES_CLIENT_IMAGE", PostgresClientImage)
 	r := newScriptRig(t)
 	require.NotEmpty(t, r.bin, "PGBIN must name the pinned PostgreSQL bin directory")
 	require.True(t, filepath.IsAbs(r.bin), "PGBIN must be absolute")
@@ -126,26 +127,13 @@ func newRig(t *testing.T) *rig {
 	for path, text := range map[string]string{"work/test-ca.pem": ca.ca, "server.crt": ca.cert, "server.key": ca.key} {
 		require.NoError(t, os.WriteFile(filepath.Join(r.root, path), []byte(text), 0o600))
 	}
-	share := strings.TrimSpace(r.pg(t, "pg_config", "--sharedir"))
-	extensions := filepath.Join(r.root, "extension")
-	require.NoError(t, os.Mkdir(extensions, 0o755))
-	vector, err := os.ReadFile(filepath.Join(share, "extension", "vector.control"))
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(extensions, "vector.control"), append(vector, []byte("\ntrusted = true\n")...), 0o600))
-	files, err := filepath.Glob(filepath.Join(share, "extension", "vector--*.sql"))
-	require.NoError(t, err)
-	require.NotEmpty(t, files)
-	for _, path := range files {
-		require.NoError(t, os.Symlink(path, filepath.Join(extensions, filepath.Base(path))))
-	}
 	require.NoError(t, os.WriteFile(filepath.Join(r.root, "pgpass"), []byte("root\n"), 0o600))
 	r.pg(t, "initdb", "-D", "db", "-U", "postgres", "--pwfile=pgpass", "--auth-local=trust",
 		"--auth-host=scram-sha-256", "--locale=C", "-E", "UTF8", "--no-sync")
 	r.port = reservePostgresPort(t)
 	r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-l", "postgres.log", "-w", "-t", "10", "start",
 		"-o", "-p "+r.port+" -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off -c jit=off -c dynamic_shared_memory_type=mmap"+
-			" -c ssl=on -c ssl_cert_file=../server.crt -c ssl_key_file=../server.key"+
-			" -c "+shellQuote("extension_control_path="+r.root+":$system"))
+			" -c ssl=on -c ssl_cert_file=../server.crt -c ssl_key_file=../server.key")
 	t.Cleanup(func() {
 		r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-w", "-t", "10", "-m", "immediate", "stop")
 	})
@@ -185,17 +173,6 @@ func (r *rig) pg(t *testing.T, name string, args ...string) string {
 	return string(out)
 }
 
-var scriptPaths = strings.NewReplacer(
-	"/work/", "./work/",
-	"/dump", "./dump",
-	"/tmp/dispatch.", "./tmp/dispatch.",
-	"/tmp/rds-ca-bundle.pem", "./tmp/rds-ca-bundle.pem",
-	"/home/envoy", "./home/envoy",
-	"/usr/local/bin/envoy-dispatch", "./usr/local/bin/envoy-dispatch",
-	"/srv/dispatch-web", "./srv/dispatch-web",
-	" /assets", " ./assets",
-)
-
 // verifiedThroughTestCA is a stand-in for name, a client the rendered script runs, that records
 // how the script asked it to verify the server (its PGSSLMODE, and a copy of the root certificate
 // file PGSSLROOTCERT or the conninfo names) and then runs the real client with every argument and
@@ -219,11 +196,13 @@ tee /work/` + name + `-stdin | "$PGBIN/` + name + `" "$@"
 func (r *rig) command(ctx context.Context, argv []string, env map[string]string) *exec.Cmd {
 	args := make([]string, 0, len(argv)-1)
 	for _, arg := range argv[1:] {
-		args = append(args, scriptPaths.Replace(arg))
+		args = append(args, r.paths.Replace(arg))
 	}
 	name := argv[0]
 	if name == "psql" || name == "pg_dump" {
 		name = filepath.Join(r.bin, name)
+	} else if name == "/bin/bash" {
+		name = r.bash
 	}
 	path := os.Getenv("PATH")
 	if r.bin != "" {
@@ -238,7 +217,7 @@ func (r *rig) command(ctx context.Context, argv []string, env map[string]string)
 		"PGHOST=pg", "PGHOSTADDR=127.0.0.1", "PGPORT=" + r.port, "PGPASSWORD=root",
 	}
 	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+scriptPaths.Replace(v))
+		cmd.Env = append(cmd.Env, k+"="+r.paths.Replace(v))
 	}
 	return cmd
 }
@@ -262,13 +241,28 @@ func (r *rig) script(t *testing.T, rendered renderedContainer, env map[string]st
 	for k, v := range env {
 		all[k] = v
 	}
-	return r.run(t, append(append([]string{}, rendered.EntryPoint...), rendered.Command[0]), all)
+	return r.run(t, append(r.scriptEntry(rendered), rendered.Command[0]), all)
+}
+
+func (r *rig) scriptEntry(rendered renderedContainer) []string {
+	entry := append([]string(nil), rendered.EntryPoint...)
+	if len(entry) == 0 || entry[0] != "/bin/sh" {
+		return entry
+	}
+	switch {
+	case strings.HasPrefix(rendered.Image, "postgres:"):
+		return append([]string{r.busybox, "sh"}, entry[1:]...)
+	case strings.HasPrefix(rendered.Image, "public.ecr.aws/aws-cli/"):
+		return append([]string{r.bash, "--posix"}, entry[1:]...)
+	default:
+		return entry
+	}
 }
 
 // stub writes an executable stand-in for a command under /work/bin.
 func (r *rig) stub(t *testing.T, name, body string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(r.root, "work/bin", name), []byte("#!/bin/sh\n"+scriptPaths.Replace(body)), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(r.root, "work/bin", name), []byte("#!/bin/sh\n"+r.paths.Replace(body)), 0o755))
 }
 
 // sql runs statements on the server as its superuser in database db and returns the output.
@@ -487,7 +481,7 @@ func (d *dataRig) awsCalls(t *testing.T) []string {
 	if strings.TrimSpace(out) == "" {
 		return nil
 	}
-	out = strings.NewReplacer("s3 cp ./dump/", "s3 cp /dump/", "s3 cp --recursive ./assets ", "s3 cp --recursive /assets ").Replace(out)
+	out = strings.ReplaceAll(out, d.root+"/", "/")
 	return strings.Split(strings.TrimSpace(out), "\n")
 }
 
@@ -715,7 +709,7 @@ func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
 	r := newScriptRig(t)
 	writeFile := func(path, content string) {
 		t.Helper()
-		require.NoError(t, os.WriteFile(filepath.Join(r.root, scriptPaths.Replace(path)), []byte(content), 0o644))
+		require.NoError(t, os.WriteFile(r.paths.Replace(path), []byte(content), 0o644))
 	}
 	r.stub(t, "aws", brokerStubs)
 	r.stub(t, "curl", curlStub)
@@ -735,6 +729,10 @@ func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
 		pairs := ""
 		for k, v := range all {
 			pairs += k + "=" + shellQuote(v) + " "
+		}
+		entry := r.scriptEntry(loop)
+		for i, word := range entry {
+			entry[i] = shellQuote(word)
 		}
 		driver := fmt.Sprintf(`set -eu
 mkdir -p /work/token
@@ -767,7 +765,7 @@ wait "$pid" || status=$?
 pid=
 echo "exit=$status"
 echo "mode=$(stat -c %%a /work/token) $(stat -c %%a /work/token/token 2>/dev/null)"
-echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.EntryPoint[0]), shellQuote(loop.EntryPoint[1])+" "+shellQuote(loop.Command[0]), rounds, rounds)
+echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, strings.Join(entry, " "), shellQuote(loop.Command[0]), rounds, rounds)
 		code, out := r.run(t, []string{"/bin/bash", "-c", driver}, nil)
 		require.Zero(t, code, out)
 		_, calls := r.run(t, []string{"/bin/sh", "-c", "cat /work/tr/calls 2>/dev/null; rm -rf /work/tr/calls /work/tr/count /work/eks/count"}, nil)
