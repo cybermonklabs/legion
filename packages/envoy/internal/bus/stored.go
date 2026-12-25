@@ -28,17 +28,6 @@ type StoredMessage struct {
 	serverWritten bool
 }
 
-// NextStoredMessage is the first message on subject at or after seq, read with no floor: the
-// server walks every block from seq to the subject's next message under the stream's read lock.
-// Only Dispatch's readers of the listeners' notices call it; every other read by subject goes
-// through NextStoredMessageAbove.
-func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{Seq: seq, NextFor: subject})
-}
-
 // StoredMessageAt reads the message the notification stream holds at sequence seq, with one
 // STREAM.MSG.GET that names that sequence alone, so the leader loads the one block that holds it.
 // It answers nats.ErrMsgNotFound when the stream holds nothing there. A read of a known sequence
@@ -63,31 +52,33 @@ const KeptSweepSubject = KeptTopicPrefix + "sweep"
 // wrote it left it: that pass read every kept message through Through, and Held names, by exact
 // sequence, every copy at or below Through that the lane's cursor had not passed when the pass
 // read the lane. A lane whose copies in Open through OpenThrough are not all named carries that
-// range: a reader reads the lane there by subject. ThroughAt is the store time of the message at
-// Through, which a reader reads back to tell that the stream still holds what the pass read, since
-// a stream restored under the same identity can hold other messages at that sequence.
+// range: a reader reads the lane there by subject. Base is the lowest sequence the sweep's
+// coverage starts at: the stream's first sequence read after the listing or walk that began the
+// coverage, raised whenever a later listing or walk found the stream's first sequence past where it
+// started reading. From Base through Through, a lane Held does not name, or names no copy or range
+// of, held no copy past its cursor; below Base nothing is known. ThroughAt is the store time of the
+// message at Through, which a reader reads back to tell that the stream still holds what the pass
+// read, since a stream restored under the same identity can hold other messages at that sequence.
+// Relist is set on a record that leaves out the lanes no read had read yet (unseen), to fit the
+// server's max_payload: a reader lists the lanes through Through again, as a pass with no record
+// does, and holds each one Held does not name as unseen.
 type KeptSweepStart struct {
 	Version   int             `json:"version"`
 	Stream    string          `json:"stream"`
+	Base      uint64          `json:"base"`
 	Through   uint64          `json:"through"`
 	ThroughAt time.Time       `json:"through_at"`
 	Held      []KeptSweepLane `json:"held,omitempty"`
-	// Relist is set on a record that leaves out the lanes no read had read yet (unseen), to fit
-	// the server's max_payload: a reader lists the lanes through Through again, as a pass with no
-	// record does, and holds each one Held does not name as unseen.
-	Relist bool `json:"relist,omitempty"`
+	Relist    bool            `json:"relist,omitempty"`
 }
 
-// KeptSweepLane is one lane's held copies in a KeptSweepStart. Lost is the lowest sequence of a
-// held copy or stretch of the lane that the stream removed by age before the lane's cursor passed
-// it, which a drain gives up in a notice rather than pass as empty.
+// KeptSweepLane is one lane's held copies in a KeptSweepStart.
 type KeptSweepLane struct {
 	Subject     string          `json:"subject"`
 	Open        uint64          `json:"open,omitempty"`
 	OpenThrough uint64          `json:"open_through,omitempty"`
 	Unseen      bool            `json:"unseen,omitempty"`
 	Copies      []KeptSweepCopy `json:"copies,omitempty"`
-	Lost        uint64          `json:"lost,omitempty"`
 }
 
 // KeptSweepCopy is one held copy: its sequence, store time and keep window.
@@ -150,8 +141,10 @@ func (c *Client) KeptLaneSubjects(ctx context.Context, stream string, through ui
 }
 
 // KeptSweepVersion is the form of KeptSweepStart this build writes and reads. Form 3 added Relist,
-// which a reader of form 2 would read as a record that holds every lane.
-const KeptSweepVersion = 3
+// which a reader of form 2 would read as a record that holds every lane. Form 4 added Base, which a
+// reader of form 3 would read as coverage from the stream's first sequence, and dropped the lanes'
+// Lost, which form 3's own readers need.
+const KeptSweepVersion = 4
 
 // PublishKeptSweepStart stores start on KeptSweepSubject, in form KeptSweepVersion.
 func (c *Client) PublishKeptSweepStart(ctx context.Context, start KeptSweepStart) error {
@@ -174,8 +167,6 @@ func (c *Client) ReadKeptSweepStart(ctx context.Context) (KeptSweepStart, bool, 
 	}
 	stored, err := c.StoredMessageAt(ctx, seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		// A record that left between the two reads is no proof of a drained lane to a caller that
-		// reads a lane through the record, so this error does not wrap nats.ErrMsgNotFound.
 		return KeptSweepStart{}, false, fmt.Errorf("bus: read the kept-role sweep's record at %d, which the stream listed: %v", seq, err)
 	}
 	if err != nil {
@@ -309,9 +300,11 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 const KeptRoleClaimWindow = 60 * time.Second
 
 // KeptRoleCursor is a role lane's drain cursor. Kept is the sequence through which every copy of
-// the lane was ended, forwarded, or given up: a cursor moves past a copy no read returned only
-// after a given-up notice that covers it was stored in the same stream, and GivenUp names that
-// notice's message id (KeptLaneGivenUp.MsgID) on the cursor that moved past it.
+// the lane was ended, forwarded, or given up. Kept moves past a sequence only on evidence that the
+// lane holds no copy there (a copy the walk read and ended, a read by the lane's subject whose
+// start the stream still held, or the sweep's coverage from its Base, KeptSweepStart), or after the
+// kept-notices stream (topology.KeptNoticesStream) stored a given-up notice that covers it; GivenUp
+// names that notice's message id (KeptLaneGivenUp.MsgID) on the cursor that moved past it.
 type KeptRoleCursor struct {
 	Kept               uint64 `json:"kept"`
 	Claiming           uint64 `json:"claiming"`

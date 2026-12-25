@@ -102,8 +102,8 @@ func readAbove(ctx context.Context, stream jetstream.Stream, after uint64, filte
 	return stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter)) // want `jetstream.WithGetMsgSubject names a stored-message read by subject`
 }
 
-func unflooredNext(ctx context.Context, c *bus.Client) ([]byte, error) {
-	return c.NextStoredMessage(ctx, "notifications.>", 1) // want `bus .\*Client.\.NextStoredMessage reads with no floor`
+func unflooredNext() string {
+	return `{"seq":1,"next_by_subj":"notifications.>"}` // want `string holding "next_by_subj" names a stored-message read by subject`
 }
 
 func flooredNext(ctx context.Context, c *bus.Client) ([]byte, error) {

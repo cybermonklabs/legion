@@ -181,13 +181,11 @@ type Outbox struct {
 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
 	// and writes it.
 	probeBeforeHold bool
-	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
-	// the goroutine that runs the pass reads and writes it.
-	keptStream keptStreamRead
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
 	keptDeliveriesPrunedAt time.Time
+	givenUpNotesPrunedAt   time.Time
 }
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the
@@ -617,6 +615,8 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // publish and no scan delays a Retry's relay. A pass whose fence was refused closes passLost,
 // and this loop gives the hold up.
 func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
+	controllerClaims, stopControllerWatch := o.startControllerWakes(ctx)
+	defer stopControllerWatch()
 	var disconnected, retryTimer clock.Timer
 	defer func() {
 		if disconnected != nil {
@@ -719,6 +719,9 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 			disconnected, disconnectedFor = nil, nil
 			due = true
 		case <-o.wake:
+			due = true
+		case <-controllerClaims.ready:
+			o.makeControllerFeedsDue(ctx, controllerClaims.take())
 			due = true
 		case <-retryDue:
 			retryTimer, retryDue = nil, nil

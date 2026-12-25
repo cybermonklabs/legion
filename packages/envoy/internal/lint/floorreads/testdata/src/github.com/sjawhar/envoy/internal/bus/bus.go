@@ -29,7 +29,7 @@ func (c *Client) NextStoredMessageAbove(ctx context.Context, floor uint64, subje
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) ([]byte, error) {
 	return json.Marshal(struct {
 		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"` // allowed read
+		NextFor string `json:"next_by_subj"` // want `json tag "next_by_subj" names a stored-message read by subject`
 	}{seq, subject})
 }
 

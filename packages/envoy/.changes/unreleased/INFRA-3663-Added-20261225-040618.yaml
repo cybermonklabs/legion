@@ -4,9 +4,7 @@ body: |-
   stored-message read by subject or by `start_time` outside the floored readers
   (`bus.Client.NextStoredMessageAbove`, `bus.Client.SequenceAt`, the CI copies purge, and the
   daemon's intake `readAbove` and `sequenceAt`), and an allowlisted reader that holds no such read.
-  `bus.Client.NextStoredMessage` reads with no floor and is allowed only to Dispatch's readers of
-  the listeners' notices: a use of it from any other package is reported. `ts_floor_reads_test`
-  scans the TypeScript under each package's `src/` for the same reads.
+  `ts_floor_reads_test` scans the TypeScript under each package's `src/` for the same reads.
 time: 2026-12-25T04:06:18Z
 custom:
   Issue: INFRA-3663

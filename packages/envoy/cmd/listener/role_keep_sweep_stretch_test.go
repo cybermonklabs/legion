@@ -250,17 +250,30 @@ func TestTheRecordIsWrittenWhenItsHeldStateChangesOrFiveMinutesPass(t *testing.T
 }
 
 // TestAWalkThatFailsPartWayKeepsWhatItRead loses a walk's read past its first copy with its
-// connection: the next pass must read on from that copy, not from where the failed walk began.
+// connection, in a pass of a sweep that completed a pass of its own and in the first pass of a
+// sweep that adopted the record another pass wrote: the next pass must read on from that copy, not
+// from where the failed walk began.
 func TestAWalkThatFailsPartWayKeepsWhatItRead(t *testing.T) {
 	t.Parallel()
-	harness, sweep, first, second := walkLostWithItsConnection(t, "sweep-pass-walk-progress")
-	if sweep.through != first {
-		t.Fatalf("after the walk that read the copy at %d and lost its next read, the sweep has read through %d, want %d: the next pass reads on from there", first, sweep.through, first)
-	}
-	walked := counterValue(t, metricsBody(t, harness), sweepWalkedSeries)
-	sweepAgain(t, harness.config, sweep)
-	if got := counterValue(t, metricsBody(t, harness), sweepWalkedSeries) - walked; got != 1 {
-		t.Errorf("the pass after the failed walk read %d copies, want 1, the copy at %d: it reads on from %d", got, second, first+1)
+	for _, row := range []struct {
+		name    string
+		adopted bool
+	}{
+		{name: "after a pass of its own"},
+		{name: "after an adopted record", adopted: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness, sweep, first, second := walkLostWithItsConnection(t, "sweep-pass-walk-progress", row.adopted)
+			if sweep.through != first {
+				t.Errorf("after the walk that read the copy at %d and lost its next read, the sweep has read through %d, want %d: the next pass reads on from there", first, sweep.through, first)
+			}
+			walked := counterValue(t, metricsBody(t, harness), sweepWalkedSeries)
+			sweepAgain(t, harness.config, sweep)
+			if got := counterValue(t, metricsBody(t, harness), sweepWalkedSeries) - walked; got != 1 {
+				t.Errorf("the pass after the failed walk read %d copies, want 1, the copy at %d: it reads on from %d", got, second, first+1)
+			}
+		})
 	}
 }
 
@@ -293,8 +306,6 @@ func TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState(t *testing.T)
 	}
 	cfg.keptIndex.noteFound(lane, open.from, stored)
 
-	// A walk that read one new copy and then lost its connection leaves the sweep through that
-	// copy, as keptRoleSweep.keepProgress sets it.
 	other := keepUnended(t, harness.client, role+"-other")
 	keepUnended(t, harness.client, role+"-other")
 	read, err := harness.client.StoredMessageAt(ctx, other)
@@ -354,7 +365,6 @@ func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T)
 				t.Fatal(err)
 			}
 
-			// The server's own record of the reads by lane B's subject, from the second pass on.
 			conn := testnats.Connect(t, url)
 			t.Cleanup(conn.Close)
 			var mu sync.Mutex

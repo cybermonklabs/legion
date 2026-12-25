@@ -161,6 +161,17 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 	return id, state.lastSeq, err
 }
 
+// StreamEnd is the stream's identity (ErrNoStreamID for a stream that carries none), its first and
+// last sequences and the last message's store time, from one stream info read.
+func (c *Client) StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return "", 0, 0, time.Time{}, err
+	}
+	id, err := state.streamID()
+	return id, state.firstSeq, state.lastSeq, state.lastTime, err
+}
+
 func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
 	state, err := c.readStreamState(ctx)
 	if err != nil {

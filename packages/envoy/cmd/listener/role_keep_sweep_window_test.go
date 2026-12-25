@@ -85,7 +85,6 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	const lanes, fresh = 500, 5
 	harness := newListenerDeliveryHarness(t)
 	cfg := harness.config
-	// Every lane's head and cursor fit in one pass's budget, so the first pass reads each once.
 	cfg.keptPassReadsMax = 2 * lanes
 	roles := make([]string, lanes)
 	cursors := make(map[string]uint64, lanes)
@@ -437,14 +436,14 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 	lane := keptLane{role: role}
 
 	var control keptSweepHold
-	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, keptOpenRange{}, 0, &control); left || control.kept.seq != 0 {
+	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, keptOpenRange{}, &control); left || control.kept.seq != 0 {
 		t.Fatalf("control: the lane whose cursor passed its one walked copy reads left %v and holds %+v, want nothing left and no hold", left, control)
 	}
 	newer := walkedKeptCopy{seq: stored.Sequence + 1000, stored: time.Now()}
 	var hold keptSweepHold
-	left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished, newer}, keptOpenRange{}, 0, &hold)
-	if left {
-		t.Fatalf("the lane head read says copies are left, want it to say none: the lane holds nothing past its cursor")
+	left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished, newer}, keptOpenRange{}, &hold)
+	if !left {
+		t.Fatalf("the lane head read says no copy is left, and the sweep still holds one past the cursor: want a drain woken, which gives that copy up or ends it")
 	}
 	if hold.kept != newer || hold.role != role || hold.reason != keptSweepHoldLeft {
 		t.Fatalf("the walk is held at %+v, want role %s's walked copy at %d past its cursor at %d", hold, role, newer.seq, stored.Sequence)
@@ -888,16 +887,16 @@ func sweepPasses(t *testing.T, harness listenerDeliveryHarness) int64 {
 
 const sweepWalkFailedLine = "listener kept role sweep could not read the kept copies"
 
-// walkLostWithItsConnection completes one pass, stores two copies on role's lane, and runs a
-// pass whose walk reads the first and loses its read of the next with its connection. It returns
-// the sweep and the two copies' sequences.
-func walkLostWithItsConnection(t *testing.T, role string) (listenerDeliveryHarness, *keptRoleSweep, uint64, uint64) {
+func walkLostWithItsConnection(t *testing.T, role string, adopted bool) (listenerDeliveryHarness, *keptRoleSweep, uint64, uint64) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, proxy.URL()))
 	keepEnded(t, harness.client, role+"-ended", 0)
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, harness.config, sweep)
+	if adopted {
+		sweep = newKeptRoleSweep()
+	}
 	first := keepUnended(t, harness.client, role)
 	second := keepUnended(t, harness.client, role)
 	filter, err := json.Marshal(bus.KeptTopicPrefix + ">")
@@ -951,7 +950,7 @@ func TestTheSweepCountsEachPassItCompletes(t *testing.T) {
 	})
 	t.Run("a pass whose walk failed counts none", func(t *testing.T) {
 		t.Parallel()
-		harness, _, _, _ := walkLostWithItsConnection(t, "sweep-pass-walk-failed")
+		harness, _, _, _ := walkLostWithItsConnection(t, "sweep-pass-walk-failed", false)
 		if passes := sweepPasses(t, harness); passes != 1 {
 			t.Errorf("%s is %d after a completed pass and a pass whose walk failed with its context live, want 1", sweepPassesSeries, passes)
 		}
@@ -987,7 +986,7 @@ func TestTheSweepCountsEachPassItCompletes(t *testing.T) {
 	})
 	t.Run("a completed pass after a failed walk counts one, with no restart", func(t *testing.T) {
 		t.Parallel()
-		harness, sweep, _, _ := walkLostWithItsConnection(t, "sweep-pass-after-failed-walk")
+		harness, sweep, _, _ := walkLostWithItsConnection(t, "sweep-pass-after-failed-walk", false)
 		t.Logf("the next pass of the same loop, with nothing held at the proxy, reads on from %d", sweep.through+1)
 		sweepAgain(t, harness.config, sweep)
 		if passes := sweepPasses(t, harness); passes != 2 {

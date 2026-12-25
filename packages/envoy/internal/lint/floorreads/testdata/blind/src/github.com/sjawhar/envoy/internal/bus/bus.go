@@ -1,4 +1,4 @@
-package bus // want `allowlist entry bus .\*Client.\.SequenceAt names no function of the package's non-test files` `allowlist entry bus .\*CIPurgeOperator.\.nextCIPurgeMessage names no function of the package's non-test files` `allowlist entry bus .\*Client.\.NextStoredMessage names no function of the package's non-test files`
+package bus // want `allowlist entry bus .\*Client.\.SequenceAt names no function of the package's non-test files` `allowlist entry bus .\*CIPurgeOperator.\.nextCIPurgeMessage names no function of the package's non-test files`
 
 import (
 	"context"

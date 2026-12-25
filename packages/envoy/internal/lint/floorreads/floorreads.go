@@ -17,7 +17,6 @@ import (
 
 const (
 	bus           = report.ModulePath + "/internal/bus"
-	outbox        = report.ModulePath + "/internal/dispatch/outbox"
 	intake        = "github.com/sjawhar/legion/daemon/internal/intake"
 	jetstreamPath = "github.com/nats-io/nats.go/jetstream"
 	natsPath      = "github.com/nats-io/nats.go"
@@ -32,8 +31,7 @@ var Analyzer = &analysis.Analyzer{
 		"read by start_time outside bus (*Client).SequenceAt or intake sequenceAt, which name no " +
 		"subject: for a read by subject the server walks every block of the stream from the read's " +
 		"start to the next match under the stream's read lock, and every publish to the stream waits " +
-		"behind it. Bus (*Client).NextStoredMessage reads with no floor, and a use of it outside " +
-		"Dispatch's outbox, whose readers of the listeners' notices still call it, is reported too. " +
+		"behind it. " +
 		"It also reports an entry of its allowlist whose function is missing or holds no such read, " +
 		"so the rule does not go blind when a reader moves.",
 	Run:        run,
@@ -76,12 +74,9 @@ var readers = []reader{
 	{bus, "Client", "NextStoredMessageAbove", bySubject},
 	{bus, "Client", "SequenceAt", byStartTime},
 	{bus, "CIPurgeOperator", "nextCIPurgeMessage", bySubject},
-	outboxReader,
 	{intake, "", "readAbove", bySubject},
 	{intake, "", "sequenceAt", byStartTime},
 }
-
-var outboxReader = reader{bus, "Client", "NextStoredMessage", bySubject}
 
 var keys = []struct {
 	name string
@@ -127,11 +122,6 @@ func run(pass *analysis.Pass) (any, error) {
 						report.Reportf(pass, s.pos, "%s names a stored-message read by start_time; such a read names no subject and goes through bus (*Client).SequenceAt or intake sequenceAt in the daemon, and a read by subject through the floored reader, bus (*Client).NextStoredMessageAbove or intake readAbove", s.what)
 					default:
 						report.Reportf(pass, s.pos, "%s names a stored-message read by subject; such a read goes through the floored reader, bus (*Client).NextStoredMessageAbove or intake readAbove in the daemon", s.what)
-					}
-				}
-				if id, ok := node.(*ast.Ident); ok && pass.Pkg.Path() != bus && pass.Pkg.Path() != outbox {
-					if used, ok := outboxReaderOf(pass, id); ok {
-						report.Reportf(pass, id.Pos(), "%s reads with no floor and is left to Dispatch's readers of the listeners' notices; a read by subject goes through the floored reader, bus (*Client).NextStoredMessageAbove", used)
 					}
 				}
 				return true
@@ -185,25 +175,6 @@ func baseTypeName(expr ast.Expr) string {
 		return x.Name
 	}
 	return ""
-}
-
-func outboxReaderOf(pass *analysis.Pass, id *ast.Ident) (reader, bool) {
-	fn, ok := pass.TypesInfo.Uses[id].(*types.Func)
-	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != bus || fn.Signature().Recv() == nil {
-		return reader{}, false
-	}
-	recv := fn.Signature().Recv().Type()
-	if pointer, ok := recv.(*types.Pointer); ok {
-		recv = pointer.Elem()
-	}
-	named, ok := recv.(*types.Named)
-	if !ok {
-		return reader{}, false
-	}
-	if named.Obj().Name() == outboxReader.receiver && fn.Name() == outboxReader.name {
-		return outboxReader, true
-	}
-	return reader{}, false
 }
 
 func sitesAt(pass *analysis.Pass, node ast.Node, tags map[*ast.BasicLit]bool) []site {

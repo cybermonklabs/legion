@@ -1,11 +1,5 @@
 package outbox
 
-import (
-	"context"
-
-	"github.com/sjawhar/envoy/internal/bus"
-)
-
-func readNotices(ctx context.Context, c *bus.Client) ([]byte, error) {
-	return c.NextStoredMessage(ctx, "notifications.envoy.kept.expired.>", 1)
+func readNotices() string {
+	return `{"seq":1,"next_by_subj":"notifications.envoy.kept.expired.>"}` // want `string holding "next_by_subj" names a stored-message read by subject`
 }
