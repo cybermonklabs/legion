@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Count unread comment and question threads on an issue without downloading those threads.
+  The caller supplies an activity timestamp and the all, open, or closed filter.
+custom:
+  Issue: INFRA-5939
