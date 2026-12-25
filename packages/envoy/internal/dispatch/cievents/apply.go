@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -345,9 +346,12 @@ func decodeRaw(raw Raw) decoded {
 
 // ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
 // parks it poison with the error text: it is a message the server has delivered so often that its
-// apply is taken to fail every time (D6, a message delivered 5 times). Before any row it takes the
-// hold lock of the head the message names (lockHeads), so it waits for a batch that holds that head
-// rather than lock a row the batch waits for. An error is returned only where that lock or the park
+// apply is taken to fail every time (D6, a message delivered 5 times). A deadlock, a serialization
+// failure or a lock timeout (SQLSTATE 40P01, 40001, 55P03), which a CI writer of another build can
+// cause during a roll, is the exception: it is answered as an error, so the intake hands the
+// message back for redelivery. Before any row it takes the hold lock of the head the message names
+// (lockHeads), so it waits for a batch that holds that head rather than lock a row the batch waits
+// for. An error is returned only where that lock, the apply for one of those causes, or the park
 // itself fails.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	d := decodeRaw(raw)
@@ -420,6 +424,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		}
 		result.Outcome, result.Err = HandBackLater, applyErr
 		return result, nil
+	case transient(applyErr):
+		_ = savepoint.Rollback(ctx)
+		return result, applyErr
 	case parkAny || poisonous(applyErr):
 		if err := savepoint.Rollback(ctx); err != nil {
 			return result, err
@@ -508,6 +515,11 @@ func poisonous(err error) bool {
 	}
 	var refused *pgconn.PgError
 	return errors.As(err, &refused) && (strings.HasPrefix(refused.Code, "22") || strings.HasPrefix(refused.Code, "23"))
+}
+
+func transient(err error) bool {
+	var refused *pgconn.PgError
+	return errors.As(err, &refused) && slices.Contains([]string{"40P01", "40001", "55P03"}, refused.Code)
 }
 
 func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, result Result) (Result, error) {

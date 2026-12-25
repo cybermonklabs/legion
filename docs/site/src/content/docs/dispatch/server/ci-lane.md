@@ -204,6 +204,8 @@ After the rollback, record a fresh activation (`ci-lane activate`), run the rele
 
 Before you roll forward to this release, do the same first step: let any running backfill end and wait until the consumer's `num_pending` and `num_ack_pending` are both 0, since a queued cover could be applied by the other build.
 
+During a roll, the old and the new build's CI writers can deadlock each other, since the build before takes none of this build's locks; Postgres aborts one, and the intake hands its messages back and applies them on redelivery, never parking one for the deadlock.
+
 ## An outage nobody planned
 
 No existing alert detects copies that are off.
