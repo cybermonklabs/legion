@@ -281,6 +281,10 @@ function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
 
+async function pressFor(page: Page, visit: Visit): Promise<void> {
+  if (visit.press !== undefined) await visit.press(page).click();
+}
+
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
@@ -800,7 +804,7 @@ async function walk(
         } else {
           await page.goto(visit.url);
         }
-        if (visit.press !== undefined) await visit.press(page).click();
+        await pressFor(page, visit);
         await expect
           .poll(async () => {
             if (problems.length > 0) return true;
@@ -1138,6 +1142,7 @@ async function roll(
           );
         }
         await navigateInApp(page, visit.url);
+        await pressFor(page, visit);
         await expect
           .poll(async () => {
             if (refused.length > before.refused) return true;
