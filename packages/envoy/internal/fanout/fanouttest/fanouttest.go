@@ -298,11 +298,14 @@ func (u Users) authorization(t testing.TB) string {
 
 // Operators are the operator's connection to each store account, as the operator's tool opens one
 // per account and picks the account by stream: each may ask anything of its account's JetStream.
+// Operators a Move answers also name the member that restored each stream it moved, which
+// MoveLeaders moves that stream's leader off.
 type Operators struct {
 	conns     map[string]*natsgo.Conn
 	js        map[string]jetstream.JetStream
 	leaders   map[string]*bus.Client
 	placement nativeaccounts.Placement
+	restorers map[string]string
 }
 
 // Conn is the operator's connection to the store account that holds stream.
