@@ -18,9 +18,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -31,10 +29,6 @@ type tourRefusal struct {
 }
 
 var tourRefusals = map[string][]tourRefusal{
-	"GET /api/v2/deploy-runs/{id}": {
-		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
-		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
-	},
 	"GET /api/v2/source-maps/{file}": {
 		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
 	},
@@ -101,15 +95,6 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
-	},
-	"POST /api/v2/session-groups": {
-		{Name: "a blank name", Change: refusalBody("name", "  "), Code: apicode.SessionGroupInput},
-	},
-	"DELETE /api/v2/session-groups/{id}": {
-		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SessionGroupNotFound},
-	},
-	"PATCH /api/v2/session-groups/{id}": {
-		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SessionGroupNotFound},
 	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
@@ -414,23 +399,6 @@ func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) t
 	to := time.Now().UTC()
 	request.Query.Set("from", to.Add(-searchRecordsWindowMax-time.Second).Format(time.RFC3339))
 	request.Query.Set("to", to.Format(time.RFC3339))
-	return request
-}
-
-func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
-	t.Helper()
-	settings, err := delivery.GetSettings(t.Context(), tour.database.Pool)
-	if err != nil {
-		t.Fatalf("read the delivery settings: %v", err)
-	}
-	if _, err := tour.database.Pool.Exec(t.Context(), `delete from delivery_settings`); err != nil {
-		t.Fatalf("delete the delivery settings: %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
-			t.Errorf("write the delivery settings back: %v", err)
-		}
-	})
 	return request
 }
 

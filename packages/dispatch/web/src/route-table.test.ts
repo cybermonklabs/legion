@@ -45,6 +45,7 @@ const redirectFixture = [
 const expectedRedirectTargets: Readonly<Partial<Record<string, string>>> = {
   answers: buildInboxPath({ show: "done" }),
   replies: buildInboxPath({ filters: { type: ["reply"] } }),
+  delivery: buildInboxPath({}),
   "fixture-replies": buildInboxPath({ filters: { type: ["reply"] } }),
   "fixture-dismissed": buildInboxPath({ show: "done" }),
 };

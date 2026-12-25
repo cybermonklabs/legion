@@ -97,7 +97,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	if title, changed := liveMapValues(t, again, "session_titles")[named]; changed && title != "Release sender" {
 		t.Fatalf("the delta renames %s to %v, want the name it stamped kept", named, title)
 	}
-	held = requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
+	held = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, again, "")
 	if got := hubSessionTitles(t, held); got[named] != "Release sender" || got[nameless] != nameless {
 		t.Fatalf("the page holds session_titles = %v, want %s named %q and %s by its bare id", got, named, "Release sender", nameless)
 	}

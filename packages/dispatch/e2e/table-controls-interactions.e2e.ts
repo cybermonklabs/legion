@@ -28,7 +28,7 @@ import {
   resolveComment,
 } from "./api";
 import { openAskRecipients, pressMenuItem } from "./ask-card";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
@@ -64,11 +64,9 @@ import { asSession, isThreadRow, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
-import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
-import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -89,8 +87,6 @@ import {
   chipNames,
   chipsInLineAndPanel,
   cutInChipsLine,
-  DELIVERY_WINDOW,
-  focusedRowOf,
   focusOutcome,
   focusPlace,
   settledChipsLine,
@@ -1279,15 +1275,14 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): four pages, one press of each page's own controls that disables, takes away or
+// SLOW(>=2s): three pages, one press of each page's own controls that disables, takes away or
 // If this test fails because it is brittle, delete it.
-test("no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @webkit", async ({
+test("no page-own press on the project List, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(150_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = (await createIssue({ project: "CORE", title: "Rollout plan" })).key;
-  await seedDeliveryFixture();
   await createIssueArtifact(issue, {
     content: "# plan.md\n\nThe rollout plan.\n",
     name: "plan.md",
@@ -1319,10 +1314,10 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
     return ask.id;
   };
 
-  for (const [step, size] of [
+  for (const size of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
-  ].entries()) {
+  ]) {
     await page.setViewportSize(size);
     const at = `${size.width}x${size.height}`;
 
@@ -1363,14 +1358,6 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
     await expect(epicNotice).toHaveCount(0);
     await after(where, "Enter on the unanswered epic's Dismiss");
     await page.unroute("**/api/v1/issues", keyCommitted);
-
-    where = `Delivery page at ${at}`;
-    await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-    await main.getByLabel("To", { exact: true }).fill(`2024-06-0${step + 3}`);
-    await main.getByRole("button", { exact: true, name: "Apply" }).focus();
-    await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(new RegExp(`to=2024-06-0${step + 4}`));
-    await after(where, "Enter on Apply over a custom range");
 
     where = `Artifacts tab at ${at}`;
     await page.goto(`/issues/${issue}/artifacts`);
@@ -1921,7 +1908,6 @@ const PICK_LIST_GROUPS = [
   ["Agents", 2, false],
   ["Documents", 4, false],
   ["Issue properties and Settings", 6, true],
-  ["Delivery", 2, false],
 ] as const;
 
 interface PickList {
@@ -1964,9 +1950,6 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
       return seed;
     case "Agents":
       await seedAgents();
-      return seed;
-    case "Delivery":
-      await seedDeliveryFixture();
       return seed;
     case "Documents": {
       await createProject({ key: "CORE", name: "Core" });
@@ -2124,11 +2107,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const listPriority = priorityOf(main.locator(`[data-issue-row="${prioritized.issue}"]`));
   const cardPriority = priorityOf(main.locator(`[data-board-card="${prioritized.issue}"]`));
   const inboxPriority = priorityOf(paneHead);
-  const deliveryPage = `/delivery?${DELIVERY_WINDOW}&mode=list`;
-  const deliveryWindow = listTrigger(main, "Window");
-  const [windowWord, windowOption] = step === 0 ? ["84", "Last 84 days"] : ["14", "Last 14 days"];
-  const colorBy = listTrigger(main, "Color merges by");
-  const [colorWord, colorOption] = step === 0 ? ["prio", "Priority"] : ["comp", "Component"];
   return [
     {
       group: "Search",
@@ -2419,30 +2397,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       word: "op",
       left: ["OPS · Ops"],
       picked: /^OPS · Ops$/,
-    },
-    {
-      group: "Delivery",
-      name: "the Delivery page's Window",
-      reach: async () => {
-        await navigateInApp(page, deliveryPage);
-      },
-      trigger: deliveryWindow,
-      value: shown(deliveryWindow),
-      word: windowWord,
-      left: [windowOption],
-      picked: new RegExp(`^${windowOption}$`),
-    },
-    {
-      group: "Delivery",
-      name: "the Delivery page's Color merges by",
-      reach: async () => {
-        await navigateInApp(page, deliveryPage);
-      },
-      trigger: colorBy,
-      value: shown(colorBy),
-      word: colorWord,
-      left: [colorOption],
-      picked: new RegExp(`^${colorOption}$`),
     },
   ];
 }
@@ -5542,92 +5496,6 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): the Delivery page opened four times, in each view, at two widths.
-// If this test fails because it is brittle, delete it.
-test("the Delivery page reaches every facet from its row, in both views, and its list answers keys only on a focused row", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await seedDeliveryFixture();
-  await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`,
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     ) VALUES
-       ('acme/widgets', 3, 'feat: a hubot widget', 'https://github.com/acme/widgets/pull/3', 'hubot',
-        '2024-06-01T04:00:00Z', '2024-06-01T05:00:00Z', 2, 1, false, null, ARRAY['e2e-delivery-row'], false)`
-  );
-  const main = page.getByTestId("main-content");
-  const row = controlRow(main);
-  const trigger = control(row, CONTROL.panelTrigger);
-  const shown = main.getByText(/^\d+ PRs in current filter\/window$/);
-
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&author=octocat`);
-  await expect(main.getByRole("img", { name: /^Delivery timeline/ })).toBeVisible();
-  await expect(shown).toHaveText("2 PRs in current filter/window");
-  const octocat = row.getByRole("button", { exact: true, name: "Remove Author: octocat filter" });
-  await expect(octocat, "the Timeline draws no chip for ?author=").toBeVisible();
-  await expect(trigger).toHaveText("Filter · 1");
-  await octocat.click();
-  await expect(shown).toHaveText("3 PRs in current filter/window");
-  await expect(page).not.toHaveURL(/[?&]author=/);
-  await expect(trigger).toHaveText("Filter");
-
-  const panel = await openFilterPanel(page, main);
-  for (const facet of [
-    "Repository",
-    "Session",
-    "Priority",
-    "Component",
-    "Issue",
-    "Parent agent",
-    "Author",
-    "Rework",
-    "Deployed",
-  ]) {
-    await expect(
-      panel.getByRole("button", { name: new RegExp(`^${facet}: `) }),
-      `the Timeline's panel offers no ${facet}`
-    ).toHaveCount(1);
-  }
-  await closeControlPanel(main);
-
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  const prs = page.locator("tbody tr[data-pr-row]");
-  await expect(prs).toHaveCount(3);
-  await main.getByRole("button", { exact: true, name: "Filter Author" }).click();
-  await page
-    .getByRole("listbox", { name: "Author options" })
-    .getByRole("option", { name: /^hubot/ })
-    .click();
-  await page.keyboard.press("Escape");
-  await expect(prs).toHaveCount(1);
-  const hubot = row.getByRole("button", { exact: true, name: "Remove Author: hubot filter" });
-  await expect(hubot, "the List draws no chip for its Author column's filter").toBeVisible();
-  await expect(trigger).toHaveText("Filter · 1");
-  await hubot.click();
-  await expect(prs).toHaveCount(3);
-  await expect(main.getByRole("button", { exact: true, name: "Filter Author" })).toBeVisible();
-
-  await page.setViewportSize({ height: 768, width: 1024 });
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  await expect(prs).toHaveCount(3);
-  await focusThePage(page);
-  expect(await page.evaluate(() => window.scrollY)).toBe(0);
-  await page.keyboard.press("ArrowDown");
-  expect(
-    await focusedRowOf(page, "data-pr-row"),
-    "ArrowDown with the focus on the body put it in a row"
-  ).toBeNull();
-  await expect
-    .poll(() => page.evaluate(() => window.scrollY), {
-      message: "ArrowDown with the focus on the body did not scroll the page",
-    })
-    .toBeGreaterThan(0);
-});
-
 // If this test fails because it is brittle, delete it.
 test("a column filter is visible and removable from the row even while its column is hidden", async ({
   page,
@@ -5726,7 +5594,7 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   page,
 }) => {
   test.setTimeout(120_000);
-  await seedDeliveryFixture();
+  await seedDeliverySettings();
   await seedFakeGithub({
     "acme/widgets": {
       actions: "read",

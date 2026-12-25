@@ -14,7 +14,7 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { blockId } from "./editor";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
@@ -600,14 +600,7 @@ export async function seedReviewRoutes({
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
 
-  await seedDeliveryFixture();
-  await seedPipelineRows();
-
-  await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
-  );
+  await seedDeliverySettings();
 
   const requirements = await createIssueArtifact(issue, {
     content: REQUIREMENTS,
@@ -699,7 +692,6 @@ Each page is read once it is drawn.
 
   return {
     broadcast: workspace.broadcast.id,
-    deliveryQuery: TIMELINE_FIXTURE_QUERY,
     issue,
     issueArtifactSlug: requirements.artifact.slug,
     machine: firstMachine(),

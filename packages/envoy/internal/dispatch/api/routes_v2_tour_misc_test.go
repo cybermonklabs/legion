@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -29,12 +28,6 @@ func miscTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	asAlice := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
 		return func(*testing.T, *routeTour) tourRequest { return tourRequest{Query: query, As: alice} }
-	}
-	groupMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SessionGroupNotFound}}
-	onGroup := func(body any) func(*testing.T, *routeTour) tourRequest {
-		return func(t *testing.T, tour *routeTour) tourRequest {
-			return tourRequest{Path: map[string]string{"id": tour.sessionGroup(t)}, Body: body, As: alice}
-		}
 	}
 	window := func() (string, string) {
 		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
@@ -298,32 +291,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
-				return tourRequest{Body: map[string]any{
-					"name": "tour group " + uuid.NewString(), "sessions": []string{"session-tour-" + uuid.NewString()},
-				}, As: alice}
-			},
-		},
-		{
-			Method: http.MethodDelete, Pattern: "/session-groups/{id}", Status: http.StatusNoContent,
-			Setup: onGroup(nil), Missing: groupMissing,
-		},
-		{
-			Method: http.MethodPatch, Pattern: "/session-groups/{id}", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return onGroup(map[string]any{"name": "tour group " + uuid.NewString()})(t, tour)
-			},
-			Missing: groupMissing,
-		},
-		{
-			Method: http.MethodGet, Pattern: "/deploy-runs/{id}", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"id": tour.deployRun(t)}, As: alice}
-			},
-			Missing: []tourMissing{{Param: "id", Value: "999999", Code: apicode.DeployRunNotFound}},
-		},
-		{
 			Method: http.MethodPost, Pattern: "/markdown-round-trips", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"markdown": "1. one\n1. two\n"}, As: alice}
@@ -417,17 +384,6 @@ func (tour *routeTour) goingRun(t *testing.T) string {
 	return decodeBody[struct{ ID string }](t, created).ID
 }
 
-func (tour *routeTour) sessionGroup(t *testing.T) string {
-	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
-		"name": "tour group " + uuid.NewString(), "sessions": []string{"session-tour-" + uuid.NewString()},
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create a session group: %d %s", created.Code, created.Body.String())
-	}
-	return decodeBody[delivery.SessionGroup](t, created).ID
-}
-
 func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
 	tour.issue(t)
@@ -443,36 +399,7 @@ func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	return answer.SearchID, answer.Items[0]
 }
 
-const tourDeployRun = 7
-
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
-
-func (tour *routeTour) deployRun(t *testing.T) string {
-	t.Helper()
-	ctx := t.Context()
-	if _, err := delivery.PutSettings(ctx, tour.database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "tour"}); err != nil {
-		t.Fatalf("configure delivery: %v", err)
-	}
-	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	if err := delivery.UpsertRun(ctx, tour.database.Pool, delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: tourDeployRun, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "abc",
-		HeadCommitAt: start, StartedAt: start, URL: "https://github.com/acme/widgets/actions/runs/7",
-		HeadBranch: new("main"), Event: new("push"),
-	}); err != nil {
-		t.Fatalf("record a deploy run: %v", err)
-	}
-	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, nil, []delivery.DeliveryRunJob{{
-		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
-		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
-	}}, delivery.ListedAfterEnd(nil)); err != nil {
-		t.Fatalf("record the run's job: %v", err)
-	}
-	return "7"
-}
 
 func searchedIssues(results []displaymodel.SearchResult) []string {
 	var keys []string

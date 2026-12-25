@@ -6766,47 +6766,6 @@ func TestClaimAndAnswerTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
 	}
 }
 
-const misconfiguredRun = int64(38041790209)
-
-func TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	pair := newPair(t)
-	seedDeliverySettings(t, pair.database)
-	ctx := context.Background()
-	start := time.Date(2026, 10, 10, 9, 47, 17, 0, time.UTC)
-	success := delivery.DeliveryRunConclusionSuccess
-	run := strconv.FormatInt(misconfiguredRun, 10)
-	if err := delivery.UpsertRun(ctx, pair.database.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: misconfiguredRun, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + run,
-		HeadCommitAt: start.Add(-time.Hour), StartedAt: start, CompletedAt: new(start.Add(15 * time.Minute)), Conclusion: &success,
-		URL: "https://github.com/acme/deploy/actions/runs/" + run, HeadBranch: new("main"), Event: new("workflow_dispatch"),
-	}); err != nil {
-		t.Fatalf("seed the run: %v", err)
-	}
-	if err := delivery.UpsertRunJobs(ctx, pair.database.Pool, "acme/deploy", misconfiguredRun, nil, []delivery.DeliveryRunJob{{
-		Repo: "acme/deploy", RunID: misconfiguredRun, Name: "prod-apply / prod-apply",
-		Conclusion: new(delivery.DeliveryJobConclusionSuccess), CompletedAt: new(start.Add(10 * time.Minute)),
-	}}, delivery.ListedAfterEnd(nil)); err != nil {
-		t.Fatalf("seed the run's job: %v", err)
-	}
-	pair.start(t, nil)
-
-	const timeline = "/api/v1/delivery/timeline?from=2026-10-10T00:00:00Z&to=2026-10-11T00:00:00Z"
-	read := []string{`msg="dispatch: request"`, "route=/api/v1/delivery/timeline", "status=200"}
-	pair.a.call(t, http.MethodGet, timeline, "", http.StatusOK)
-	pair.a.waitForLog(t, 10*time.Second, read...)
-	pair.b.call(t, http.MethodGet, timeline, "", http.StatusOK)
-	pair.b.waitForLog(t, 10*time.Second, read...)
-
-	warning := []string{"no job matching the configured production_job_names", "run_id=" + run}
-	onA, onB := pair.a.logLines(warning...), pair.b.logLines(warning...)
-	if len(onA)+len(onB) != 1 {
-		t.Fatalf("warnings for run %s: %d on A, %d on B, want one between them:\nA:\n%s\nB:\n%s",
-			run, len(onA), len(onB), strings.Join(onA, "\n"), strings.Join(onB, "\n"))
-	}
-}
-
 type architectureGitHub struct {
 	server      *httptest.Server
 	held        chan struct{}

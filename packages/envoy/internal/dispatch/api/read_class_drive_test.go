@@ -37,7 +37,6 @@ type rowDrive struct {
 	credential      *credentialAnswer
 	expiredLink     bool
 	stored          string
-	sendAfter       []string
 }
 
 func statementOf(pattern string) *regexp.Regexp {
@@ -137,8 +136,6 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
 	},
-	"GET /api/v1/delivery/runs/{id}": {target: "/api/v1/delivery/runs/$pipelineRun",
-		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/" + driveWindowRepo + "/tail",
 		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
 		volatile:  []volatileMember{{"made_at", readTime}}},
@@ -364,20 +361,6 @@ var getWriteDrives = map[string]rowDrive{
 		target:    "/api/v1/agents/pods?id=" + driveSession,
 		statement: statementOf(`\binsert\s+into\s+podview_metric_cache\b`),
 		stored:    "select count(*) from podview_metric_cache where session_id = '" + driveSession + "'",
-	},
-	"GET /api/v1/delivery/timeline": {
-		target: "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",
-		stored: "select count(*) from delivery_run_warnings where run_id = $timelineRun",
-	},
-	"GET /api/v1/delivery/measures": {
-		target:    "/api/v1/delivery/measures?from=$measuresFrom&to=$measuresTo",
-		stored:    "select count(*) from delivery_run_warnings where run_id = $measuresRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline"},
-	},
-	"GET /api/v1/delivery/pipeline": {
-		target:    "/api/v1/delivery/pipeline?at=$pipelineAt",
-		stored:    "select count(*) from delivery_run_warnings where run_id = $pipelineRun",
-		sendAfter: []string{"GET /api/v1/delivery/timeline", "GET /api/v1/delivery/measures"},
 	},
 	"GET /api/v1/going/requests/{id}/stream": {
 		target: "/api/v1/going/requests/$going/stream",
@@ -826,16 +809,13 @@ func statementList(statements []drivenStatement) string {
 // TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
 // sent with a writing token, the golden machine-login answer with the project scope person and no
 // read, makes the write its WriteNote names: the going stream stores the end frame of a run past
-// its deadline in going_events, and each delivery read inserts delivery_run_warnings for the
-// deploy run with no production job that is its own. It runs on the drive rig (newDriveRig) with
+// its deadline in going_events. It runs on the drive rig (newDriveRig) with
 // only the state those writes read (driveWorld.seedWrites), not the whole seeded store. Each is
 // sent in a window as the reads are, which must hold that write, and the store must hold none of
-// the row's rows before it and one after. Each row runs after the rows its drive's sendAfter
-// names, the order getWriteDrives's runs need (sendOrder), and otherwise in the table's order.
+// the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesState)
-	rows = sendOrder(t, rows, drives)
 	worlds := map[string]*driveWorld{}
 	stored := func(t *testing.T, world *driveWorld, drive rowDrive) int {
 		t.Helper()
@@ -872,33 +852,4 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			}
 		})
 	}
-}
-
-func sendOrder(t *testing.T, rows []string, drives map[string]rowDrive) []string {
-	t.Helper()
-	sent := map[string]bool{}
-	order := make([]string, 0, len(rows))
-	for len(order) < len(rows) {
-		placed := false
-		for _, name := range rows {
-			if sent[name] {
-				continue
-			}
-			ready := true
-			for _, before := range drives[name].sendAfter {
-				if _, row := drives[before]; !row {
-					t.Fatalf("%s is to be sent after %s, which is no row of its class", name, before)
-				}
-				ready = ready && sent[before]
-			}
-			if ready {
-				sent[name], placed = true, true
-				order = append(order, name)
-			}
-		}
-		if !placed {
-			t.Fatalf("the drives' sendAfter orders none of %v first", rows)
-		}
-	}
-	return order
 }

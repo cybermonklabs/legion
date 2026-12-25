@@ -32,7 +32,6 @@ export const ROUTE_LOADERS = {
   "project-document": () =>
     import("./features/document/DocumentPage").then((module) => module.DocumentPage),
   settings: () => import("./features/settings/SettingsPage").then((module) => module.SettingsPage),
-  delivery: () => import("./features/delivery/DeliveryPage").then((module) => module.DeliveryPage),
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
@@ -102,6 +101,7 @@ export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   inbox: InboxPage,
   answers: RouteRedirect,
   replies: RouteRedirect,
+  delivery: RouteRedirect,
   "agent-live": LiveViewRoute,
   "machine-login": MachineLoginRoute,
   "not-found": NotFoundPage,

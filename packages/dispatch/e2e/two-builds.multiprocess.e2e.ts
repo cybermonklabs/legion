@@ -31,7 +31,7 @@ import {
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
@@ -247,7 +247,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     "replay"
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
-  await seedDeliveryFixture();
+  await seedDeliverySettings();
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -278,8 +278,6 @@ function issueHeading(page: Page, name: string): Locator {
 function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
-
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
@@ -581,13 +579,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
-      loads: ["echarts"],
       route: "/delivery",
       shows: (page) => [
-        heading(page, "Delivery timeline"),
-        page.getByTestId("delivery-chart").locator("canvas").first(),
+        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
       ],
-      url: `/delivery?${deliveryWindow}`,
+      url: "/delivery",
     },
     {
       route: "*",

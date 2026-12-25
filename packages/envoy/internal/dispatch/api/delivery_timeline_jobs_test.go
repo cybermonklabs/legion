@@ -25,7 +25,7 @@ type timelineJobsRun struct {
 
 func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	_, database, deps := newTestServer(t, testServerOptions{})
 	pool := database.Pool
 	fixture := deliverytest.Seed(t, pool, deliveryseed.Spec{})
 	ctx := t.Context()
@@ -136,7 +136,7 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 			t.Fatalf("%d days: the timeline from the jobs read differs from the timeline from every job outside runs[]", days)
 		}
 		window := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}.Encode()
-		assertSameTree(t, strconv.Itoa(days)+" days", asJSONTree(t, getRaw(t, handler, "/api/v1/delivery/timeline?"+window)), asJSONTree(t, gotBody))
+		assertSameTree(t, strconv.Itoa(days)+" days", asJSONTree(t, readDeliveryBody(t, database, "timeline", window)), asJSONTree(t, gotBody))
 
 		for _, run := range added {
 			index := slices.IndexFunc(want.Runs, func(view delivery.DeliveryRunView) bool { return view.ID == run.id })

@@ -2,7 +2,6 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
@@ -26,7 +25,6 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
-  DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
@@ -509,7 +507,6 @@ const GITHUB = {
 } as const;
 
 interface DeliveryLiveBodies {
-  readonly timeline: DeliveryTimelineWithMeasures;
   readonly legion_issue: LegionIssueResponse;
 }
 
@@ -523,20 +520,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 }
 
 export { GITHUB, LIVE, subscribeLive };
-
-export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "timeline", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
-export const deliveryRunQuery = (id: number) =>
-  queryOptions({
-    queryKey: ["delivery", "run", id],
-    queryFn: () => api.getDeliveryRun(id),
-  });
 
 export const deliverySettingsQuery = () =>
   queryOptions({

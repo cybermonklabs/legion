@@ -1031,15 +1031,6 @@ type server struct {
 	serverSessionsState
 }
 
-// warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
-// production job names and optional apply step.
-type warnedProductionRun struct {
-	repo      string
-	runID     int64
-	jobNames  string
-	applyStep string
-}
-
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
 // several statements at once queues them in one batch on it (loadArtifactDetails,

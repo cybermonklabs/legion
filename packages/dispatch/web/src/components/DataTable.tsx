@@ -45,8 +45,6 @@ import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
 
-export { flexRender };
-
 export const WINDOW_OVERSCAN = 12;
 
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();

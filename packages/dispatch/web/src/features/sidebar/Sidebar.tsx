@@ -329,15 +329,6 @@ export function Sidebar({
               }
               to={PRIORITIES_PATH}
             />
-            <RailRow
-              badge={undefined}
-              detail="Deploys, merges, and pipeline failures"
-              detailUnder
-              label="Delivery"
-              onNavigate={onNavigate}
-              selected={location.pathname === "/delivery"}
-              to="/delivery"
-            />
           </ul>
         </section>
         {pinned.data.length === 0 ? null : (

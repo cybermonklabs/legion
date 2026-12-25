@@ -12,15 +12,15 @@ import (
 // read of session_titles_pkey (migration 20261117100008) for the whole list, and no row for a
 // session that has none. It reads no events. Each title used to be resolved out of events on
 // every page read: the read before cybermonklabs/legion#3517, a `distinct on` that sorted every
-// event of the listed sessions, cost 42 to 133 ms a paint of the Delivery page over three
+// event of the listed sessions, cost 42 to 133 ms a read of the delivery timeline over three
 // projects and 812,386 events (dispatch://INFRA-2916, R13), and #3517's ordered read a session of
 // events_session_actor_created_at_idx, which has no measurement at that size, still read events
 // on each one. The table is written where the title is stamped instead (20261117100015's
 // trigger). The plan test of this package holds the read there (session_titles_plan_test.go).
 const ResolveSessionTitlesQuery = `select session_id, title from session_titles where session_id = any($1)`
 
-// ResolveSessionTitles answers the newest title each session stamped, which the Delivery page
-// shows a session by (LEGION-567): a subagent's own commit trailer carries no parent-session
+// ResolveSessionTitles answers the newest title each session stamped, which the delivery
+// timeline shows a session by (LEGION-567): a subagent's own commit trailer carries no parent-session
 // reference, so a pull request's Parent agent is the first session its Omp-Session trailers name,
 // shown by that title, unless a session group holds it (ParentAgents, parent_agent.go; LEGION-682).
 //

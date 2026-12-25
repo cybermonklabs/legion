@@ -598,7 +598,6 @@ var (
 	RoleHolderNotProven      = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden)
 	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
 	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
-	RunIDInput               = both("RUN_ID_INPUT", http.StatusBadRequest)
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
 	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
@@ -607,15 +606,10 @@ var (
 	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
 	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
 	// time reads none of this table and is never refused with it.
-	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
-	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
-	SessionGroupNameIsSessionTitle = both("SESSION_GROUP_NAME_IS_SESSION_TITLE", http.StatusConflict)
-	SessionGroupNameTaken          = both("SESSION_GROUP_NAME_TAKEN", http.StatusConflict)
-	SessionIDInput                 = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionInGroup                 = both("SESSION_IN_GROUP", http.StatusConflict)
-	SessionRequired                = both("SESSION_REQUIRED", http.StatusBadRequest)
+	SearchItemsNotFilled = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
+	SearchTimeout        = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput       = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionRequired      = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
@@ -935,18 +929,6 @@ var (
 	// ID declaration names this refusal. /api/v1 uses the same name as [TargetNotFound];
 	// /api/v2 names the object in the path.
 	BlockNotFound = renamed("TARGET_NOT_FOUND", http.StatusNotFound, "BLOCK_NOT_FOUND")
-
-	// SessionGroupNotFound is a session group's {id} that names no group, and a group gone before
-	// the write that read it could make it (delivery.ErrSessionGroupNotFound). /api/v1 answers
-	// as it answers a row nothing holds (NOT_FOUND); /api/v2 names the group, the object its
-	// path names (dispatch://INFRA-4071/spec R7).
-	SessionGroupNotFound = renamed("NOT_FOUND", http.StatusNotFound, "SESSION_GROUP_NOT_FOUND")
-
-	// DeployRunNotFound is a deploy run's {id} (GET /api/v2/deploy-runs/{id}) that names no run of
-	// the deployment's deploy repository Dispatch holds. /api/v1 answers it as it answers a row
-	// nothing holds (NOT_FOUND); /api/v2 names the run, the object its path names
-	// (dispatch://INFRA-4071/spec R7).
-	DeployRunNotFound = renamed("NOT_FOUND", http.StatusNotFound, "DEPLOY_RUN_NOT_FOUND")
 
 	// AskClosed is a first answer to an ask somebody has already answered (transitionAskTx),
 	// which /api/v1 answered under a code of its own. /api/v2 answers it as it answers another

@@ -43,7 +43,6 @@ func init() {
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
-	copyRead("/deploy-runs/{id}", "/delivery/runs/{id}", "/deploy-runs/$pipelineRun")
 	copyRead("/events", "/events/log", "/events?after=0")
 	copyRead("/going-actions", strings.TrimPrefix(goingCataloguePath, "/api/v1"), "/going-actions")
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
@@ -143,11 +142,9 @@ func init() {
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
 	}
 
-	for _, pattern := range []string{"/agents/pods", "/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
-		drive := getWriteDrives["GET /api/v1"+pattern]
-		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
-		getWriteDrives["GET /api/v2"+pattern] = drive
-	}
+	pods := getWriteDrives["GET /api/v1/agents/pods"]
+	pods.target = strings.Replace(pods.target, "/api/v1", "/api/v2", 1)
+	getWriteDrives["GET /api/v2/agents/pods"] = pods
 	going := getWriteDrives["GET /api/v1/going/requests/{id}/stream"]
 	going.target = "/api/v2/going-requests/$going/stream"
 	getWriteDrives["GET /api/v2/going-requests/{id}/stream"] = going
