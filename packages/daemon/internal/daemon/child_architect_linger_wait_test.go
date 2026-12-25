@@ -22,7 +22,7 @@ func TestAChildsStartQueuedBeforeItsRootsParkDoesNothingAndOnlyTheChildsOwnTodoR
 		name   string
 		before func(*childArchitectRig)
 	}{
-		{"a child set to todo before the park", func(rig *childArchitectRig) { rig.written("release", childAt("todo", 2)) }},
+		{"a child set to todo before the park", func(rig *childArchitectRig) { rig.personMoves("child-todo", childAt("todo", 2)) }},
 		{"a request's next change before the park", startTheRequestedChange},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

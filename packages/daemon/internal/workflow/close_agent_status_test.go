@@ -21,7 +21,7 @@ func TestDispatchCanParkAChildWithoutADaemonSetback(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Implementing, "in_progress")
-			seedRunClaim(t, rig.pool, waitRoot, claim.RoleImplementer, 1, "working", "", "session-implementer")
+			seedRunClaim(t, rig.pool, waitRoot, claim.RoleImplementer, 1, "working", "session-implementer")
 			before := "in_progress"
 			if merged {
 				rig.seedChild(waitChild, phase.Merging, "retro")

@@ -39,7 +39,7 @@ func TestAHeldStartOfAClaimTakesNoWorkRightAfterAStop(t *testing.T) {
 				t.Fatalf("create the architect of %s: %v", parent, err)
 			}
 			token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
+			rig.personMoves("child-todo", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
 			rig.drain()
 			rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")

@@ -1835,8 +1835,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			}
 			if !m.claim.ProcessEndedAt().IsZero() {
 				m.claim.Start = StartWork{}
-				m.claim.RetireNoStop = true
-				return errors.Join(err, m.retire(ctx, noEnd, releaseOwed, 0))
+				return errors.Join(err, m.ended(ctx, exitEnd, releaseAfter))
 			}
 			return err
 		}

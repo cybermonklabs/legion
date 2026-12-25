@@ -1388,13 +1388,14 @@ func TestOutboxReturnsReportOnlyToItsClaimLaunch(t *testing.T) {
 		t.Fatal("the original session received no returned-report notice")
 	}
 	const replacement = "ses-replaced"
+	if err := machine.Handle(t.Context(), supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+		t.Fatalf("ask for a fresh session of the original: %v", err)
+	}
+	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
-		supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator},
-		supervise.RequestForgetSession{Claim: token, Session: held.Session, By: supervise.SuspendedByOperator},
-		supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator},
-		supervise.RequestRegister{Claim: token, Generation: held.Generation + 1, Session: replacement,
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: replacement,
 			SessionFile: "/sessions/replacement.jsonl", PluginContract: held.PluginContract},
-		supervise.RequestReady{Claim: token, Generation: held.Generation + 1, Session: replacement},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: replacement},
 	} {
 		if err := machine.Handle(t.Context(), ev); err != nil {
 			t.Fatalf("replace the original session (%T): %v", ev, err)
@@ -1527,8 +1528,8 @@ func TestReportDispositionReconsidersADeadWorkersRelaunch(t *testing.T) {
 				t.Fatalf("runtime resumed %d times after disposition, want %d (claim state %s)", got, tc.wantResume, machine.Claim().State)
 			}
 			if tc.wantResume == 0 {
-				if c := machine.Claim(); c.State != supervise.StateRetired || c.Locator != nil {
-					t.Fatalf("a claim with no remaining work is %s with process %+v, want retired without a process", c.State, c.Locator)
+				if c := machine.Claim(); c.State != supervise.StateQueued || c.Locator != nil {
+					t.Fatalf("a claim with no remaining work is %s with process %+v, want queued without a process", c.State, c.Locator)
 				}
 			}
 		})

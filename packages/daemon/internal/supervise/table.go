@@ -840,7 +840,7 @@ func fillTable(t *builder) {
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 
 	t.row(onReportSettled, "a report settled: reconsider the launch that waited for it", relaunchAfterReport,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, slices.Concat(live, processless)...)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, slices.Concat(live, processless)...)
 
 	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
