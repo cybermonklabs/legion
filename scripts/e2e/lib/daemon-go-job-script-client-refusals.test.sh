@@ -4,54 +4,12 @@ set -euo pipefail
 lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source-path=SCRIPTDIR source=daemon-go-job-fakes.sh
 . "$lib/daemon-go-job-fakes.sh"
-daemon_go_fakes daemon-go-job-script-client
+daemon_go_fakes daemon-go-job-script-client-refusals
 daemon_go_script_repo
-mapfile -t guards < <(grep -o 'script:scripts/e2e/[A-Za-z0-9_][A-Za-z0-9_.-]*[.]sh' "$e2e/docs/daemon-go-job.md" | sort -u)
-for guard in "${guards[@]}"; do
-  name=$(basename "$guard" .sh)
-  printf '#!/usr/bin/env bash\n' >"$repo/scripts/e2e/$name.sh"
-  cp "$e2e/docs/$name.md" "$repo/scripts/e2e/docs/$name.md"
-done
 daemon_go_commit
 daemon_go_settings "$scratch/settings.json"
 base=cd99d1b266d76f2a70d85011d826b839708d2be0
 other=0123456789abcdef0123456789abcdef01234567
-
-expect 'daemon-go-job.md names a script the Job runs' "$([ "${#guards[@]}" -gt 0 ] && echo named || echo 'none named')" named
-for guard in "${guards[@]}"; do
-  name=$(basename "$guard" .sh)
-  submit "documented-$name" --step "$guard"
-  expect "$guard, which daemon-go-job.md runs: the client reads the tools of its doc" "$status" 0
-  [ "$status" = 0 ] || cat "$scratch/documented-$name.log" >&2
-  expect "$guard, which daemon-go-job.md runs: its doc names a tool" \
-    "$(jq '.steps[0].tools | length > 0' "$scratch/documented-$name/config.json" 2>/dev/null)" true
-done
-
-submit script-only --step 'script:scripts/e2e/guard.sh' --env RESULTS_MANY_HEADS_BASELINE=abc --build-dispatch "DISPATCH_BIN=$base"
-expect 'a script step: the client renders the Job' "$status" 0
-expect "a script step: the step names the script, the script as its one result, and each tool of its doc's Tools: line once" \
-  "$(jq -c .steps "$scratch/script-only/config.json")" \
-  '[{"script":"scripts/e2e/guard.sh","tests":["scripts/e2e/guard.sh"],"tools":["go","bun","curl","pg_dump"]}]'
-expect 'a script step: the configuration names each server the Job builds' \
-  "$(jq -c .build_dispatch "$scratch/script-only/config.json")" "[{\"name\":\"DISPATCH_BIN\",\"commit\":\"$base\"}]"
-expect 'a script step: Bazel is asked about no Go package' "$(grep -c '//mod:' "$FAKE_CALLS/bazel-query" || true)" 0
-expect '--env takes a name without the LEGION_ prefix' "$(jq -r .env.RESULTS_MANY_HEADS_BASELINE "$scratch/script-only/config.json")" abc
-expect "--env's name is not in the container's environment, which the Job's bootstrap reads" \
-  "$(grep -c 'RESULTS_MANY_HEADS_BASELINE' "$scratch/script-only/job.yaml" || true)" 0
-
-submit go-then-script --step 'mod:.:TestA' --step 'script:scripts/e2e/proof.sh'
-expect 'a Go step, then a script step: the client renders the Job' "$status" 0
-expect 'a Go step, then a script step: the Job keeps their order' \
-  "$(jq -c '[.steps[] | .dir // .script]' "$scratch/go-then-script/config.json")" '["mod","scripts/e2e/proof.sh"]'
-expect 'a Go step beside a script step: Bazel is asked about its package' \
-  "$(grep -qF '//mod:*' "$FAKE_CALLS/bazel-query" && echo asked || echo 'not asked')" asked
-expect "a script step: the tools of its doc's Tools: line" "$(jq -c '.steps[1].tools' "$scratch/go-then-script/config.json")" '["git","tar"]'
-expect 'a Go step: the configuration names no server to build' "$(jq -c .build_dispatch "$scratch/go-then-script/config.json")" '[]'
-
-submit script-then-go --step 'script:scripts/e2e/proof.sh' --step 'mod:.:TestA'
-expect 'a script step, then a Go step: the client renders the Job' "$status" 0
-expect 'a script step, then a Go step: the Job keeps their order' \
-  "$(jq -c '[.steps[] | .dir // .script]' "$scratch/script-then-go/config.json")" '["scripts/e2e/proof.sh","mod"]'
 
 refused 'a script outside scripts/e2e' 'script:mod/run.sh' --step 'script:mod/run.sh'
 refused 'a script path that climbs out of scripts/e2e' 'script:scripts/e2e/../../mod/run.sh' --step 'script:scripts/e2e/../../mod/run.sh'

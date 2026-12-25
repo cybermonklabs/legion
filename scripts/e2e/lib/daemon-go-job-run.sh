@@ -316,12 +316,16 @@ daemon_go_script_step() {
   printf '%s\t%s\t%s\t%s\n' "$script" "$result" script 0 >"$out/step-$n.verdict"
 }
 
-daemon_go_step_record() {
-  local n=$1 code=$2 check=$3 ran=$4 ci_only=$5 out=$6 destination=$7 scratch=$8 name result where subtest_count
-  jq -cn --argjson step "$n" --argjson code "$code" --argjson check "$check" --argjson ran "$ran" --argjson ci_only "$ci_only" \
-    '{step: $step, code: $code, check: $check, ran: $ran, ci_only: $ci_only}' >>"$scratch/step-records.ndjson" || return 3
+daemon_go_step_logs() {
+  local n=$1 out=$2 destination=$3
   gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log" || return 3
   gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log" || return 3
+}
+
+daemon_go_step_record() {
+  local n=$1 code=$2 check=$3 ran=$4 ci_only=$5 out=$6 scratch=$7 name result where subtest_count
+  jq -cn --argjson step "$n" --argjson code "$code" --argjson check "$check" --argjson ran "$ran" --argjson ci_only "$ci_only" \
+    '{step: $step, code: $code, check: $check, ran: $ran, ci_only: $ci_only}' >>"$scratch/step-records.ndjson" || return 3
   while IFS=$'\t' read -r name result where subtest_count; do
     printf '%s\t%s\t%s\t%s\n' "$n" "$name" "$result" "$where" >>"$scratch/verdict-rows.tsv" || return 3
     [ "$subtest_count" -eq 0 ] || printf '%s\t%s\t%s\n' "$n" "$name" "$subtest_count" >>"$scratch/subtest-skips.tsv" || return 3
@@ -410,8 +414,9 @@ daemon_go_main() {
     fi
   fi
   local whole check
-  local -a caller_env=()
+  local -a caller_env=() step_env=()
   mapfile -d '' -t caller_env < <(jq -j '(.env // {}) | to_entries[] | "\(.key)=\(.value)\u0000"' "$config")
+  step_env=(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${caller_env[@]}")
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
   : >"$scratch/step-records.ndjson"
@@ -442,7 +447,8 @@ daemon_go_main() {
     n=$((n + 1))
     if jq -e '.script != null' <<<"$step" >/dev/null; then
       daemon_go_script_step "$n" "$step" "$dsn" "$scratch" "$out" "$script_path" "${caller_env[@]}" "${dispatch_env[@]}" || return 3
-      daemon_go_step_record "$n" "$status" null "$step" '{}' "$out" "$destination" "$scratch" || return 3
+      daemon_go_step_logs "$n" "$out" "$destination" || return 3
+      daemon_go_step_record "$n" "$status" null "$step" '{}' "$out" "$scratch" || return 3
       continue
     fi
     dir=$(jq -r '.dir' <<<"$step")
@@ -481,8 +487,8 @@ daemon_go_main() {
     whole=$(jq -r '.whole_package // false' <<<"$step")
     step_status=0
     if [ "$whole" = true ]; then
-      if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${caller_env[@]}" "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+      if ! listing=$("${step_env[@]}" \
+        "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
@@ -516,13 +522,12 @@ daemon_go_main() {
         local -a skip=()
         skip_pattern=$(jq -r --slurpfile ci_only <(printf '%s' "$ci_only") '. + ($ci_only[0] | keys) | join("|")' <<<"$pg_names")
         [ -z "$skip_pattern" ] || skip=(-skip "^($skip_pattern)\$")
-        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${caller_env[@]}" "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+        daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
+          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
       fi
       if [ -n "$pg_pattern" ]; then
-        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT \
-          "${caller_env[@]}" DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
+        daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
           "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
         [ "$status" -eq 0 ] || step_status=$status
       fi
@@ -534,8 +539,8 @@ daemon_go_main() {
         pattern=$(jq -r '.tests | join("|")' <<<"$invocation")
         mapfile -t group_packages < <(jq -r '.packages[]' <<<"$invocation")
         daemon_go_database_env "$(jq -r '.database' <<<"$invocation")" "$bun_dsn" database || return 3
-        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${caller_env[@]}" "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
+        daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
+          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
         [ "$status" -eq 0 ] || step_status=$status
       done <<<"$invocations"
     fi
@@ -548,10 +553,11 @@ daemon_go_main() {
     else
       check=null
     fi
+    daemon_go_step_logs "$n" "$out" "$destination" || return 3
     daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" "$ci_only" > "$out/step-$n.verdict" || return 3
     daemon_go_step_record "$n" "$step_status" "$check" \
       "$(jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step")" "$ci_only" \
-      "$out" "$destination" "$scratch" || return 3
+      "$out" "$scratch" || return 3
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
   local fixture_notice=''

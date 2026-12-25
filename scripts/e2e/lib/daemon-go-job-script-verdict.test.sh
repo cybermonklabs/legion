@@ -5,23 +5,9 @@ lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source-path=SCRIPTDIR source=daemon-go-job-fakes.sh
 . "$lib/daemon-go-job-fakes.sh"
 daemon_go_fakes daemon-go-job-script-verdict
-daemon_go_script_repo
-daemon_go_commit
-daemon_go_settings "$scratch/settings.json"
-base=cd99d1b266d76f2a70d85011d826b839708d2be0
-server_sha=$(printf 'a built server\n' | sha256sum | cut -d ' ' -f1)
-
-script_run() {
-  local name=$1
-  daemon_go_pod "$2" $'1\tscripts/e2e/guard.sh\tPASS\tscript' $'2\tscripts/e2e/proof.sh\tFAIL\tscript'
-  mkdir -p "$FAKE_POD/artifacts/step-1"
-  printf 'evidence\n' >"$FAKE_POD/artifacts/step-1/evidence.tgz"
-  status=0
-  TMPDIR="$scratch/tmp" client --out "$scratch/$name" --step 'script:scripts/e2e/guard.sh' --step 'script:scripts/e2e/proof.sh' \
-    --build-dispatch "DISPATCH_BIN=$base" >"$scratch/$name.log" 2>&1 || status=$?
-}
-built() { jq -cn --argjson rows "$1" '{step_exit_codes: [0, 1], build_dispatch: $rows}'; }
-row=$(jq -cn --arg commit "$base" --arg sha "$server_sha" '{name: "DISPATCH_BIN", commit: $commit, sha256: $sha}')
+# shellcheck source-path=SCRIPTDIR source=daemon-go-job-verdict-fakes.sh
+. "$lib/daemon-go-job-verdict-fakes.sh"
+daemon_go_verdict_fixture
 
 script_run ran "$(built "[$row]")"
 expect 'two script steps, the second failing: the client exits 1' "$status" 1
@@ -40,11 +26,5 @@ expect 'a script step that left its evidence archive: the client names none miss
 
 script_run unbuilt "$(built '[]')"
 expect 'a run.json that records no build the Job was asked for: the client has no verdict' "$status" 3
-script_run unhashed "$(built "[$(jq -c '.sha256 = ""' <<<"$row")]")"
-expect 'a run.json that records a build without its SHA-256: the client has no verdict' "$status" 3
-script_run extra "$(built "[$row, {\"name\": \"OTHER_BIN\", \"commit\": \"$base\"}]")"
-expect 'a run.json that records a build the Job was not asked for: the client has no verdict' "$status" 3
-expect 'a run.json that records a build the Job was not asked for: the client prints no line for it' \
-  "$(grep -c 'BUILD-DISPATCH OTHER_BIN' "$scratch/extra.log" || true)" 0
 
 exit "$failed"

@@ -78,9 +78,9 @@ tool_harness_test(
 )
 
 tool_harness_test(
-    name = "daemon_go_job_script_client_test",
+    name = "daemon_go_job_script_client_guards_test",
     size = "small",
-    src = "daemon-go-job-script-client.test.sh",
+    src = "daemon-go-job-script-client-guards.test.sh",
     data = [
         "daemon-go-job-bazel.py",
         "daemon-go-job-fakes.sh",
@@ -97,9 +97,9 @@ tool_harness_test(
 )
 
 tool_harness_test(
-    name = "daemon_go_job_script_out_test",
+    name = "daemon_go_job_script_client_order_test",
     size = "small",
-    src = "daemon-go-job-script-out.test.sh",
+    src = "daemon-go-job-script-client-order.test.sh",
     data = [
         "daemon-go-job-bazel.py",
         "daemon-go-job-fakes.sh",
@@ -113,18 +113,138 @@ tool_harness_test(
 )
 
 tool_harness_test(
-    name = "daemon_go_job_script_runner_test",
+    name = "daemon_go_job_script_client_refusals_test",
     size = "small",
-    src = "daemon-go-job-script-runner.test.sh",
+    src = "daemon-go-job-script-client-refusals.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_client_script_test",
+    size = "small",
+    src = "daemon-go-job-script-client-script.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_out_checkout_test",
+    size = "small",
+    src = "daemon-go-job-script-out-checkout.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "daemon-go-job-out-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_out_links_test",
+    size = "small",
+    src = "daemon-go-job-script-out-links.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "daemon-go-job-out-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_out_test",
+    size = "small",
+    src = "daemon-go-job-script-out.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "daemon-go-job-out-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_runner_results_test",
+    size = "small",
+    src = "daemon-go-job-script-runner-results.test.sh",
+    data = [
+        "daemon-go-events.jq",
+        "daemon-go-job-fakes.sh",
+        "daemon-go-job-run.sh",
+        "daemon-go-job-runner-fakes.sh",
+        "pinned-toolchain.sh",
+        "report-port.sh",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_runner_steps_test",
+    size = "small",
+    src = "daemon-go-job-script-runner-steps.test.sh",
     data = [
         "daemon-go-events.jq",
         "daemon-go-job-bazel.py",
         "daemon-go-job-fakes.sh",
         "daemon-go-job-run.sh",
+        "daemon-go-job-runner-fakes.sh",
         "pinned-toolchain.sh",
         "report-port.sh",
         "//scripts:e2e/daemon-go-job.sh",
         "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_runner_stops_test",
+    size = "small",
+    src = "daemon-go-job-script-runner-stops.test.sh",
+    data = [
+        "daemon-go-events.jq",
+        "daemon-go-job-fakes.sh",
+        "daemon-go-job-run.sh",
+        "daemon-go-job-runner-fakes.sh",
+        "pinned-toolchain.sh",
+        "report-port.sh",
     ],
     tools = [
         "jq",
@@ -147,12 +267,31 @@ tool_harness_test(
 )
 
 tool_harness_test(
+    name = "daemon_go_job_script_verdict_builds_test",
+    size = "small",
+    src = "daemon-go-job-script-verdict-builds.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "daemon-go-job-verdict-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+tool_harness_test(
     name = "daemon_go_job_script_verdict_test",
     size = "small",
     src = "daemon-go-job-script-verdict.test.sh",
     data = [
         "daemon-go-job-bazel.py",
         "daemon-go-job-fakes.sh",
+        "daemon-go-job-verdict-fakes.sh",
         "//scripts:e2e/daemon-go-job.sh",
         "//scripts:e2e/daemon-go-job.yaml",
     ],

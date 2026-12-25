@@ -83,10 +83,16 @@ step_run() {
   ) >"$scratch/out/step-$n.runner" 2>&1 || echo "runner exit $?" >>"$scratch/out/step-$n.status"
 }
 step_tmp() { sed -n 's/^TMPDIR=//p' "$scratch/out/step-$1.log"; }
+result_of() {
+  local name result count
+  IFS=$'\t' read -r name result _ count <"$scratch/out/step-$1.verdict"
+  if [[ $count =~ ^[0-9]+$ ]] && ((10#$count == 0)); then count=none; else count="count $count"; fi
+  printf '%s %s %s' "$name" "$result" "$count"
+}
 : >"$FAKE_CALLS/psql"
 step_run 2 pass.sh '["bash","jq"]'
 expect 'a passing script: its status' "$(cat "$scratch/out/step-2.status")" 0
-expect 'a passing script: its verdict row' "$(cat "$scratch/out/step-2.verdict")" $'scripts/e2e/pass.sh\tPASS\tscript\t0'
+expect 'a passing script: its result names the script, PASS and no skipped subtest' "$(result_of 2)" 'scripts/e2e/pass.sh PASS none'
 expect 'a script step: the runner makes a database for that step on the primary server' \
   "$(grep -F -- "$dsn" "$FAKE_CALLS/psql" | grep -c 'script_step_2' || true)" 1
 expect 'a script step: DATABASE_URL names that database on the primary server' \
@@ -102,7 +108,7 @@ expect 'a script step: its evidence archive holds what it left in TMPDIR' \
 
 step_run 3 fail.sh '["bash"]'
 expect 'a failing script: its status' "$(cat "$scratch/out/step-3.status")" 1
-expect 'a failing script: its verdict row' "$(cat "$scratch/out/step-3.verdict")" $'scripts/e2e/fail.sh\tFAIL\tscript\t0'
+expect 'a failing script: its result names the script, FAIL and no skipped subtest' "$(result_of 3)" 'scripts/e2e/fail.sh FAIL none'
 expect 'a failing script: its log holds its failure' "$(grep -c '^FAIL the-first-case: a reason$' "$scratch/out/step-3.log")" 1
 expect 'two script steps: each has a TMPDIR of its own on the Job disk, neither inside the other' \
   "$(a=$(step_tmp 2) b=$(step_tmp 3) && [[ $b == "$scratch/s/"* && -d $b && $a != "$b" && $a/ != "$b"/* && $b/ != "$a"/* ]] && echo distinct || echo shared)" distinct
@@ -111,7 +117,7 @@ expect "a failing script: its evidence archive does not hold another step's file
 
 step_run 4 unready.sh '["bash","no-such-tool-a","no-such-tool-b"]'
 expect 'a script whose tools are missing: its status' "$(cat "$scratch/out/step-4.status")" 127
-expect 'a script whose tools are missing: its verdict row' "$(cat "$scratch/out/step-4.verdict")" $'scripts/e2e/unready.sh\tFAIL\tscript\t0'
+expect 'a script whose tools are missing: its result names the script, FAIL and no skipped subtest' "$(result_of 4)" 'scripts/e2e/unready.sh FAIL none'
 expect 'a script whose tools are missing: its log names each one' \
   "$(grep -c -e no-such-tool-a "$scratch/out/step-4.log" || true) $(grep -c -e no-such-tool-b "$scratch/out/step-4.log" || true)" '1 1'
 expect 'a script whose tools are missing: it does not run' \
@@ -120,7 +126,7 @@ expect 'a script whose tools are missing: no database is made for it' "$(grep -c
 
 step_run 5 pass.sh '["bash"]' "$scratch/failing-tar"
 expect 'a script whose evidence cannot be archived: it still passes' "$(cat "$scratch/out/step-5.status")" 0
-expect 'a script whose evidence cannot be archived: no archive is left, not even part of one' \
-  "$(test -e "$scratch/out/artifacts/step-5/evidence.tgz" && echo left || echo none)" none
+expect 'a script whose evidence cannot be archived: no file is left for its evidence, not even part of an archive' \
+  "$(find "$scratch/out/artifacts/step-5" -type f 2>/dev/null | wc -l)" 0
 
 exit "$failed"
