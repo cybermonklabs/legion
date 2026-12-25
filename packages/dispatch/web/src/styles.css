@@ -1084,6 +1084,13 @@ html[data-issue-page-drawn]
   display: none;
 }
 
+.proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  margin-top: 0;
+}
+
 :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])
   .proof-typed-block-ask[data-dispatch-ask-malformed="true"]
   > [data-proof-block-content]
