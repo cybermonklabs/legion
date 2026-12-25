@@ -225,6 +225,32 @@ func (e *Engine) addImplementer(ctx context.Context, tx pgx.Tx, issue record.Iss
 		name, at, task, issue.Key)})
 }
 
+func (e *Engine) prepareRestated(ctx context.Context, tx pgx.Tx, stored *record.StoredPlan, next plan.Plan) (plan.Plan, error) {
+	merging := plan.Merging(next.Tasks)
+	next.Tasks = slices.Clone(next.Tasks)
+	for i, task := range next.Tasks {
+		row, ok := stored.TaskOf(task.ID)
+		merges := len(merging) == 1 && merging[0] == task.ID
+		if !ok || row.State != record.TaskWaiting ||
+			plan.MissingPreparation(task.ID, task.Steps, merges, len(task.Needs), samePlanStep).Reason == "" {
+			continue
+		}
+		ran, err := e.store.TaskRan(ctx, tx, row.ID)
+		if err != nil {
+			return next, err
+		}
+		if !ran {
+			next.Tasks[i].Steps = slices.Insert(slices.Clone(task.Steps), plan.PreparationAt(task.Steps, samePlanStep)-1,
+				plan.Step{Role: string(claim.RoleImplementer)})
+		}
+	}
+	return next, nil
+}
+
+func samePlanStep(s plan.Step) plan.Step {
+	return s
+}
+
 func (e *Engine) freeAgentName(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Agent, error) {
 	steps, err := e.store.PlanStepsOf(ctx, tx, issue.Key)
 	if err != nil {

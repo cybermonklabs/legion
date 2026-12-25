@@ -72,6 +72,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			return refusal, err
 		}
 	}
+	if fact.Plan, err = e.prepareRestated(ctx, tx, given.stored, fact.Plan); err != nil {
+		return nil, err
+	}
 	held := heldPlan(given.stored, fact.Held)
 	var keepErr error
 	fact.Plan, given.taskDiff = plan.CompareTasks(held, fact.Plan, func(id string) bool {
