@@ -356,7 +356,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []string {
 		}
 		slot := workflow.Slot(task.TaskKey())
 		if slot != nil {
-			attempt := workflow.Attempt(slot.Attempt)
+			attempt := workflow.TaskResultAttempt(slot)
 			if slot.Cancelled || (attempt != nil && attempt.Delivered) {
 				continue
 			}
@@ -374,14 +374,18 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 		if !workflow.SeparatelyMerges(task) {
 			continue
 		}
-		key := fmt.Sprintf("generated/production/%d/%s", workflow.Plan.Generation, task.TaskKey())
+		key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, task.TaskKey())
 		check := workflow.Slot(key)
 		source := workflow.Slot(task.TaskKey())
 		if check == nil || check.Cancelled || source == nil || source.Cancelled {
 			continue
 		}
-		merge, attempt := workflow.Attempt(source.Attempt), workflow.Attempt(check.Attempt)
-		checksMerge := merge != nil && merge.Delivered && attempt != nil && attempt.Current &&
+		merge := workflow.TaskResultAttempt(source)
+		if merge == nil || !merge.Delivered {
+			continue
+		}
+		pull, attempt := workflow.ReportedPull(merge), workflow.TaskResultAttempt(check)
+		checksMerge := pull != nil && attempt != nil && attempt.Report != nil && attempt.Report.Commit == pull.Merge &&
 			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
 		switch {
 		case checksMerge && attempt.PassStands:
@@ -416,7 +420,7 @@ func closeDefectRule(workflow *workflowstore.TaskWorkflow) []string {
 			if slot.Cancelled && slot.CancelReason != nil && strings.TrimSpace(*slot.CancelReason) != "" {
 				continue
 			}
-			if attempt := workflow.Attempt(slot.Attempt); attempt == nil || !attempt.Delivered {
+			if attempt := workflow.TaskResultAttempt(&slot); attempt == nil || !attempt.Delivered {
 				return false
 			}
 		}
