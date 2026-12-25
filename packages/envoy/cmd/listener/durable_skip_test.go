@@ -115,6 +115,14 @@ func TestTheDurableAcknowledgesARecordOnEveryLaneOfTheListenersOwnUndecoded(t *t
 	}
 }
 
+// A private project wake (bus.PrivateLegionWakeSubjects) is a reader's own lane: the durable
+// acknowledges it before it decodes it, even under a row that names it, so it never reaches the
+// fan-out. The control is a message on a topic the same row follows: the durable decodes it once
+// and the fan-out records a delivery of it to the session (the session has no record, so the
+// delivery fails, logged with the session and the message's event). A shared wake cannot be that
+// control: every wake subject is under a private stream subject (notifications.legion.>) that no
+// session may follow, so the fan-out leaves it out whatever the row says. It catches a durable
+// that decodes each message before its verdict (storedEnvelopeDecoded counts the decodes).
 func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -141,9 +149,6 @@ func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 		cached, ok := harness.registry.Cached(sessionID)
 		return ok && slices.Contains(cached.Topics, private)
 	})
-	if err := harness.sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: harness.config.machineID}); err != nil {
-		t.Fatalf("register the session: %v", err)
-	}
 	if verdict, skipped := durableNeedsDelivery(harness.config, private, 1, false); verdict != durableAcknowledge || skipped != 0 {
 		t.Errorf("durableNeedsDelivery(%s) = %v, %d; want it acknowledged (%v), counting no skipped delivery", private, verdict, skipped, durableAcknowledge)
 	}
@@ -159,15 +164,13 @@ func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 	if got := decodesOfControl(); got != 1 {
 		t.Fatalf("the message on %s under the same row was decoded %d times, want once: the row never reached the fan-out", followed, got)
 	}
-	reached := func(item contracts.Envelope) bool {
-		key := bus.MsgIDKey(item)
-		return harness.config.attemptCache.Seen(key, sessionID) || harness.config.dedupeCache.Seen(key, sessionID)
-	}
-	waitFor(t, "the message on "+followed+" under the same row to reach "+sessionID+" through the fan-out", func() bool {
-		return reached(control)
+	waitFor(t, "the fan-out to record a delivery of the message on "+followed+" to "+sessionID, func() bool {
+		return slices.ContainsFunc(deliveryRecords(t, harness.logs.String(), "listener delivery failed"), func(record deliveryRecord) bool {
+			return record.SessionID == sessionID && record.EventID == control.EventID
+		})
 	})
-	if reached(privateWake) {
-		t.Fatalf("the private wake reached a delivery to %s, which a row that names it does not earn", sessionID)
+	if logs := harness.logs.String(); strings.Contains(logs, privateWake.EventID) {
+		t.Fatalf("the listener logged the private wake %s, which only its delivery path logs:\n%s", privateWake.EventID, logs)
 	}
 }
 
