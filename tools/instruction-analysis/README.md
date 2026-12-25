@@ -219,43 +219,6 @@ Use `report-check.json` to see how many report rows and example links were check
 Publish the report only after the run exits successfully and the episode links open from the private result directory.
 The first diagnosis does not attribute causes to instruction passages.
 
-## Run the weekly analysis
-
-`weekly` classifies corrections in a closed Monday-to-Sunday UTC week.
-Pass `--week-start`, an output prefix unique to the week, the versioned
-codebook and Jev trust table with their SHA-256 digests, the review dataset,
-the draw seed, and the reviewer login.
-The scheduled job supplies these arguments and uses a separate pod account.
-It reads transcripts and submits model calls; it cannot write passages.
-The pod sends its projected identity to the model gateway for Jev. It does
-not receive the TypeSafe key.
-
-The command keeps Jev answers only for the approved direction of an exact
-model, definition and question. It uses Anthropic Message Batches for the
-rest and records missing decisions as unknown. Resuming a week reuses its
-sealed inputs, Jev vectors and accepted batch IDs. If a process died during
-submission and no accepted ID was saved, do not delete the submission claim
-or submit a replacement. Recover the provider batch by its request IDs first.
-A definite provider rejection closes the claim so a later invocation can
-retry. An expired or cancelled result stays unknown.
-
-`--prepare-review` exports the draw and receipt without producing an audit.
-Run the same command without that flag to read matching signed page labels.
-Without accepted page labels, two separate providers read the sampled
-episodes and a third reader handles disagreements. A later human audit uses
-the same draw, with a separate report for that set of page labels.
-Resume with the same packaged source commit, input digests, and dataset.
-To process the same week with a different commit, use a new output prefix
-and dataset so the existing review cases stay unchanged.
-An audited point rate describes the linked episodes; the all-episode bounds
-also include any episodes without linked evidence. Neither proves why the
-failures happened.
-
-Run `python3 testdata/weekly_acceptance.py` from this directory in the weekly
-image to exercise the actual command and Inspect AI packet format with
-20, 10, and zero labelled episodes. It uses local synthetic inputs and
-cannot publish to the production page or Dispatch.
-
 ## Export a weekly review packet
 
 Install Inspect AI in the export environment (matching the version used by the review page).
