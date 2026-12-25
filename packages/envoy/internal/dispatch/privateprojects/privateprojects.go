@@ -104,7 +104,7 @@ func (w *Writer) pass(ctx context.Context) {
 	repeat := false
 	if state == missing {
 		w.missingLine.Every = w.LogEvery
-		repeat = w.missingLine.Due(time.Now(), cmp.Or(w.Interval, Interval))
+		w.missingLine.Due(time.Now(), cmp.Or(w.Interval, Interval))
 	} else {
 		w.missingLine.End()
 	}
