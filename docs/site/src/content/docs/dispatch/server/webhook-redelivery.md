@@ -10,7 +10,8 @@ a GUID with an `OK` attempt is delivered, whatever its failures, and it asks Git
 Both endpoints accept only an App JWT, which is why Dispatch runs this.
 The webhook the App delivers to is the Envoy listener's `/webhook/github`.
 A redelivery carries the original `X-GitHub-Delivery`, and the listener publishes GitHub envelopes under a JetStream MsgId of it.
-So redelivering a delivery that did reach the stream adds nothing to the stream.
+So redelivering a delivery that did reach the stream adds no envelope to the stream.
+For a CI delivery, the listener also stores a provisional receipt of the redelivery before its copy, and an exact receipt that names the copy, stored now or by an earlier attempt ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
 `DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's two minutes for an end-to-end test, and a deployment never sets it.
 
 - The sweep lists and saves failed deliveries before asking GitHub to send any again.

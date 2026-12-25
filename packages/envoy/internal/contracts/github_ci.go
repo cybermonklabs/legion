@@ -46,7 +46,10 @@ type GitHubCIReceiptRepository struct {
 }
 
 // GitHubCIReceipt names a raw copy without retaining the signed body past that copy's expiry.
-// The broker's receipt timestamp bounds the raw store time from above.
+// The listener stores a provisional receipt of the dedicated receipt stream before its copy, naming
+// the sequence after the copy stream's last as it read it, and an exact receipt naming the copy's
+// own sequence once the copy is stored; a receipt with no provisional mark, as an earlier release
+// stores, is exact.
 type GitHubCIReceipt struct {
 	Repository   GitHubCIReceiptRepository `json:"repository"`
 	HeadSHA      string                    `json:"head_sha"`
@@ -58,20 +61,30 @@ type GitHubCIReceipt struct {
 	RawStream    string                    `json:"raw_stream,omitempty"`
 	RawSequence  uint64                    `json:"raw_sequence"`
 	RawEpoch     int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
+	Provisional  bool                      `json:"provisional,omitempty"`
 }
 
 func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
 
 // GitHubCIReceiptFor names the object of the signed delivery whose raw copy the stream acknowledged.
 func GitHubCIReceiptFor(input GithubEnvelopeInput, rawSequence uint64) (Envelope, error) {
-	return githubCIReceiptFor(input, "", rawSequence, 0)
+	return githubCIReceiptFor(input, "", rawSequence, 0, false)
 }
 
 func GitHubCIReceiptForCopy(input GithubEnvelopeInput, rawSequence uint64, rawEpoch int64) (Envelope, error) {
 	if rawEpoch <= 0 {
 		return Envelope{}, fmt.Errorf("GitHub CI copy receipt must name a positive stream epoch")
 	}
-	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence, rawEpoch)
+	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence, rawEpoch, false)
+}
+
+// GitHubCIProvisionalReceiptForCopy names the copy sequence the listener expects a copy it has not
+// stored yet to take.
+func GitHubCIProvisionalReceiptForCopy(input GithubEnvelopeInput, rawSequence uint64, rawEpoch int64) (Envelope, error) {
+	if rawEpoch <= 0 {
+		return Envelope{}, fmt.Errorf("GitHub CI copy receipt must name a positive stream epoch")
+	}
+	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence, rawEpoch, true)
 }
 
 func GitHubCIReceiptForDispatch(copy, receipt Envelope) Envelope {
@@ -79,7 +92,7 @@ func GitHubCIReceiptForDispatch(copy, receipt Envelope) Envelope {
 	return receipt
 }
 
-func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence uint64, rawEpoch int64) (Envelope, error) {
+func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence uint64, rawEpoch int64, provisional bool) (Envelope, error) {
 	id, context, attempt, head := githubCIObject(input.Event, input.Body)
 	switch input.Event {
 	case "status":
@@ -105,7 +118,7 @@ func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence
 	receipt := GitHubCIReceipt{
 		Repository: GitHubCIReceiptRepository{FullName: fullName, ID: repoID},
 		HeadSHA:    head, Kind: input.Event, ObjectID: objectID, Context: context, Attempt: runAttempt,
-		DeliveryGUID: input.Delivery, RawStream: rawStream, RawSequence: rawSequence, RawEpoch: rawEpoch,
+		DeliveryGUID: input.Delivery, RawStream: rawStream, RawSequence: rawSequence, RawEpoch: rawEpoch, Provisional: provisional,
 	}
 	topic := githubCIReceiptSubject(owner, repo)
 	if err := receipt.validate(topic); err != nil {
