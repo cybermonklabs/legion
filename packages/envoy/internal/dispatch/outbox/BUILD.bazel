@@ -153,6 +153,7 @@ go_test(
         "role_given_up_notes_test.go",
         "role_keep_test.go",
         "role_kept_notice_floor_test.go",
+        "role_lane_copy_at_test.go",
         "role_lane_floor_test.go",
         "role_test.go",
         "role_undelivered_notes_test.go",
