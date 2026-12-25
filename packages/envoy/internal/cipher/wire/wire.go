@@ -286,10 +286,12 @@ type RecordSessionResp struct {
 	// The id the requesting session's own enrollment stated when it enrolled; null when it named
 	// none, or for a machine login, which has no requesting enrollment at all.
 	Enrollment *string `json:"enrollment"`
-	// The agent session the session watch recorded on a person's pod's Sandbox when that pod
-	// enrolled, which the cluster proved: the session that asks, where Enrollment holds the name
-	// the broker gives the pod (pod/<pod UID>). Absent for every other enrollment, for a pod whose
-	// Sandbox the cluster proved none of, and from a broker from before this field.
+	// The agent session the session watch recorded on a person's pod's Sandbox, which the cluster
+	// proved when the pod enrolled or at a later renewal or enrollment of the same pod: the session
+	// that asks, where Enrollment holds the name the broker gives the pod (pod/<pod UID>). The first
+	// session recorded stays, and every record of the enrollment names it once it is recorded.
+	// Absent for every other enrollment, for a pod whose Sandbox the cluster has proved none of, and
+	// from a broker from before this field.
 	Recorded string `json:"recorded,omitempty"`
 }
 

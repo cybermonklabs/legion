@@ -21,6 +21,7 @@ type Cluster struct {
 	tokens         map[string]token
 	pods           map[string]podperson.Pod
 	sandboxes      map[string]podperson.Sandbox
+	sandboxDelay   time.Duration
 	down           error
 	reviews, reads int
 }
@@ -57,6 +58,31 @@ func (c *Cluster) AddSandboxPod(raw, subject, namespace, name, uid string, label
 	c.pods[namespace+"/"+name] = pod
 	box.Namespace = namespace
 	c.sandboxes[namespace+"/"+box.Name] = box
+}
+
+// Annotate sets the annotation key of the Sandbox namespace/name to value, and removes it for "".
+func (c *Cluster) Annotate(namespace, name, key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	box := c.sandboxes[namespace+"/"+name]
+	box.Annotations = maps.Clone(box.Annotations)
+	if box.Annotations == nil {
+		box.Annotations = map[string]string{}
+	}
+	if value == "" {
+		delete(box.Annotations, key)
+	} else {
+		box.Annotations[key] = value
+	}
+	c.sandboxes[namespace+"/"+name] = box
+}
+
+// SlowSandboxes makes each Sandbox read answer after delay, or with its context's error once that
+// ends first.
+func (c *Cluster) SlowSandboxes(delay time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sandboxDelay = delay
 }
 
 func Owned(local string) map[string]string {
@@ -148,7 +174,17 @@ func (c *Cluster) Pod(_ context.Context, namespace, name string) (podperson.Pod,
 	return podperson.Pod{UID: pod.UID, Labels: labels, CreationTimestamp: pod.CreationTimestamp, OwnerReferences: slices.Clone(pod.OwnerReferences)}, nil
 }
 
-func (c *Cluster) Sandbox(_ context.Context, namespace, name string) (podperson.Sandbox, error) {
+func (c *Cluster) Sandbox(ctx context.Context, namespace, name string) (podperson.Sandbox, error) {
+	c.mu.Lock()
+	delay := c.sandboxDelay
+	c.mu.Unlock()
+	if delay > 0 {
+		select {
+		case <-ctx.Done():
+			return podperson.Sandbox{}, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.down != nil {

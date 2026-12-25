@@ -1035,6 +1035,7 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	withToken := podToken != ""
 	var claims identity.PodClaims
 	var podOwner string
+	var sandbox identity.SandboxAssignment
 	var podChecked bool
 	var podErr error
 	if withToken {
@@ -1101,10 +1102,15 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, podOwner, loginOperator(operator))
 		}
 	}
+	var recorded *string
+	if kind == "pod" && s.podPersonLogin(cred) {
+		recorded = nullable(sandbox.Session)
+	}
 	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
-		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end
-		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken); err != nil {
+		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end,
+		recorded_session = coalesce(recorded_session, $4)
+		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken, recorded); err != nil {
 		return Renewal{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1128,9 +1134,6 @@ func (s *Service) podPersonLogin(cred Credential) bool {
 	return s.PersonPodLogin(cred) && cred.Service != nil && *cred.Service == podperson.LoginService
 }
 
-// podOwnerNow checks that the pod's owner label still names operator, the person its login acts
-// for, and answers the agent session the session watch recorded on the pod's Sandbox, which the
-// cluster proved (podperson.Persons.PersonAndSandboxOfPodWithSnapshot), or "" where it proved none.
 func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string, snapshot podperson.RosterSnapshot) (string, error) {
 	person, sandbox, err := s.Persons.PersonAndSandboxOfPodWithSnapshot(ctx, token, claims, snapshot)
 	if errors.Is(err, podperson.ErrOwnerChanged) {
