@@ -1016,6 +1016,10 @@ describe("the dispatch CLI", () => {
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
+          if (path === "/api/v1/issues/DSP-1/status-change" && request.method === "POST") {
+            expect(await request.json()).toMatchObject({ status: "done", dry_run: true });
+            return Response.json({ issue, changed: [] });
+          }
           if (path === `/api/v1/artifacts/${artifactId}`) {
             return Response.json({
               id: artifactId,

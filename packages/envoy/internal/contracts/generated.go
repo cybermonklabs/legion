@@ -918,6 +918,14 @@ const NoRouteRollingReleaseMessage = "The Dispatch process that answered does no
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
 
+// Close refusal codes shared by Dispatch and its clients.
+const (
+	IssueChecksChanged     = "ISSUE_CHECKS_CHANGED"
+	IssueChecksNotPassing  = "ISSUE_CHECKS_NOT_PASSING"
+	IssueChecksUnreadable  = "ISSUE_CHECKS_UNREADABLE"
+	IssueCloseBasisChanged = "ISSUE_CLOSE_BASIS_CHANGED"
+)
+
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
 // IDEMPOTENCY_KEY_TTL_MS and IDEMPOTENCY_LEASE_MS in packages/contracts so the server's windows and

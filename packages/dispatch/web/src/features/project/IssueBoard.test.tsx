@@ -2473,6 +2473,57 @@ const parentIssues: IssueSummary[] = [
   issue({ key: "CORE-3", rank: "c", status: "done", title: "Charlie" }),
 ];
 
+test.each([
+  [409, "ISSUE_CHECKS_NOT_PASSING", "The deployment check did not pass."],
+  [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the deployment check."],
+] as const)(
+  "a board close refused with %i %s puts the card back and shows the server's message",
+  async (status, code, message) => {
+    const user = userEvent.setup();
+    const refusal = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<IssueSummary[]>();
+    const fetch = globalThis.fetch;
+    const patches: unknown[] = [];
+    const fetched = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      if (String(input) === "/api/v1/issues/CORE-2" && init?.method === "PATCH") {
+        patches.push(JSON.parse(String(init.body)));
+        await refusal.promise;
+        return Response.json({ code, error: message }, { status });
+      }
+      return fetch(input, init);
+    }) as typeof globalThis.fetch);
+    const { cleanup, listIssues } = renderBoard({}, true, parentIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const retro = within(board).getByRole("region", { name: "Retro" });
+      const done = within(board).getByRole("region", { name: "Done" });
+      listIssues.mockReturnValue(refresh.promise);
+      act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+      await user.keyboard("{Shift>}L{/Shift}");
+      expect(
+        await within(done).findByRole("article", { name: "CORE-2 Bravo" })
+      ).toBeInTheDocument();
+      await waitFor(() =>
+        expect(patches).toEqual([{ rank: { before: "CORE-3" }, status: "done" }])
+      );
+
+      await act(async () => {
+        refusal.resolve();
+      });
+      expect((await within(board).findByRole("alert")).textContent).toBe(message);
+      await waitFor(() => {
+        expect(within(retro).getByRole("article", { name: "CORE-2 Bravo" })).toBeInTheDocument();
+        expect(within(done).queryByRole("article", { name: "CORE-2 Bravo" })).toBeNull();
+      });
+      expect(patches).toHaveLength(1);
+    } finally {
+      cleanup();
+      refresh.resolve(parentIssues);
+      fetched.mockRestore();
+    }
+  }
+);
+
 function statusChangeOf(input: { dry_run?: boolean; include_children?: boolean }): string {
   const option = input.include_children === true ? "include_children" : "another option";
   return `${input.dry_run === true ? "dry run" : "write"} with ${option}`;
