@@ -6,7 +6,12 @@ import {
   useInfiniteQuery,
 } from "@tanstack/react-query";
 import { type Ref, useState } from "react";
-import type { Receipt, Selection, Window } from "../../../../shared/contract";
+import {
+  type Receipt,
+  type Selection,
+  selectionParams,
+  type Window,
+} from "../../../../shared/contract";
 import {
   type ExperimentRow,
   type IssueRow,
@@ -309,6 +314,12 @@ export function Inspector({
   const { group } = target;
   const issue = group.kind === "issue" ? group.row : null;
   const dispatchHref = issue ? (issue.href ?? `dispatch://${group.key}`) : null;
+  const workParams = selectionParams(selection);
+  workParams.set(groupParam(group), group.key);
+  if (target.kind === "session") {
+    workParams.set("host", target.session.host);
+    workParams.set("session", target.session.sessionId);
+  }
   const title =
     target.kind === "group"
       ? group.kind === "experiment"
@@ -363,6 +374,11 @@ export function Inspector({
               : "Experiment"
             : group.key}
         </span>
+        {target.kind !== "role" && (
+          <a className="text-link" href={`/agent-work?${workParams}`}>
+            Agent work
+          </a>
+        )}
       </header>
       <Tabs defaultValue={initialTab}>
         <TabList aria-label="Inspector view" activateOnFocus={false} className="ins-tabs">

@@ -142,6 +142,8 @@ A session's inspector starts reading the first transcript page when it opens, an
    Return the steps that prepare the surface data.
    Use the injected store reader in the asynchronous `prepare` phase.
    Pass the supplied abort signal to each read.
+   The writer supplies the new generation's host and session keys.
+   On an incremental refresh it supplies changed keys, including removals, and the previous generation ID and window end.
    Return a synchronous function to write the prepared records to SQLite.
    The writer runs that function in the transaction that publishes the core generation.
    Do not call a source or retain the writer connection in that function.
