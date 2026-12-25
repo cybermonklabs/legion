@@ -12,9 +12,6 @@ import (
 
 const deadlineEndVariable = "LEGION_DEADLINE_END"
 
-// stacksAtVariable, in epoch seconds, arms the watchdog that prints every goroutine's stack
-// watchdogDelay past it, and nothing else: a runner sets it where it must not set
-// LEGION_DEADLINE_END, which also moves testwait's bounds (Run's alarm, ByOuterDeadline).
 const stacksAtVariable = "LEGION_STACKS_AT"
 
 const watchdogDelay = 2 * time.Second
@@ -44,6 +41,11 @@ func printStacksPastTheBudget() {
 			break
 		}
 		stacks = make([]byte, 2*len(stacks))
+	}
+	if _, set := os.LookupEnv(stacksAtVariable); set {
+		_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s). Every goroutine's stack:\n\n%s\n",
+			watchdogDelay, stacksAtVariable, stacks)
+		return
 	}
 	_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s), outside go test's alarm, which covers m.Run alone: a TestMain's setup or teardown has not ended. Every goroutine's stack:\n\n%s\n",
 		watchdogDelay, deadlineEndVariable, stacks)
