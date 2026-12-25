@@ -405,7 +405,7 @@ func cutReadsMapReadControl(t *testing.T, database *store.Store, statement expla
 	t.Logf("the control planted the status filter in the ask arm's item map, and its bound found it: %s", read)
 }
 
-func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string) {
+func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string, compact bool) {
 	t.Helper()
 	ctx := t.Context()
 	kinds := corpus.windowKinds()
@@ -445,8 +445,10 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if before != 0 {
 		t.Fatalf("embeddings holds %d rows before the load of the windows, want none, so that truncating it drops nothing", before)
 	}
-	if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
-		t.Fatalf("truncate embeddings before the load of the windows: %v", err)
+	if !compact {
+		if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
+			t.Fatalf("truncate embeddings before the load of the windows: %v", err)
+		}
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
@@ -454,8 +456,10 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
-		t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
+	if !compact {
+		if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
+			t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
+		}
 	}
 }
 
@@ -475,7 +479,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, ties)
+			buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: ties})
 			return nil
 		},
 	}
@@ -484,7 +488,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
 	t.Helper()
 	database := storetest.Open(t)
-	buildCutReadsCorpus(t, database, counts, false)
+	buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{})
 	return readCutReadsCorpus(t, database)
 }
 
@@ -501,7 +505,11 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
+type cutReadsCorpusOptions struct {
+	ties, compact bool
+}
+
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -514,11 +522,12 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
 	}
-	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
-	dropAsOfSyntheticVectorIndexes(t, database)
+	if !options.compact {
+		dropAsOfSyntheticVectorIndexes(t, database)
+	}
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
-	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
-	if ties {
+	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity(), options.compact)
+	if options.ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
 				where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
@@ -529,8 +538,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
-	fillTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	if !options.compact {
+		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
+		fillTextVersionsPast(t, database, cut)
+		asOfSyntheticFinish(t, database, "128MB", 0)
+	}
 	recordEmbeddingProjectKeyFill(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
@@ -545,8 +557,10 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
-		t.Fatalf("vacuum the corpus database: %v", err)
+	if !options.compact {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+			t.Fatalf("vacuum the corpus database: %v", err)
+		}
 	}
 }
 
