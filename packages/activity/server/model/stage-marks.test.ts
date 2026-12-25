@@ -59,6 +59,16 @@ function source(failing: ReadonlySet<string>): Sources {
   };
 }
 
+/** The two projects of `source`, with OPS holding `issues` issues of its own. */
+const opsIssues = (issues: number): Sources => ({
+  ...source(new Set()),
+  async *issues() {
+    yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    for (let number = 1; number <= issues; number++)
+      yield { key: `OPS-${number}`, project: "OPS", title: null, status: null, ancestors: [] };
+  },
+});
+
 /** The two projects of `source`, with a second issue in OPS, so a count of 2 has a meaning. */
 const twoIssues: Sources = {
   ...source(new Set()),
@@ -364,6 +374,46 @@ test("the count falls when an issue the store refused fits again, and its marks 
     await model.refresh(refused([]), secondCut, signal());
     expect(notes(model)).toEqual([]);
     expect(marks(model)).toContain("stage-OPS-2");
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("the note counts the unread issues, not just that some are unread", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation((...parts: unknown[]) => {
+    warnings.push(parts.join(" "));
+  });
+  const refusing = (keys: readonly string[]): Sources => ({
+    ...opsIssues(3),
+    async *stageMarkers(_cut, project) {
+      yield stageMark(project);
+      if (project === "OPS" && keys.length > 0) throw new UnreadIssuesError(keys, memoryLimit());
+    },
+  });
+  try {
+    await model.refresh(refusing(["OPS-2", "OPS-3"]), firstCut, signal());
+    expect(notes(model)).toEqual([
+      "Stage marks of OPS are missing since 1 Jan, 01:00 UTC: " +
+        "the store refused the read because it ran out of memory (ClickHouse 241). " +
+        "2 of 3 issues of OPS had no answer in this refresh; the other issues' marks are from it.",
+    ]);
+    await model.refresh(refusing(["OPS-3"]), secondCut, signal());
+    expect(notes(model)).toEqual([
+      "Stage marks of OPS are missing since 1 Jan, 01:00 UTC: " +
+        "the store refused the read because it ran out of memory (ClickHouse 241). " +
+        "1 of 3 issues of OPS had no answer in this refresh; the other issues' marks are from it.",
+    ]);
+    expect(warnings).toEqual([
+      "Activity stored the stage marks of OPS of every issue but 2 of 3. " +
+        "Unread issues (1 to 2): OPS-2, OPS-3.",
+      "Activity stored the stage marks of OPS of every issue but 1 of 3. " +
+        "Unread issues (1 to 1): OPS-3.",
+    ]);
   } finally {
     warn.mockRestore();
     errors.mockRestore();
