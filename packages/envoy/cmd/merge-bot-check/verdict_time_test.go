@@ -43,6 +43,11 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"workflow-route-unreadable", 3, "workflow changes unread"},
 		{"workflow-clock-gap", 0, "PASS: verdict-time"},
 		{"workflow-result-on-github-clock", 1, "dispatch result row of #12"},
+		{"label-not-repaired", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it"},
+		{"label-repaired", 0, ""},
+		{"peer-gap-label-kept", 0, ""},
+		{"peer-gap-ended-label-kept", 1, "#12 changed to unread at 2026-12-07T14:00:01Z"},
+		{"label-write-two-decisions", 1, "#12 changed to free at 2026-12-07T17:20:03Z"},
 		{"queue-move-no-row", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -747,9 +752,9 @@ func TestVerdictTimeBounds(t *testing.T) {
 		{"a pull request is open a nanosecond before it closes", pull.open(closed.Add(-time.Nanosecond)), true},
 		{"a 95th percentile of 30s is within the bound", overLimit(30 * time.Second), false},
 		{"a 95th percentile a nanosecond over 30s is over it", overLimit(30*time.Second + time.Nanosecond), true},
-		{"a label write in the decision's second follows it", pull.labelWriteFollows("labeled", decided), true},
-		{"a label write in the second before does not", pull.labelWriteFollows("labeled", decided.Add(time.Second)), false},
-		{"another App's label write does not", pull.labelWriteFollows("unlabeled", day.Add(12*time.Hour)), false},
+		{"a label write in the decision's second follows it", labelWriteFollows(pull, "labeled", decided), true},
+		{"a label write in the second before does not", labelWriteFollows(pull, "labeled", decided.Add(time.Second)), false},
+		{"another App's label write does not", labelWriteFollows(pull, "unlabeled", day.Add(12*time.Hour)), false},
 		{"a rank row at its event's time is Dispatch's", timedByDispatch(rank, rank.at), true},
 		{"a rank row a nanosecond later is not", timedByDispatch(rank, rank.at.Add(time.Nanosecond)), false},
 		{"a workflow row 2s after its write is Dispatch's", timedByDispatch(write, write.at.Add(2*time.Second)), true},
@@ -895,4 +900,9 @@ func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
 			t.Errorf("%s: unknown %q, failures %q; want UNKNOWN naming %q and no failure", tc.name, out.unknown, out.failures, tc.unknown)
 		}
 	}
+}
+
+func labelWriteFollows(p dayPull, write string, decided time.Time) bool {
+	_, ok := p.labelWriteAfter(write, decided, func(int) bool { return false })
+	return ok
 }

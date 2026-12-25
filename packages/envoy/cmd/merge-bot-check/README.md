@@ -387,6 +387,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   another clock. The
   design-gate and workflow reads leave out projects the caller does not see, so run the check with
   a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
+  Each decision is held to the label its verdict needs. A decision that changed the label, or that
+  found it in need of repair, such as after another writer's label-only change, needs its own write
+  of the label by App 5341240 after it, and one write answers at most one decision. An `unread`
+  decision before its `peer_read_until`, in a gap in another pull request's facts, keeps the label
+  and needs no write.
 
 ## Measure how the bot lands a stack
 

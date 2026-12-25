@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `merge-bot-check verdict-time` holds every decision of the day to the label its verdict needs, as
+  INFRA-7964's `c-verdict-time` states. A decision that found `merge-window:held` in need of repair,
+  such as after another writer's label-only change, now needs its own label write by App 5341240,
+  even when its verdict did not change; before, only a changed verdict was checked, so an unrepaired
+  label passed. One label write answers at most one decision; before, a single later write answered
+  every decision before it. An `unread` decision before its `peer_read_until`, in a gap in another
+  pull request's facts, keeps the label and needs no write; before, the check demanded its removal.
+time: 2026-12-25T13:21:54Z
+custom:
+    Issue: INFRA-7964

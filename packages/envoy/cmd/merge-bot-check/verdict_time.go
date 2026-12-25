@@ -56,17 +56,22 @@ type verdictTimeRecord struct {
 }
 
 type journalRow struct {
-	Number    int        `json:"number"`
-	Head      string     `json:"head"`
-	Kind      string     `json:"kind"`
-	Source    string     `json:"source"`
-	SourceID  string     `json:"source_id"`
-	EventAt   time.Time  `json:"event_at"`
-	DecidedAt *time.Time `json:"decided_at"`
-	Verdict   string     `json:"verdict"`
-	Changed   bool       `json:"changed"`
-	Mergeable string     `json:"mergeable"`
-	Holders   []pullHead `json:"holders"`
+	Number        int        `json:"number"`
+	Head          string     `json:"head"`
+	Kind          string     `json:"kind"`
+	Source        string     `json:"source"`
+	SourceID      string     `json:"source_id"`
+	EventAt       time.Time  `json:"event_at"`
+	DecidedAt     *time.Time `json:"decided_at"`
+	Verdict       string     `json:"verdict"`
+	Changed       bool       `json:"changed"`
+	Mergeable     string     `json:"mergeable"`
+	Holders       []pullHead `json:"holders"`
+	PeerReadUntil *time.Time `json:"peer_read_until,omitempty"`
+}
+
+func (row journalRow) inPeerGap() bool {
+	return row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt != nil && row.DecidedAt.Before(*row.PeerReadUntil)
 }
 
 type pullHead struct {
@@ -647,19 +652,28 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		number int
 		at     time.Time
 	}
-	checked := map[pass]bool{}
+	type timelineWrite struct{ number, index int }
+	var due []journalRow
 	for _, row := range r.Decisions {
-		if row.DecidedAt == nil || !row.Changed || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) {
+		if row.DecidedAt == nil || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) || row.inPeerGap() {
 			continue
 		}
+		due = append(due, row)
+	}
+	slices.SortStableFunc(due, func(a, b journalRow) int { return a.DecidedAt.Compare(*b.DecidedAt) })
+	seen, checked, answered := map[pass]bool{}, map[pass]bool{}, map[timelineWrite]bool{}
+	for _, row := range due {
 		decided := pass{row.Number, *row.DecidedAt}
-		if checked[decided] {
+		if seen[decided] {
 			continue
 		}
-		checked[decided] = true
+		seen[decided] = true
+		if row.Changed {
+			checked[decided] = true
+		}
 		p := pulls[row.Number]
 		if p == nil {
-			out.unread("#%d has a changed decision at %s but is not among the day's pull requests", row.Number, decided.at.Format(time.RFC3339Nano))
+			out.unread("#%d has a decision at %s but is not among the day's pull requests", row.Number, decided.at.Format(time.RFC3339Nano))
 			continue
 		}
 		held := row.Verdict == "held"
@@ -670,9 +684,16 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		if held {
 			write = "labeled"
 		}
-		if !p.labelWriteFollows(write, decided.at) {
+		index, ok := p.labelWriteAfter(write, decided.at, func(i int) bool { return answered[timelineWrite{row.Number, i}] })
+		switch {
+		case ok:
+			answered[timelineWrite{row.Number, index}] = true
+		case row.Changed:
 			out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
 				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, write, labelWriterAppID)
+		default:
+			out.fail("#%d stayed %s at %s while %s did not match it, and no %s %s by App %d follows it in its timeline",
+				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, heldLabel, write, labelWriterAppID)
 		}
 	}
 	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
@@ -689,9 +710,14 @@ func (p dayPull) labeledAt(at time.Time) bool {
 	return labeled
 }
 
-func (p dayPull) labelWriteFollows(write string, decided time.Time) bool {
-	return slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool {
-		return e.Event == write && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID &&
-			!e.CreatedAt.Before(decided.Truncate(time.Second))
-	})
+func (p dayPull) labelWriteAfter(write string, decided time.Time, answered func(int) bool) (int, bool) {
+	at := -1
+	for i, e := range p.IssueEvents {
+		if e.Event == write && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID &&
+			!e.CreatedAt.Before(decided.Truncate(time.Second)) && !answered(i) &&
+			(at < 0 || e.CreatedAt.Before(p.IssueEvents[at].CreatedAt)) {
+			at = i
+		}
+	}
+	return at, at >= 0
 }
