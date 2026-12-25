@@ -1112,9 +1112,15 @@ function knownAdditions(): KnownAdditions {
   return manifestAdditions;
 }
 
-function answerDiff(got: JsonValue, want: JsonValue, origins = githubOrigins()): string[] {
+function answerDiff(
+  got: JsonValue,
+  want: JsonValue,
+  origins = githubOrigins(),
+  accept = true
+): string[] {
   return jsonDiff(
-    normalizeAnswer(withoutKnownAdditions(got, want, knownAdditions()), origins).value,
+    normalizeAnswer(accept ? withoutKnownAdditions(got, want, knownAdditions()) : got, origins)
+      .value,
     normalizeAnswer(want, origins).value
   );
 }
@@ -1271,7 +1277,8 @@ function faultProblems(
   routes: JsonObject,
   oracle: JsonValue | undefined,
   base: JsonValue | undefined,
-  manifest: Manifest
+  manifest: Manifest,
+  keep: (name: string, diff: readonly string[]) => void
 ): string[] {
   const answer = answerOf(read);
   if (answer === undefined) return [];
@@ -1281,7 +1288,8 @@ function faultProblems(
     const problems = unreadAttributionProblems(answer);
     const first = answerOf(firstRead);
     if (read !== firstRead && first !== undefined) {
-      const diff = answerDiff(answer, first);
+      const diff = answerDiff(answer, first, githubOrigins(), false);
+      keep("first-read-difference", diff);
       if (diff.length > 0)
         problems.push(`the second read differs from the first: ${diffSummary(diff)}`);
     }
@@ -1292,6 +1300,7 @@ function faultProblems(
     if (oracle === undefined) problems.push("the oracle holds no complete answer to compare with");
     else {
       const diff = answerDiff(answer, oracle);
+      keep("oracle-difference", diff);
       if (diff.length > 0)
         problems.push(`the head's answer differs from the oracle's: ${diffSummary(diff)}`);
     }
@@ -1450,7 +1459,19 @@ function judge(
       const base =
         baseRecord === undefined ? undefined : answerOf(loadRead(cellDirOf(baseId), baseRecord));
       problems.push(...boundProblems(read, routes, true));
-      problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
+      problems.push(
+        ...faultProblems(
+          j.fault,
+          read,
+          first ?? read,
+          routes,
+          oracle,
+          base,
+          manifest,
+          (name, diff) =>
+            writeFileSync(join(dir, `${name}-${index + 1}.txt`), `${diff.join("\n")}\n`)
+        )
+      );
       const answer = answerOf(read);
       if (answer !== undefined && base !== undefined) {
         const diff = answerDiff(answer, base);
@@ -1488,6 +1509,7 @@ function judge(
     const wantAnswer = want === undefined ? undefined : answerOf(want);
     if (want === undefined || wantAnswer === undefined)
       problems.push(`no answer of ${j.to} to compare with`);
+    const lines: string[] = [];
     for (const [index, read] of loaded.entries()) {
       problems.push(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
@@ -1498,6 +1520,7 @@ function judge(
           normalizeText(read.stdout, origins).value,
           normalizeText(want.stdout, origins).value
         );
+        lines.push(...diff.map((line) => `read ${index + 1} text ${line}`));
         if (diff.length > 0) {
           problems.push(
             `read ${index + 1}: the printed text differs from ${j.to}'s: ${diff.slice(0, 2).join("; ")}`
@@ -1509,10 +1532,12 @@ function judge(
       if (answer === undefined) problems.push(`answer ${index + 1} is no complete 200`);
       else if (wantAnswer !== undefined) {
         const diff = answerDiff(answer, wantAnswer);
+        lines.push(...diff.map((line) => `answer ${index + 1} ${line}`));
         if (diff.length > 0)
           problems.push(`answer ${index + 1} differs from ${j.to}'s: ${diffSummary(diff)}`);
       }
     }
+    if (lines.length > 0) writeFileSync(join(dir, "diff.txt"), `${lines.join("\n")}\n`);
     notes.push(
       `the two reads' GitHub requests together, recorded and not gated: ${first?.record.github.requests ?? 0} requests, ${first?.record.github.fetches ?? 0} fetches, ${first?.record.github.repeated_keys.length ?? 0} keys fetched more than once`
     );
@@ -1748,6 +1773,45 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     otherLink,
     (value) => answerDiff(value, oracle ?? null),
     (problem) => otherLinkLine !== "" && problem === otherLinkLine
+  );
+  let checkLink: JsonValue | undefined;
+  let checkLinkLine = "";
+  if (c2Answer !== undefined && oracle !== undefined) {
+    checkLink = structuredClone(c2Answer);
+    const checks = checksOfAnswer(checkLink);
+    const index = checks.findIndex((check) => check.block_id === "c-ci");
+    const check = checks[index];
+    const own = objectOf(check?.ci).url;
+    const link = objectsOf(objectOf(check?.pass_stands).subjects)
+      .map((subject) => objectOf(subject.ci).url)
+      .find((url) => typeof url === "string" && url !== own);
+    if (check === undefined || typeof link !== "string") checkLink = undefined;
+    else {
+      check.ci = { ...objectOf(check.ci), url: link };
+      checkLinkLine = `$.checks[${index}].ci.url: ${JSON.stringify(link)}, want absent`;
+    }
+  }
+  plant(
+    "c2-json's answer with c-ci's own CI naming a subject's run link, not its own run's",
+    checkLink,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) => checkLinkLine !== "" && problem === checkLinkLine
+  );
+  const v2Oracle = answerOfCell("c1-v2");
+  const v2Answer = answerOfCell("c2-v2");
+  let v2Repo: JsonValue | undefined;
+  if (v2Answer !== undefined && v2Oracle !== undefined) {
+    v2Repo = structuredClone(v2Answer);
+    const [first] = objectsOf(objectOf(v2Repo).items);
+    if (first === undefined) v2Repo = undefined;
+    else first.repo = otherRepository;
+  }
+  plant(
+    `c2-v2's answer with its first item naming ${otherRepository}, not the check's own repository`,
+    v2Repo,
+    (value) => answerDiff(value, v2Oracle ?? null),
+    (problem) =>
+      problem.startsWith(`$.items[0].repo: ${JSON.stringify(otherRepository)}, want absent`)
   );
   const kept = loadCell("c7-base")?.credentials ?? [];
   const base: readonly CredentialRow[] = kept.some(

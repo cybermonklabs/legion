@@ -222,11 +222,11 @@ export function diffSummary(diff: readonly string[], shown = 5): string {
   return `${diff.length} difference${diff.length === 1 ? "" : "s"}: ${listed.join("; ")}${more}`;
 }
 
-export function textDiff(got: string, want: string, limit = 10): string[] {
+export function textDiff(got: string, want: string): string[] {
   const a = got.split("\n");
   const b = want.split("\n");
   const out: string[] = [];
-  for (let line = 0; line < Math.max(a.length, b.length) && out.length < limit; line++) {
+  for (let line = 0; line < Math.max(a.length, b.length); line++) {
     if (a[line] !== b[line]) {
       out.push(
         `line ${line + 1}: ${JSON.stringify(a[line] ?? null)}, want ${JSON.stringify(b[line] ?? null)}`
