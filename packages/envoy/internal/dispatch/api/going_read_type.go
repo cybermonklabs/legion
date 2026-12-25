@@ -37,8 +37,6 @@ type goingTypeSchema struct {
 	KnownTypes []string            `json:"known_types,omitempty"`
 }
 
-// goingReadType takes the person resolved by the caller's read gate. It describes schemas, not
-// records: it opens no candidate or write route, and the schema does not depend on project access.
 func (s *server) goingReadType(ctx context.Context, caller model.Actor, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	if caller.Kind != "user" || caller.ID == "" || !caller.Proven {
 		return agentwire.CallAnswer{}, fmt.Errorf("read_type needs a resolved person")
@@ -59,8 +57,6 @@ func (s *server) goingReadType(ctx context.Context, caller model.Actor, raw json
 		return agentwire.CallAnswer{}, fmt.Errorf("read the store's type schema: %w", err)
 	}
 
-	// These two editing tools describe the public issue and document arguments. Other types
-	// come from the store's schema nodes; neither lookup lists or opens instances of a type.
 	issue, hasIssue := goingtools.Lookup("dispatch_issue_update")
 	document, hasDocument := goingtools.Lookup("dispatch_doc_edit")
 	schema := goingTypeSchema{Type: kind, Fields: []goingTypeField{}, Relations: []goingTypeRelation{}}

@@ -4,7 +4,7 @@
 
 - **One return with the reviewer.** Read each head together with the reviewer, and tell it what you find. Then your findings and its findings go back to the implementer in one return.
 - **The checks are the architect's.** It writes them in the issue's Verification document. When check wording omits a requirement, tell the architect. Run the check as written, except a whole-suite check, which goes to the architect instead. A missing check is a gap, not a defect of the change: name it in your report.
-- **Your checks at this head.** Run applicable non-CI `before_merge` checks of the issue at the head you test. A check serving only a child's requirement belongs to that child. `after_merge` and `default_branch` checks run at their own times.
+- **Your checks at this head.** Run or carry applicable non-CI `before_merge` checks as step 4 says. A check serving only a child's requirement belongs to that child. `after_merge` and `default_branch` checks run at their own times.
 - **The production check,** where the project's `production_check` setting names the tester. Check the merged change in production during `verifying`.
 
 ## Workflow

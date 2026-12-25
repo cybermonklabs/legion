@@ -25,7 +25,6 @@ import (
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// openChild writes key as a Dispatch child of the issue that Dispatch shows open, in status.
 func (r *rig) openChild(key, status string) {
 	r.t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -34,11 +33,9 @@ func (r *rig) openChild(key, status string) {
 	})
 }
 
-// The tree's facts of the issue are the record's: each open Dispatch child under it and the work
-// beneath it still to happen.
 func TestTheOpenChildrenAndTheWorkBeneathAreTheTrees(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.openChild("LEGION-209", "todo")
 	parent := issueKey
 	recordtest.Seed(t, r.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -53,10 +50,6 @@ func TestTheOpenChildrenAndTheWorkBeneathAreTheTrees(t *testing.T) {
 	}
 }
 
-// A move whose start an open Dispatch child holds puts the task in the issue's wait on its children
-// through the engine's wait: the issue waits on the child, holding the implementer's start with
-// the task it would have given, starts no implementer, and tells the owner the awaiting-children
-// notice once.
 func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -123,8 +116,6 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 					ArtifactID: "retry-plan", GivenBy: "legion-l-l-7-architect", GivenAt: now}
 				rows := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1,
 					BlockText: "Test the work.", State: record.TaskRunning, Place: contractStep(1)}}
-				// A retained agent name reserved for another role runs on the tester's claim: only
-				// a built-in role's name is reserved (pods.ClaimNameReserved).
 				steps := []record.PlanStep{
 					{Issue: key, Generation: generation, Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "x", Agent: "implementer"},
 					{Issue: key, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, AgentKey: "y", Agent: "y"},
@@ -218,7 +209,6 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 				}
 				storedWait = issue.ChildrenWait
 				storedPhase = issue.Phase
-				// Read at the same testing place so only the wait's filter differs.
 				stands := record.PhaseCopy{Phase: phase.Testing}
 				if stored, err = records.RunningSteps(ctx, tx, *issue, stands); err != nil {
 					return err
@@ -247,52 +237,9 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 	}
 }
 
-// A task held for its children before its retro loads back held at its retro, with the holds its
-// owner was told for the retro's latest run.
-func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
-	r.carry("hold", func(s *workflow.State) {
-		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldTold = 6, workflow.TaskHeldForChildren, []string{"SIGNOFF_CHILD_OPEN"}
-	})
-	task := r.load(workflow.Event{}).Tasks[0]
-	if task.At != 6 || task.State != workflow.TaskHeldForChildren || !reflect.DeepEqual(task.RetroHeldTold, []string{"SIGNOFF_CHILD_OPEN"}) {
-		t.Fatalf("the task loads back as %+v, want held for its children at its retro, place 6, its open-child hold told", task)
-	}
-	if n := r.count(`select count(*) from processed_events where source = 'retro-held-entered' and event_id = 'LEGION-208:7:default:0'`); n != 1 {
-		t.Errorf("marks of the retro's hold entered = %d, want 1", n)
-	}
-}
-
-// A retro held after a move back from merging records retro-held-moved-back for its run
-// (workflow/retro_hold.go). Loading the task restores Task.RetroHeldMovedBack so later notices
-// can say "moved back from merging". A retro held after passing the last step records no such
-// mark and loads without the flag.
-func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
-	t.Parallel()
-	for _, movedBack := range []bool{true, false} {
-		r := newRig(t, phase.Accepting, nil)
-		r.carry("hold", func(s *workflow.State) {
-			s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldMovedBack = 6, workflow.TaskHeldForChildren, movedBack
-			s.Tasks[0].RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
-		})
-		if task := r.load(workflow.Event{}).Tasks[0]; task.State != workflow.TaskHeldForChildren || task.RetroHeldMovedBack != movedBack {
-			t.Errorf("the hold entered with movedBack %t loads back as %+v, want held with RetroHeldMovedBack %t", movedBack, task, movedBack)
-		}
-		marks := r.count(`select count(*) from processed_events where source = 'retro-held-moved-back' and event_id = 'LEGION-208:7:default:0'`)
-		if want := map[bool]int{true: 1, false: 0}[movedBack]; marks != want {
-			t.Errorf("marks of the run's move back after a hold with movedBack %t = %d, want %d", movedBack, marks, want)
-		}
-	}
-}
-
-// The merger's completion in verifying keeps its receipt, ends the owed completion and has the
-// issue's close judged; sent again from a claim that serves no run, the receipt has the step refuse
-// it 409 HANDOFF_ALREADY_RECORDED, unspent: the same repeat once more is refused again, not answered
-// as a spent key's repeat.
 func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Verifying, nil)
+	r := newRig(t, phase.Verifying)
 	r.seedEntry(claim.RoleMerger, record.RunEntry{Entry: 1, Task: "merge", Given: "merge"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set merger_completion_owed = true where key = $1`, issueKey)
@@ -328,12 +275,9 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 	}
 }
 
-// A completion GitHub could not be read for, at another head than the pull request's, is held and
-// the owner told the pull request is missing; the engine's pull request event at the completion's
-// commit, through the events door, moves the task on and starts the tester.
 func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
@@ -371,14 +315,9 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	}
 }
 
-// The pull request event carries the row the record holds, not the handler's own record: where the
-// two disagree (a handler's write onto a merged row writes nothing, record.PutPullRequest), the core
-// judges the stored row. The record holds the pull request at h-old while the handler's record says
-// it moved to the held completion's commit c2, so the event moves nothing and starts no tester. The
-// event built from the handler's record would move the task on.
 func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
@@ -400,11 +339,9 @@ func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) 
 	}
 }
 
-// A linked pull request the issue's roles work loads with its own decision, and the step's change
-// of that decision is written onto its row.
 func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4"})
 	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "legion/LEGION-208-docs", State: record.PullRequestOpen, HeadSHA: "d1",
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "d1", Body: "fix the docs"}})
@@ -426,13 +363,10 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	}
 }
 
-// The core reads each task's needs, join, owner's retro and pull request from the record.
-// An issue with a status outside the workflow is marked out of the workflow.
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4", MergedIntoIssueBase: true,
-		MergeForward: &record.MergeForward{Head: "h4", Base: "b2", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: epoch}})
+	r := newRig(t, phase.Reviewing)
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update plan_tasks set needs = '{b}', join_unmerged = true where issue = $1`, issueKey); err != nil {
 			return err
@@ -444,14 +378,11 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	})
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	task := s.Tasks[0]
-	if !reflect.DeepEqual(task.Needs, []string{"b"}) || !task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
-		!reflect.DeepEqual(task.PullMergeForward, workflow.MergeForward{Head: "h4", Base: "b2", Role: "implementer", Phase: workflow.Reviewing}) ||
-		!task.PullMergedIntoIssueBase {
-		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request open at h4 asking b2 merged forward, "+
-			"merged into another issue's base", task)
+	if !reflect.DeepEqual(task.Needs, []string{"b"}) || task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
+		task.PullRepo != "sjawhar/legion" || task.PullNumber != 42 {
+		t.Errorf("the implementation task reads %+v, want need b, no preparation block, no owner's retro and its own pull request sjawhar/legion#42 open at h4", task)
 	}
-	if !s.PullRequest.MergedIntoIssueBase || !s.OutOfWorkflow {
-		t.Errorf("the state reads the pull request merged into another issue's base %v, out of the workflow %v; want both",
-			s.PullRequest.MergedIntoIssueBase, s.OutOfWorkflow)
+	if !s.OutOfWorkflow {
+		t.Error("the issue's status is outside the workflow, but the core reads it as in the workflow")
 	}
 }

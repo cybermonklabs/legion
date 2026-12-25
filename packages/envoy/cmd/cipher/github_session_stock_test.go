@@ -358,8 +358,9 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	if observe != nil {
 		observers = append(observers, ciphertest.WithObserver(observe))
 	}
-	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
-		policy.TypeGitHubApp: secrets.GitHubApp{Base: mint.URL()}.Mint,
+	app := secrets.GitHubApp{Base: mint.URL()}
+	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.TypeMinter{
+		policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata},
 	}), ciphertest.WithAirlock(func(machine *requests.Machine) {
 		authority, err := proxyrulestest.NewAuthority("test broker CA")
 		if err != nil {
@@ -511,6 +512,8 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatalf("first grant did not carry a read: %d, %v", status, err)
 			}
 			if mode == "revoke" {
+				t.Setenv("OMP_SESSION_ID", "receiver-test-session")
+				t.Setenv("CODEX_THREAD_ID", "")
 				if err := c.RevokeGrant(t.Context(), signer, first.id); err != nil {
 					t.Fatal(err)
 				}

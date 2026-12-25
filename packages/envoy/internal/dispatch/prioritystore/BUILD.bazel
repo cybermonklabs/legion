@@ -23,10 +23,11 @@ go_test(
     name = "prioritystore_test",
     srcs = [
         "attributes_test.go",
+        "lock_waits_test.go",
         "prioritystore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/prioritystore/prioritystore_test.tsv",
     embed = [":prioritystore"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/model",

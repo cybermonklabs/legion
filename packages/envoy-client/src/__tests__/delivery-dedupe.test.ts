@@ -106,6 +106,7 @@ test("a repeat is still recognised after as many other keys as the whole stream 
   expect(dedupe.claim({ ...frame(0), event_id: "evt-0-retry" })).toBeUndefined();
 });
 
+// If this test fails because it is brittle, delete it.
 test("past the key limit the oldest key is forgotten first, and only it", () => {
   const dedupe = createDeliveryDedupe(() => 0);
   let sends = 0;

@@ -15,5 +15,7 @@ func TestARefusedLockOfAnOwnerRowIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/api",
 		"github.com/sjawhar/envoy/internal/dispatch/docs",
 		"github.com/sjawhar/envoy/internal/dispatch/events",
-		"github.com/sjawhar/envoy/internal/dispatch/store")
+		"github.com/sjawhar/envoy/internal/dispatch/store",
+		"github.com/sjawhar/envoy/internal/lint/lockrule",
+		"github.com/sjawhar/envoy/internal/linter")
 }

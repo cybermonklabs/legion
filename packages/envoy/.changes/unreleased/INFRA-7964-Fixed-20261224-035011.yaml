@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge window rereads changed-file lists six hours or older when its pass has time left, so an ordinary merge to the base branch no longer leaves code-owner decisions tied to the old list indefinitely.
+time: 2026-12-24T03:50:11Z
+custom:
+  Issue: INFRA-7964

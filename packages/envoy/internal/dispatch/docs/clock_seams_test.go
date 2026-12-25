@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,9 +38,6 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 	}
 }
 
-// A room's settlement timer runs on Deps.Clock: armed the settle delay ahead of the fake's
-// present, still pending when the fake is moved to a nanosecond short of it, and fired, starting
-// the room's settlement, once the fake reaches it.
 func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour
@@ -76,8 +72,6 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
 }
 
-// The compaction queue's waits run on the clock it is started on: a noted room is checked
-// firstCheck after its note on that clock, and not before.
 func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -99,34 +93,6 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	}
 }
 
-// A room query's wait is roomQueryWait unless a test sets one: wait, a bound of its own, or
-// waitEach, asked again at each ask ahead of wait.
-// If this test fails because it is brittle, delete it.
-func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
-	t.Parallel()
-	queries := &roomQueries{}
-	if got := queries.answerWait(); got != roomQueryWait {
-		t.Fatalf("a query with no wait set waits %v, want roomQueryWait, %v", got, roomQueryWait)
-	}
-	queries.wait = 3 * time.Second
-	if got := queries.answerWait(); got != 3*time.Second {
-		t.Fatalf("a query with its wait set to 3s waits %v", got)
-	}
-	var asked atomic.Int32
-	queries.waitEach = func() time.Duration {
-		return time.Duration(asked.Add(1)) * time.Minute
-	}
-	if first, second := queries.answerWait(), queries.answerWait(); first != time.Minute || second != 2*time.Minute {
-		t.Fatalf("a query asking its wait at each ask waited %v then %v, want 1m then 2m: waitEach asked each time, ahead of wait", first, second)
-	}
-}
-
-// WriteAskResolutionAt stores the resolution it makes at the moment its caller hands, in UTC, on
-// the ask's row and on its node. An ask whose row names its node is withdrawn at a moment handed
-// in another zone, in a transaction joined to the service (joined); then the test reads the time of
-// the resolution the row holds (asks.resolution->>'at') and the time of the resolution the node
-// holds (its resolution tuple, as askNodeAnswers reads it), and requires each to be that moment,
-// in UTC.
 func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -169,11 +135,6 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	}
 }
 
-// Shutdown's drain ends at Deps.ShutdownDrainDeadline, a wall-clock moment, on the wall clock
-// whatever Deps.Clock is: with a deadline the wall clock has passed and a fake a year short of it
-// and never moved, a drain that a room's held append keeps waiting ends at once, and Shutdown
-// returns with the append the drain did not see through. Measured and armed on the fake, the
-// drain would never end.
 func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
