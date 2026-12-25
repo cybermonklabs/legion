@@ -1155,12 +1155,12 @@ type KeptLaneReader interface {
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
 	ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error)
-	// StreamIDAndLastSequence is the stream's identity (bus.StreamIDMetadataKey), and
-	// bus.ErrNoStreamID for a stream that carries none, with its last sequence
-	// (bus.Client.StreamIDAndLastSequence): what tells a notices' cursor to start again in a stream
-	// created again since it was written, and how far a read that found no notice read
+	// StreamEnd is the stream's identity (bus.StreamIDMetadataKey), and bus.ErrNoStreamID for a
+	// stream that carries none, with its last sequence and that message's store time
+	// (bus.Client.StreamEnd): what tells a notices' cursor to start again in a stream created or
+	// restored since it was written, and how far a read that found no notice read
 	// (keptNoticeReader.start, readKeptNotices).
-	StreamIDAndLastSequence(ctx context.Context) (string, uint64, error)
+	StreamEnd(ctx context.Context) (string, uint64, time.Time, error)
 	// ReadFloor is the lowest sequence a read by subject may start at, and its store time, for the
 	// stream's newest window and maxBytes (bus.Client.ReadFloor).
 	ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error)
@@ -1205,10 +1205,10 @@ func (b boundedKeptLanes) ReadKeptRoleCursor(ctx context.Context, role string) (
 	return b.reader.ReadKeptRoleCursor(ctx, role)
 }
 
-func (b boundedKeptLanes) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
+func (b boundedKeptLanes) StreamEnd(ctx context.Context) (string, uint64, time.Time, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
-	return b.reader.StreamIDAndLastSequence(ctx)
+	return b.reader.StreamEnd(ctx)
 }
 
 func (b boundedKeptLanes) ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error) {

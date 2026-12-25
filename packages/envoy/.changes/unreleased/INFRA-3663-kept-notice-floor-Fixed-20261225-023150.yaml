@@ -12,11 +12,19 @@ body: |-
   - A read that finds no notice moves its cursor to the stream's last sequence as last read, so the
     next read starts there. `outbox_kept_expiry_cursor.sequence` now means every expiry notice
     through it was read, not the last notice read.
+  - Each cursor keeps a message it read past and that message's store time (`stands_sequence`,
+    `stands_at`, new nullable columns of `outbox_kept_expiry_cursor`, in migration
+    `20261225020023`). At each read of the stream's end, at most every 30 seconds, a cursor that
+    lies past the stream's last sequence, or whose message the stream holds stored at another
+    time, is set back to the stream's start with one Error line, as a cursor of another stream is:
+    a stream restored under the same identity numbers its messages again from below the cursor, and
+    the notices stored since would otherwise never be read. A message the stream no longer holds
+    tells nothing, since age and deletion move no sequence back.
   - A cursor below the floor, after Dispatch read no notices for longer than the floor's span,
     passes the stretch up to the floor unread in one holder transaction: it notes the stretch for
     the holder of each role whose last notice of that kind lies at or past the stretch's start (read
-    from the stream's per-subject index and each subject's last message, which load no block of the
-    stretch), moves the cursor to below the floor, counts the stretch on
+    from the stream's per-subject index and each subject's last message, 200 ms apart, which load
+    no block of the stretch), moves the cursor to below the floor, counts the stretch on
     `envoy_dispatch_outbox_kept_notices_unread_total{reader="expiry"|"given_up"}` and logs it at
     WARN (`dispatch outbox: passed a stretch of the stream unread for the … notices`). The holder's
     message says Dispatch did not read the notices stored in that time range. The first pass of

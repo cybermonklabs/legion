@@ -15,7 +15,9 @@ body: |-
   - Once the role has a live holder, the outbox posts that session one direct message as the
     system actor `dispatch-outbox`, delivery `btw`, naming every unposted stretch of the role, at
     most 50 a message, each with its lane and time range, and saying to read the events routed to
-    the role in each range from the event store (`tq`), not from GitHub. The message's id derives
+    the role in each range from the event store, not from GitHub, through the public views a
+    session's `tq sql` login reads (`events.github_deliveries_public`, `events.ci_runs_public`,
+    `events.ci_jobs_public`; `events.bus` is not granted to it). The message's id derives
     from the role and the rows it names, so a post made again after a crash writes no second
     message. A role with no live holder, or whose holder cannot be read, waits 30 seconds before
     the next check; a failed post backs off as the undelivered notes do.

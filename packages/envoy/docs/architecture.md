@@ -1547,8 +1547,12 @@ stored-message read (`next_by_subj`) loads every block from its start to its nex
 stream's read lock, and every publish to the stream waits behind it, so no read of a pass starts
 at the oldest copy a lane holds (`keptRoleSweep`). A pass reads one filter,
 `notifications.envoy.kept.>`, only from the sequence after the one the last completed pass read
-through to the last kept message, each read waiting on the listener's read pacer (one read every
-200 ms, shared with the stretch reads and the drains), and holds each copy no lane's cursor has
+through to the last kept message, paced by what each read cost: a read answered at the kept
+message right after its start goes on at once, one that jumped further than 1/300 of the stream
+from the floor to the last kept message makes the next wait on the listener's read pacer (one read
+every 200 ms, shared with the stretch reads and the drains), and one over one second ends the walk
+at its answer and holds the pacer 4 s; a pass that cannot read the floor does not walk. A pass
+holds each copy no lane's cursor has
 passed by its exact sequence, or as a lane's open stretch. A completed pass writes that state on
 `notifications.envoy.kept.sweep` (`bus.KeptSweepStart`) when it changed, or five minutes after
 the listener's last write. A listener's first pass takes that record when the stream has the
@@ -2261,12 +2265,16 @@ since a read by subject loads every block from its start to its next match under
 read lock and every publish waits behind it: a cursor below the floor first passes the stretch up
 to the floor unread, in one holder transaction that notes the stretch (`expiry_unread` or
 `given_up_unread`) for each role whose last notice of that kind lies at or past the stretch's
-start, read from the stream's per-subject index and each subject's last message, and moves the
-cursor to below the floor; the stretch is counted on
+start, read from the stream's per-subject index and each subject's last message, 200 ms apart,
+and moves the cursor to below the floor; the stretch is counted on
 `envoy_dispatch_outbox_kept_notices_unread_total` by reader and logged at WARN. A read that finds
 no notice moves its cursor to the stream's last sequence as last read, so a cursor means every
 notice through it was read, and an outbox that reads every 30 seconds never falls below the
-floor. It passes over a notice whose role is no valid role name, that was stored
+floor. Each cursor keeps a message it read past and that message's store time
+(`stands_sequence`, `stands_at`); at each read of the stream's end the outbox sets a cursor back
+to the stream's start, as a cursor of another stream, when it lies past the stream's last
+sequence or the stream holds another message there, which a stream restored under the same
+identity does. It passes over a notice whose role is no valid role name, that was stored
 on another role's expiry subject, whose event was never routed to that role, or that does not
 name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
 message there that no read can decode, or another copy than Dispatch's copy of that event under
@@ -2319,7 +2327,9 @@ stream or no stretch stored before it. Once the role has a live holder the outbo
 session one direct message (`model.SystemMessage` with a `Target`, delivery `btw`) as the same
 system actor, naming every unposted row of the role, at most 50 in one message, each with its lane
 and time range, and saying to read the events routed to the role in each range from the event
-store (`tq`), not from GitHub (`postGivenUpNotes`). The message's id derives from the role and the
+store's public views a session's `tq sql` login reads (`events.github_deliveries_public`,
+`events.ci_runs_public`, `events.ci_jobs_public`), not from GitHub (`postGivenUpNotes`). The
+message's id derives from the role and the
 rows it names, so a post made again after a crash writes no second message. A role with no live
 holder, or whose holder cannot be read, waits 30 seconds before its holder is read again; a post
 that fails backs off as a window's does.

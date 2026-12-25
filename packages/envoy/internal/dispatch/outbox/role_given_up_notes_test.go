@@ -122,7 +122,7 @@ func TestAGivenUpStretchIsToldToTheRolesLiveHolder(t *testing.T) {
 	}
 	body := told[0].body
 	t.Logf("the message to %s:\n%s", target, body)
-	wants := []string{"role `" + role + "`", "10m0s", "`tq`", "GitHub"}
+	wants := []string{"role `" + role + "`", "10m0s", "`tq sql`", "`events.github_deliveries_public`", "not from GitHub"}
 	for _, lane := range lanes {
 		wants = append(wants, lane.from.UTC().Format(time.RFC3339), lane.through.UTC().Format(time.RFC3339))
 	}

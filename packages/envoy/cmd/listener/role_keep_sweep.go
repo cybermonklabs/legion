@@ -107,6 +107,12 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return
 	}
 	floor, floorRead := keptPassFloor(ctx, cfg, sweep.stream)
+	if !floorRead && sweep.through != 0 {
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the read floor, so this pass does not walk the kept copies",
+			slog.Uint64("through", sweep.through),
+			slog.Uint64("end", end))
+		return
+	}
 	// A walk from below the floor reads back to back every kept message the stream stored since
 	// through, which after an adopted record can be hours of the stream. The lanes listed instead
 	// load no block, and a held copy lies at or below through, so below the floor, where no stretch
@@ -119,10 +125,11 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		slog.Bool("skipped_walk_below_floor", listBelowFloor))
 	sweep.takeFound(cfg.keptIndex.takeFound(sweep.stream))
 	var err error
+	ended := false
 	if sweep.through == 0 || listBelowFloor {
 		fresh, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
 	} else {
-		fresh, err = walkKeptCopies(ctx, cfg, sweep.through+1, end)
+		fresh, ended, err = walkKeptCopies(ctx, cfg, sweep.through+1, end, keptWalkFarHop(end, floor))
 	}
 	cfg.roleKeptSweepWalked.Add(int64(fresh.copies))
 	walked = err == nil
@@ -134,7 +141,10 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			slog.String("error", err.Error()))
 	}
 	through, throughAt := sweep.through, sweep.throughAt
-	if end >= through {
+	switch {
+	case ended:
+		through, throughAt = fresh.read.seq, fresh.read.stored
+	case end >= through:
 		through, throughAt = end, endAt
 	}
 	walk := sweep.held.before(fresh)
@@ -285,8 +295,8 @@ const (
 
 // keptReadPacer spaces the stored-message reads by subject that one listener makes on kept
 // lanes whose copies no pass named (the sweep's open stretches, and a drain's read of such a
-// stretch), and each hop of the sweep's walk of the kept prefix: one read starts at most every
-// spacing. A nil pacer spaces nothing.
+// stretch), and the hop of the sweep's walk of the kept prefix that follows one that loaded much
+// (walkKeptCopies): one read starts at most every spacing. A nil pacer spaces nothing.
 type keptReadPacer struct {
 	mu      sync.Mutex
 	spacing time.Duration
@@ -332,6 +342,14 @@ func (p *keptReadPacer) holdFor(spacing time.Duration) {
 	defer p.mu.Unlock()
 	if at := time.Now().Add(spacing); at.After(p.next) {
 		p.next = at
+	}
+}
+
+// after makes the next read start at least the pacer's spacing from now, as after a read that
+// loaded many blocks.
+func (p *keptReadPacer) after() {
+	if p != nil {
+		p.holdFor(p.spacing)
 	}
 }
 
@@ -584,47 +602,73 @@ type keptCopyWalk struct {
 	read walkedKeptCopy
 }
 
+// keptWalkFarHop is how many sequences one hop of the walk may jump before the next hop waits on
+// the pacer: the share of the stream from the read floor to end that one of a pass's
+// roleKeepPassReads stretch reads may walk. Where the byte bound sets the floor, that is about
+// bus.KeptReadFloorBytes/roleKeepPassReads (1 MB) of the stream by its mean message size, a few
+// blocks at most; kept messages lie a few sequences apart, so a dense hop stays well under it.
+func keptWalkFarHop(end uint64, floor keptFloor) uint64 {
+	if floor.seq == 0 || floor.seq > end {
+		return 1
+	}
+	return max(1, (end+1-floor.seq)/roleKeepPassReads)
+}
+
 // walkKeptCopies reads every kept message from from through last by the kept prefix's wildcard
-// filter. Each hop loads every block from its start to the next kept message under the stream's
-// read lock, so it waits its turn on the listener's pacer (keptReadPacer).
-func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from, last uint64) (keptCopyWalk, error) {
+// filter, and reports whether it ended early. A hop loads every block from its start to the next
+// kept message under the stream's read lock, so it is paced by what it cost, not by count: a hop
+// answered within far sequences of its start loaded little, and the next goes on at once; one
+// that jumped further makes the next wait its turn on the listener's pacer (keptReadPacer); one
+// that took over roleKeepSlowRead ends the walk at its answer and holds the pacer for
+// roleKeepReadSpacingMax, and the walk has read every kept message through walk.read.seq.
+func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from, last, far uint64) (keptCopyWalk, bool, error) {
 	var walk keptCopyWalk
 	if last == 0 || last < from || from == 0 {
-		return walk, nil
+		return walk, false, nil
 	}
 	const filter = bus.KeptTopicPrefix + ">"
+	paced := false
 	for next := from; next <= last; {
-		if err := cfg.keptReads.wait(ctx); err != nil {
-			return walk, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
+		if paced {
+			if err := cfg.keptReads.wait(ctx); err != nil {
+				return walk, false, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
+			}
 		}
 		began := time.Now()
 		stored, err := cfg.client.NextStoredMessage(ctx, filter, next)
-		if took := time.Since(began); took > roleKeepSlowRead {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep read the kept copies slowly",
-				slog.String("filter", filter),
-				slog.Uint64("start", next),
-				slog.Uint64("last", last),
-				slog.Duration("took", took))
-		}
+		took := time.Since(began)
 		if err == nil && stored.Sequence > last {
 			break
 		}
 		if errors.Is(err, nats.ErrMsgNotFound) {
-			return walk, fmt.Errorf("read the kept copies on %s from %d: the stream answered none though it holds one at %d, so the walk does not cover the range", filter, next, last)
+			return walk, false, fmt.Errorf("read the kept copies on %s from %d: the stream answered none though it holds one at %d, so the walk does not cover the range", filter, next, last)
 		}
 		if err != nil {
-			return walk, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
+			return walk, false, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
 		}
+		start := next
 		next = stored.Sequence + 1
 		walk.read = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time}
-		lane, ok := keptLaneOf(stored.Subject)
-		if !ok {
-			continue
+		if lane, ok := keptLaneOf(stored.Subject); ok {
+			walk.add(lane, walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)})
+			walk.copies++
 		}
-		walk.add(lane, walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)})
-		walk.copies++
+		if took > roleKeepSlowRead {
+			cfg.keptReads.holdFor(roleKeepReadSpacingMax)
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep ended its walk of the kept copies at a slow read, so the next pass reads on from there",
+				slog.String("filter", filter),
+				slog.Uint64("start", start),
+				slog.Uint64("read_through", stored.Sequence),
+				slog.Uint64("last", last),
+				slog.Duration("took", took))
+			return walk, true, nil
+		}
+		paced = stored.Sequence-start > far
+		if paced {
+			cfg.keptReads.after()
+		}
 	}
-	return walk, nil
+	return walk, false, nil
 }
 
 func (w *keptCopyWalk) add(lane keptLane, walked walkedKeptCopy) {

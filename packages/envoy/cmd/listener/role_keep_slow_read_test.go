@@ -13,7 +13,7 @@ import (
 
 const (
 	keptSlowReadLine = "listener kept role read a lane by subject slowly, so it holds the listener's next read of a kept lane"
-	keptSlowWalkLine = "listener kept role sweep read the kept copies slowly"
+	keptSlowWalkLine = "listener kept role sweep ended its walk of the kept copies at a slow read, so the next pass reads on from there"
 )
 
 // TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart holds at a proxy for 1.2 s,

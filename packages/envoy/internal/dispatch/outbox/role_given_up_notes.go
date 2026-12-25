@@ -295,7 +295,8 @@ func givenUpMessage(role string, notes []givenUpNote) string {
 	for _, note := range notes {
 		body.WriteString(givenUpNoteLine(note))
 	}
-	fmt.Fprintf(&body, "\nRead the events routed to role `%s` in each time range from the event store (`tq`), not from GitHub.", role)
+	fmt.Fprintf(&body, "\nRead the events routed to role `%s` in each time range from the event store, not from GitHub: `tq sql` reads its public views, "+
+		"`events.github_deliveries_public` (GitHub's deliveries, by `received_at`), `events.ci_runs_public` and `events.ci_jobs_public`.", role)
 	return body.String()
 }
 
