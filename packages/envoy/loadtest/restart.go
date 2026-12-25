@@ -29,11 +29,12 @@ type restartSummary struct {
 }
 
 type restarter struct {
-	stackSh string
-	at      time.Time
-	begun   atomic.Bool
-	done    chan struct{}
-	sum     restartSummary
+	stackSh   string
+	stackPath string
+	at        time.Time
+	begun     atomic.Bool
+	done      chan struct{}
+	sum       restartSummary
 }
 
 func (r *restarter) run(ctx context.Context, smp *sampler, lg *log.Logger) {
@@ -42,7 +43,10 @@ func (r *restarter) run(ctx context.Context, smp *sampler, lg *log.Logger) {
 		r.sum.Error = "the step ended before the restart was due"
 		return
 	}
-	old := smp.currentPIDs()["dispatch"]
+	old, beforeOK := r.readDispatchPID()
+	if !beforeOK {
+		old = smp.currentPIDs()["dispatch"]
+	}
 	r.sum.OldPID = old
 	smp.setRestarting("dispatch")
 	smp.sampleNow()
@@ -56,15 +60,30 @@ func (r *restarter) run(ctx context.Context, smp *sampler, lg *log.Logger) {
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		lg.Printf("restart: %s", line)
 	}
+	after, afterOK := r.readDispatchPID()
+	r.sum.NewPID = old
+	if afterOK && after > 0 {
+		r.sum.NewPID = after
+	}
 	smp.refreshPIDs()
-	r.sum.NewPID = smp.currentPIDs()["dispatch"]
-	smp.endRestart(err == nil || r.sum.NewPID != old)
+	smp.endRestart(err == nil || (beforeOK && afterOK && after > 0 && after != old))
 	if err != nil {
 		r.sum.Error = "stack.sh restart-dispatch: " + err.Error()
 		lg.Printf("restart: %s", r.sum.Error)
 		return
 	}
 	lg.Printf("restart: dispatch pid %d -> %d in %.1f s", old, r.sum.NewPID, r.sum.DurationS)
+}
+
+func (r *restarter) readDispatchPID() (int, bool) {
+	if r.stackPath == "" {
+		return 0, false
+	}
+	stack, err := loadStack(r.stackPath)
+	if err != nil {
+		return 0, false
+	}
+	return max(0, stack.PIDs.Dispatch), true
 }
 
 func (r *restartSummary) fillCPU(ss []sample) {

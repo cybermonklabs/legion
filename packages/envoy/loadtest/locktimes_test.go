@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"math"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -199,26 +199,28 @@ func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 //nolint:paralleltest // isolatePG sets the PG environment and HOME with t.Setenv, which panics in a parallel test.
 func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 	isolatePG(t)
-	closedPG, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pgURL := "postgres://postgres@" + closedPG.Addr().String() + "/restart?sslmode=disable"
-	if err := closedPG.Close(); err != nil {
-		t.Fatal(err)
-	}
+	pgURL := "postgres://postgres@" + testport.Refused(t) + "/restart?sslmode=disable"
+	shellWord := func(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
 	for _, tc := range []struct {
-		name        string
-		withoutPID  bool
-		during      bool
-		failCommand bool
-		keepProcess bool
+		name           string
+		withoutPID     bool
+		publishNewPID  bool
+		during         bool
+		failCommand    bool
+		keepProcess    bool
+		stalePID       bool
+		unreadablePre  bool
+		unreadablePost bool
 	}{
 		{name: "successful restart without PID metadata", withoutPID: true},
 		{name: "old response crosses a successful restart"},
 		{name: "scrape starts during a successful restart", during: true},
 		{name: "failed restart keeps the same PID", failCommand: true, keepProcess: true},
 		{name: "failed restart replaces the PID", failCommand: true},
+		{name: "failed restart publishes a PID without initial PID metadata", withoutPID: true, publishNewPID: true, failCommand: true},
+		{name: "failed restart keeps the same PID despite stale initial cache", failCommand: true, keepProcess: true, stalePID: true},
+		{name: "failed restart has unreadable pre-command metadata", failCommand: true, keepProcess: true, unreadablePre: true},
+		{name: "failed restart has unreadable post-command metadata", failCommand: true, keepProcess: true, unreadablePost: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -231,13 +233,13 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := cmd.Start(); err != nil {
-					input.Close()
+					_ = input.Close()
 					t.Fatal(err)
 				}
 				t.Cleanup(func() {
-					input.Close()
-					cmd.Process.Kill()
-					cmd.Wait()
+					_ = input.Close()
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
 				})
 				return cmd.Process.Pid
 			}
@@ -282,14 +284,14 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 					}
 					for _, metric := range []string{advisoryLockWaitMetric, advisoryLockHoldMetric} {
 						for _, bound := range []string{"0.001", "+Inf"} {
-							fmt.Fprintf(w, "%s_bucket{lock=\"owner-lock/project\",le=%q} %d\n", metric, bound, count)
+							_, _ = fmt.Fprintf(w, "%s_bucket{lock=\"owner-lock/project\",le=%q} %d\n", metric, bound, count)
 						}
-						fmt.Fprintf(w, "%s_count{lock=\"owner-lock/project\"} %d\n", metric, count)
+						_, _ = fmt.Fprintf(w, "%s_count{lock=\"owner-lock/project\"} %d\n", metric, count)
 					}
 				case "/debug/pprof/goroutine":
-					fmt.Fprintln(w, "goroutine profile: total 1")
+					_, _ = fmt.Fprintln(w, "goroutine profile: total 1")
 				case "/varz", "/jsz":
-					fmt.Fprintln(w, "{}")
+					_, _ = fmt.Fprintln(w, "{}")
 				default:
 					http.NotFound(w, r)
 				}
@@ -307,6 +309,9 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 			if !tc.withoutPID {
 				pids["dispatch"] = oldPID
 				stack.PIDs.Dispatch = oldPID
+				if tc.stalePID || tc.unreadablePre {
+					pids["dispatch"] = newPID
+				}
 			}
 			writeStack := func(path string) {
 				t.Helper()
@@ -319,7 +324,12 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 				}
 			}
 			writeStack(stackPath)
-			if !tc.withoutPID {
+			if tc.unreadablePre {
+				if err := os.WriteFile(stackPath, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.keepProcess && (!tc.withoutPID || tc.publishNewPID) {
 				stack.PIDs.Dispatch = newPID
 			}
 			writeStack(nextStack)
@@ -328,7 +338,13 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 				"printf 'GET /restart-gate HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3\n"+
 				"IFS= read -r status <&3\n[[ \"$status\" == *'200 OK'* ]]\nexec 3<&-\nexec 3>&-\n", address)
 			if !tc.keepProcess {
-				command += fmt.Sprintf("kill %d\ncp %q %q\n", oldPID, nextStack, stackPath)
+				command += fmt.Sprintf("kill %d\n", oldPID)
+			}
+			if !tc.keepProcess || tc.unreadablePre {
+				command += fmt.Sprintf("cp -- %s %s\n", shellWord(nextStack), shellWord(stackPath))
+			}
+			if tc.unreadablePost {
+				command += fmt.Sprintf("printf '{' > %s\n", shellWord(stackPath))
 			}
 			if tc.failCommand {
 				command += "exit 1\n"
@@ -337,10 +353,14 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 			if err := os.WriteFile(script, []byte(command), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			smp := newSampler(endpoints{pids: pids, stack: stackPath, pg: pgURL,
+			samplerStack := stackPath
+			if tc.stalePID {
+				samplerStack = ""
+			}
+			smp := newSampler(endpoints{pids: pids, stack: samplerStack, pg: pgURL,
 				pprof: endpoint.URL, metrics: endpoint.URL, natsMon: endpoint.URL})
 			logger := log.New(io.Discard, "", 0)
-			restart := &restarter{stackSh: script, at: time.Now(), done: make(chan struct{})}
+			restart := &restarter{stackSh: script, stackPath: stackPath, at: time.Now(), done: make(chan struct{})}
 			if tc.during {
 				go restart.run(ctx, smp, logger)
 				testwait.Receive(t, "the restart command to reach its gate", restartEntered)
@@ -356,7 +376,7 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 			})
 			testwait.Receive(t, "the first metrics request", firstReading)
 			if tc.keepProcess {
-				testwait.Until(t, "the original process's baseline sample", func() (int, bool) {
+				testwait.Until(t, "the original process's initial sample", func() (int, bool) {
 					n := len(smp.all())
 					return n, n == 1
 				})
@@ -369,12 +389,18 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 			testwait.Receive(t, "the restart command to finish", restart.done)
 			wantOldPID, wantNewPID := oldPID, newPID
 			if tc.withoutPID {
-				wantOldPID, wantNewPID = 0, 0
+				wantOldPID = 0
+				if !tc.publishNewPID {
+					wantNewPID = 0
+				}
 			} else if tc.keepProcess {
 				wantNewPID = oldPID
+				if tc.unreadablePre {
+					wantOldPID = newPID
+				}
 			}
 			if (restart.sum.Error != "") != tc.failCommand || restart.sum.OldPID != wantOldPID || restart.sum.NewPID != wantNewPID {
-				t.Fatalf("restart command summary = %+v, want failure %t and PID %d -> %d",
+				t.Errorf("restart command summary = %+v, want failure %t and PID %d -> %d",
 					restart.sum, tc.failCommand, wantOldPID, wantNewPID)
 			}
 			if !tc.keepProcess {

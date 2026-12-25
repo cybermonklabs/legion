@@ -928,7 +928,11 @@ func (st *step) openWindow(start time.Time) {
 	st.winStart = start.Add(st.cfg.warmup)
 	st.winEnd = st.winStart.Add(st.cfg.duration)
 	if st.cfg.restartAt > 0 {
-		st.restart = &restarter{stackSh: st.cfg.stackSh, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
+		stackPath := ""
+		if !st.cfg.allowForeign {
+			stackPath = st.cfg.ep.stack
+		}
+		st.restart = &restarter{stackSh: st.cfg.stackSh, stackPath: stackPath, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
 			sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
 	}
 }

@@ -3507,7 +3507,9 @@ A lock that only SQL takes (in a migration's function or trigger) has no series.
 The table reads, for each lock whose waits or holds moved, the increase of the two histograms over the in-window scrapes that worked, which the sampler keeps apart from its samples, and needs two such scrapes, or one after a restart.
 A bucket's increase is the sum of its increase from each such scrape to the next, where a series that the scrape before lacks counts from 0.
 A restarted Dispatch's histograms start again from 0, so each series of its first scrape counts whole: the first scrape after `--restart-at`'s restart ends, even where it is the window's first scrape that worked, and any scrape in which a series fell, or that lacks a series the scrape before held.
-A successful restart command starts that interval even without PID metadata; a command that failed does so only when the observed PID changed.
+A successful restart command starts that interval even without PID metadata.
+A failed command does so only when direct reads of the local stack file before and after the command both succeed, and the latter records a different, positive PID.
+The sampler's cached PIDs do not decide whether that process was replaced.
 A scrape taken while the restart runs, or one kept after a restart boundary that it began before, counts nothing.
 So the table counts the waits and holds the old Dispatch timed up to its last scrape before the restart and those the new one timed from its start.
 A step with no lock series in its scrapes (a Dispatch build before the registry, or every scrape skipped) has one row of `-`.

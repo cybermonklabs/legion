@@ -5,12 +5,42 @@ import (
 	"encoding/json"
 	"flag"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+//nolint:paralleltest // isolatePG and the stack command use t.Setenv.
+func TestAForeignRunCannotRestartTheLocalStack(t *testing.T) {
+	isolatePG(t)
+	dir := t.TempDir()
+	t.Setenv("LOADTEST_ROOT", dir)
+	marker := filepath.Join(dir, "restarted")
+	command := filepath.Join(dir, "restart.sh")
+	if err := os.WriteFile(command, []byte("touch -- '"+strings.ReplaceAll(marker, "'", `'\''`)+"'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOADTEST_STACK_SH", command)
+	agent := credentialFileAt(t, "dispatch-token", "fixture\n")
+	listener := credentialFileAt(t, "listener-token", "fixture\n")
+	err := runLoad([]string{
+		"-allow-foreign", "-restart-at", "1s", "-events", "0", "-requests", "0", "-sessions", "1",
+		"-url", "http://127.0.0.1:1", "-listener", "http://127.0.0.1:2",
+		"-nats", "nats://127.0.0.1:3", "-nats-mon", "http://127.0.0.1:4",
+		"-pprof", "http://127.0.0.1:5", "-pg", "postgres://postgres@127.0.0.1:1/foreign?sslmode=disable",
+		"-token-file", agent, "-listener-token-file", listener,
+	})
+	if err == nil || !strings.Contains(err.Error(), "-restart-at restarts the local stack's Dispatch") {
+		t.Fatalf("a foreign restart answered %v, want the local-only refusal", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the refused foreign run reached the local restart command: %v", err)
+	}
+}
 
 func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())

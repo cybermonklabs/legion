@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "docspeer_test",
+    size = "small",
     srcs = ["docspeer_test.go"],
     embed = [":docspeer"],
     deps = [
