@@ -648,12 +648,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	growOwnWindows(t, fixture.database, fixture.embedder.Identity())
 	ctx := context.Background()
 	drainSearchItems(t, ctx, fixture.database)
-	connection, err := fixture.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
-	catalog := newPlanIndexCatalog(fixture.database)
 
 	until := time.Now().Add(time.Hour)
 	arguments := func(set searchKinds, project string, projects []string, end *time.Time) []any {
@@ -712,29 +706,56 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	}
 	statements := presentMeaningStatements(t)
 
+	boundArguments := make([][]any, len(statements))
 	for index, statement := range statements {
-		owns := ownsOf(statement.kinds)
-		t.Run(statement.name, func(t *testing.T) {
-			if strings.Contains(statement.text, "ranked_legs as (") != (len(owns) > 0) ||
-				len(owns) > 0 && !strings.Contains(statement.text, searchOwnWindowCandidates) {
-				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
-					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
+		boundArguments[index] = boundFor(statement.binding, statement.set)
+	}
+	// Each planner gets a connection over the same settled corpus. Leave the
+	// catalog lookup a pool slot, and do not queue another level of parallel subtests.
+	workers := min(2, max(1, int(fixture.database.Pool.Stat().MaxConns())-1))
+	var planning sync.WaitGroup
+	for first := range workers {
+		planning.Go(func() {
+			connection, err := fixture.database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Errorf("acquire a connection for the plans: %v", err)
+				return
 			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
-				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
-				for _, problem := range problems {
-					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
-				}
-				for _, kind := range owns {
-					if !slices.Contains(owned, kind) {
-						t.Errorf("%s, %s plan: no read of %s windows through their owner, so the check saw none:\n%s",
-							statement.name, plan.mode, kind, explaintest.Outline(t, plan.plan))
+			defer connection.Release()
+			catalog := newPlanIndexCatalog(fixture.database)
+			for index := first; index < len(statements); index += workers {
+				statement := statements[index]
+				owns := ownsOf(statement.kinds)
+				t.Run(statement.name, func(t *testing.T) {
+					if strings.Contains(statement.text, "ranked_legs as (") != (len(owns) > 0) ||
+						len(owns) > 0 && !strings.Contains(statement.text, searchOwnWindowCandidates) {
+						t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
+							strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 					}
-				}
+					for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundArguments[index]) {
+						problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
+						for _, problem := range problems {
+							t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
+						}
+						for _, kind := range owns {
+							if !slices.Contains(owned, kind) {
+								t.Errorf("%s, %s plan: no read of %s windows through their owner, so the check saw none:\n%s",
+									statement.name, plan.mode, kind, explaintest.Outline(t, plan.plan))
+							}
+						}
+					}
+				})
 			}
 		})
 	}
+	planning.Wait()
 
+	connection, err := fixture.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plans: %v", err)
+	}
+	defer connection.Release()
+	catalog := newPlanIndexCatalog(fixture.database)
 	controls := []struct {
 		name, text string
 		args       []any
