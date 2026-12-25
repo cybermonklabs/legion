@@ -13,7 +13,8 @@ import (
 const claimsLinearFormer = "20261224013000_issue_lives_starting_state.up.sql"
 
 var claimsLinearColumns = map[string]string{
-	"stage_visits": "* EXCEPT (age_minutes, working_minutes, idle_minutes, starting_minutes), " +
+	"stage_visits": "* EXCEPT (age_minutes, working_minutes, idle_minutes, starting_minutes, checks), " +
+		"arrayMap(c -> (c.at, c.id, c.stage, c.session, c.check_issue, c.check, c.commit, c.verdict, c.retracted), checks), " +
 		"if(open OR ended_at > now64(3, 'UTC'), NULL, working_minutes), if(open OR ended_at > now64(3, 'UTC'), NULL, idle_minutes), " +
 		"if(open OR ended_at > now64(3, 'UTC'), NULL, starting_minutes)",
 	"issue_intervals": "project, issue_key, issue_type, position, from_at, if(open, NULL, to_at), if(open, NULL, minutes), " +
@@ -57,7 +58,13 @@ func TestStageVisitsMatchTheFormerViewOnWIDE(t *testing.T) {
 }
 
 func TestStageVisitsMatchTheFormerViewOnEDGE(t *testing.T) {
-	claimViewMatchesFormer(t, "stage_visits", "EDGE", stageVisitsEdgeControls)
+	store := claimViewMatchesFormer(t, "stage_visits", "EDGE", stageVisitsEdgeControls)
+	const query = "SELECT stage, vid LIKE 'check/%', arrayMap(c -> (c.id, c.request_id, c.attempt_id, c.ran), checks) " +
+		"FROM events.stage_visits WHERE project = 'EDGE' AND notEmpty(checks) ORDER BY vid"
+	const want = "tester\t1\t[('r1','step/s3','step/s3/EDGE-1/c1/1',true)]"
+	if got := store.Query(t, telemetrytest.Admin, query); got != want {
+		t.Errorf("EDGE-1's checks with their request, attempt and ran:\n got %s\nwant %s", got, want)
+	}
 }
 
 func TestIssueIntervalsMatchTheFormerViewOnTL(t *testing.T) {
@@ -100,7 +107,7 @@ func claimViewStore(t *testing.T, project string) *telemetrytest.Store {
 	return store
 }
 
-func claimViewMatchesFormer(t *testing.T, view, project string, controls []claimViewControl) {
+func claimViewMatchesFormer(t *testing.T, view, project string, controls []claimViewControl) *telemetrytest.Store {
 	t.Helper()
 	store := claimViewStore(t, project)
 	differ := func(t *testing.T) (rows, missing, extra int) {
@@ -143,6 +150,7 @@ func claimViewMatchesFormer(t *testing.T, view, project string, controls []claim
 	if restore != nil {
 		restore()
 	}
+	return store
 }
 
 func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnder256MiB(t *testing.T) {
@@ -247,7 +255,7 @@ SELECT 9300200 + n, e.2, 'EDGE', 'EDGE-1', '', e.3, e.4, toDateTime64(e.1, 3, 'U
 FROM (SELECT arrayJoin(arrayZip(range(1, length(events) + 1), events)) AS z, z.1 AS n, z.2 AS e FROM (SELECT [
     ('2026-12-01 06:00:00', 'comment.created', 'user', 'farm@example.com', '{"id":"c1","body":"Stage started: implementer edge-1-impl-1\\nSession: ses_e4\\nModel: m"}'),
     ('2026-12-01 07:00:00', 'comment.created', 'user', 'farm@example.com', '{"id":"c2","body":"Stage ended: edge-1-impl-1, exit 0"}'),
-    ('2026-12-01 08:00:00', 'result.recorded', 'session', 'ses_e9', '{"result_id":"r1","issue":"EDGE-1","check_block_id":"c1","check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"abc"}')] AS events))`,
+    ('2026-12-01 08:00:00', 'result.recorded', 'session', 'ses_e9', '{"result_id":"r1","issue":"EDGE-1","check_block_id":"c1","check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"abc","request_id":"step/s3","attempt_id":"step/s3/EDGE-1/c1/1","ran":true}')] AS events))`,
 	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT 9300300 + n, e.2, 'EDGE', 'EDGE-2', '', 'user', 'ann@example.com', toDateTime64(e.1, 3, 'UTC'),
     concat('{"key":"EDGE-2","status":"', e.3, '","labels":["type:proof"],"blocked_by":[],"assignee":"","title":"t","created_at":"1969-12-31T22:00:00Z"}'),
