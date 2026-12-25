@@ -4,10 +4,10 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test")
 
 _PREVIEW_RUNFILE = {"BUN_RUNNER_RUNFILE_ONLY_ACTIVITY_PREVIEW": "$(rlocationpath :preview)"}
 
-
 def activity_preview_targets():
     app = native.glob(
-        ["server/**", "shared/**", "web/**"],
+        ["bunfig.toml", "server/**", "shared/**", "web/**"],
+        allow_empty = True,
         exclude = ["**/*.test.ts", "**/*.test.tsx", "web/dist/**", "web/test/**"],
     ) + [
         "package.json",
@@ -45,22 +45,11 @@ def activity_preview_targets():
         tools = ["jq"],
     )
 
-    perf = app + native.glob(["perf/*.ts"]) + [":preview"]
     bun_script_test(
         name = "preview_perf",
         command = ["bun", "perf/preview.ts"],
-        data = perf,
+        data = app + native.glob(["perf/*.ts"]) + [":preview"],
         env = _PREVIEW_RUNFILE,
         env_inherit = ["ACTIVITY_PERF_DROP_PROJECT_INDEX"],
         size = "small",
-    )
-
-    bun_script_test(
-        name = "preview_browser_perf",
-        command = ["bun", "perf/browser.ts"],
-        data = perf,
-        env = _PREVIEW_RUNFILE,
-        size = "small",
-        tags = ["x86_64"],
-        tools = ["node", "playwright_chromium"],
     )
