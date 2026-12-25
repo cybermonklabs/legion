@@ -278,6 +278,43 @@ func TestAParentsClosePreservesDescendantsStoppedBy(t *testing.T) {
 	}
 }
 
+func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
+	t.Parallel()
+	const queued = "LEGION-7"
+	rig := seedStopTree(t, nil)
+	parent := ownerChild
+	inTx(t, rig.pool, func(tx pgx.Tx) {
+		if err := seedPut(context.Background(), tx, record.NewStore(), record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Project: testProject, Title: queued, Tree: queued, Parent: &parent, Phase: phase.Admitted,
+			Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "G", HandedOver: true, LastDispatchSeq: 1}); err != nil {
+			t.Fatalf("put %s: %v", queued, err)
+		}
+	})
+	slotted := func() bool {
+		return slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == queued })
+	}
+	rig.personMove(ownerRoot, "backlog", true)
+	stopped := issue(t, rig.pool, queued)
+	if stopped.StoppedBy != ownerRoot || slotted() {
+		t.Fatalf("premise: %s, a root waiting for its first slot beneath %s, has stopped_by %q and a slot %t after the backlog of %s; "+
+			"want it stopped by %s and given no slot", queued, ownerChild, stopped.StoppedBy, slotted(), ownerRoot, ownerRoot)
+	}
+	if result, err := applyRankedFact(t, t.Context(), rig.pool, "outbox", "linger-expired",
+		intake.LingerExpired{Issue: queued, Generation: stopped.Generation}, rig.engine, rig.admission); err != nil || result.Refusal != nil {
+		t.Fatalf("expire the linger of %s: refusal %+v, error %v", queued, result.Refusal, err)
+	}
+	if got := issue(t, rig.pool, queued); got.StoppedBy != ownerRoot || got.Status != "todo" || slotted() {
+		t.Fatalf("%s after its linger ended has stopped_by %q, status %s and a slot %t; want it held by the stop of %s, "+
+			"with no slot and no status write, until a move of its own status", queued, got.StoppedBy, got.Status, slotted(), ownerRoot)
+	}
+	rig.personMove(queued, "backlog", true)
+	rig.personMove(queued, "todo", true)
+	if got := issue(t, rig.pool, queued); got.StoppedBy != "" || got.Status != "in_progress" || !slotted() {
+		t.Fatalf("control: %s after its own backlog and todo has stopped_by %q, status %s and a slot %t; want its stop ended and "+
+			"it admitted to a slot", queued, got.StoppedBy, got.Status, slotted())
+	}
+}
+
 func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, nil)
