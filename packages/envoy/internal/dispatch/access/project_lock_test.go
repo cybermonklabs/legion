@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,20 +55,23 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, _, err := RemovePrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
 			return err
 		}},
+		{"raiseVisibilityRevision, beside a holder that writes the state row after the lock as a visibility write does", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, err := raiseVisibilityRevision(ctx, tx, "PUB", 0)
+			return err
+		}, func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '3s'`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update project_visibility_states set visibility_revision = visibility_revision where project_key = $1`, key)
+			return err
+		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			ctx := context.Background()
 			database := seedAccess(t)
 			broker := events.NewBroker()
 
-			holder, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the lock's holder: %v", err)
-			}
-			defer holder.Rollback(ctx)
-			if err := store.LockOwner(ctx, holder, store.ProjectOwner(write.project)); err != nil {
-				t.Fatalf("take %s's owner lock: %v", write.project, err)
-			}
+			holder := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: write.project + "'s owner lock"}, store.ProjectOwner(write.project)).Tx
 
 			done := make(chan error, 1)
 			go func() {

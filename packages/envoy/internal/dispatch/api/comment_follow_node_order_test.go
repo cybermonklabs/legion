@@ -34,7 +34,9 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	callDeps := rig.deps
 	callDeps.Store = call
 	routes := http.NewServeMux()
-	testcleanup.Add(t, Register(routes, t.Context(), callDeps).Wait)
+	served := register(routes, t.Context(), callDeps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	awaitStartRaise(t, served)
 	backend := singleConnectionBackend(t, ctx, call)
 
 	for _, absent := range []struct{ kind, id string }{

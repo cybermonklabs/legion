@@ -21,6 +21,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	}
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
 	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
+	go background.RunClosingGauges(ctx)
 	go legionfacts.Run(ctx, legionfacts.Deps{
 		Pool:         database.Pool,
 		Build:        processBuild(),

@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of " +
 			"their machine logins, which commits with the removal; while an approval of theirs is being relayed to the " +
 			"secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends " +
-			"project.access_changed naming the caller, and answers the project's access.",
+			"project.access_changed naming the caller, and answers the project's access. " + visibilityNotReadyNote,
 		Handler:     s.deleteProjectAccessPerson,
 		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		Scope:       scopeProject,
