@@ -1,8 +1,7 @@
 CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic;
 
 INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) VALUES
-    ('PUBLIC', 'public', 1, 1, []),
-    ('PRIV', 'private', 1, 1, []);
+    ('PUBLIC', 'public', 1, 1, []);
 
 SELECT throwIf(count() != 2
         OR countIf(project_key = 'PUBLIC' AND visibility = 'public') != 1
