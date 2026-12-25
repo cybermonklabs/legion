@@ -56,14 +56,17 @@ No process the run starts inherits an App credential: the two broker secrets and
   A separate issue supplies a disposable pull request for the role and daemon review writes;
   a source without the daemon review route uses its branch creation on admission instead.
 
-- `tree-stop`: the daemon keeps no copy of Dispatch's issue tree, so a person's move of a child out from under a root, followed by a late copy of the event that first put it there, leaves the child out of that root's stop.
+- `tree-stop`: the daemon keeps no copy of Dispatch's issue tree, so a person's move of a child out from under a root, followed by the late first delivery of the event that first put it there, leaves the child out of that root's stop (spec R67).
   The run makes three issues with the shared runner: the roots P and Q, and C, which the rig's person (`dispatch_human`) puts under P before any of them starts.
+  It stops the daemon before that move and starts it again after, so no consumer takes Dispatch's `issue.updated` of it, and takes that message out of the stream while the daemon is down ([`lib/tree-stop-events.ts`](lib/tree-stop-events.md) `withhold`), which proves it is held by the stream's own answer that the sequence is gone.
+  C still reaches the daemon under P, since every Dispatch issue event carries the issue's parent and the person's start of C comes next.
   In this scenario the daemon's `admission_cap` is 3, so P, C and Q can each hold a slot, and the deployment's `instructions` tell every role to stand by: no plan, no gate, no write to any repository and no change to any issue.
   The run starts P, then C, then Q, and waits for a live session of each.
   The runner starts P and Q; the person starts C (status `todo` and the `legion` label), since Dispatch takes that change of a child in a Legion tree from a person and refuses it from an agent session other than the tree's architect, such as the runner's (`STATUS_WRITE_NOT_PERMITTED`).
   The person then moves C from under P to under Q, and the run waits for the daemon's Dispatch durable consumer to acknowledge Dispatch's `issue.updated` of that move.
   It restarts the daemon on its kept port and waits for a live session of C on the new daemon.
-  It then stores again on the stream, byte for byte, Dispatch's earlier `issue.updated` that put C under P ([`lib/tree-stop-events.ts`](lib/tree-stop-events.md) `redeliver`), so the daemon receives it after the move, and waits up to 300 s for the daemon's consumer to acknowledge that late copy.
+  It then reads the catalog, so that what follows runs on the database the removal leaves behind, and stores the held `issue.updated` that put C under P back on the stream (`deliver`), which reaches the daemon for the first time after C's move to Q.
+  It waits up to 300 s for the daemon's consumer to acknowledge that event and up to 60 s more for the daemon's store to hold it as applied, since an event intake acknowledged as a duplicate of an applied one never reaches the workflow.
   It waits up to 600 s for a live session of P, records the live sessions of P and of C, and the person moves P to backlog.
 
   A session is live when the daemon's claim list (`legion claims list`) shows its claim `ready`, `working` or `idle` with that session and no `processGone`, and its tmux pane holds a process that is not a zombie.
@@ -76,20 +79,21 @@ No process the run starts inherits an App credential: the two broker secrets and
 
   - Dispatch shows C under Q after the stop;
 
-  - the schema: one catalog read on the daemon's database (`information_schema.columns` and `information_schema.tables` of schema `public`, the functions of `pg_proc` in `public`, the triggers of `pg_trigger`, and the kinds of the `outbox` rows) holds none of the entries that `tree_stop_removed` names.
+  - the schema: two catalog reads on the daemon's database (`information_schema.columns` and `information_schema.tables` of schema `public`, the functions of `pg_proc` in `public`, the triggers of `pg_trigger`, and the kinds of the `outbox` rows), one before the late event and one after the stop, hold none of the entries that `tree_stop_removed` names.
     They are the tree, status, child-wait and ask columns of `issues` (each `children_wait_*` and `awaiting_answered_*` column by pattern), `review_assignments.tree_generation`, the tree columns of `claims`, `children_first_notices`, `architect_stalled_notices`, `run_retros`, `step_starts_rollback` and `production_checks`, the tree tables, the tree write fence (`legion_tree_fence`, `legion_fence_cascades` and each `*_tree_fence` and `*_truncate_fence` trigger), and outbox rows of the kind `linger_close`, which P's stop queues at a release that still lingers.
+    Only the read after the stop can see that kind, and the read before the late event is what holds the stale parent's delivery to the state the removal leaves behind.
     The kind `reparent_seed` is not on the list: the daemon writes it only when a root that ran gets a parent, the scenario's C never runs as a tree of its own, and the outbox deletes a finished row, so no such row would be there to see.
-    The read must also list the column `issues.key`, the table `outbox`, a function and a trigger, without which its silence proves nothing.
+    Each read must also list the column `issues.key`, the table `outbox`, a function and a trigger, without which its silence proves nothing.
 
   The run prints `tree-stop: PASS` only when every observation held, and only once its teardown held.
   It prints `tree-stop: FAIL C stopped after P's stop: …` when a session of C ended, and `tree-stop: FAIL …` naming each other observation that failed.
-  It prints `tree-stop: UNKNOWN …` naming what it did not observe: no session of P ended, P never reached backlog, no session of P or of C was live before the stop, the daemon's consumer did not acknowledge the late copy, or the run ended at a step before its verdict.
+  It prints `tree-stop: UNKNOWN …` naming what it did not observe: no session of P ended, P never reached backlog, no session of P or of C was live before the stop, the daemon had already applied the held event so its delivery would be a duplicate, the daemon's consumer did not acknowledge the late event, the daemon applied no fact of it, or the run ended at a step before its verdict.
   A FAIL or an UNKNOWN exits non-zero.
 
   `--control child-left-running` runs the same scenario but counts C's sessions among the sessions P's stop must end, as if the stop had left one of P's own children running.
   A daemon that keeps C running under Q leaves those sessions live, so the run must print `tree-stop: FAIL … stayed live past 300s (--control child-left-running counts C's sessions among them)`.
   Any other verdict under the control means the run did not show that its read of P's sessions tells a live session from an ended one.
-  The scenario's control as a whole is a scratch build: a commit on the head, on a branch of its own since `--source` must hold no uncommitted change, whose daemon keeps each issue's parent from Dispatch's events again and applies the late `issue.updated` when it comes.
+  The scenario's control as a whole is a scratch build: a commit on the head, after the removal, on a branch of its own since `--source` must hold no uncommitted change, whose daemon keeps each issue's parent from Dispatch's events again and applies the late `issue.updated` when it comes.
   `--scenario tree-stop --source <checkout of that commit>` must print `tree-stop: FAIL C stopped after P's stop: …`.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged.
@@ -141,7 +145,7 @@ The evidence directory holds `transcript.log` (every check and note), `build-inf
 the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `judge.txt` and `judge-one-merge-control.txt`, `started-at`, `ended-at` and `cleanup.json`.
 
 `tree-stop` keeps its three issues under `runs/tree-stop-p/`, `runs/tree-stop-q/` and `runs/tree-stop-c/`, and what it read under `tree-stop/`:
-`issues.txt` (the keys of P, Q and C), `patches.jsonl` (Dispatch's answer to each of the person's writes), `reparent-event.json` and `move-event.json` (Dispatch's `issue.updated` putting C under P and under Q, as `tree-stop-events.ts events` reads them), `c-sessions-before-move.tsv`, `late-event.json` (the `redeliver` answer), `consumers-after-late-event.json`, `claims-before-stop.json` and `sessions-before-stop.tsv`, `p-stop.txt` (when P was moved and the status Dispatch then showed), `after-stop.log` (each read after the stop), `claims-after-stop.json`, `agent-turns.txt`, `schema.txt` (the catalog read) and `verdict.txt`.
+`issues.txt` (the keys of P, Q and C), `patches.jsonl` (Dispatch's answer to each of the person's writes), `reparent-event.json` and `move-event.json` (Dispatch's `issue.updated` putting C under P and under Q, as `tree-stop-events.ts events` reads them), `withheld-event.json` (the `withhold` answer, which `deliver` reads back), `c-sessions-before-move.tsv`, `late-event.json` (the `deliver` answer), `consumers-after-late-event.json`, `claims-before-stop.json` and `sessions-before-stop.tsv`, `p-stop.txt` (when P was moved and the status Dispatch then showed), `after-stop.log` (each read after the stop), `claims-after-stop.json`, `agent-turns.txt`, `schema-before-the-late-event.txt` and `schema-after-the-stop.txt` (the catalog reads) and `verdict.txt`.
 Keep the transcripts private; share reviewed excerpts.
 
 ## Teardown

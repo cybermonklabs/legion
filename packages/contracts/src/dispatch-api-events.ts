@@ -332,6 +332,10 @@ export type DispatchEvent =
       readonly payload: PlanRecordedPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "workflow.task.changed";
+      readonly payload: { readonly task: string };
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.created";
       readonly payload: ArtifactCreatedEventPayload;
     })

@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "blocked_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "eligible": {
+      "type": "boolean"
+    },
+    "rank": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "eligible",
+    "rank",
+    "blocked_by"
+  ],
+  "type": "object"
+}

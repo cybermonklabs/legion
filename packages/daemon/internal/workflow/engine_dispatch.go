@@ -256,12 +256,12 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		return true, e.stopUnder(ctx, tx, issue, fact.Status, movedBy(fact), true)
-	case record.VerificationParked(issue) && fact.Status == "todo" && root && fact.ActorSession != "":
+	case record.VerificationParked(issue) && fact.Status == "todo" && root && fact.PersonActor == "":
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
 		return true, e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq))
-	case record.VerificationParked(issue) && fact.Status == "todo" && (!root || fact.ActorSession == ""):
+	case record.VerificationParked(issue) && fact.Status == "todo" && (!root || fact.PersonActor != ""):
 		issue.Status = PhaseStatus(phase.Verifying)
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err

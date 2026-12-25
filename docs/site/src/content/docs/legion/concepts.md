@@ -594,7 +594,8 @@ waits on:`, and the decision gives the work a next step, the controller tells th
 architect starts by reading that decision once the person sets the root to `todo`. The controller's
 walk also tells the person, with a comment that cites the mark, once the hold's cause is gone or the
 event it waits on has happened.
-The controller says so in a comment, and the architect then starts with the decision.
+The controller names the decision in a comment on the root, and the architect starts with it once
+the person sets the root to `todo`.
 When the approval no longer stands for the spec's current
 version, the architect asks for approval of the current one. A question alone leaves the root parked:
 the controller answers it on its ask from the issue's record, or says that setting the root to
@@ -1187,8 +1188,9 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
 While a root waits for verification, an agent's status change that would end that wait is set back.
-The controller can pause verification with `backlog` or `icebox`. The pause keeps the agreed checks,
-and `todo` resumes verification. A controller cannot mark a root's merged work done.
+The controller can pause verification with `backlog` or `icebox`. The pause keeps the agreed checks.
+On a child, a `todo` resumes verification; on a root, only a person's own `todo` does, and any
+session's `todo` leaves the park and is set back. A controller cannot mark a root's merged work done.
 Dispatch authorizes a caller's status changes on a child, including one whose work has merged.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
@@ -1208,7 +1210,8 @@ A request for new work on a closed issue whose work merged starts one next chang
 new run of its tree.
 A request is a person's or the controller's `todo` in Dispatch, an architect's `todo` on a root
 in Dispatch, or a person's approval of a parked root's spec.
-A `todo` on an issue in `verifying` is a request too.
+A `todo` on an issue in `verifying` is a request too, except on a parked root, which only a
+person's own `todo` resumes.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
 that run after the merge.
@@ -1440,8 +1443,7 @@ list it under `wakesWaiting`, which holds only the wakes the pacing lets out in 
 Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
 Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
-among them) clears the count: each launches the claim at once, a claim already held for the hour
+issue (a move of it, or of its tree's root, back to `todo`) clears the count: each launches the claim at once, a claim already held for the hour
 too, and a phase worker, whose retry starts its phase again.
 A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the run's newest report receipt in its current accepted, returned or applied state. Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404.",
+    "description": "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404.",
     "operationId": "getApiV2IssuesByKeyRunsByRunReport",
     "parameters": [
       {
@@ -105,7 +105,7 @@
     }
   },
   "put": {
-    "description": "Submit a report for the current launch and its binding_id. The worker's credential must prove the bound session. Only the issue's own proven daemon supplies session, when forwarding that worker's report. Send a summary and the verdict, commit, return_to and failed_tasks where the role calls for them. A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. Dispatch writes the receipt, any handoff, and one workflow.report.accepted event together. An identical report returns the same receipt even after the launch ends or the Idempotency-Key expires. An accepted or applied report cannot be replaced; after a return, its current launch can submit a correction.",
+    "description": "Submit a report for a launch and its binding_id. The worker's credential must prove the bound session. Only the issue's own proven daemon supplies session, when forwarding that worker's report. Send a summary and the verdict, commit, return_to and failed_tasks where the role calls for them. A task may report its result pull request with the exact commit. A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. A closed task or retired task launch can submit an authenticated historical report. A retired step launch cannot submit a fresh report. An identical retry returns its original receipt in its current disposition. A correction names the latest returned receipt for the same launch in after_receipt.",
     "operationId": "putApiV2IssuesByKeyRunsByRunReport",
     "parameters": [
       {

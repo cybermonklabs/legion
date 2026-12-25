@@ -1127,8 +1127,8 @@ What brings a root's architect back depends on where its tree stands:
   restart](#a-tree-does-not-move-after-a-restart) shows: the daemon relaunches it on the session
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
-- **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
-  once the root's claims have stopped, in that turn or at a later walk of the parked roots):
+- **Its root is parked or lingers, or a person restarted the tree** (`backlog`, then the person's
+  own `todo` once the root's claims have stopped):
   leave the claim as it is. The tree's re-admission retries
   it at a new generation; a retry by hand would run it outside the admission cap, and it would be
   sent no catch-up. To restart the tree by hand, write
