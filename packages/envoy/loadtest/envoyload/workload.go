@@ -4028,6 +4028,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		live, held := len(sessions.specs), len(sessions.roles)
 		sessions.mu.Unlock()
 		w.tracker.RecordGaugeSample(time.Now().UTC(), live, held)
+		if time.Now().Before(rampEnd) {
+			return previous, w.sampleProcesses(ctx)
+		}
 		start, err := w.sampleConsumers(ctx, previous)
 		if err != nil {
 			return start, err
