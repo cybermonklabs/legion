@@ -119,7 +119,8 @@ a fact with no such time counts as before.
   Before it publishes the first answer of either head, the run holds the head as a whole (`head_before_activation`, a gap of its statuses alone where that first answer is a status), and the head's cover ends that hold:
   a run that stops before the cover, at a rate limit, at the end of its own context or with its Job killed, leaves the head held, so the next full run reads it again, its status list among it, and does not take it as whole by the check runs and suites the stopped run published.
   The CI intake records the cover once each of those answers is applied.
-  A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; where the run then holds the head for what the read left unread, that hold takes the place of the one before the first answer.
+  A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; where the run then holds the head for what the read left unread, that hold takes the place of the read's holds.
+  A head's hold of its checks and its hold of its statuses alone stand side by side, each until a cover: the read that holds the head before its first answer takes every hold of the head as its own, so a read that stops before it has read the check lists of a head held by its statuses alone leaves the head held by its checks too, and a read that reads every check list of a head held by its checks and cuts its status list leaves it held by its statuses alone.
   `--statuses-only` covers none, and holds no head before it reads it.
   `<v>` counts the heads covered.
 

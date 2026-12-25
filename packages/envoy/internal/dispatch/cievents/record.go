@@ -79,9 +79,11 @@ const (
 	// that a newer fact replaced, so deliveries of it may have been lost before the activation; or
 	// a backfill read has not read it whole (HoldHead): it published answers of the head and has not
 	// covered it yet, it cut its status list at its page cap, so the record may lack a context past
-	// the cut, or it could not read the head's repository (ci_lane_head_holds holds the last four).
-	// It touches every name, and only a complete backfill read made after the activation
-	// (ci_lane_covers) clears it.
+	// the cut, or it could not read the head's repository (ci_lane_head_kind_holds holds the last
+	// four, each by the kind of what it holds, so a hold of the head's checks and one of its statuses
+	// alone stand side by side). It touches every name, and is a gap of the head's statuses alone
+	// (FromStatus) only where nothing but statuses holds the head; only a complete backfill read made
+	// after the activation (ci_lane_covers) clears it.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
 )

@@ -121,14 +121,18 @@ type laneState struct {
 }
 
 const readLaneState = `with latest as (
-		select generation, recorded_at, backfill_completed_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
+		select generation, recorded_at, backfill_completed_at from ci_lane_controls where op = 'activate' order by generation desc limit 1),
+	held as (
+		select h.kind from ci_lane_head_kind_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
+		union all
+		select h.cause_kind from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
+			and not exists (select 1 from ci_lane_head_kind_holds k
+				where k.generation = h.generation and k.repo = h.repo and k.head_sha = h.head_sha))
 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		coalesce((select generation from latest), 0), (select recorded_at from latest),
 		coalesce((select backfill_completed_at is not null from latest), false),
 		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
-		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2),
-		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
-			and h.cause_kind <> $3)`
+		exists (select 1 from held), exists (select 1 from held where kind <> $3)`
 
 func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {
 	var l laneState
@@ -136,12 +140,18 @@ func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, 
 	return l, err
 }
 
-const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
-	select l.generation, lower($1), $2, clock_timestamp(), $4, $5 from (
-		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1) l
-	where (select op from ci_lane_controls order by generation desc limit 1) = 'activate'
-		and ($3::timestamptz is null or $3::timestamptz <= l.recorded_at + interval '5 minutes')
-		and not exists (select 1 from ci_lane_covers c where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2)
+const holdOnReplace = `with target as (
+		select l.generation from (
+			select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1) l
+		where (select op from ci_lane_controls order by generation desc limit 1) = 'activate'
+			and ($3::timestamptz is null or $3::timestamptz <= l.recorded_at + interval '5 minutes')
+			and not exists (select 1 from ci_lane_covers c where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2)),
+	held as (
+		insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
+		select generation, lower($1), $2, clock_timestamp(), $4, $5 from target
+		on conflict do nothing)
+	insert into ci_lane_head_kind_holds (generation, repo, head_sha, kind, held_at, cause_delivery)
+	select generation, lower($1), $2, $4, clock_timestamp(), $5 from target
 	on conflict do nothing`
 
 func sameInstant(a, b *time.Time) bool {
@@ -156,6 +166,8 @@ func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced
 	return err
 }
 
+const holdingHead = `select exists (select 1 from ci_lane_covers where generation = $1 and repo = lower($2) and head_sha = $3)`
+
 const holdBackfillHead = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
 	select $1, lower($2), $3, clock_timestamp(), $4, $5
 	where not exists (select 1 from ci_lane_covers c where c.generation = $1 and c.repo = lower($2) and c.head_sha = $3)
@@ -163,34 +175,78 @@ const holdBackfillHead = `insert into ci_lane_head_holds (generation, repo, head
 		cause_delivery = excluded.cause_delivery
 		where $6::text <> '' and ci_lane_head_holds.cause_delivery = $6`
 
-// HoldHead holds the head (repo, sha) as a whole after the CI lane's activation generation
-// (ci_lane_head_holds) where a backfill read has not read it whole: the read is about to publish
-// its first answer of a head it ends with a cover, so a run that stops before that cover leaves
-// the head held; it cut the head's status list at its page cap, so the record may lack a context
-// GitHub holds past the cut; or it could not read the head, since a read of its repository failed
-// or its installation was refused or stopped. kind is the kind of that first answer or of the
-// first objects the read left unread, the hold's cause_kind: contracts.GithubStatusKind holds the
-// head by its statuses alone (the gap is Gap.FromStatus where nothing else holds the head), and
-// any other kind by its checks. While generation is the latest activation the head reads
-// GapHeadBeforeActivation until a complete backfill read made after that activation covers it
-// (ci_lane_covers). cause names the read. A head such a read already covers is left as it is, and
-// so is one already held after that activation, unless replaces is not empty and is that hold's
-// cause: that hold then takes kind and cause, so a read that held the head before its first answer
-// replaces that hold with the hold of what it then left unread. A hold it adds or replaces changes
-// what the head reads with no fact of the head, so the same transaction advances the head's
-// evidence generation (ci_head_evidence), leaving no merge window view of it current, and marks
-// owed the check states of the issues that hold it open (check_states_owe_commit).
+const takeHeadHolds = `update ci_lane_head_kind_holds set cause_delivery = $4
+	where generation = $1 and repo = lower($2) and head_sha = $3 and cause_delivery <> $4`
+
+const endHeadHolds = `delete from ci_lane_head_kind_holds where generation = $1 and repo = lower($2) and head_sha = $3 and cause_delivery = $4`
+
+const addHeadHold = `insert into ci_lane_head_kind_holds (generation, repo, head_sha, kind, held_at, cause_delivery)
+	values ($1, lower($2), $3, $4, clock_timestamp(), $5)
+	on conflict do nothing`
+
+// HoldHead holds the head (repo, sha) as a whole after the CI lane's activation generation where a
+// backfill read has not read it whole: the read is about to publish its first answer of the head,
+// which it reads whole and ends with a cover, so a run that stops before that cover leaves the head
+// held; it cut the head's status list at its page cap, so the record may lack a context GitHub holds
+// past the cut; or it could not read the head, since a read of its repository failed or its
+// installation was refused or stopped. kind is the kind of that first answer or of the first objects
+// the read left unread: contracts.GithubStatusKind holds the head by its statuses alone (the gap is
+// Gap.FromStatus where nothing else holds the head), and any other kind by its checks. A head's
+// holds are kept by kind (ci_lane_head_kind_holds), so a hold of its checks and one of its statuses
+// alone stand side by side, and a head reads held by its checks while any hold of its checks stands.
+// While generation is the latest activation the head reads GapHeadBeforeActivation until a complete
+// backfill read made after that activation covers it (ci_lane_covers), which ends its holds of every
+// kind; a head such a read already covers is left as it is.
+//
+// cause names the read. Where replaces is empty, the read is about to publish its first answer of
+// the head and reads the head whole after it, so it takes every hold of the head after that
+// activation as its own (cause) and adds its own of kind. Where replaces is not empty, every hold
+// whose cause is replaces ends and the read holds the head by kind: a read that held the head before
+// its first answer replaces its holds with the hold of what it then left unread, so a read that read
+// every check list and cut the status list leaves the head held by its statuses alone. Each hold is
+// also kept as the release before this one reads holds, one per activation and head
+// (ci_lane_head_holds) whose first writer's kind and cause stand unless replaces is that cause, so
+// that release, serving beside this one during a roll, sees every hold; this release reads such a
+// row as a hold of its kind only where ci_lane_head_kind_holds holds none of the head.
+//
+// A hold it adds or ends changes what the head reads with no fact of the head, so the same
+// transaction advances the head's evidence generation (ci_head_evidence), leaving no merge window
+// view of it current, and marks owed the check states of the issues that hold it open
+// (check_states_owe_commit).
 func HoldHead(ctx context.Context, pool *store.Pool, generation int64, repo, sha, kind, cause, replaces string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, holdBackfillHead, generation, repo, sha, kind, cause, replaces)
+	var covered bool
+	if err := tx.QueryRow(ctx, holdingHead, generation, repo, sha).Scan(&covered); err != nil {
+		return err
+	}
+	if covered {
+		return nil
+	}
+	held, err := tx.Exec(ctx, holdBackfillHead, generation, repo, sha, kind, cause, replaces)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() > 0 {
+	changed := held.RowsAffected()
+	if replaces == "" {
+		if _, err := tx.Exec(ctx, takeHeadHolds, generation, repo, sha, cause); err != nil {
+			return err
+		}
+	} else {
+		ended, err := tx.Exec(ctx, endHeadHolds, generation, repo, sha, replaces)
+		if err != nil {
+			return err
+		}
+		changed += ended.RowsAffected()
+	}
+	added, err := tx.Exec(ctx, addHeadHold, generation, repo, sha, kind, cause)
+	if err != nil {
+		return err
+	}
+	if changed+added.RowsAffected() > 0 {
 		heads, shas := []string{strings.ToLower(repo)}, []string{sha}
 		if err := advanceEvidence(ctx, tx, heads, shas); err != nil {
 			return err
