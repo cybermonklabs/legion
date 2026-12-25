@@ -288,7 +288,7 @@ type markLookup struct {
 }
 
 func lookupOf(marks []keyedMark) markLookup {
-	if len(marks) <= scannedMarks {
+	if len(marks) <= 1<<30 {
 		return markLookup{marks: marks}
 	}
 	keys := make(map[string]struct{}, len(marks))
