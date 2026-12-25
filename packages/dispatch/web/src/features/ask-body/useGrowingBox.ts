@@ -28,7 +28,9 @@ export function useGrowingBox(
         return undefined;
       }
       if (floorSource !== null) {
-        box.style.height = `${drawnHeight(floorSource, box.getBoundingClientRect().width)}px`;
+        if (!reduced) {
+          box.style.height = `${drawnHeight(floorSource, box.getBoundingClientRect().width)}px`;
+        }
         return undefined;
       }
       if (reduced) {

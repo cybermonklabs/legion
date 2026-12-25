@@ -174,6 +174,8 @@ interface Sample {
   readonly pane: number | null;
   readonly question: number | null;
   readonly height: number | null;
+  readonly content: number | null;
+  readonly holder: number | null;
   readonly asked: string;
   readonly original: boolean;
   readonly badge: string | null;
@@ -213,6 +215,9 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
         const shown =
           !inBlock || original ? slot : frame?.querySelector(":scope > [data-proof-block-content]");
         const box = shown?.getBoundingClientRect();
+        const text = original || !inBlock ? shown?.firstElementChild : shown;
+        const scrolled = window.scrollY + (pane?.scrollTop ?? 0);
+        const holderBox = (frame ?? card)?.getBoundingClientRect();
         const copies = [...document.querySelectorAll(`[data-ask-card="${askId}"]`)].filter(
           (copy) => copy !== card && !(frame?.contains(copy) ?? false)
         );
@@ -223,15 +228,16 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
             (card?.querySelector("[data-ask-question]")?.textContent?.trim() ?? ""),
           badge: (frame ?? card)?.querySelector("[data-ask-rewrite]")?.textContent ?? null,
           busy: slot?.getAttribute("aria-busy") ?? null,
+          content: text == null ? null : tenths(text.getBoundingClientRect().height),
           focusKept: document.activeElement === focused,
           height: box === undefined ? null : tenths(box.height),
+          holder: holderBox === undefined ? null : tenths(holderBox.top + scrolled),
           live: slot?.getAttribute("aria-live") ?? null,
           margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
           options: topOf(options),
           original,
           pane: pane === null ? null : pane.scrollTop,
-          question:
-            box === undefined ? null : tenths(box.top + window.scrollY + (pane?.scrollTop ?? 0)),
+          question: box === undefined ? null : tenths(box.top + scrolled),
           scrollY: window.scrollY,
           t,
         });
@@ -259,7 +265,7 @@ async function samplesOf(page: Page): Promise<Sample[]> {
   return samples;
 }
 
-type Measure = "options" | "answer" | "scrollY" | "pane" | "question" | "height";
+type Measure = "options" | "answer" | "scrollY" | "pane" | "question" | "height" | "holder";
 
 interface Move {
   readonly at: number;
@@ -332,30 +338,38 @@ function lastIndexBy(samples: readonly Sample[], until: number): number {
 }
 
 interface HeightChange {
-  frames: number;
-  px: number;
-  first: number;
-  last: number;
+  readonly steps: number[];
+  readonly px: number;
 }
 
 function heightChanges(samples: readonly Sample[], last: number): HeightChange[] {
   const runs: HeightChange[] = [];
-  let open: HeightChange | undefined;
+  let steps: number[] = [];
+  const close = () => {
+    if (steps.length > 0) runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
+    steps = [];
+  };
   for (let index = 1; index <= last; index += 1) {
     const [move] = movesInto(samples, index, ["height"]);
-    if (move !== undefined && Math.abs(move.px) > 0.5) {
-      open = open ?? { first: move.px, frames: 0, last: move.px, px: 0 };
-      open.frames += 1;
-      open.px += move.px;
-      open.last = move.px;
-    } else if (open !== undefined) {
-      runs.push(open);
-      open = undefined;
-    }
+    const retargeted = samples[index]?.content !== samples[index - 1]?.content;
+    if (retargeted) close();
+    if (move !== undefined && Math.abs(move.px) > 0.5) steps.push(move.px);
+    else close();
   }
-  if (open !== undefined) runs.push(open);
+  close();
   return runs;
 }
+
+function easesOut(steps: readonly number[]): boolean {
+  return steps.every(
+    (step, index) => index < 2 || Math.abs(step) <= Math.abs(steps[index - 1] ?? 0) + STILL_PX
+  );
+}
+
+test("the ease check refuses a change whose steps grow", () => {
+  expect(easesOut([8, 1, 16, 2])).toBe(false);
+  expect(easesOut([7, 6, 4, 2, 1])).toBe(true);
+});
 
 async function pressRewrite(page: Page, askId: string): Promise<void> {
   const answered = page.waitForResponse(
@@ -367,7 +381,15 @@ async function pressRewrite(page: Page, askId: string): Promise<void> {
   expect((await answered).status()).toBe(202);
 }
 
-const ALL: readonly Measure[] = ["options", "answer", "scrollY", "pane", "question", "height"];
+const ALL: readonly Measure[] = [
+  "options",
+  "answer",
+  "scrollY",
+  "pane",
+  "question",
+  "height",
+  "holder",
+];
 const MARKER = "Before any ledger row moves";
 
 interface Expected {
@@ -375,65 +397,90 @@ interface Expected {
   readonly reduced: boolean;
   readonly margin: boolean;
   readonly end: string;
+  readonly movesOnce?: boolean;
 }
 
 function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
   const firstWords = firstWordsAt(samples);
   const ended = samples.findIndex((sample) => sample.badge === expected.end);
   expect(ended, `a frame drew the ${expected.end} badge`).toBeGreaterThan(firstWords);
-  const stillFrames: [string, number][] = [["the first draft words", firstWords]];
-  if (expected.inBlock) {
-    stillFrames.push([
-      "the saved wording taking the draft's place",
-      handBackAt(samples, firstWords),
-    ]);
-  } else {
-    const after = largestMove(samples, ended, last, ["options", "answer", "question", "height"]);
-    noted("largest move after the end", after);
-    expect(
-      Math.abs(after.px),
-      `after the end, ${after.measure} moves ${after.px} px, ${after.at} ms after sampling began`
-    ).toBeLessThanOrEqual(STILL_PX);
-  }
-  for (const [name, index] of stillFrames) {
-    const move = noted(`move in the frame of ${name}`, largestMove(samples, index, index, ALL));
-    expect(
-      Math.abs(move.px),
-      `the frame of ${name} moves ${move.measure} by ${move.px} px`
-    ).toBeLessThanOrEqual(STILL_PX);
-  }
-  const moved = noted(
-    "largest move of the question's top",
-    largestMove(samples, 1, last, ["question"])
+  const first = noted(
+    "move in the frame of the first draft words",
+    largestMove(samples, firstWords, firstWords, ALL)
   );
   expect(
-    Math.abs(moved.px),
-    `the question's top moves ${moved.px} px, ${moved.at} ms after sampling began`
+    Math.abs(first.px),
+    `the frame of the first draft words moves ${first.measure} by ${first.px} px`
+  ).toBeLessThanOrEqual(STILL_PX);
+  const replaced = expected.inBlock ? handBackAt(samples, firstWords) : ended;
+  const above: readonly Measure[] = ["question", "holder", "scrollY", "pane"];
+  const below: readonly Measure[] = ["options", "answer"];
+  const top = noted(
+    "largest move of the question's top and above",
+    largestMove(samples, 1, last, above)
+  );
+  expect(
+    Math.abs(top.px),
+    `${top.measure} moves ${top.px} px, ${top.at} ms after sampling began`
   ).toBeLessThanOrEqual(STILL_PX);
   const changes = heightChanges(samples, last);
   test.info().annotations.push({
-    description: changes.map((change) => `${change.px} px over ${change.frames}`).join(", "),
-    type: "changes of the question's height",
+    description: changes.map((change) => change.steps.join(" ")).join(" | "),
+    type: "steps of each change of the question's height",
   });
   if (expected.reduced) {
     for (const change of changes) {
-      expect(change.frames, `a ${change.px} px change of height is whole in one frame`).toBe(1);
+      expect(change.steps.length, `a ${change.px} px change of height is whole in one frame`).toBe(
+        1
+      );
     }
+    const movedBelow = samples
+      .map((_, index) => index)
+      .filter(
+        (index) =>
+          index > ended - 1 &&
+          index <= last &&
+          movesInto(samples, index, below).some((move) => Math.abs(move.px) > STILL_PX)
+      );
+    test.info().annotations.push({
+      description: movedBelow.join(" "),
+      type: "frames below moved after the end",
+    });
+    expect(
+      movedBelow.every((index) => index === replaced),
+      "after the end, what is below the question moves only in the frame of the saved wording"
+    ).toBe(true);
+    if (expected.movesOnce)
+      expect(movedBelow, "what is below moves exactly once").toEqual([replaced]);
   } else {
+    const replace = noted(
+      "move in the frame of the saved wording",
+      largestMove(samples, replaced, replaced, ALL)
+    );
+    expect(
+      Math.abs(replace.px),
+      `the frame of the saved wording moves ${replace.measure} by ${replace.px} px`
+    ).toBeLessThanOrEqual(STILL_PX);
+    if (!expected.inBlock) {
+      const after = noted("largest move after the end", largestMove(samples, ended, last, ALL));
+      expect(
+        Math.abs(after.px),
+        `after the end, ${after.measure} moves ${after.px} px`
+      ).toBeLessThanOrEqual(STILL_PX);
+    }
     const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));
     expect(
       Math.abs(largest.px),
       `the largest one-frame move is ${largest.px} px of ${largest.measure}, ${largest.at} ms after sampling began`
     ).toBeLessThanOrEqual(STEP_PX);
-    for (const change of changes.filter((each) => Math.abs(each.px) > STEP_PX)) {
-      expect(
-        change.frames,
-        `a ${change.px} px change of height takes at least 3 frames`
-      ).toBeGreaterThanOrEqual(3);
-      expect(
-        Math.abs(change.last),
-        `a ${change.px} px change of height ends on a smaller step than it starts with`
-      ).toBeLessThan(Math.abs(change.first));
+    for (const change of changes) {
+      if (Math.abs(change.px) > STEP_PX) {
+        expect(
+          change.steps.length,
+          `a ${change.px} px change of height takes at least 3 frames`
+        ).toBeGreaterThanOrEqual(3);
+      }
+      expect(easesOut(change.steps), `the steps ${change.steps.join(", ")} never grow`).toBe(true);
     }
   }
   const drawing = samples[firstWords];
@@ -511,40 +558,44 @@ for (const { place, reduced } of ROWS) {
   });
 }
 
-// SLOW(>=2s): a rewrite in 50 ms pieces that Dispatch refuses, and every frame to 1 s after.
-test("a decision block's question keeps its place when a streamed Rewrite is refused", async ({
-  browser,
-}) => {
-  await seedProject();
-  const seeded = await seedBlock();
-  const before = await getArtifactText(seeded.artifactId);
-  await setModelRules([
-    rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 }),
-  ]);
-  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
-  try {
-    const page = await alice.newPage();
-    const opened = await openPlace(page, "document page", seeded);
-    await placeBeforePress(page, opened, "document page");
-    await startSampler(page, opened, seeded.askId);
-    await pressRewrite(page, seeded.askId);
-    await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
-    await page.waitForTimeout(AFTER_END_MS + 200);
+for (const reduced of [false, true]) {
+  // SLOW(>=2s): a rewrite in 50 ms pieces that Dispatch refuses, and every frame to 1 s after.
+  test(`a decision block's question keeps its place when a streamed Rewrite is refused${reduced ? ", reduced motion" : ""}`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const seeded = await seedBlock();
+    const before = await getArtifactText(seeded.artifactId);
+    await setModelRules([
+      rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 }),
+    ]);
+    const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+    try {
+      const page = await alice.newPage();
+      if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
+      const opened = await openPlace(page, "document page", seeded);
+      await placeBeforePress(page, opened, "document page");
+      await startSampler(page, opened, seeded.askId);
+      await pressRewrite(page, seeded.askId);
+      await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
+      await page.waitForTimeout(AFTER_END_MS + 200);
 
-    const samples = await samplesOf(page);
-    const failed = samples.findIndex((sample) => sample.badge === "Rewrite failed");
-    const last = lastIndexBy(samples, (samples[failed]?.t ?? 0) + AFTER_END_MS);
-    expectNoJump(samples, last, {
-      end: "Rewrite failed",
-      inBlock: true,
-      margin: false,
-      reduced: false,
-    });
+      const samples = await samplesOf(page);
+      const failed = samples.findIndex((sample) => sample.badge === "Rewrite failed");
+      const last = lastIndexBy(samples, (samples[failed]?.t ?? 0) + AFTER_END_MS);
+      expectNoJump(samples, last, {
+        end: "Rewrite failed",
+        inBlock: true,
+        margin: false,
+        movesOnce: reduced,
+        reduced,
+      });
 
-    for (const paragraph of PARAGRAPHS) await expect(opened.question).toContainText(paragraph);
-    await expect(opened.frame).not.toHaveAttribute("data-ask-original", "");
-    expect((await getArtifactText(seeded.artifactId)).markdown).toBe(before.markdown);
-  } finally {
-    await alice.close();
-  }
-});
+      for (const paragraph of PARAGRAPHS) await expect(opened.question).toContainText(paragraph);
+      await expect(opened.frame).not.toHaveAttribute("data-ask-original", "");
+      expect((await getArtifactText(seeded.artifactId)).markdown).toBe(before.markdown);
+    } finally {
+      await alice.close();
+    }
+  });
+}
