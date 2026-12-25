@@ -260,7 +260,7 @@ func TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlock(t *te
 	if rebuildErr != nil {
 		t.Fatalf("the rebuild after the restore: %v", rebuildErr)
 	}
-	want := []string{native.MarkerRegistration, copyAt(notifications, w1), "gap " + native.GapKindStreamReplaced, copyAt(notifications, w2), native.MarkerRebuildComplete}
+	want := []string{native.MarkerRegistration, copyAt(notifications, w1), "gap " + native.GapKindStreamReplaced, copyAt(notifications, w2), native.MarkerRegistration, native.MarkerRebuildComplete}
 	if got := r.mailboxLog(t, mailbox); !slices.Equal(got, want) {
 		t.Errorf("after the rebuild from the mailbox restore, %s holds %q; want %q: the writer's wake w2 at %d copied again, and the planted answer at %d copied nowhere", mailbox, got, want, w2, planted.Seq)
 	}

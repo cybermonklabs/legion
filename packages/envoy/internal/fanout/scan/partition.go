@@ -211,6 +211,8 @@ type heldSource struct {
 type owed struct {
 	src      protocol.Source
 	writes   []protocol.Write
+	markers  []store.Marker
+	end      *endEntry
 	stored   int
 	backfill *store.Backfill
 	before   *snapshot
@@ -218,7 +220,9 @@ type owed struct {
 	retained uint64
 }
 
-func (o *owed) settled() bool { return o.stored == len(o.writes) }
+func (o *owed) settled() bool {
+	return (o.end == nil || o.end.ready) && o.stored == len(o.writes)+len(o.markers)
+}
 
 // Activate acquires partition of cfg on conn, a connection as fan-out's storage user, and
 // recovers it, and returns its owner's arm ready for its first source: it takes every step of an
@@ -1948,14 +1952,21 @@ func (p *Partition) drain(ctx context.Context) error {
 // stream, a full one among the causes, or any error but the owner's stop or ctx's end, leaves o
 // unsettled under its copy ids, to be stored again from retryAt.
 func (p *Partition) store(ctx context.Context, o *owed) error {
-	for !o.settled() {
+	for o.stored < len(o.writes)+len(o.markers) {
 		var err error
-		if o.backfill != nil {
+		switch {
+		case o.backfill != nil:
 			var seqs []uint64
 			seqs, err = o.backfill.Store(ctx, p.cw)
 			o.stored += len(seqs)
-		} else if _, err = p.cw.Store(ctx, o.writes[o.stored], o.src); err == nil {
-			o.stored++
+		case o.stored >= len(o.writes):
+			if _, err = p.cw.StoreMarker(ctx, o.markers[o.stored-len(o.writes)]); err == nil {
+				o.stored++
+			}
+		default:
+			if _, err = p.cw.Store(ctx, o.writes[o.stored], o.src); err == nil {
+				o.stored++
+			}
 		}
 		if err != nil {
 			if stop := p.stopped(ctx); stop != nil {

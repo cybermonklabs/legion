@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Fan-out rebuilds store the registration marker in force at the restore boundary after the
+  rebuilt copies and before `rebuild_complete`. A resolved pair above the boundary keeps only
+  its own-place marker; a registration that never resolves owes no end-phase marker.
+  Recovery ids and distinct place tags make rebuilt registration markers new messages even
+  within the restored stream's duplicate window, with the same id on retry or takeover.
+  Held sessions record their owed end phase across restarts and takeovers and write it in
+  source order when released. A context whose resolved registration lacks a marker holds
+  only its session and logs an error.
+time: 2026-12-25T18:30:00Z
+custom:
+  Issue: INFRA-8633

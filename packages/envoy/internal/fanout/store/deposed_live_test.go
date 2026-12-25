@@ -154,7 +154,7 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced,
 		copyAt(notifications, s2), copyAt(notifications, s3),
-		native.MarkerRebuildComplete)
+		native.MarkerRegistration, native.MarkerRebuildComplete)
 }
 
 func TestTheTakeoverListsItsPartitionPrefixesTogether(t *testing.T) {

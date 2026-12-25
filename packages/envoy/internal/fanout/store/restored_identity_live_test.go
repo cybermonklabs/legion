@@ -141,9 +141,9 @@ func TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegistrationMa
 	_, bw := r.owner(t, 1, holderB)
 	r.recoverAndRebuild(t, bw, aArm.State())
 	r.requireLog(t, mailboxOf(t, sid(0), c1),
-		native.MarkerRegistration, copyAt(old, s1), "gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
+		native.MarkerRegistration, copyAt(old, s1), "gap "+native.GapKindStreamReplaced, native.MarkerRegistration, native.MarkerRebuildComplete)
 	mailbox := mailboxOf(t, c2.SID, c2.Ctx)
-	r.requireLog(t, mailbox, native.MarkerRegistration, "gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
+	r.requireLog(t, mailbox, native.MarkerRegistration, "gap "+native.GapKindStreamReplaced, native.MarkerRegistration, native.MarkerRebuildComplete)
 	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: link.To, GapFirstSeq: max(s1, link.RestoredThrough) + 1})
 }
 

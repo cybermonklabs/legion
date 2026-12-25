@@ -170,6 +170,7 @@ type Recovery struct {
 	// and that its core does not hold as registered at its start (StartRebuild); also where the
 	// stored rebuild has settled sources past its start and owes no gap marker before them.
 	replaced *Marker
+	above    uint64
 	open     *listenerwire.FanoutOpenRebuild
 	readAt   time.Time
 	// reached is the source position of the checkpoint the recovery read, or the source a live
@@ -365,7 +366,7 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 	}
 	if checkpoint != nil && checkpoint.OpenRebuild != nil {
 		if links, kept := keptRebuild(*checkpoint.OpenRebuild, streams, rec.Restores); kept {
-			rec.keep(checkpoint.OpenRebuild, links, streams.mailboxes.Identity)
+			rec.keep(checkpoint.OpenRebuild, links, streams)
 			return rec, nil
 		}
 	}
@@ -406,9 +407,15 @@ func (s recoveryStreams) link(recoveryID string) (listenerwire.RecoveryLink, boo
 	return listenerwire.RecoveryLink{}, false
 }
 
-func (r *Recovery) keep(open *listenerwire.FanoutOpenRebuild, links []listenerwire.RecoveryLink, mailboxes string) {
+func (r *Recovery) keep(open *listenerwire.FanoutOpenRebuild, links []listenerwire.RecoveryLink, streams recoveryStreams) {
+	mailboxes := streams.mailboxes.Identity
 	r.After = protocol.Position{StreamID: open.StreamID, Seq: open.After}
-	r.Restores, r.Gaps, r.replaced, r.open = links, nil, nil, open
+	r.Restores, r.Gaps, r.replaced, r.open, r.above = links, nil, nil, open, 0
+	for _, link := range links {
+		if slices.Contains(streams.mailboxes.Links(), link) {
+			r.above = link.RestoredThrough
+		}
+	}
 	progressed := open.Progress != nil && *open.Progress > open.After
 	if progressed {
 		r.After.Seq = *open.Progress
@@ -514,6 +521,7 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 		}
 		if linked {
 			gap.Gap.Seq = links[0].RestoredThrough + 1
+			rec.above = links[0].RestoredThrough
 			newest, held, found, err := newestCopy(ctx, w.client, w.owner.cfg.Partition, through)
 			if err != nil {
 				return false, err
@@ -559,6 +567,54 @@ type RebuildArm interface {
 	// wait ends with the owner's stop or ctx's end. The rebuild calls it from its read of the
 	// boundary, which runs beside its steps, so it must be safe to call from another goroutine.
 	BoundaryWait(wait time.Duration)
+	// HeldSession reports whether session sid is held, so its mailboxes take the rebuild's end phase
+	// at its hold's release (OweEndPhase), never at the rebuild's end.
+	HeldSession(sid string) bool
+	// OweEndPhase hands the arm end, the rebuild's end phase, before the rebuild stores it in any
+	// mailbox: each held session's mailboxes take it at the session's release, in source order at
+	// end.Boundary, and so does the session of each context of unmarked, registered but with a state
+	// that cannot give its registration marker, which the arm holds from the source after
+	// end.Boundary with an error that names the context. A step taken again calls it again with the
+	// same end.
+	OweEndPhase(ctx context.Context, end EndPhase, unmarked []protocol.ContextKey) error
+}
+
+// EndPhase is a rebuild's end phase as a held session's mailboxes take it at the session's release
+// (RebuildArm.OweEndPhase): at the restore boundary, the end-phase registration marker of each
+// context's registration in force at the boundary (RegistrationMarker), then a rebuild_complete
+// marker of each of RecoveryIDs, in their order.
+type EndPhase struct {
+	// Boundary is the restore boundary, a position of ENVOY_NOTIFICATIONS.
+	Boundary protocol.Position
+	// RecoveryIDs are the recovery id of each restore the rebuild recovers from, the newest of each
+	// stream's chain, in the order the rebuild stores their rebuild_complete markers.
+	RecoveryIDs []string
+}
+
+// RegistrationMarker is the end-phase registration marker that st, a registered context's state,
+// names in mailbox before the rebuild_complete markers of recoveryIDs: the pair and identity of
+// protocol.ContextState's CutStreamID, Cut, RegistrationOrigin and RegistrationRevision, under the
+// end place's own id (Marker.RebuildPlace); false where st names none.
+func RegistrationMarker(st protocol.ContextState, mailbox string, recoveryIDs []string) (Marker, bool) {
+	if st.Status != listenerwire.FanoutContextStatusRegistered || st.CutStreamID == "" {
+		return Marker{}, false
+	}
+	return Marker{
+		Kind: native.MarkerRegistration, Mailbox: mailbox,
+		Registration:       protocol.Position{StreamID: st.CutStreamID, Seq: st.Cut},
+		RegistrationOrigin: st.RegistrationOrigin, RegistrationRevision: st.RegistrationRevision,
+		RebuildPlace: native.RebuildPlaceEnd, RebuildRecoveryIDs: recoveryIDs,
+	}, true
+}
+
+func (r *Recovery) recoveryIDs() []string {
+	var ids []string
+	for _, link := range r.Restores {
+		if !slices.Contains(ids, link.RecoveryID) {
+			ids = append(ids, link.RecoveryID)
+		}
+	}
+	return ids
 }
 
 // Rebuild rebuilds the partition's copies from rec, the recovery Recover or RecoverInPlace
@@ -580,6 +636,7 @@ func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm)
 		if err != nil {
 			r.end()
 			w.setHeld(nil, 0)
+			w.setRebuilt(nil)
 			w.oweReplaced(nil, nil)
 			return err
 		}
@@ -621,8 +678,11 @@ type Rebuilding struct {
 // writer's: a copy of the source the restored mailbox stream's newest copy of the partition names,
 // which that stream holds at or below its restored tail, is taken as stored there, since a
 // restored stream's duplicate window need not hold its id; and any other copy is stored under its
-// copy id. A failed read or store answers its error and stores nothing more; the boundary is read
-// beside the steps (Step), so nothing of it is read here.
+// copy id. After a restore of ENVOY_MAILBOXES, a registration marker the rebuild stores at the
+// registration's own place takes the rebuilt place's id (Marker.RebuildPlace) with the rebuild's
+// recovery ids, so it lands as a new message above restored_through though the restore kept the
+// marker stored there before. A failed read or store answers its error and stores nothing more;
+// the boundary is read beside the steps (Step), so nothing of it is read here.
 func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm RebuildArm) (*Rebuilding, error) {
 	r := &Rebuilding{w: w, rec: rec, arm: arm, next: rec.After.Seq + 1, boundary: make(chan uint64, 1)}
 	registered, err := registeredMailboxes(arm)
@@ -643,6 +703,9 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
 		}
 	}
 	w.setHeld(rec.held, rec.owning())
+	if rec.above > 0 {
+		w.setRebuilt(rec.recoveryIDs())
+	}
 	w.oweReplaced(owed, rec.replaced)
 	r.ctx, r.end = context.WithCancel(w.owner.Context())
 	return r, nil
@@ -680,9 +743,17 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 // stream's leader, as a source of rec.Chain's identity, and reports false, through rec.Through once
 // the rebuild knows it; once the rebuild has passed rec.Through, the arm stores the open rebuild
 // with that boundary (RebuildArm.StoreBoundary), and then the step stores the stream_replaced
-// marker in each mailbox the rebuild still owes it (StartRebuild) and a rebuild_complete marker of
-// each recovery id of rec.Restores in each mailbox registered then, after the rebuilt copies, and
-// reports true from then on. An error leaves the step to be taken again.
+// marker in each mailbox the rebuild still owes it (StartRebuild) and the end phase, after the
+// rebuilt copies, and reports true from then on. The end phase goes in each mailbox registered
+// then: the end-phase registration marker its context's state names (RegistrationMarker), always
+// as a new message, at any age of the registration and with no read of its record, under an id
+// that takes in the rebuild's recovery ids (Marker.RebuildPlace), so no marker stored before the
+// rebuild answers it as a duplicate and a step taken again stores it once; then a rebuild_complete
+// marker of each recovery id of rec.Restores. A registration whose resolved pair lies above the
+// boundary gets no end-phase marker: its marker stands at that pair's own place. A held session's
+// mailboxes, and those of a session with a registered context whose state names no marker, take
+// the end phase at the session's release instead (RebuildArm.OweEndPhase). An error leaves the step
+// to be taken again.
 //
 // Where rec holds no boundary yet, the step takes the boundary the read beside the steps found, if
 // it has found one, and otherwise starts that read where none runs (awaitBoundary), under the
@@ -749,20 +820,66 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	var completes []Marker
-	for _, link := range r.rec.Restores {
-		m := Marker{Kind: native.MarkerRebuildComplete, RecoveryID: link.RecoveryID}
-		if !slices.Contains(completes, m) {
-			completes = append(completes, m)
+	if ids := r.rec.recoveryIDs(); len(ids) > 0 {
+		end := EndPhase{Boundary: protocol.Position{StreamID: r.rec.Chain.Identity, Seq: r.rec.Through}, RecoveryIDs: ids}
+		markers, mailboxes, unmarked, err := endPhaseMarkers(r.arm, end)
+		if err != nil {
+			return false, err
+		}
+		if err := r.arm.OweEndPhase(ctx, end, unmarked); err != nil {
+			return false, fmt.Errorf("store: owe the end phase of the rebuild through %d: %w", r.rec.Through, err)
+		}
+		for _, m := range markers {
+			if _, err := r.w.StoreMarker(ctx, m); err != nil {
+				return false, fmt.Errorf("store: store the registration marker in %s: %w", m.Mailbox, err)
+			}
+		}
+		for _, id := range end.RecoveryIDs {
+			if err := r.w.storeIn(ctx, mailboxes, Marker{Kind: native.MarkerRebuildComplete, RecoveryID: id}); err != nil {
+				return false, err
+			}
 		}
 	}
-	if err := r.w.storeInRegistered(ctx, r.arm, completes); err != nil {
-		return false, err
-	}
 	r.w.setHeld(nil, 0)
+	r.w.setRebuilt(nil)
 	r.end()
 	r.done = true
 	return true, nil
+}
+
+func endPhaseMarkers(arm RebuildArm, end EndPhase) ([]Marker, []string, []protocol.ContextKey, error) {
+	state := arm.State()
+	keys := slices.SortedFunc(maps.Keys(state.Contexts), func(a, b protocol.ContextKey) int {
+		return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.Context, b.Context))
+	})
+	var unmarked []protocol.ContextKey
+	for _, key := range keys {
+		st := state.Contexts[key]
+		if st.Status == listenerwire.FanoutContextStatusRegistered && st.CutStreamID == "" && !arm.HeldSession(key.Session) {
+			unmarked = append(unmarked, key)
+		}
+	}
+	var markers []Marker
+	var mailboxes []string
+	for _, key := range keys {
+		st := state.Contexts[key]
+		if st.Status != listenerwire.FanoutContextStatusRegistered || arm.HeldSession(key.Session) ||
+			slices.ContainsFunc(unmarked, func(k protocol.ContextKey) bool { return k.Session == key.Session }) {
+			continue
+		}
+		mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		mailboxes = append(mailboxes, mailbox)
+		if st.CutStreamID == end.Boundary.StreamID && st.Cut > end.Boundary.Seq {
+			continue
+		}
+		if m, ok := RegistrationMarker(st, mailbox, end.RecoveryIDs); ok {
+			markers = append(markers, m)
+		}
+	}
+	return markers, mailboxes, unmarked, nil
 }
 
 // awaitBoundary reads the rebuild's boundary beside its steps: every headLandingPoll on the owner's

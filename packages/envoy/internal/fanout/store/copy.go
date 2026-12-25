@@ -140,6 +140,7 @@ type CopyWriter struct {
 	// replaced are, by mailbox, the stream_replaced marker the rebuild under way owes a context its
 	// core did not hold as registered at the rebuild's start (StartRebuild); nil outside a rebuild.
 	replaced map[string]Marker
+	rebuilt  []string
 	// tips are the newest messages stored or confirmed on each mailbox subject since its latest
 	// term marker, including a marker after an in-place restore (tipOf).
 	tips       map[string]mailboxTip
@@ -234,6 +235,18 @@ func (w *CopyWriter) countRefused(position protocol.Position) {
 	w.msgIDRefused.Add(1)
 }
 
+func (w *CopyWriter) rebuiltMarkerIDs() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.rebuilt
+}
+
+func (w *CopyWriter) setRebuilt(ids []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.rebuilt = ids
+}
+
 // Store stores write, a copy or marker the protocol core owed, into its session mailbox, and
 // answers the sequence of ENVOY_MAILBOXES that holds it. A copy copies src, the source at
 // write.Source, whose stored subject is write.OriginSubject: its publication digest is computed
@@ -258,7 +271,11 @@ func (w *CopyWriter) storeOwned(ctx context.Context, write protocol.Write, src p
 		mw.owning = owning
 		return w.store(ctx, mw)
 	case protocol.WriteMarker:
-		seq, err := w.storeMarker(ctx, markerOf(write), owning)
+		m := markerOf(write)
+		if ids := w.rebuiltMarkerIDs(); ids != nil && m.Kind == native.MarkerRegistration {
+			m.RebuildPlace, m.RebuildRecoveryIDs = native.RebuildPlaceRebuilt, ids
+		}
+		seq, err := w.storeMarker(ctx, m, owning)
 		if err != nil || write.Marker != native.MarkerRegistration {
 			return seq, err
 		}
@@ -286,6 +303,15 @@ type Marker struct {
 	// GapContext and GapLoss are a context_unknown gap marker's context and loss identity.
 	GapContext string
 	GapLoss    string
+	// RebuildPlace and RebuildRecoveryIDs name a registration marker a rebuild stores
+	// (native.FanoutMarker.RebuildPlace): native.RebuildPlaceEnd at the rebuild's end, before each
+	// rebuild_complete, or native.RebuildPlaceRebuilt at the registration's own place in a rebuild
+	// after a restore of ENVOY_MAILBOXES, with the recovery id of each rebuild_complete the rebuild
+	// stores, in its order. Its id is then new for each rebuild and the same for each retry of it,
+	// so it lands as a new message within ENVOY_MAILBOXES' duplicate window with no nonce, and a
+	// rebuild stored again after a crash stores it once. Empty for every other marker.
+	RebuildPlace       string
+	RebuildRecoveryIDs []string
 }
 
 func markerOf(write protocol.Write) Marker {
@@ -329,6 +355,8 @@ func (w *CopyWriter) storeMarker(ctx context.Context, m Marker, owning uint64) (
 		GapFirstSeq:          m.Gap.Seq,
 		GapContext:           m.GapContext,
 		GapLoss:              m.GapLoss,
+		RebuildPlace:         m.RebuildPlace,
+		RebuildRecoveryIDs:   m.RebuildRecoveryIDs,
 		FencePartition:       uint64(w.owner.cfg.Partition),
 	}
 	switch m.Kind {

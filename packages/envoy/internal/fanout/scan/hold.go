@@ -31,13 +31,25 @@ type HoldHooks struct {
 }
 
 type sessionHold struct {
-	causes   map[protocol.HoldKey]*holdCause
-	marks    map[string]holdMark
-	values   map[string]listenerwire.FanoutContextState
-	replaced map[string]uint64
-	drain    *sessionDrain
-	caughtUp bool
-	joinedAt uint64
+	causes      map[protocol.HoldKey]*holdCause
+	marks       map[string]holdMark
+	values      map[string]listenerwire.FanoutContextState
+	replaced    map[string]uint64
+	drain       *sessionDrain
+	caughtUp    bool
+	joinedAt    uint64
+	end         *store.EndPhase
+	endContexts []string
+	endQueued   bool
+}
+
+type endEntry struct {
+	ready    bool
+	stalled  bool
+	sid      string
+	end      store.EndPhase
+	contexts []string
+	cuts     map[string]uint64
 }
 
 type holdCause struct {
@@ -181,6 +193,120 @@ func (p *Partition) endCause(sid string, key protocol.HoldKey, replacedAt uint64
 		h.replaced[key.Context] = replacedAt
 	}
 	p.log.Info("a session hold's cause ended", "session", sid, "cause", key.Cause, "context", key.Context, "causes", len(h.causes))
+}
+
+// HeldSession reports whether session sid is held, so a rebuild's end phase goes into its
+// mailboxes at its hold's release (store.RebuildArm).
+func (p *Partition) HeldSession(sid string) bool { return p.heldFor(sid) }
+
+// OweEndPhase takes end, a rebuild's end phase, for each held session's mailboxes, which its drain
+// writes at end.Boundary in source order: the session's held copies up to the boundary, the
+// registration marker of each context's registration in force there, with the pair it resolves
+// to by then, a rebuild_complete marker of each recovery id, then its later copies. The contexts'
+// values carry it (FanoutContextState's rebuild_end fields) until the batch after it is stored. Each
+// session of unmarked, a registered context whose state cannot give its marker, is held from the
+// source after the boundary, with an error naming the context, and takes the end phase the same
+// way once its state can give the marker (store.RebuildArm).
+func (p *Partition) OweEndPhase(_ context.Context, end store.EndPhase, unmarked []protocol.ContextKey) error {
+	for _, key := range unmarked {
+		p.log.Error("a registered context's stored state cannot give its registration marker; its session is held, and its mailbox gets no rebuild_complete without the marker",
+			"session", key.Session, "context", key.Context, "boundary", end.Boundary.Seq)
+		p.holdFrom(key.Session, key.Context, protocol.Position{StreamID: end.Boundary.StreamID, Seq: end.Boundary.Seq + 1})
+	}
+	state := p.core.State()
+	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+		h := p.holds[sid]
+		if h.caughtUp {
+			continue
+		}
+		var contexts []string
+		for key, st := range state.Contexts {
+			if key.Session == sid && st.Status == listenerwire.FanoutContextStatusRegistered {
+				contexts = append(contexts, key.Context)
+			}
+		}
+		for cid := range h.values {
+			if !slices.Contains(contexts, cid) {
+				contexts = append(contexts, cid)
+			}
+		}
+		slices.Sort(contexts)
+		owed := end
+		h.end, h.endContexts, h.endQueued = &owed, contexts, false
+	}
+	return nil
+}
+
+func (p *Partition) holdFrom(sid, ctx string, position protocol.Position) {
+	h := p.holds[sid]
+	if h == nil {
+		h = newSessionHold()
+		p.holds[sid] = h
+	}
+	h.caughtUp, h.joinedAt = false, 0
+	if settled, snap, taken := p.takeQueued(sid); taken {
+		p.core.SetSession(sid, snap.state)
+		if settled+1 < position.Seq {
+			position.Seq = settled + 1
+		}
+	}
+	h.mark(ctx, position, p.clock.Now())
+	p.log.Info("a session is held", "session", sid, "context", ctx, "seq", position.Seq)
+}
+
+func (p *Partition) queueEnd(sid string, h *sessionHold, d *sessionDrain) {
+	e := &endEntry{sid: sid, end: *h.end, contexts: h.endContexts, cuts: map[string]uint64{}}
+	state := d.core.State()
+	for _, cid := range e.contexts {
+		if st, ok := state.Contexts[protocol.ContextKey{Session: sid, Context: cid}]; ok && st.Status == listenerwire.FanoutContextStatusRegistered {
+			e.cuts[cid] = st.Cut
+		}
+	}
+	o := &owed{src: protocol.Source{StreamID: p.identity, Seq: e.end.Boundary.Seq}, end: e}
+	d.queue = append(d.queue, o)
+	h.endQueued = true
+	p.fillEnd(o, d)
+}
+
+func (p *Partition) fillEnd(o *owed, d *sessionDrain) {
+	e := o.end
+	if e.ready {
+		return
+	}
+	state := d.core.State()
+	var markers []store.Marker
+	var mailboxes []string
+	for _, cid := range e.contexts {
+		st, ok := state.Contexts[protocol.ContextKey{Session: e.sid, Context: cid}]
+		if !ok || st.Status != listenerwire.FanoutContextStatusRegistered {
+			continue
+		}
+		mailbox, err := native.SessionMailboxSubject(e.sid, cid)
+		if err != nil {
+			continue
+		}
+		mailboxes = append(mailboxes, mailbox)
+		cut, registered := e.cuts[cid]
+		if !registered || st.Cut != cut || st.CutStreamID == e.end.Boundary.StreamID && st.Cut > e.end.Boundary.Seq {
+			continue
+		}
+		m, has := store.RegistrationMarker(st, mailbox, e.end.RecoveryIDs)
+		if !has {
+			if !e.stalled {
+				e.stalled = true
+				p.log.Error("a held session's end phase waits: its context's state cannot give the registration marker of its registration in force at the boundary",
+					"session", e.sid, "context", cid, "boundary", e.end.Boundary.Seq)
+			}
+			return
+		}
+		markers = append(markers, m)
+	}
+	for _, id := range e.end.RecoveryIDs {
+		for _, mailbox := range mailboxes {
+			markers = append(markers, store.Marker{Kind: native.MarkerRebuildComplete, Mailbox: mailbox, RecoveryID: id})
+		}
+	}
+	o.markers, e.ready = markers, true
 }
 
 // HoldPosition is session sid's lowest held source: the lowest hold position of its contexts,
@@ -455,14 +581,25 @@ func (p *Partition) drainSession(ctx context.Context, sid string, h *sessionHold
 				return err
 			}
 		}
+		if h.end != nil && !h.endQueued && src.Seq > h.end.Boundary.Seq {
+			p.queueEnd(sid, h, d)
+		}
 		if err := p.drainDecide(ctx, sid, h, d, src); err != nil {
 			return err
 		}
+		for _, o := range d.queue {
+			if o.end != nil {
+				p.fillEnd(o, d)
+			}
+		}
+	}
+	if h.end != nil && !h.endQueued && len(h.causes) == 0 && d.held == nil && d.next > through && through >= h.end.Boundary.Seq {
+		p.queueEnd(sid, h, d)
 	}
 	if err := p.storeDrain(ctx, h); err != nil {
 		return err
 	}
-	if len(h.causes) == 0 && d.next > through && len(d.queue) == 0 && d.held == nil {
+	if len(h.causes) == 0 && d.next > through && len(d.queue) == 0 && d.held == nil && h.end == nil {
 		p.core.JoinSession(sid, d.core)
 		d.stop()
 		h.drain, h.caughtUp, h.joinedAt = nil, true, p.decided()
@@ -636,6 +773,9 @@ func (p *Partition) storeDrain(ctx context.Context, h *sessionHold) error {
 		if !o.settled() {
 			break
 		}
+		if o.end != nil {
+			h.end, h.endContexts, h.endQueued = nil, nil, false
+		}
 		if o.retained != 0 {
 			for ctx, m := range h.marks {
 				if m.position.Seq < o.retained {
@@ -661,9 +801,14 @@ func (p *Partition) stopDrains() {
 
 func (p *Partition) markValue(value *listenerwire.FanoutContextState, key protocol.ContextKey, through uint64) {
 	value.HoldStreamID, value.HoldSeq, value.HoldAt = "", nil, time.Time{}
+	value.RebuildEndStreamID, value.RebuildEndSeq, value.RebuildEndRecoveryIDs = "", nil, nil
 	h := p.holds[key.Session]
 	if h == nil || h.caughtUp && through >= h.joinedAt {
 		return
+	}
+	if h.end != nil && slices.Contains(h.endContexts, key.Context) {
+		boundary := h.end.Boundary.Seq
+		value.RebuildEndStreamID, value.RebuildEndSeq, value.RebuildEndRecoveryIDs = h.end.Boundary.StreamID, &boundary, slices.Clone(h.end.RecoveryIDs)
 	}
 	m, ok := h.marks[key.Context]
 	if !ok {
@@ -702,13 +847,26 @@ func (p *Partition) dropJoined(through uint64) {
 
 func (p *Partition) storedHold(sid, ctx string, value listenerwire.FanoutContextState) bool {
 	unresolved := value.Cut == nil
-	if value.HoldSeq == nil {
+	if value.HoldSeq == nil && value.RebuildEndSeq == nil {
 		return unresolved
 	}
 	h := p.holds[sid]
 	if h == nil {
 		h = newSessionHold()
 		p.holds[sid] = h
+	}
+	if value.RebuildEndSeq != nil {
+		h.end = &store.EndPhase{
+			Boundary:    protocol.Position{StreamID: value.RebuildEndStreamID, Seq: *value.RebuildEndSeq},
+			RecoveryIDs: slices.Clone(value.RebuildEndRecoveryIDs),
+		}
+		if !slices.Contains(h.endContexts, ctx) {
+			h.endContexts = append(h.endContexts, ctx)
+			slices.Sort(h.endContexts)
+		}
+	}
+	if value.HoldSeq == nil {
+		return unresolved
 	}
 	h.mark(ctx, protocol.Position{StreamID: value.HoldStreamID, Seq: *value.HoldSeq}, value.HoldAt)
 	if unresolved {

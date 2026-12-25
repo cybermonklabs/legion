@@ -131,5 +131,5 @@ func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testi
 	r.requireLog(t, mailbox,
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced,
-		copyAt(notifications, s2), copyAt(notifications, s3), native.MarkerRebuildComplete)
+		copyAt(notifications, s2), copyAt(notifications, s3), native.MarkerRegistration, native.MarkerRebuildComplete)
 }

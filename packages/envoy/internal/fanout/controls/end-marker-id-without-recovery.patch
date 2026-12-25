@@ -1,0 +1,16 @@
+Control end-marker-id-without-recovery: the end-phase marker's id takes in no recovery id of its rebuild, so a
+later rebuild's marker of the same pair in the same mailbox has the earlier one's id and is answered as its duplicate.
+It must fail TestARestoreOfEnvoyFanoutAloneStoresItsRebuildsEndPhaseMarkerAsANewMessage:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfEnvoyFanoutAloneStoresItsRebuildsEndPhaseMarkerAsANewMessage$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -603,7 +603,7 @@
+ 		Kind: native.MarkerRegistration, Mailbox: mailbox,
+ 		Registration:       protocol.Position{StreamID: st.CutStreamID, Seq: st.Cut},
+ 		RegistrationOrigin: st.RegistrationOrigin, RegistrationRevision: st.RegistrationRevision,
+-		RebuildPlace: native.RebuildPlaceEnd, RebuildRecoveryIDs: recoveryIDs,
++		RebuildPlace: native.RebuildPlaceEnd, RebuildRecoveryIDs: []string{"rebuild"},
+ 	}, true
+ }
+ 

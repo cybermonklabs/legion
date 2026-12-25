@@ -1051,6 +1051,20 @@ A histogram registered with a maximum also serves `<name>_max`: for each label s
 The probe's `envoy_probe_send_to_receipt_seconds` has one, and the listener's histograms keep their series and serve no maximum.
 The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test build sets `-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=<d>`.
 
+## Restoring fan-out's stores
+
+After a restore of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or `envoy_fanout`, fan-out rebuilds each registered context's mailbox through the restore boundary.
+After the rebuilt copies and before `rebuild_complete`, it stores the marker of the registration in force at that boundary, using the pair that registration resolves to.
+A registration whose resolved pair lies above the boundary gets its marker only at that pair's own place.
+A registration that never resolves because it was replaced, became unknown or retired owes no end-phase marker.
+
+The end-phase marker's id takes in the rebuild's recovery ids and its place, so an earlier marker cannot answer it as a duplicate, and a retry or takeover stores it once.
+A held session takes the end phase in source order when its hold ends.
+A context whose registration resolves but whose stored state cannot give its marker holds only its session, logs an error and receives no `rebuild_complete` before the marker.
+
+After a restore of `envoy_fanout` alone, the host of an activated context that registered longer ago than ENVOY_NOTIFICATIONS' retention period sees one retention gap in that context's mailbox.
+No copy was lost, so nobody needs to chase that gap.
+
 ## Registration refusals
 
 `envoy_registrations_refused_total{cause}` counts each refused `POST /v1/interests/subscribe` once, where its answer is written.

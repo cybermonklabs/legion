@@ -1,0 +1,17 @@
+Control own-marker-today-id: in a rebuild after a restore of ENVOY_MAILBOXES, a registration marker at its own
+place keeps today's id, so the store is answered as a duplicate of the marker the restore kept and lands nothing above restored_through.
+It must fail TestARebuildAfterAMailboxRestoreStoresARegistrationsOwnMarkerAgainAsANewMessage:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARebuildAfterAMailboxRestoreStoresARegistrationsOwnMarkerAgainAsANewMessage$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -272,9 +272,6 @@
+ 		return w.store(ctx, mw)
+ 	case protocol.WriteMarker:
+ 		m := markerOf(write)
+-		if ids := w.rebuiltMarkerIDs(); ids != nil && m.Kind == native.MarkerRegistration {
+-			m.RebuildPlace, m.RebuildRecoveryIDs = native.RebuildPlaceRebuilt, ids
+-		}
+ 		seq, err := w.storeMarker(ctx, m, owning)
+ 		if err != nil || write.Marker != native.MarkerRegistration {
+ 			return seq, err
