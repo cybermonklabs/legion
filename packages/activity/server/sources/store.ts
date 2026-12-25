@@ -41,6 +41,23 @@ export class UnreadSessionsError extends Error {
   }
 }
 
+/**
+ * A read in parts whose parts for these issues the store stopped, after their tries, while the
+ * other parts were read. The reader throws it after the last part, so its caller has every row
+ * that it read and the keys of every issue that it has none for. It is a `StoreResponseError`,
+ * so a coverage note names the cause the store gave.
+ */
+export class UnreadIssuesError extends StoreResponseError {
+  constructor(
+    readonly issueKeys: readonly string[],
+    cause: StoreResponseError
+  ) {
+    super(cause.status, cause.clickHouseCode, cause.storeText);
+    this.name = "UnreadIssuesError";
+    this.message = `The activity store did not answer the read of ${issueKeys.length} issue${issueKeys.length === 1 ? "" : "s"} (ClickHouse ${cause.clickHouseCode}).`;
+  }
+}
+
 const storeTextChars = 2_000;
 const storeTextMs = 100;
 
