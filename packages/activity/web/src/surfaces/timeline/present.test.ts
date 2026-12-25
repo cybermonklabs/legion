@@ -18,6 +18,7 @@ import {
   measuredThroughLabel,
   roundedHoursTitle,
   rowEffortLabel,
+  timelineCoverage,
   workCoverageLabel,
 } from "./present";
 
@@ -148,7 +149,7 @@ test("waiting is incomplete for the same sessions as work, not for the import's 
   ).toBe("1 h recorded");
 });
 
-test("T15 Timeline places work warnings next to active effort and accepts an earlier receipt", () => {
+test("Timeline keeps detailed work coverage out of the active effort header", () => {
   const window = { from: "2026-01-01T00:00:00.000Z", to: "2026-01-02T00:00:00.000Z" };
   const receipt: Receipt = {
     scope: { kind: "project", project: "TEST" },
@@ -174,16 +175,19 @@ test("T15 Timeline places work warnings next to active effort and accepts an ear
       residualGap: 0,
       unknown: 0,
     },
-    partialWorkSessions: 0,
-    activityThrough: window.to,
+    partialWorkSessions: 2,
+    activityThrough: "2026-01-01T12:00:00.000Z",
   };
-  const warning = "TEST shows 4.5 hours less recorded work on 2026-01-01 UTC.";
+  const warning =
+    "Working hours in TEST for 1 January (UTC) fell by 4.5 hours since the last update.";
   const remeasurement =
     "1 session is being measured again. The total includes 1 hour of its previous work.";
   const unmeasured = "2 sessions are not measured yet and not counted.";
-  const previous = render(createElement(ActiveEffort, { receipt, totals }));
-  expect(previous).toContain("Active effort: 2 h");
-  expect(previous).not.toContain(warning);
+  const onOpenCoverage = () => {};
+  const previous = render(createElement(ActiveEffort, { receipt, totals, onOpenCoverage }));
+  expect(previous).toContain("Active effort: 2 h recorded");
+  expect(previous).toContain("measured through 1 Jan, 12:00 UTC");
+  expect(previous).not.toContain("<button");
   const updated: Receipt = {
     ...receipt,
     coverage: [
@@ -211,11 +215,51 @@ test("T15 Timeline places work warnings next to active effort and accepts an ear
       },
     ],
   };
-  const withWarnings = render(createElement(ActiveEffort, { receipt: updated, totals }));
-  expect(withWarnings).toMatch(
-    /Active effort: 2 h.*4\.5 hours less recorded work.*1 session is being measured again/
+  const compact = render(createElement(ActiveEffort, { receipt: updated, totals, onOpenCoverage }));
+  expect(compact).toMatch(/<button[^>]*>2 sessions not counted yet<\/button>/);
+  expect(compact).not.toContain("incomplete work coverage");
+  expect(compact).not.toContain(warning);
+  expect(compact).not.toContain(remeasurement);
+  expect(compact).not.toContain(unmeasured);
+
+  const singleDay = timelineCoverage(updated, totals);
+  expect(singleDay.alarm).toBe(
+    "TEST's hours for 1 January fell by 4.5 h since the last update. The app counts sessions that both updates hold."
   );
-  expect(withWarnings).toContain(unmeasured);
+  expect(singleDay.notices).toEqual([
+    remeasurement,
+    "2 sessions with incomplete work coverage",
+    unmeasured,
+  ]);
+  expect(singleDay.receipt.coverage).toEqual(receipt.coverage);
+
+  const withComparison = (detail: string) =>
+    timelineCoverage(
+      {
+        ...updated,
+        coverage: updated.coverage.map((row) =>
+          row.source === workComparisonSource ? { ...row, detail } : row
+        ),
+      },
+      totals
+    );
+  const multiDay = withComparison(
+    "Working hours in TEST fell by 2,610.07 hours across 7 closed UTC days since the last update. The comparison uses sessions in both updates."
+  );
+  expect(multiDay.alarm).toBe("TEST's hours fell by 2,610.07 h since the last update.");
+  expect(multiDay.notices).toContain(
+    "The decrease covers 7 closed UTC days. The app counts sessions that both updates hold."
+  );
+
+  const offsetLoss = withComparison(
+    "The latest update for TEST is missing 5 hours from 2 sessions for 1 January (UTC). One of those sessions is still waiting for a new measurement. The previous update included 2 hours from that session."
+  );
+  expect(offsetLoss.alarm).toBe(
+    "The latest update for TEST is missing 5 hours from 2 sessions for 1 January (UTC)."
+  );
+  expect(offsetLoss.notices).toContain(
+    "One of those sessions is still waiting for a new measurement. The previous update included 2 hours from that session."
+  );
 });
 
 function renderIssueInspector(
@@ -374,7 +418,7 @@ test("an experiment session has evidence and no issue actions even with an issue
   expect(html).toContain("Transcript");
   expect(html).toContain("Trial folder");
   expect(html).toContain("2 h recorded");
-  expect(html).toContain("1 session with incomplete work coverage");
+  expect(html).not.toContain("1 session with incomplete work coverage");
   expect(html).not.toContain(">Events</");
   expect(html).not.toContain("dispatch://");
 });
