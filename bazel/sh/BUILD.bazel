@@ -35,3 +35,9 @@ cc_binary(
 )
 
 all_files()
+
+sh_binary(
+    name = "row315_load_under",
+    srcs = ["row315-load-under.sh"],
+    data = [":test_path_ci"],
+)
