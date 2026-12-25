@@ -2,6 +2,12 @@ self.importScripts("./push-label.js");
 
 let pushHandled = Promise.resolve();
 
+/** The newest snapshot this worker has shown for each tag. A read of the shown notifications is
+ *  not enough on its own: the browser can list a notification after the `showNotification` that
+ *  made it has resolved, and an older push for the same ask would then replace the newer one, so
+ *  the next push would close that ask as stale and the person would lose a wait that stands. */
+const shownByTag = new Map();
+
 self.addEventListener("push", (event) => {
   const notification = event.data ? event.data.json()?.notification : event.notification;
   if (!notification) return;
@@ -24,9 +30,15 @@ async function showPush(notification) {
       existingTime = Number.isFinite(time) ? time : -Infinity;
     }
   }
+  const remembered = shownByTag.get(tag);
+  if (remembered !== undefined && remembered.time > existingTime) {
+    existing = remembered;
+    existingTime = remembered.time;
+  }
   const keepExisting =
     Number.isFinite(existingTime) &&
     (!Number.isFinite(snapshotTime) || existingTime > snapshotTime);
+  const shownData = { ...data, navigate: data?.navigate ?? notification.navigate };
   if (keepExisting) {
     await self.registration.showNotification(existing.title, {
       body: existing.body,
@@ -39,7 +51,7 @@ async function showPush(notification) {
     await self.registration.showNotification(title, {
       body,
       tag,
-      data: { ...data, navigate: data?.navigate ?? notification.navigate },
+      data: shownData,
       lang,
       silent,
       renotify:
@@ -48,6 +60,16 @@ async function showPush(notification) {
         existing.data?.found_at !== data.found_at,
     });
   }
+  const nowShown = keepExisting
+    ? {
+        body: existing.body,
+        data: existing.data,
+        lang: existing.lang,
+        time: existingTime,
+        title: existing.title,
+      }
+    : { body, data: shownData, lang, time: snapshotTime, title };
+  if (Number.isFinite(nowShown.time)) shownByTag.set(tag, nowShown);
   if (existing) {
     const copies = await self.registration.getNotifications({ tag });
     for (const old of copies.slice(0, -1)) old.close();
@@ -55,17 +77,26 @@ async function showPush(notification) {
   if (!data?.complete || !Number.isFinite(snapshotTime)) return;
   const waiting = new Set(data.waiting.map((id) => `ask-${id}`));
   for (const shown of shownNotifications) {
-    if (
-      shown.tag !== tag &&
-      !waiting.has(shown.tag) &&
-      Date.parse(shown.data?.as_of) < snapshotTime
-    )
+    if (shown.tag === tag || waiting.has(shown.tag)) continue;
+    const listed = Date.parse(shown.data?.as_of);
+    const known = shownByTag.get(shown.tag)?.time;
+    const at = Number.isFinite(known)
+      ? Math.max(Number.isFinite(listed) ? listed : -Infinity, known)
+      : listed;
+    if (at < snapshotTime) {
       shown.close();
+      shownByTag.delete(shown.tag);
+    }
   }
 }
 
+self.addEventListener("notificationclose", (event) => {
+  shownByTag.delete(event.notification.tag);
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  shownByTag.delete(event.notification.tag);
   const navigate = event.notification.data?.navigate;
   if (typeof navigate !== "string" || navigate === "") return;
   event.waitUntil(openAsk(navigate));

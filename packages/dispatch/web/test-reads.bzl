@@ -44,6 +44,7 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
+    "web/src/features/push/sw-push.test.ts": ["web/public/sw.js"],
     "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
     "web/src/fonts/inter/subset-script.ts": ["web/src/fonts/inter/subset.sh"],
