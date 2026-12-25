@@ -517,8 +517,8 @@ recover_answers_render() {
 }
 
 polls_reached_render() {
-  local verdicts=$1/verdicts.txt probe=0
-  [ -e "$verdicts" ] || [ -L "$verdicts" ] || return 1
+  local verdicts=$1/verdicts.txt entries=$2 probe=0
+  [[ $'\n'$entries$'\n' == *$'\nverdicts.txt\n'* ]] || return 1
   [ -f "$verdicts" ] && [ -r "$verdicts" ] || die "figure answers: poll verdicts are unreadable: $verdicts"
   grep -q '^head-cache-stats: ' "$verdicts" || probe=$?
   case $probe in
@@ -684,7 +684,7 @@ reconcile_latency_references() {
 }
 
 recover_latency() {
-  local figure=$1 dir acquisition kind evidence flag tmp reference expected_size max=0 n index last_six=0
+  local figure=$1 dir acquisition kind evidence flag tmp reference expected_size size max=0 n index last_six=0
   local prior="" latest_raw="" references
   local -a inputs=() flags=() kinds=() entries=()
   reconcile_latency_references "$figure"
@@ -723,15 +723,18 @@ recover_latency() {
       *) die "figure $figure: invalid acquisition kind '$kind' in $acquisition" ;;
     esac
     if [[ $'\n'${entries[n]}$'\n' != *$'\n'"${evidence##*/}"$'\n'* ]]; then
-      [ "$kind/$figure" = original/answers ] && polls_reached_render "$acquisition" || continue
+      [ "$kind/$figure" = original/answers ] && polls_reached_render "$acquisition" "${entries[n]}" || continue
       recover_answers_render "$acquisition" "$evidence"
     fi
     [ -f "$evidence" ] && [ -r "$evidence" ] || die "figure $figure: evidence is unreadable: $evidence"
-    if [ "$kind/$figure" = original/answers ] && [ ! -s "$evidence" ]; then
-      recover_answers_render "$acquisition" "$evidence"
-    elif [ "$kind/$figure" = original/writes ]; then
-      [ -s "$evidence" ] || continue
-      one_object "$evidence" || die "figure writes: original is corrupt or could not be read: $evidence"
+    if [ "$kind" = original ]; then
+      size=$(wc -c <"$evidence") || die "figure $figure: original evidence could not be read: $evidence"
+      if [ "$figure" = answers ] && ((size == 0)); then
+        recover_answers_render "$acquisition" "$evidence"
+      elif [ "$figure" = writes ]; then
+        ((size > 0)) || continue
+        one_object "$evidence" || die "figure writes: original is corrupt or could not be read: $evidence"
+      fi
     fi
     inputs+=("$evidence")
     flags+=("$flag")

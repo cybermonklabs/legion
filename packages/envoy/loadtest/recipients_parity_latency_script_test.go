@@ -91,16 +91,34 @@ func TestRecipientsParityLatencyScriptSixthPollCompletesBeforeAuxiliaryWrites(t 
 
 func TestRecipientsParityLatencyScriptRecoversEmptyOriginalRendering(t *testing.T) {
 	for _, tc := range []struct {
-		stop      string
-		completed bool
-	}{{"kill-empty", true}, {"kill-before-render", true}, {"kill-failed-step", false}, {"kill-set-aside", false}} {
-		t.Run(tc.stop, func(t *testing.T) {
+		name, stop   string
+		completed    bool
+		markerLookup bool
+	}{
+		{"kill-empty", "kill-empty", true, false},
+		{"kill-before-render", "kill-before-render", true, false},
+		{"marker lookup failure", "kill-before-render", true, true},
+		{"kill-failed-step", "kill-failed-step", false, false},
+		{"empty verdict file", "kill-empty-verdict", false, false},
+		{"no completion marker", "kill-no-marker", false, false},
+		{"kill-set-aside", "kill-set-aside", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			r := newParityLatencyScriptRig(t)
 			within := `{"latency":[{"family":"POST /a","base":null,"head":{"count":10,"p95_ms":20,"p99_ms":30},"verdict":"within"}]}`
 			if _, err := r.evidence([]string{"FAKE_PARITY_JSON=" + within, "FAKE_EVIDENCE_POLLS=" + tc.stop}, "1"); err == nil {
 				t.Fatal("expected interruption between completed poll and rendered table")
 			}
 			before := slices.Clone(r.calls("evidence-polls-calls"))
+			if tc.markerLookup {
+				verdicts := filepath.Join(r.identity("1", "answers", ""), "acquisition-1", "verdicts.txt")
+				if output, err := r.latency(r.failDiscovery(verdicts, ""), "1", "answers", ""); err == nil {
+					t.Fatalf("failed completion-marker lookup did not refuse recovery\n%s", output)
+				}
+				if !bytes.Equal(before, r.calls("evidence-polls-calls")) || len(r.calls("polls-calls")) != 0 {
+					t.Fatal("failed completion-marker lookup repeated completed load")
+				}
+			}
 			if output, err := r.latency(nil, "1", "answers", ""); err != nil {
 				t.Fatalf("offline renderer recovery: %v\n%s", err, output)
 			}
@@ -418,7 +436,9 @@ if [ "${FAKE_EVIDENCE_POLLS:-}" = kill-before-render ]; then
   kill -KILL "$PPID"
   exit 1
 fi
-if [ "${FAKE_EVIDENCE_POLLS:-}" = kill-failed-step ]; then
+if [[ ${FAKE_EVIDENCE_POLLS:-} == kill-failed-step || ${FAKE_EVIDENCE_POLLS:-} == kill-empty-verdict || ${FAKE_EVIDENCE_POLLS:-} == kill-no-marker ]]; then
+  if [ "$FAKE_EVIDENCE_POLLS" = kill-empty-verdict ]; then : >"$3/verdicts.txt"; fi
+  if [ "$FAKE_EVIDENCE_POLLS" = kill-no-marker ]; then printf 'head-polls: pass\n' >"$3/verdicts.txt"; fi
   kill -KILL "$PPID"
   exit 1
 fi

@@ -81,9 +81,10 @@ body: |-
   ambiguous replay evidence, including finalized metadata without a summary, is preserved and
   refused. Known-incomplete and superseded six-run acquisitions receive a terminal disposition so
   later recovery never probes reused step paths. Acquisitions never refill a missing classified slot.
-  Checked directory discovery, kind reads and completion-journal reads refuse failures before
-  recovery can omit new evidence, retire completed measurements or import reused inputs.
-  Valid empty and short journals and registration interrupted before kind publication still retry.
+  Checked directory discovery, kind reads, completion-journal reads and original byte reads refuse
+  failures before recovery can omit new evidence, retire completed measurements or import reused
+  inputs. A listed poll verdict cannot be mistaken for an absent marker. Valid empty and short
+  journals, empty originals and registration interrupted before kind publication still recover.
   Recovery regenerates interrupted rendering offline; a classified raw report survives ordinary
   step-directory cleanup. Missing or corrupt classified evidence stops reconstruction. Completed
   loads and raw comparative reports remain unchanged, and identity switches remove stale public raw text.

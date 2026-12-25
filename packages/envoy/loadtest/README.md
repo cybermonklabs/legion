@@ -3241,6 +3241,10 @@ Later recovery never probes their reusable step paths again; the retry starts un
 Recovery discovers acquisition directories and their entries through checked directory enumeration,
 then reads and reuses the registered kind inventory.
 Failed discovery cannot establish that a registration or its original evidence is absent.
+The checked entry inventory also determines whether an absent answers table has a poll verdict file;
+that file must be read successfully before its completion marker can authorize offline rendering.
+An original's byte count must be read successfully before recovery skips an empty writes original
+or regenerates an empty answers table.
 Interrupted registration without a published kind and genuinely unfinished originals remain valid.
 A six-run journal must be read successfully in full before recovery decides it is incomplete;
 valid empty and shorter journals remain retryable.

@@ -15,9 +15,11 @@ func (r *parityLatencyScriptRig) failDiscovery(path, directory string) []string 
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	directory, err = filepath.EvalSymlinks(directory)
-	if err != nil {
-		r.t.Fatal(err)
+	if directory != "" {
+		directory, err = filepath.EvalSymlinks(directory)
+		if err != nil {
+			r.t.Fatal(err)
+		}
 	}
 	fixture := filepath.Join(r.harness, "discovery-failure.sh")
 	r.write(fixture, []byte(`[[ ${0##*/} == recipients-parity.sh ]] || return 0
@@ -42,6 +44,101 @@ function find {
 }
 `), 0o644)
 	return []string{"BASH_ENV=" + fixture, "FAKE_DISCOVERY_PATH=" + path, "FAKE_DISCOVERY_DIR=" + directory}
+}
+
+func (r *parityLatencyScriptRig) failSizeLookup(path string) []string {
+	r.t.Helper()
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	fixture := filepath.Join(r.harness, "size-failure.sh")
+	r.write(fixture, []byte(`[[ ${0##*/} == recipients-parity.sh ]] || return 0
+unset BASH_ENV
+function [ {
+  if [[ $# == 3 && $1 == -s && $2 == "$FAKE_SIZE_PATH" ]]; then
+    return 1
+  fi
+  if [[ $# == 4 && $1 == '!' && $2 == -s && $3 == "$FAKE_SIZE_PATH" ]]; then
+    return 0
+  fi
+  builtin '[' "$@"
+}
+function wc {
+  if [[ $# == 1 && $1 == -c && /dev/stdin -ef "$FAKE_SIZE_PATH" ]]; then
+    printf 'synthetic original byte read failure\n' >&2
+    return 1
+  fi
+  command wc "$@"
+}
+`), 0o644)
+	return []string{"BASH_ENV=" + fixture, "FAKE_SIZE_PATH=" + path}
+}
+
+func TestRecipientsParityLatencyScriptOriginalSizeLookupFailureRefuses(t *testing.T) {
+	for _, figure := range []string{"writes", "answers"} {
+		t.Run(figure, func(t *testing.T) {
+			r := newParityLatencyScriptRig(t)
+			if output, err := r.latency([]string{"FAKE_RAW=within-pass"}, "1", figure, ""); err != nil {
+				t.Fatalf("initial comparative pass: %v\n%s", err, output)
+			}
+			var original string
+			if figure == "writes" {
+				r.seedOriginal("1", "writes", "", `{"latency":[{"family":"POST /api/v1/issues","base":null,"head":{"count":10,"p95_ms":501,"p99_ms":600},"verdict":"OVER"}]}`)
+				original = filepath.Join(r.identity("1", "writes", ""), "acquisition-2", "parity.json")
+			} else {
+				within := `{"latency":[{"family":"POST /api/v1/issues","base":null,"head":{"count":10,"p95_ms":20,"p99_ms":30},"verdict":"within"}]}`
+				if _, err := r.evidence([]string{"FAKE_PARITY_JSON=" + within, "FAKE_EVIDENCE_POLLS=kill-after"}, "1"); err == nil {
+					t.Fatal("expected interruption before original classification")
+				}
+				original = filepath.Join(r.identity("1", "answers", ""), "acquisition-2", "head-polls-latency.txt")
+			}
+			table, err := os.ReadFile(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statePath := filepath.Join(r.identity("1", figure, ""), "state.json")
+			stateBefore, err := os.ReadFile(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publicPath := filepath.Join(r.root, "parity", "results", "latency-judgment-"+figure+".json")
+			publicBefore, err := os.ReadFile(publicPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replays, polls := slices.Clone(r.calls("replay-calls")), slices.Clone(r.calls("polls-calls"))
+			if output, err := r.latency(r.failSizeLookup(original), "1", figure, ""); err == nil {
+				t.Fatalf("failed size lookup did not refuse recovery\n%s", output)
+			}
+			if after, err := os.ReadFile(original); err != nil || !bytes.Equal(table, after) {
+				t.Fatalf("failed size lookup replaced original evidence: %v", err)
+			}
+			if after, err := os.ReadFile(statePath); err != nil || !bytes.Equal(stateBefore, after) {
+				t.Fatalf("failed size lookup replaced saved judgment: %v", err)
+			}
+			if after, err := os.ReadFile(publicPath); err != nil || !bytes.Equal(publicBefore, after) {
+				t.Fatalf("failed size lookup replaced public judgment: %v", err)
+			}
+			if !bytes.Equal(replays, r.calls("replay-calls")) || !bytes.Equal(polls, r.calls("polls-calls")) {
+				t.Fatal("failed size lookup ran another measurement")
+			}
+			if output, err := r.latency(nil, "1", figure, ""); err == nil {
+				t.Fatalf("restored read lost the retained original breach\n%s", output)
+			}
+			state := parityLatencyTestRead(t, statePath)
+			family := "POST /api/v1/issues"
+			if figure == "answers" {
+				family = "GET /api/v1/agents/{session_id}/answers"
+			}
+			if state["verdict"] != "OVER" || parityLatencyTestFamily(t, state, family)["trigger"] == nil {
+				t.Fatalf("restored read did not recover original breach: %v", state)
+			}
+			if !bytes.Equal(replays, r.calls("replay-calls")) || !bytes.Equal(polls, r.calls("polls-calls")) {
+				t.Fatal("restored read repeated completed measurements")
+			}
+		})
+	}
 }
 
 func (r *parityLatencyScriptRig) useRealReplayProducer() {
@@ -389,7 +486,7 @@ func TestRecipientsParityLatencyScriptJournalReadFailureDoesNotRetireCompletedRu
 }
 
 func TestRecipientsParityLatencyScriptRetriesIncompleteJournals(t *testing.T) {
-	for _, name := range []string{"empty", "short", "unpublished kind"} {
+	for _, name := range []string{"empty", "short", "unpublished kind", "empty original"} {
 		t.Run(name, func(t *testing.T) {
 			r := newParityLatencyScriptRig(t)
 			acquisition := r.acquisition("1", "writes", "", "six-run")
@@ -408,11 +505,15 @@ func TestRecipientsParityLatencyScriptRetriesIncompleteJournals(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if name == "empty original" {
+				r.write(filepath.Join(acquisition, "kind"), []byte("original\n"), 0o644)
+				r.write(filepath.Join(acquisition, "parity.json"), nil, 0o644)
+			}
 			if output, err := r.latency(nil, "1", "writes", ""); err != nil {
 				t.Fatalf("valid %s journal prevented retry: %v\n%s", name, err, output)
 			}
 			disposition, err := os.ReadFile(filepath.Join(acquisition, "disposition"))
-			if name == "unpublished kind" {
+			if name == "unpublished kind" || name == "empty original" {
 				if !os.IsNotExist(err) {
 					t.Fatalf("unpublished registration was retired: %q, %v", disposition, err)
 				}
