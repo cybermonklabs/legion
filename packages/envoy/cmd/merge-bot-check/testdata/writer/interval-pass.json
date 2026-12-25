@@ -289,6 +289,7 @@
       }
     }
   ],
+  "closed_pulls": [],
   "checks": {
     "a102a102a102a102a102a102a102a102a102a102": [
       {
@@ -374,6 +375,7 @@
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-12-23T00:04:58Z",
+        "completed_at": "2026-12-23T00:04:59Z",
         "app": {
           "id": 5341240
         }

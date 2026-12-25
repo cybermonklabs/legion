@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,16 @@ var (
 	acmeAdmin = &runActor{Login: "acme-admin", ID: 7001}
 	acmeDev   = &runActor{Login: "acme-dev", ID: 7002}
 )
+
+func findings(output string) int {
+	n := 0
+	for line := range strings.Lines(output) {
+		if strings.HasPrefix(line, "FAIL: ") || strings.HasPrefix(line, "UNKNOWN: ") {
+			n++
+		}
+	}
+	return n
+}
 
 func beforeWrite(r *writerRecord) { r.RulesetHistory = r.RulesetHistory[1:] }
 
@@ -38,18 +50,15 @@ func ordinaryMergesOnly(r *writerRecord) {
 	otherAppMerge(r)
 }
 
-func writerIntervalCases() []struct {
+type writerIntervalCase struct {
 	name  string
 	edit  func(*writerRecord)
 	code  int
 	fault string
-} {
-	return []struct {
-		name  string
-		edit  func(*writerRecord)
-		code  int
-		fault string
-	}{
+}
+
+func writerIntervalCases() []writerIntervalCase {
+	return []writerIntervalCase{
 		{"interval-pass", nil, 0, "main: 6 commits from 2026-12-22T01:00:00Z until 2026-12-23T01:00:00Z"},
 		{"agent-merge-under-standing-success-passes", nil, 0, "within the known limit, from the cutover's write: commit " + sha("c107") + " (#107, merged by legion-implementer[bot] at 2026-12-23T00:05:00Z), under merge-bot success (check run 9207, posted 2026-12-23T00:04:58Z)"},
 		{"admin-merge-passes", nil, 0, "admin's merge, from the cutover's write: commit " + sha("c111") + " (#111, merged by acme-admin at 2026-12-22T06:00:00Z)"},
@@ -114,17 +123,68 @@ func writerIntervalCases() []struct {
 	}
 }
 
+func writerIntervalSoleFaults() []writerIntervalCase {
+	return []writerIntervalCase{
+		{"ruleset-version-empty-state", func(r *writerRecord) {
+			r.RulesetHistory[0].State = &rulesetState{}
+			ordinaryMergesOnly(r)
+		}, 3, "version 2 of ruleset 12331919: its state holds no rules"},
+		{"known-limit-success-after-main-update", func(r *writerRecord) {
+			landAt(r, sha("c107"), "2026-12-23T00:04:59Z")
+			run := &r.Checks[sha("a107")][0]
+			run.StartedAt, run.CompletedAt = at("2026-12-23T00:05:00Z"), atp("2026-12-23T00:05:00Z")
+		}, 1, "commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-23T00:05:00Z) has no journal row, and no merge-bot success of App 5341240 stood on #107's head " + sha("a107") + " when it merged: main took it at 2026-12-23T00:04:59Z"},
+		{"known-limit-success-completed-after-main-update", func(r *writerRecord) {
+			r.Checks[sha("a107")][0].CompletedAt = atp("2026-12-23T00:05:01Z")
+		}, 1, "commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-23T00:05:00Z) has no journal row, and no merge-bot success of App 5341240 stood on #107's head " + sha("a107") + " when it merged: main took it at 2026-12-23T00:05:00Z"},
+		{"open-at-end-merged-after-success-stands", func(r *writerRecord) {
+			r.Until = at("2026-12-23T00:04:59Z")
+			pull := r.Merges[sha("c107")][0]
+			pull.CreatedAt, pull.ClosedAt = atp("2026-12-22T23:00:00Z"), atp("2026-12-23T00:05:00Z")
+			r.ClosedPulls = append(r.ClosedPulls, pull)
+		}, 1, "a merge-bot success from App 5341240 (check run 9207, posted 2026-12-23T00:04:58Z) stands at the interval's end on #107's head " + sha("a107") + ", which the bot is not merging"},
+		{"cutover-second-merge-judged-from-write", func(r *writerRecord) {
+			ordinaryMergesOnly(r)
+			r.RulesetHistory[0].UpdatedAt = at("2026-12-22T08:00:00Z")
+		}, 1, otherAppMergeFault},
+		{"bot-user-with-admin-permission-not-an-admin", func(r *writerRecord) {
+			otherAppMerge(r)
+			r.Permissions["sjawhar-agent[bot]"] = "admin"
+		}, 1, otherAppMergeFault},
+		{"rollback-second-merge-judged-from-write", func(r *writerRecord) {
+			rolledBackAt("2026-12-22T07:30:00Z", "2026-12-22T08:00:00Z")(r)
+			ordinaryMergesOnly(r)
+		}, 1, otherAppMergeFault},
+	}
+}
+
+var otherAppMergeFault = "commit " + sha("c1b2") + " on main (#112, merged by sjawhar-agent[bot] at 2026-12-22T08:00:00Z) has no journal row, and from the cutover's write a merge by sjawhar-agent[bot] is neither App 5341240's merge within the known limit nor an admin's through the bypass"
+
+func runIntervalCase(t *testing.T, tc writerIntervalCase) string {
+	t.Helper()
+	r := readFixture[writerRecord](t, "writer", "interval-pass")
+	if tc.edit != nil {
+		tc.edit(&r)
+	}
+	code, text := runWriter(t, r)
+	checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+	return text
+}
+
 func TestWriterIntervalFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range writerIntervalCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[writerRecord](t, "writer", "interval-pass")
-			if tc.edit != nil {
-				tc.edit(&r)
+			runIntervalCase(t, tc)
+		})
+	}
+	for _, tc := range writerIntervalSoleFaults() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if text := runIntervalCase(t, tc); findings(text) != 1 {
+				t.Errorf("%d findings, want only %q: %s", findings(text), tc.fault, text)
 			}
-			code, text := runWriter(t, r)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
 		})
 	}
 }
@@ -185,19 +245,77 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 		base:  {},
 	}
 	success := func(id int64, at string) map[string]any {
-		return map[string]any{"check_runs": []any{map[string]any{"id": id, "name": "merge-bot", "status": "completed", "conclusion": "success", "started_at": at, "app": map[string]any{"id": 5341240}}}}
+		return map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": id, "name": "merge-bot", "status": "completed", "conclusion": "success", "started_at": at, "completed_at": at, "app": map[string]any{"id": 5341240}}}}
 	}
+	encode := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
 	cutover := []any{version(3, "2026-12-10T05:00:00Z"), version(2, "2026-12-09T05:00:00Z"), version(1, "2026-11-01T00:00:00Z")}
 	for _, tc := range []struct {
 		name, broken, message string
 		code                  int
 		versions              []any
+		serve                 func(http.ResponseWriter, *http.Request) bool
+		stops                 bool
+		stage                 bool
 	}{
-		{"pass", "", "admin's push, from the cutover's write: commit " + push, 0, cutover},
-		{"before-write", "", "commit " + merge + " on main (#13, merged by legion-implementer[bot] at 2026-12-10T01:00:00Z) is a merge by the bot before the cutover's write", 1, cutover[2:]},
-		{"history-unreadable", rulesetPath + "/history", "HTTP 403", 3, cutover},
-		{"version-unreadable", rulesetPath + "/history/2", "HTTP 403", 3, cutover},
-		{"permission-unreadable", "/repos/acme/widgets/collaborators/acme-admin/permission", "HTTP 403", 3, cutover},
+		{name: "pass", message: "admin's push, from the cutover's write: commit " + push, versions: cutover},
+		{name: "before-write", message: "commit " + merge + " on main (#13, merged by legion-implementer[bot] at 2026-12-10T01:00:00Z) is a merge by the bot before the cutover's write", code: 1, versions: cutover[2:], stage: true},
+		{name: "history-unreadable", broken: rulesetPath + "/history", message: "HTTP 403", code: 3, versions: cutover},
+		{name: "version-unreadable", broken: rulesetPath + "/history/2", message: "HTTP 403", code: 3, versions: cutover},
+		{name: "permission-unreadable", broken: "/repos/acme/widgets/collaborators/acme-admin/permission", message: "HTTP 403", code: 3, versions: cutover},
+		{name: "cutover-version-without-rules", message: "version 2 of ruleset 12331919: its state holds no rules", code: 3, versions: cutover,
+			serve: func(w http.ResponseWriter, r *http.Request) bool {
+				switch r.URL.Path {
+				case rulesetPath + "/history":
+					if r.URL.Query().Get("page") == "1" {
+						w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=2>; rel="next"`, r.Host, r.URL.Path))
+						encode(w, cutover[:1])
+						return true
+					}
+					encode(w, cutover[1:])
+				case rulesetPath + "/history/2":
+					state := maps.Clone(states["2"])
+					delete(state, "rules")
+					read := version(2, "2026-12-09T05:00:00Z")
+					read["state"] = state
+					encode(w, read)
+				default:
+					return false
+				}
+				return true
+			}},
+		{name: "check-run-count-above-list", message: "GitHub counts 2 merge-bot check runs of App 5341240 at " + sha("a012") + ", but its list holds 1", code: 3, versions: cutover, stops: true,
+			serve: func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/repos/acme/widgets/commits/"+sha("a012")+"/check-runs" {
+					return false
+				}
+				runs := success(120, "2026-12-09T23:29:58Z")
+				runs["total_count"] = 2
+				encode(w, runs)
+				return true
+			}},
+		{name: "closed-after-end-success-stands", message: "a merge-bot success from App 5341240 (check run 140, posted 2026-12-10T03:00:00Z) stands at the interval's end on #14's head " + sha("a014") + ", which the bot is not merging", code: 1, versions: cutover,
+			serve: func(w http.ResponseWriter, r *http.Request) bool {
+				closed := func(number int, head, created, closedAt, updated string) map[string]any {
+					return map[string]any{"number": number, "head": map[string]any{"sha": head}, "created_at": created, "closed_at": closedAt, "updated_at": updated, "merged_at": nil}
+				}
+				switch q := r.URL.Query(); {
+				case r.URL.Path == "/repos/acme/widgets/pulls" && q.Get("state") == "closed":
+					if q.Get("sort") != "updated" || q.Get("direction") != "desc" {
+						t.Errorf("closed pull requests read as %s, not newest update first", r.URL.RawQuery)
+					}
+					encode(w, []any{
+						closed(14, sha("a014"), "2026-12-10T02:00:00Z", "2026-12-10T06:00:00Z", "2026-12-10T06:00:00Z"),
+						closed(15, sha("a015"), "2026-12-09T10:00:00Z", "2026-12-10T04:00:00Z", "2026-12-10T04:30:00Z"),
+					})
+				case r.URL.Path == "/repos/acme/widgets/commits/"+sha("a014")+"/check-runs":
+					encode(w, success(140, "2026-12-10T03:00:00Z"))
+				default:
+					return false
+				}
+				return true
+			}},
+		{name: "stage-permission-unreadable", broken: "/repos/acme/widgets/collaborators/acme-admin/permission", message: "push that main's rules allowed, before the cutover's write: commit " + push,
+			versions: []any{version(3, "2026-12-10T05:00:00Z"), version(2, "2026-12-09T07:00:00Z"), version(1, "2026-11-01T00:00:00Z")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -212,6 +330,9 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 				path := r.URL.Path
 				if path == tc.broken {
 					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+				if tc.serve != nil && tc.serve(w, r) {
 					return
 				}
 				commit, _ := strings.CutSuffix(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/pulls")
@@ -282,7 +403,10 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 			if code != tc.code || !strings.Contains(output, tc.message) {
 				t.Fatalf("live writer exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
 			}
-			if tc.broken != "" {
+			if n := findings(output); tc.code != 0 && n != 1 {
+				t.Errorf("live writer names %d findings, want only %q: %s", n, tc.message, output)
+			}
+			if tc.broken != "" || tc.stops {
 				return
 			}
 			if !days["2026-12-09"] || !days["2026-12-10"] {
@@ -302,8 +426,11 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 			if !recorded.From.Equal(at("2026-12-09T05:00:00Z")) || !recorded.Until.Equal(at("2026-12-10T05:00:00Z")) {
 				t.Errorf("recorded interval %s until %s", recorded.From, recorded.Until)
 			}
-			if len(recorded.Journal) != 1 || recorded.Permissions["acme-admin"] != "admin" || recorded.Checks[sha("a012")] == nil {
-				t.Errorf("record lacks a read: journal %v, permissions %v, checks %v", recorded.Journal, recorded.Permissions, recorded.Checks)
+			if len(recorded.Journal) != 1 || recorded.Checks[sha("a012")] == nil {
+				t.Errorf("record lacks a read: journal %v, checks %v", recorded.Journal, recorded.Checks)
+			}
+			if want := map[bool]string{false: "admin"}[tc.stage]; recorded.Permissions["acme-admin"] != want {
+				t.Errorf("recorded permission of acme-admin %q, want %q: a stage phase reads none", recorded.Permissions["acme-admin"], want)
 			}
 			for _, v := range recorded.RulesetHistory {
 				if read := v.State != nil; read != v.UpdatedAt.Before(recorded.Until) {

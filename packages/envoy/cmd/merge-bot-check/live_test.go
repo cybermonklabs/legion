@@ -445,6 +445,8 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 							_ = json.NewEncoder(w).Encode(p)
 						}
 					}
+				case path == "/repos/acme/widgets/pulls" && r.URL.Query().Get("state") == "closed":
+					_ = json.NewEncoder(w).Encode([]any{})
 				case path == "/repos/acme/widgets/pulls" && page == "1":
 					next()
 					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 8, "head": map[string]any{"sha": head8}}})

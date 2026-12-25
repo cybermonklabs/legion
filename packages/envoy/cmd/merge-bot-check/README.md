@@ -214,8 +214,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   applies to `main`, is active and requires `merge-bot` from App 5341240; after a rollback of the
   cutover where it does not and an earlier version did; before the cutover's write where no
   version has. A rollback before the cutover's write writes nothing, so its interval reads as
-  before the write. A history with no version from before a commit's landing, or a version whose
-  state was not read, gives UNKNOWN.
+  before the write. GitHub stamps whole seconds, so the order of a commit and a version written in
+  the second it landed is unknown: the commit is judged from the cutover's write where the
+  version in force before that second or a version written in it is the cutover's. A history
+  with no version from before a commit's landing, or a version whose state was not read or holds
+  no `rules`, gives UNKNOWN. GitHub gives the version history only to a token with the
+  repository's Administration write permission (a GitHub App's `administration: write`, or a
+  fine-grained token with Administration write), so App 5341240 (`administration: read`) and a
+  non-admin's token get HTTP 403, which gives UNKNOWN. Run `writer` with a repository admin's
+  token, the same token `required-set` needs to read `bypass_actors`.
 
   From the cutover's write, each commit is a bot merge or a merge found done (a layer of a row,
   under the rules below), an admin's merge or push through the bypass, or a merge within the
@@ -225,13 +232,16 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `admin` permission on the repository (`GET /repos/{repo}/collaborators/{login}/permission`,
   read now, not at the merge; a login ending in `[bot]` is an App's bot user, which holds no
   repository role, so it is never read and never an admin). It passes as within the known limit
-  where `legion-implementer[bot]` merged it and the newest `merge-bot` run of App 5341240 posted
-  at its head no later than its merge is a success. Any other commit fails, with its actor. Before
+  where `legion-implementer[bot]` merged it and the newest `merge-bot` run of App 5341240 at its
+  head that completed (`completed_at`) no later than the update of `main` that brought the commit
+  (its time in the activity log, not `merged_at`) is a success; a run that started before that
+  update and completed after it does not count. Any other commit fails, with its actor. Before
   the cutover's write and after a rollback, a commit a row names is a merge by the bot and fails,
   since the bot merges nothing in stage mode, and every other commit passes. The report lists,
   with its actor and phase, each admin's merge or push, each merge within the known limit, and
   each other merge or push before the write or after a rollback. An unread permission of an actor
-  whose commit landed from the cutover's write gives UNKNOWN.
+  whose commit landed from the cutover's write gives UNKNOWN. Before the write and after a
+  rollback a permission cannot change the verdict, so it is not read there.
 
   The rows are the interval's journal: the route lists a row on each UTC day of its `intended_at`,
   `posted_at` or `confirmed_at`, and of any layer's `landed_at`, and on each day it is open at the
@@ -262,8 +272,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   may replace it. GitHub stamps whole seconds, so these orders compare at the second.
 
   At the interval's end no `merge-bot` run of App 5341240 that GitHub lets through for a required check
-  (`success`, `neutral` or `skipped`) may stand on an open pull request's current head or on a
-  head a row of the interval names, unless that head merged by then, or a row held its landing then.
+  (`success`, `neutral` or `skipped`) may stand on the current head of a pull request open at the
+  interval's end, or on a head a row of the interval names, unless that head merged by then, or a
+  row held its landing then. A pull request open at the end is one open now, or one opened before
+  the end and closed or merged since (`GET /repos/{repo}/pulls?state=closed&sort=updated&direction=desc`,
+  read back to the first pull request updated before the end).
   Such a row was written before the interval's end, was not confirmed before it, and posted that
   success (it started no earlier than the row's write, and no run of the App that is not a success
   came after the write and before it); and its merge was confirmed at or after the end, the head
@@ -275,11 +288,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   times wrote it) and whose success a later run replaced, the interval is UNKNOWN. The ruleset's bypass
   list must pass the same rule as in `required-set`, read after everything else. Missing or null
   `bypass_actors`, an unread journal, a refusal with no `refused_kind` (an older release wrote it)
-  or with a kind this check does not know, an unread check-run list or pull request, an unread
+  or with a kind this check does not know, an unread check-run list or pull request, a check-run
+  list whose `total_count` is above the runs it holds, an unread
   ruleset history, or an interval with no commit on `main` gives UNKNOWN. The report lists each
   merge found done with its head, its parent and the time from its success to the merge. A reading
-  lists the check runs of each open pull request's head, and of the head of each pull request
-  `legion-implementer[bot]` merged in the interval, one call or more for each.
+  lists the check runs of the head of each pull request open at the end, and of the head of each
+  pull request `legion-implementer[bot]` merged in the interval, one call or more for each.
 - `private-names` checks recorded groups against the pull request base at the
   pass and the latest scan started by that pass. A sufficiently old successful
   scan makes its main-based omission wrong; a stacked pull request left out for

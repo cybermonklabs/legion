@@ -3,8 +3,11 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -46,6 +49,7 @@ type writerRecord struct {
 	Activity       []mainUpdate                `json:"main_activity"`
 	ForceBases     map[string]string           `json:"force_merge_bases"`
 	OpenPulls      []writerPull                `json:"open_pulls"`
+	ClosedPulls    []writerPull                `json:"closed_pulls"`
 	Checks         map[string][]writerCheckRun `json:"checks"`
 	RulesetHistory []rulesetVersion            `json:"ruleset_history"`
 	Permissions    map[string]string           `json:"permissions"`
@@ -90,16 +94,23 @@ type writerPull struct {
 	MergedAt       *time.Time `json:"merged_at,omitempty"`
 	MergeCommitSHA string     `json:"merge_commit_sha,omitempty"`
 	MergedBy       *runActor  `json:"merged_by,omitempty"`
+	CreatedAt      *time.Time `json:"created_at,omitempty"`
+	ClosedAt       *time.Time `json:"closed_at,omitempty"`
+}
+
+func (p writerPull) openAt(end time.Time) bool {
+	return p.CreatedAt.Before(end) && !p.ClosedAt.Before(end)
 }
 
 type writerCheckRun struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	HeadSHA    string    `json:"head_sha"`
-	Status     string    `json:"status"`
-	Conclusion string    `json:"conclusion"`
-	StartedAt  time.Time `json:"started_at"`
-	App        struct {
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	HeadSHA     string     `json:"head_sha"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	StartedAt   time.Time  `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	App         struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
 }
@@ -158,6 +169,13 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 		open = []writerPull{}
 	}
 	r.OpenPulls = open
+	if r.ClosedPulls, err = c.closedSince(ctx, o.repo, until); err != nil {
+		return err
+	}
+	if r.RulesetHistory, err = c.rulesetHistory(ctx, o.repo, until); err != nil {
+		return err
+	}
+	phases, _ := phasesOf(r.RulesetHistory, o.repo, until)
 	var heads []string
 	numbers := map[int]bool{}
 	for _, row := range r.Journal {
@@ -173,34 +191,80 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 			}
 		}
 	}
-	for _, pull := range open {
+	for _, pull := range slices.Concat(open, r.ClosedPulls) {
 		heads = append(heads, pull.Head.SHA)
 	}
-	merged, logins := intervalMerges(r, from, until)
+	merged, logins := intervalMerges(r, from, until, phases)
 	heads = append(heads, merged...)
 	r.Checks = map[string][]writerCheckRun{}
 	for _, head := range heads {
 		if _, read := r.Checks[head]; read || head == "" {
 			continue
 		}
-		path := "/repos/" + o.repo + "/commits/" + url.PathEscape(head) + "/check-runs?" +
-			url.Values{"check_name": {checknames.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}}.Encode()
-		runs, err := pageList[writerCheckRun](ctx, c, path, "check_runs")
-		if err != nil {
+		if r.Checks[head], err = c.mergeBotRuns(ctx, o.repo, head); err != nil {
 			return err
 		}
-		if runs == nil {
-			runs = []writerCheckRun{}
-		}
-		r.Checks[head] = runs
-	}
-	if r.RulesetHistory, err = c.rulesetHistory(ctx, o.repo, until); err != nil {
-		return err
 	}
 	if r.Permissions, err = c.permissions(ctx, o.repo, logins); err != nil {
 		return err
 	}
 	return c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, cutoverRulesetID), &r.Ruleset)
+}
+
+func (c *apiClient) mergeBotRuns(ctx context.Context, repo, head string) ([]writerCheckRun, error) {
+	path := "/repos/" + repo + "/commits/" + url.PathEscape(head) + "/check-runs"
+	query := url.Values{"check_name": {checknames.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}, "per_page": {"100"}}
+	runs := []writerCheckRun{}
+	for page := 1; ; page++ {
+		query.Set("page", strconv.Itoa(page))
+		b, headers, err := c.request(ctx, http.MethodGet, path+"?"+query.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		var list struct {
+			Total *int             `json:"total_count"`
+			Runs  []writerCheckRun `json:"check_runs"`
+		}
+		if err := json.Unmarshal(b, &list); err != nil || list.Total == nil || list.Runs == nil {
+			return nil, fmt.Errorf("GitHub %s: invalid page", path)
+		}
+		runs = append(runs, list.Runs...)
+		if strings.Contains(headers.Get("Link"), `rel="next"`) && len(list.Runs) > 0 {
+			continue
+		}
+		if *list.Total > len(runs) {
+			return nil, fmt.Errorf("GitHub counts %d merge-bot check runs of App %d at %s, but its list holds %d", *list.Total, legionAppID, head, len(runs))
+		}
+		return runs, nil
+	}
+}
+
+var errReadToEnd = errors.New("read back to the interval's end")
+
+func (c *apiClient) closedSince(ctx context.Context, repo string, end time.Time) ([]writerPull, error) {
+	pulls := []writerPull{}
+	err := c.pages(ctx, "/repos/"+repo+"/pulls?state=closed&sort=updated&direction=desc", "", func(raw json.RawMessage) error {
+		var pull struct {
+			writerPull
+			UpdatedAt *time.Time `json:"updated_at"`
+		}
+		if err := json.Unmarshal(raw, &pull); err != nil {
+			return err
+		}
+		switch {
+		case pull.UpdatedAt == nil || pull.CreatedAt == nil || pull.ClosedAt == nil:
+			return fmt.Errorf("GitHub's closed pull request #%d names no created_at, closed_at or updated_at", pull.Number)
+		case pull.UpdatedAt.Before(end):
+			return errReadToEnd
+		case pull.openAt(end):
+			pulls = append(pulls, pull.writerPull)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errReadToEnd) {
+		return nil, err
+	}
+	return pulls, nil
 }
 
 func (c *apiClient) writerJournal(ctx context.Context, repo string, from, until time.Time) ([]writerJournalRow, error) {
@@ -746,6 +810,9 @@ func (d *writerDay) checkStanding(out *result) {
 	if r.OpenPulls == nil {
 		out.unread("open pull requests were not read")
 	}
+	if r.ClosedPulls == nil {
+		out.unread("the pull requests closed since the interval's end were not read")
+	}
 	type head struct {
 		number int
 		sha    string
@@ -753,6 +820,14 @@ func (d *writerDay) checkStanding(out *result) {
 	var heads []head
 	for _, pull := range r.OpenPulls {
 		heads = append(heads, head{pull.Number, pull.Head.SHA})
+	}
+	for _, pull := range r.ClosedPulls {
+		switch {
+		case pull.CreatedAt == nil || pull.ClosedAt == nil:
+			out.unread("when #%d, closed since the interval's end, was opened and closed was not read", pull.Number)
+		case pull.openAt(d.end):
+			heads = append(heads, head{pull.Number, pull.Head.SHA})
+		}
 	}
 	for _, row := range d.rows {
 		for _, layer := range row.Layers {

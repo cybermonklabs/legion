@@ -43,7 +43,7 @@ func mergedPull(number int, head, commit, mergedAt string, by *runActor) writerP
 }
 
 func botRun(id int64, conclusion, startedAt string) writerCheckRun {
-	run := writerCheckRun{ID: id, Name: "merge-bot", Status: "completed", Conclusion: conclusion, StartedAt: at(startedAt)}
+	run := writerCheckRun{ID: id, Name: "merge-bot", Status: "completed", Conclusion: conclusion, StartedAt: at(startedAt), CompletedAt: atp(startedAt)}
 	run.App.ID = legionAppID
 	return run
 }
