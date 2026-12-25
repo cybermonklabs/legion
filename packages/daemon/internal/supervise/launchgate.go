@@ -49,6 +49,13 @@ func WorkflowLaunch(row int64) LaunchFrom {
 // AskedLaunch names a launch explicitly requested outside the workflow.
 func AskedLaunch() LaunchFrom { return LaunchFrom{Origin: launchAsked} }
 
+func (from LaunchFrom) named() LaunchFrom {
+	if from == (LaunchFrom{}) {
+		return AutomaticLaunch()
+	}
+	return from
+}
+
 type tryRefusal int
 
 const (
@@ -65,26 +72,46 @@ type tryVerdict struct {
 
 func (m *Machine) decideTry(starting context.Context, l launchTry) (tryVerdict, error) {
 	reading, cancel := m.bounded(starting)
-	facts, err := m.deps.Store.AdmitTry(reading, m.claim.Token)
-	cancel()
+	defer cancel()
+	var verdict tryVerdict
+	err := m.readScope(reading, func(ctx context.Context) error {
+		var err error
+		verdict, err = m.readTry(ctx, l)
+		return err
+	})
+	if err != nil {
+		return tryVerdict{}, err
+	}
+	return verdict, nil
+}
+
+func (m *Machine) readScope(ctx context.Context, read func(context.Context) error) error {
+	if m.deps.ReadScope == nil {
+		return read(ctx)
+	}
+	return m.deps.ReadScope(ctx, read)
+}
+
+func (m *Machine) readTry(ctx context.Context, l launchTry) (tryVerdict, error) {
+	facts, err := m.deps.Store.AdmitTry(ctx, m.claim.Token)
 	if err != nil {
 		return tryVerdict{}, err
 	}
 	from := facts.LaunchFrom
 	switch {
 	case facts.State != StateLaunching || facts.Generation != m.claim.Generation:
-		m.log.Info("supervise: the store holds the claim moved since this try was written; the try starts nothing and the claim's session ends",
+		m.log.Info("supervise: the store holds the claim moved since this try was written; the try starts nothing and writes nothing",
 			"generation", m.claim.Generation, "stored", facts.State, "storedGeneration", facts.Generation)
 		return tryVerdict{refusal: tryMoved}, nil
 	case from.StartRow != l.from.StartRow:
-		m.log.Info("supervise: the store holds a different launch at this generation; the try starts nothing",
+		m.log.Info("supervise: the store holds a different launch at this generation; the try starts nothing and writes nothing",
 			"generation", m.claim.Generation, "startRow", from.StartRow)
 		return tryVerdict{refusal: tryOtherRow}, nil
-	case facts.RetainedPhaseRetro:
+	case facts.RetainedPhaseRetro, from.Origin == "":
 		return tryVerdict{}, nil
 	case l.from.Origin != launchAsked && facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
 		if from.StartRow > 0 && facts.Start.Fence.Special != "" {
-			holds, err := m.specialStartHolds(starting, facts.Start)
+			holds, err := m.specialStartHolds(ctx, facts.Start)
 			if err != nil {
 				return tryVerdict{}, err
 			}
@@ -94,7 +121,7 @@ func (m *Machine) decideTry(starting context.Context, l launchTry) (tryVerdict, 
 			}
 			return tryVerdict{}, nil
 		}
-		holds, err := m.pendingWorkHolds(starting)
+		holds, err := m.pendingWorkHolds(ctx)
 		if err != nil {
 			return tryVerdict{}, err
 		}
@@ -107,10 +134,7 @@ func (m *Machine) decideTry(starting context.Context, l launchTry) (tryVerdict, 
 }
 
 func (m *Machine) applyRefusal(ctx context.Context, v tryVerdict) error {
-	switch v.refusal {
-	case tryMoved, tryOtherRow:
-		return m.ended(ctx, daemonEnd, stopOwed)
-	case tryLeft:
+	if v.refusal == tryLeft {
 		return m.startLeft(ctx, v.err)
 	}
 	return nil

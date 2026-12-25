@@ -434,6 +434,7 @@ type Deps struct {
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 	LeftWorkflow            func(status string) bool
+	ReadScope               func(ctx context.Context, read func(context.Context) error) error
 }
 
 func (d Deps) check() error {

@@ -1858,7 +1858,7 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn := ev.(RequestSpawn)
-	start, from := spawn.Start, spawn.From
+	start, from := spawn.Start, spawn.From.named()
 	if spawn.Unfinished {
 		start, from = m.claim.Start, m.claim.LaunchFrom
 	} else if err := m.startHolds(ctx, start); err != nil {
@@ -1994,7 +1994,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	var oneAttemptLeft bool
 	switch r := ev.(type) {
 	case RequestRetry:
-		start, from, oneAttemptLeft = r.Start, r.From, r.OneAttemptLeft
+		start, from, oneAttemptLeft = r.Start, r.From.named(), r.OneAttemptLeft
 	case RequestAskedRetry:
 		from = AskedLaunch()
 	default:

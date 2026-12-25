@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -328,7 +329,8 @@ func TestABacklogMoveWhileALaunchsSpecIsBuiltLaunchesNothing(t *testing.T) {
 
 type earlierStartInLaunchRow struct {
 	*testSpecs
-	store *memStore
+	store   *memStore
+	written writtenAtSpec
 }
 
 func (s *earlierStartInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
@@ -337,15 +339,40 @@ func (s *earlierStartInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runti
 	if _, err := s.store.PutClaim(ctx, stored); err != nil {
 		return runtime.SpawnSpec{}, err
 	}
+	s.written.take(s.store, c.Token)
 	return s.testSpecs.SpawnSpec(ctx, c)
 }
 
+type writtenAtSpec struct {
+	row    Claim
+	writes int
+}
+
+func (w *writtenAtSpec) take(s *memStore, token claim.Token) {
+	w.row, w.writes = s.load(token), len(s.history())
+}
+
+func (h *harness) wantRowUntouched(w writtenAtSpec) {
+	h.t.Helper()
+	got, writes := h.store.load(h.token), len(h.store.history())
+	if writes != w.writes || !reflect.DeepEqual(got, w.row) {
+		h.t.Fatalf("after the refused try the store holds %s at generation %d with pair %+v after %d writes; want the row written while the spec was built, %s at generation %d with pair %+v, after %d writes",
+			got.State, got.Generation, got.LaunchFrom, writes, w.row.State, w.row.Generation, w.row.LaunchFrom, w.writes)
+	}
+}
+
+// A try whose stored row holds another launch at its generation starts nothing and writes nothing:
+// the row the store holds after the try is the row written while the try's spec was built.
+//
+// The negative control is the refusal ending the claim's session, under which the try writes the
+// claim queued over that row.
 func TestTheLateGateDoesNotAdmitAMemoryCopyOfAnotherStoredLaunch(t *testing.T) {
 	t.Parallel()
 	holds := true
 	h := newBareHarness(t)
 	stepStandsAnswering(&holds, nil)(&h.deps)
-	h.deps.Specs = &earlierStartInLaunchRow{testSpecs: h.specs, store: h.store}
+	specs := &earlierStartInLaunchRow{testSpecs: h.specs, store: h.store}
+	h.deps.Specs = specs
 	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
@@ -357,14 +384,15 @@ func TestTheLateGateDoesNotAdmitAMemoryCopyOfAnotherStoredLaunch(t *testing.T) {
 		t.Fatalf("setup: the gate read %t with pair %+v; want (started, 7)", read, got.LaunchFrom)
 	}
 	h.wantStarts(h.token, 0)
-	h.wantState(StateQueued)
+	h.wantRowUntouched(specs.written)
 }
 
 type movedInLaunchRow struct {
 	*testSpecs
-	store *memStore
-	move  func(*Claim)
-	tried uint64
+	store   *memStore
+	move    func(*Claim)
+	tried   uint64
+	written writtenAtSpec
 }
 
 func (s *movedInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
@@ -374,9 +402,16 @@ func (s *movedInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runtime.Spaw
 	if _, err := s.store.PutClaim(ctx, stored); err != nil {
 		return runtime.SpawnSpec{}, err
 	}
+	s.written.take(s.store, c.Token)
 	return s.testSpecs.SpawnSpec(ctx, c)
 }
 
+// A try whose stored row moved after the try was written (no longer launching, or at another
+// generation) starts nothing and writes nothing: the row the store holds after the try is the
+// moved row.
+//
+// The negative control is the refusal ending the claim's session, under which the try writes the
+// claim queued at its own generation over the moved row.
 func TestTheLateGateStartsNothingOverARowThatMovedAfterItsTryWasWritten(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -405,7 +440,7 @@ func TestTheLateGateStartsNothingOverARowThatMovedAfterItsTryWasWritten(t *testi
 					read, got.State, got.Generation, got.LaunchFrom, specs.tried)
 			}
 			h.wantStarts(h.token, 0)
-			h.wantState(StateQueued)
+			h.wantRowUntouched(specs.written)
 		})
 	}
 }
@@ -484,6 +519,55 @@ func TestARebuildKeepsTheAskedLaunchOfAnIssueThatLeftTheWorkflow(t *testing.T) {
 	h.wantStarts(h.token, 1)
 	if got, row := lastLaunch(h, h.token); got != "asked" || row != 0 {
 		t.Fatalf("the rebuilt launch names (%q, %d), want (asked, 0)", got, row)
+	}
+}
+
+// A launch the store holds with no origin was written by a release that stored none, before the
+// upgrade: its relaunch at the boot or after a rebuild keeps that release's decision, so it starts
+// over an issue that left the workflow. The control row is the same launch stored as the daemon's
+// own, which the gate refuses over that issue.
+//
+// The negative control is the gate judging a launch with no origin as the daemon's own, under which
+// the relaunch of the launch stored with no origin starts nothing.
+func TestARelaunchOfALaunchStoredWithNoOriginKeepsTheEarlierReleasesDecision(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		path   string
+		from   LaunchFrom
+		starts int
+	}{
+		{"the boot's relaunch of a launch stored with no origin", "boot", LaunchFrom{}, 1},
+		{"the control: the boot's relaunch of the daemon's own launch", "boot", AutomaticLaunch(), 0},
+		{"the rebuild's relaunch of a launch stored with no origin", "rebuild", LaunchFrom{}, 1},
+		{"the control: the rebuild's relaunch of the daemon's own launch", "rebuild", AutomaticLaunch(), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := queuedClaim()
+			c.State, c.Generation, c.LastStartRow, c.LaunchFrom = StateLaunching, 1, 19, tc.from
+			holds := true
+			h, store := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+			h.store.setIssueStatus(c.Issue, "done")
+			switch tc.path {
+			case "boot":
+				if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+					t.Fatalf("release = %t, %v; want released", released, err)
+				}
+				_ = h.handle(RequestSpawn{Claim: h.token, Unfinished: true})
+			case "rebuild":
+				store.refuseCalls("PutClaim")
+				if err := h.m.StartedBy(h.ctx, StartRow{ID: 23}); writeFailureOf(err) != WriteRefused {
+					t.Fatalf("recording row 23 answered %v; want a refused write and rebuild", err)
+				}
+				store.refuseWhere(nil)
+				h.advance(testProbe)
+			}
+			if got, read := h.store.lastTry(h.token); !read || got.LaunchFrom != tc.from {
+				t.Fatalf("the relaunch's gate read %t with pair %+v, want %+v", read, got.LaunchFrom, tc.from)
+			}
+			h.wantStarts(h.token, tc.starts)
+		})
 	}
 }
 
@@ -817,6 +901,16 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
 			return h, testToken
 		}, "asked", 0},
+		{"a spawn that names no origin", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, queuedClaim())
+			h.must(RequestSpawn{Claim: testToken})
+			return h, testToken
+		}, "automatic", 0},
+		{"a retry that names no origin", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, failed)
+			h.must(RequestRetry{Claim: testToken})
+			return h, testToken
+		}, "automatic", 0},
 		{"a fresh session", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, queuedClaim())
 			h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
