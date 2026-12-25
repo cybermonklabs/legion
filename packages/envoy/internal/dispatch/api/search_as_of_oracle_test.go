@@ -241,8 +241,10 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // with no whole-issue event in that project with a message and three asks on it and one in
 // another project with one ask on it (cutReadsEventlessIssue). Each runs the cases of cutReadsEachCase:
 // no item, one in twenty and one in two changed after the cut, each for every reader and for a reader
-// who may see few. In original each reader's case is a test of its own, since the build of the
-// scenario's template and both readers' searches together can pass the 60 s case cap.
+// who may see few. In original each reader's case is a test of its own, and for every reader rule 6
+// is one more (cutReadRule, the TestASearchAtACutReadsNoMoreThanMain cases beside these), since on
+// a loaded machine the build of the scenario's template and all of the searches together pass the
+// 60 s case cap.
 // The cases of one test run one after another to fit a test server's 3 GiB: each PostgreSQL backend keeps
 // the memory its largest statement took until its connection closes.
 //
@@ -292,50 +294,72 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, cutReadsCase{every: 0})
+	holdCutScenario(t, false, cutAnswerRules, cutReadsCase{every: 0})
+}
+
+func TestASearchAtACutReadsNoMoreThanMainWithNoChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, cutReadRule, cutReadsCase{every: 0})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChangesForAReaderOfFew(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, cutReadsCase{every: 0, few: true})
+	holdCutScenario(t, false, cutAnswerRules|cutReadRule, cutReadsCase{every: 0, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, cutReadsCase{every: 20})
+	holdCutScenario(t, false, cutAnswerRules, cutReadsCase{every: 20})
+}
+
+func TestASearchAtACutReadsNoMoreThanMainAfterOneInTwentyChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, cutReadRule, cutReadsCase{every: 20})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, cutReadsCase{every: 20, few: true})
+	holdCutScenario(t, false, cutAnswerRules|cutReadRule, cutReadsCase{every: 20, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, cutReadsCase{every: 2})
+	holdCutScenario(t, false, cutAnswerRules, cutReadsCase{every: 2})
+}
+
+func TestASearchAtACutReadsNoMoreThanMainAfterOneInTwoChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, cutReadRule, cutReadsCase{every: 2})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAReaderOfFew(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, cutReadsCase{every: 2, few: true})
+	holdCutScenario(t, false, cutAnswerRules|cutReadRule, cutReadsCase{every: 2, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, cutReadsCasesOf(0)...)
+	holdCutScenario(t, true, cutAnswerRules|cutReadRule, cutReadsCasesOf(0)...)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, cutReadsCasesOf(20)...)
+	holdCutScenario(t, true, cutAnswerRules|cutReadRule, cutReadsCasesOf(20)...)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, cutReadsCasesOf(2)...)
+	holdCutScenario(t, true, cutAnswerRules|cutReadRule, cutReadsCasesOf(2)...)
 }
 
-func holdCutScenario(t *testing.T, crossing bool, cases ...cutReadsCase) {
+type cutRules int
+
+const (
+	cutAnswerRules cutRules = 1 << iota
+	cutReadRule
+)
+
+func holdCutScenario(t *testing.T, crossing bool, rules cutRules, cases ...cutReadsCase) {
 	t.Helper()
 	t.Run(cutScenarioName(crossing), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 2)
@@ -357,7 +381,7 @@ func holdCutScenario(t *testing.T, crossing bool, cases ...cutReadsCase) {
 				if !crossing {
 					database = storetest.OpenFilled(t, cutScenarioFilled(t))
 				}
-				holdCutCase(t, database, crossing, c, rawByProject)
+				holdCutCase(t, database, crossing, rules, c, rawByProject)
 			})
 		}
 	})
@@ -370,7 +394,7 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
+func holdCutCase(t *testing.T, database *store.Store, crossing bool, rules cutRules, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
 	t.Helper()
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
@@ -443,7 +467,7 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 		cutReadsCaseChanges(t, database, c, written.crossingMessage)
 	}
 	label := cutScenarioName(crossing) + " " + c.label()
-	holdScoped := func(t *testing.T) {
+	scopedAnswers := func(t *testing.T) {
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
 		if crossing {
 			message := arms["message"]
@@ -453,27 +477,39 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 				t.Errorf("%s: main's message arm does not keep %d windows of %s in a run crossing the cap", label, message.limit, owner)
 			}
 		}
-		switch {
-		case controls && crossing:
+		if !controls {
+			return
+		}
+		cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
+		if crossing {
 			cutControlCrossing(t, arms["message"])
 			cutControlDegradedPage(t, database, embedder, cut, scoped, label)
-		case controls:
-			for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-				cutControlTies(t, arms[kind])
-			}
-			cutControlPage(t, pages[0])
-			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
-			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
-			beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
-			cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
+			return
 		}
+		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
+			cutControlTies(t, arms[kind])
+		}
+		cutControlPage(t, pages[0])
+		cutKeepsEventlessIssuePosts(t, arms, eventless, label)
+		cutControlEventlessIssue(t, database, scoped, arms, cut, label)
+		beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
+		cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
+	}
+	scopedReads := func(t *testing.T) {
 		headReads, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
 		if controls {
-			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
 			cutControlReadsExtraScan(t, database, scoped.live, mainReads, label, crossing)
 		}
 		cutControlReadsDoubledCheck(t, database, scoped.live, headReads, label)
+	}
+	holdScoped := func(t *testing.T) {
+		if rules&cutAnswerRules != 0 {
+			scopedAnswers(t)
+		}
+		if rules&cutReadRule != 0 {
+			scopedReads(t)
+		}
 	}
 	if crossing {
 		holdScoped(t)
@@ -487,10 +523,15 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 		t.Run(other.name, func(t *testing.T) {
 			t.Parallel()
 			caseLabel := label + " " + other.name
-			arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
 			statusFiltered := other.query.Get("status") != ""
-			if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
-				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
+			if rules&cutAnswerRules != 0 {
+				arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
+				if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
+					cutControlPostFilters(t, database, other, arms, cut, caseLabel)
+				}
+			}
+			if rules&cutReadRule == 0 {
+				return
 			}
 			if controls && statusFiltered {
 				cutControlReadsVersion(t, database, other.live, cut, caseLabel)
