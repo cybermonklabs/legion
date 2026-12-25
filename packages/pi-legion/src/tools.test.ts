@@ -22,6 +22,7 @@ import {
   LegionDaemonApiError,
   type LegionDaemonClient,
 } from "@legion/pi-shared/daemon-client";
+import { readGoalContext } from "@legion/pi-shared/goal-context";
 import {
   findHandoffReport,
   type HandoffRecordFields,
@@ -2946,6 +2947,179 @@ function legionState(overrides: Record<string, unknown> = {}): LegionState {
   });
 }
 
+test("read_goal_context returns the three cuts using the root architect's state credential", async () => {
+  const root = "LEGION-208";
+  const active = claimSession("architect");
+  const words = "Keep the handoff clear. ".repeat(4).trimEnd();
+  const encoder = new TextEncoder();
+  let markdown = "## Summary\n\nKeep the reader informed.\n\n";
+  const blocks = Array.from({ length: 140 }, (_, i) => {
+    const id = `r${i + 1}`;
+    const from = encoder.encode(markdown).length;
+    markdown += `:::requirement{#${id}}\n**R${i + 1}. ${words}**\n:::\n\n`;
+    return { type: "requirement", id, from, to: encoder.encode(markdown).length };
+  });
+  const tasks = ["alpha", "beta", "gamma"];
+  const state = legionState({
+    issues: {
+      [root]: {
+        tree: root,
+        phase: "implementing",
+        status: "in_progress",
+        priority: null,
+        resolvedPriority: null,
+        goal: { openedAt: "2026-12-01T00:00:00Z", nextCheckAt: "2026-12-01T01:00:00Z" },
+        tasks: tasks.map((id) => ({ id, state: "running" })),
+      },
+    },
+  });
+  const board = fakeDispatchFetch({
+    routes: {
+      [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
+      "/api/v1/artifacts/spec": { slug: "spec" },
+      "/api/v1/artifacts/spec/reviews": [
+        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
+      ],
+      "/api/v1/artifacts/spec/versions/3": { number: 3, markdown, blocks },
+      [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
+        version: 1,
+        markdown: "## Outcome\n\nRead it.",
+      },
+    },
+  });
+  const dispatch = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(DISPATCH_TOKEN),
+    board.fetchImpl
+  );
+  const summary = await readGoalContext({ root, state, dispatch, now: Date.now });
+  if (summary.kind !== "read") throw new Error(JSON.stringify(summary));
+  const { calls, daemon } = recordingDaemon({ state });
+  let boardAvailable = true;
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () => (boardAvailable ? dispatch : undefined),
+    session: () => active,
+  });
+  const schema = tool.parameters as z.ZodType;
+  for (const part of ["tasks", "headlines", "unlinked"] as const) {
+    const section = {
+      tasks: "Open plan tasks and their state",
+      headlines: "Requirement headlines",
+      unlinked: "Unlinked requirements",
+    }[part];
+    const cut = summary.text.split("\n").find((line) => line.includes(`with part "${part}"`));
+    expect(cut).toBeDefined();
+    const after = / and after "([^"]+)"/.exec(cut ?? "")?.[1];
+    const listed = summary.text.split(`## ${section}\n`)[1]?.split("\n\n")[0] ?? "";
+    const all =
+      part === "tasks"
+        ? tasks.map((id) => `- ${root}/${id}: running; worker not working; never moved`)
+        : blocks.map(({ id }, i) => `- ${id}: R${i + 1}. ${words}`);
+    const lines = all.filter((line) => !listed.split("\n").includes(line));
+    expect(lines.length).toBeGreaterThan(0);
+    const input = schema.parse({
+      op: "read_goal_context",
+      part,
+      ...(after === undefined ? {} : { after }),
+    }) as Record<string, unknown>;
+    expect(await tool.execute("", input, undefined, undefined, context())).toEqual({
+      content: [{ type: "text", text: lines.join("\n") }],
+      details: { lines },
+    });
+  }
+  const continued = await tool.execute(
+    "",
+    { op: "read_goal_context", part: "headlines", after: "r139" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(continued.details).toEqual({ lines: [`- r140: R140. ${words}`] });
+  boardAvailable = false;
+  expect(
+    await tool.execute(
+      "",
+      { op: "read_goal_context", part: "tasks" },
+      undefined,
+      undefined,
+      context()
+    )
+  ).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "this session has no Dispatch configuration" }],
+  });
+  expect(calls).toEqual(
+    Array.from({ length: 5 }, () => [
+      "state",
+      { claimToken: roleToken("omp", root, "architect"), secret: CLAIM_SECRET },
+    ])
+  );
+  expect(schema.safeParse({ op: "read_goal_context", part: "plan" }).success).toBe(false);
+});
+
+test("read_goal_context refuses a non-root caller, subagent, or invalid part without reading state", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  for (const { active, part, caller = context(), refusal } of [
+    {
+      active: CONTROLLER_SESSION,
+      part: "tasks",
+      refusal: "read_goal_context is not available to a controller session",
+    },
+    {
+      active: claimSession("implementer"),
+      part: "tasks",
+      refusal: "read_goal_context is not available to a phase-worker session",
+    },
+    {
+      active: claimSession("architect", "LEGION-209"),
+      part: "tasks",
+      refusal: "read_goal_context is available only to the registered root architect",
+    },
+    {
+      active: claimSession("architect"),
+      part: "tasks",
+      caller: { ...context(), agent: { kind: "sub" } } satisfies SessionContext,
+      refusal: "read_goal_context is available only to the registered root architect",
+    },
+    {
+      active: claimSession("architect"),
+      part: "plan",
+      refusal: "read_goal_context requires part: tasks, headlines, or unlinked",
+    },
+  ]) {
+    const tool = createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: async () => {
+        throw new Error("Dispatch should not be read");
+      },
+      session: () => active,
+    });
+    const result = await tool.execute(
+      "",
+      { op: "read_goal_context", part },
+      undefined,
+      undefined,
+      caller
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: refusal }],
+    });
+  }
+  expect(calls).toEqual([]);
+});
+
 const WORKER_ROLES = ["planner", "implementer", "tester", "reviewer", "merger"] as const;
 
 function stateOf92Issues(running = 46): LegionState {
@@ -3650,14 +3824,17 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
+  for (const issue of ["LEGION-208", "LEGION-209"]) {
+    const architect = claimSession("architect", issue);
     const tool = toolFor(architect);
     const available: string[] = [];
     for (const op of declared) {
       const result = await tool.execute("", { op }, undefined, undefined, context());
       const refused = result.content.some(
         (part) =>
-          part.type === "text" && part.text === `${op} is not available to an architect session`
+          part.type === "text" &&
+          (part.text === `${op} is not available to an architect session` ||
+            part.text === "read_goal_context is available only to the registered root architect")
       );
       if (!refused) available.push(op);
     }
@@ -3681,6 +3858,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "ready_for_update",
       "declare_wait",
       "read_build",
+      ...(issue === "LEGION-208" ? ["read_goal_context"] : []),
     ]);
   }
   const controller = controllerTool(recordingDaemon({}).daemon, []);
