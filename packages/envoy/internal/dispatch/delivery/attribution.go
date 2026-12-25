@@ -76,6 +76,10 @@ const (
 	sourceNone            attributionSource = "none"
 )
 
+func (s attributionSource) outranksCommitMessages() bool {
+	return s == sourceExternalLink || s == sourceGitHubIssueLink || s == sourceBranch
+}
+
 const (
 	rankExternalLink = iota
 	rankCitedIssue

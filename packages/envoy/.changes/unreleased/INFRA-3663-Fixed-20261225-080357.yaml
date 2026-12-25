@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A pull request event whose body the listener cut, which is most of them, no longer leaves the pull request''s Dispatch issue unread in a repository the merge window serves, so a conflicting pull request no longer flips between `Not judged: the Dispatch issue of #<n>` and a success, posting a new run each time. An event that cannot change the issue (an auto-merge change, a label, a push where a link, a cited issue or the head branch names the issue) keeps the stored read and moves the merge-bot claim with it. Any other cut event (an edit, an opening, a reopening, a push whose commits can name the issue) has the intake read the pull request once before its write, the read the reconcile made after it, so a changed issue lands at once and no extra read is made; a read GitHub refuses or fails leaves the issue unread as before. An older event the write''s event-time guard refuses that could change the issue leaves it unread, so a kept read cannot hide an edit.'
+time: 2026-12-25T08:03:57Z
+custom:
+    Issue: INFRA-3663

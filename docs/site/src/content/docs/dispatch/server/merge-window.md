@@ -295,6 +295,11 @@ The reason stands, in every write of the facts a later pass makes, until a repai
 If GitHub answers that a lower layer is closed or merged, the window omits it from the stack even when the attribution read cannot repair its open row.
 This observation does not record a merge or change issue attribution.
 An authoritative open read or a newer event that says the pull request is open clears it.
+In a repository the window serves, an event of an open pull request leaves no head unread where it cannot change the pull request's issue, though the listener cuts most bodies (`delivery.UpsertPullRequestHead`).
+Where an event's body is cut and its head row holds a complete read under the current rule, at the event's head, base and head repository, with the same keys in its title and head branch, and the event is none by which GitHub changes a body (`edited`) or opens, reopens or readies a pull request, the write keeps that read and moves the merge-bot claim to the event's time; a push keeps it only where the issue came from a link, a cited issue or the head branch, which no commit outranks.
+Any other event with a cut body has the intake read the pull request once, before the write, and write that read with the event in one transaction, so a change of the issue lands at once and the reconcile has nothing to read again.
+A read GitHub refuses, fails or answers in part leaves the row unread for the reconcile.
+An older event that the write's event-time guard refuses, and that could change the issue, leaves the row unread too.
 An issue write that adds or removes a link to a pull request leaves its head row unread after its commit (`Attributor.LeaveLinkedHeadsUnread`), for the delivery reconcile.
 For a repository the window serves, `Attributor.QueueLinkedReads` records a new pending generation in the issue write's transaction and wakes the refresh and evaluator at commit.
 It records the change even if the first pull request head is not yet visible.
