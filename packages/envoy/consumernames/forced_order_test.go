@@ -275,6 +275,8 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 			r.sameNameControl(t)
 			ctx := testwait.Context(t)
 			seqs := r.publish(t, "names.delete")
+			t.Logf("control: published %d messages; this case now holds past the deadline", len(seqs))
+			time.Sleep(time.Hour)
 			names := r.live.names("p1")
 			r.AwaitEveryCopyStored(t, r.live.conn, testStream)
 			sel, _, err := names.Ensure(ctx, "ses-delete", CreateRequest{Create: r.live.family.create("ses-delete"), First: first(seqs[0])})
