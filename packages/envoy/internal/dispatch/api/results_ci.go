@@ -108,9 +108,14 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		if err != nil {
 			return nil, err
 		}
+		if _, learned := reader.docs[issueKey]; !learned {
+			reader.learnDocs(checks)
+		}
+		attributed, _ := reader.attributedHeads(ctx, issueKey)
 		for i := range proved {
 			set := sets[proved[i].scope]
 			proved[i].heads, proved[i].unordered, proved[i].causes = set.heads, !set.ordered, causes
+			proved[i].heads = applyingCIHeads(reader, issueKey, proved[i].check.BlockID, proved[i].heads, attributed)
 		}
 	} else {
 		for {
@@ -651,6 +656,27 @@ func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.Att
 		}
 	}
 	return heads
+}
+
+// applyingCIHeads is, in a read at a named commit, the heads among heads that check applies to
+// (comparisonReader.appliesTo, by the stored row of each head), so delivery.CIHeadFor chooses among
+// them as it does in a read that names no commit, whose heads are already the check's. A head whose
+// row is not among attributed stays; where the check applies to none, heads stay as they are.
+func applyingCIHeads(reader *comparisonReader, issueKey, check string, heads []delivery.NewestHead, attributed []delivery.AttributedHead) []delivery.NewestHead {
+	kept := slices.DeleteFunc(slices.Clone(heads), func(head delivery.NewestHead) bool {
+		at := slices.IndexFunc(attributed, func(row delivery.AttributedHead) bool {
+			return row.Number == head.Number && strings.EqualFold(row.Repo, head.Repo) && row.HeadSHA == head.HeadSHA
+		})
+		if at < 0 {
+			return false
+		}
+		row := attributed[at]
+		return !slices.Contains(reader.appliesTo(issueKey, row.Repo, row.HeadRepo, row.ApplicabilityBranch(), row.HeadRef), check)
+	})
+	if len(kept) == 0 {
+		return heads
+	}
+	return kept
 }
 
 // withCIHead adds head to heads once by its own row (Repo, Number) and commit; the choice among the
