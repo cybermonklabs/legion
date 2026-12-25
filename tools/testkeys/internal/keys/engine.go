@@ -66,11 +66,13 @@ type Stats struct {
 }
 
 // TestKey is the key of one test function or subtest. Unknown says why the test has no key: a
-// test with no key is never reusable.
+// test with no key is never reusable. Reflect says the test reaches a call of a method chosen by
+// reflection, so its key holds every exported method of each type whose values reach an interface.
 type TestKey struct {
 	Name    string `json:"name"`
 	Key     string `json:"key,omitempty"`
 	Unknown string `json:"unknown,omitempty"`
+	Reflect bool   `json:"reflect,omitempty"`
 }
 
 // Result is the keys of one binary's tests. Graph and Summaries are what made them, when the run

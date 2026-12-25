@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "testkeys_lib",
     srcs = [
+        "bazel.go",
         "ci.go",
         "main.go",
     ],
@@ -27,6 +28,7 @@ go_test(
     srcs = ["ci_test.go"],
     embed = [":testkeys_lib"],
     deps = [
+        "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/keys",
         "//tools/testkeys/internal/store",
     ],

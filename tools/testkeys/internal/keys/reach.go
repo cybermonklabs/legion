@@ -419,7 +419,7 @@ func (g *Graph) Keys() []TestKey {
 			for i := range next {
 				t := g.tests[i]
 				w := g.walkTest(t)
-				out[i] = TestKey{Name: t.name}
+				out[i] = TestKey{Name: t.name, Reflect: w.reflect}
 				if u := g.unknownOf(t, w); u != "" {
 					out[i].Unknown = u
 				} else {

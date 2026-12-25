@@ -4,15 +4,18 @@
 //	testkeys keys [flags] <package>
 //	testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]
 //	testkeys check [flags] <package>
-//	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -commit <sha>
+//	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -bazel-query <file> -commit <sha>
 //
 // keys prints each test's key, or why it has none. explain compares each test's key at -against
 // with its key in the current tree, or at -at, and names what changed. check computes the keys
 // from the store and again from nothing and fails when they differ. ci writes the shadow report of
 // one Bazel Go test target to a CI job's summary and stores a candidate pass for each test function
-// that ran and passed. A <package> is a directory from the repository's root, such as
-// ./packages/envoy/internal/cistore. Summaries and keys are kept in the store -store names: a
-// directory, or the HTTP address of a bazel-remote cache.
+// that ran and passed; a test function whose result Bazel copied from its cache did not run. ci
+// also compares the Go files of each package with those Bazel compiles, from the query output
+// -bazel-query names, and takes a package that differs as one no test that links it can be keyed
+// by, since the analysis would not see what the binary runs. A <package> is a directory from the
+// repository's root, such as ./packages/envoy/internal/cistore. Summaries and keys are kept in the
+// store -store names: a directory, or the HTTP address of a bazel-remote cache.
 package main
 
 import (

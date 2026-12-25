@@ -20,9 +20,10 @@ import (
 
 // Package is one package of a test binary. ID is the go command's name for it, which names a
 // package compiled for the test, such as "p [p.test]", apart from the plain one; Path is the path
-// it compiles under. GoFiles and Others (assembly, C, .syso) are absolute paths; Embeds are slash
-// paths from Dir. Imports maps each import path the package's files write to the ID of the
-// package it names. Unknown says why the package cannot be analysed as the binary compiles it.
+// it compiles under. GoFiles and Others (assembly, C, .syso) are absolute paths; Ignored are the
+// names of the source files of Dir that the build leaves out; Embeds are slash paths from Dir. Imports
+// maps each import path the package's files write to the ID of the package it names. Unknown says
+// why the package cannot be analysed as the binary compiles it.
 type Package struct {
 	ID        string
 	Path      string
@@ -30,6 +31,7 @@ type Package struct {
 	Dir       string
 	Std       bool
 	GoFiles   []string
+	Ignored   []string
 	Embeds    []string
 	Others    []string
 	Imports   map[string]string
@@ -53,28 +55,30 @@ type Binary struct {
 var EnvNames = []string{"GOVERSION", "GOOS", "GOARCH", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOARM", "GO386", "GOWORK", "GOFLAGS", "GOROOT"}
 
 type listed struct {
-	ImportPath     string
-	Name           string
-	Dir            string
-	Standard       bool
-	ForTest        string
-	GoFiles        []string
-	CgoFiles       []string
-	SFiles         []string
-	CFiles         []string
-	CXXFiles       []string
-	HFiles         []string
-	MFiles         []string
-	FFiles         []string
-	SysoFiles      []string
-	SwigFiles      []string
-	SwigCXXFiles   []string
-	EmbedFiles     []string
-	TestEmbedFiles []string
-	Imports        []string
-	ImportMap      map[string]string
-	Deps           []string
-	Module         *struct {
+	ImportPath        string
+	Name              string
+	Dir               string
+	Standard          bool
+	ForTest           string
+	GoFiles           []string
+	IgnoredGoFiles    []string
+	IgnoredOtherFiles []string
+	CgoFiles          []string
+	SFiles            []string
+	CFiles            []string
+	CXXFiles          []string
+	HFiles            []string
+	MFiles            []string
+	FFiles            []string
+	SysoFiles         []string
+	SwigFiles         []string
+	SwigCXXFiles      []string
+	EmbedFiles        []string
+	TestEmbedFiles    []string
+	Imports           []string
+	ImportMap         map[string]string
+	Deps              []string
+	Module            *struct {
 		Path      string
 		Version   string
 		Main      bool
@@ -88,7 +92,7 @@ type listed struct {
 	DepsErrors []*struct{ Err string }
 }
 
-const fields = "ImportPath,Name,Dir,Standard,ForTest,GoFiles,CgoFiles,SFiles,CFiles,CXXFiles,HFiles,MFiles,FFiles,SysoFiles,SwigFiles,SwigCXXFiles,EmbedFiles,TestEmbedFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors"
+const fields = "ImportPath,Name,Dir,Standard,ForTest,GoFiles,IgnoredGoFiles,IgnoredOtherFiles,CgoFiles,SFiles,CFiles,CXXFiles,HFiles,MFiles,FFiles,SysoFiles,SwigFiles,SwigCXXFiles,EmbedFiles,TestEmbedFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors"
 
 // Load lists the test binary of the one package pattern names, run from dir. The analysis reads
 // the files a build without cgo compiles; a package outside the standard library that a cgo build
@@ -166,6 +170,7 @@ func convert(p *listed) *Package {
 	for _, f := range p.GoFiles {
 		pkg.GoFiles = append(pkg.GoFiles, filepath.Join(p.Dir, f))
 	}
+	pkg.Ignored = append(slices.Clone(p.IgnoredGoFiles), p.IgnoredOtherFiles...)
 	for _, group := range [][]string{p.CgoFiles, p.SFiles, p.CFiles, p.CXXFiles, p.HFiles, p.MFiles, p.FFiles, p.SysoFiles, p.SwigFiles, p.SwigCXXFiles} {
 		for _, f := range group {
 			pkg.Others = append(pkg.Others, filepath.Join(p.Dir, f))

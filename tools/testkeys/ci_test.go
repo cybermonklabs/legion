@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
@@ -60,16 +62,16 @@ func writeRun(t *testing.T, shards ...shard) (string, string) {
 			}
 		}
 		result["status"] = status
+		label, name := target, "sub_test"
+		if s.number != 1 {
+			label, name = target+"_shard_"+strconv.Itoa(s.number), "sub_test_shard_"+strconv.Itoa(s.number)
+		}
 		ev, _ := json.Marshal(map[string]any{
-			"id":         map[string]any{"testResult": map[string]any{"label": target, "run": 1, "shard": s.number, "attempt": 1}},
+			"id":         map[string]any{"testResult": map[string]any{"label": label, "run": 1, "shard": 1, "attempt": 1}},
 			"testResult": result,
 		})
 		events = append(events, string(ev))
-		suffix := ""
-		if s.number != 1 {
-			suffix = "run-1-shard-" + string(rune('0'+s.number)) + "-attempt-1"
-		}
-		path := filepath.Join(dir, top, "pkg", "sub", "sub_test", suffix, "test.xml")
+		path := filepath.Join(dir, top, "pkg", "sub", name, "test.xml")
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -157,9 +159,69 @@ func TestTheReportNamesTheTargetsPackage(t *testing.T) {
 			t.Fatalf("labelPackage(%q) = %q, %v; want %q", label, got, err, want)
 		}
 	}
+	for label, want := range map[string]int{"//a:b_test": 1, "//a:b_test_shard_3": 3, "//a:b_test_shard_x": 0, "//a:b_test_other": 0} {
+		if n, ok := shardOf(label, "//a:b_test"); n != want && !(want == 0 && !ok) {
+			t.Fatalf("shardOf(%q) = %d, %v; want %d", label, n, ok, want)
+		}
+	}
 	for _, label := range []string{"packages/x:y", "//x", "//:y", "//../x:y"} {
 		if _, err := labelPackage(label); err == nil {
 			t.Fatalf("labelPackage(%q) accepted a label that names no package", label)
+		}
+	}
+}
+
+func TestAPackageWhoseGoFilesDifferFromBazelsIsNotReusable(t *testing.T) {
+	rule := func(name, class, importpath string, srcs, embed []string, extra ...map[string]any) string {
+		attrs := []map[string]any{
+			{"name": "srcs", "stringListValue": srcs},
+			{"name": "importpath", "stringValue": importpath},
+			{"name": "embed", "stringListValue": embed},
+		}
+		for _, e := range extra {
+			attrs = append(attrs, e)
+		}
+		b, _ := json.Marshal(map[string]any{"type": "RULE", "rule": map[string]any{"name": name, "ruleClass": class, "attribute": attrs}})
+		return string(b)
+	}
+	lines := []string{
+		rule("//pkg/sub:sub", "go_library", "example.com/sub", []string{"//pkg/sub:sub.go"}, nil),
+		rule("//pkg/sub:sub_test_inner", "go_test_binary", "", []string{"//pkg/sub:sub_test.go"}, []string{"//pkg/sub:sub"},
+			map[string]any{"name": "x_defs", "stringDictValue": []map[string]string{{"key": "example.com/sub.Version", "value": "1"}}}),
+		rule("//dep:dep", "go_library", "example.com/dep", []string{"//dep:dep.go", "//dep:gen_go"}, nil),
+		rule("//same:same", "go_library", "example.com/same", []string{"//same:same.go", "//same:same_windows.go", "//same:same_amd64.s", "//same:same_arm64.s"}, nil),
+		rule("@@gazelle++go_deps+com_example_third//:third", "go_library", "example.com/third", []string{"@@gazelle++go_deps+com_example_third//:a.go"}, nil),
+	}
+	file := filepath.Join(t.TempDir(), "query.json")
+	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	view, err := readBazelQuery(file, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(view.xdefs, []string{"x_def example.com/sub.Version=1"}) {
+		t.Fatalf("the target's link-time values are %v", view.xdefs)
+	}
+	bin := &golist.Binary{Packages: []*golist.Package{
+		{ID: "example.com/dep", Path: "example.com/dep", GoFiles: []string{"/r/dep/dep.go"}},
+		{ID: "example.com/same", Path: "example.com/same", GoFiles: []string{"/r/same/same.go"}, Others: []string{"/r/same/same_amd64.s"}, Ignored: []string{"same_windows.go", "same_arm64.s"}},
+		{ID: "example.com/third", Path: "example.com/third", GoFiles: []string{"/m/third/a.go", "/m/third/b.go"}},
+		{ID: "example.com/sub [example.com/sub.test]", Path: "example.com/sub", GoFiles: []string{"/r/pkg/sub/sub.go", "/r/pkg/sub/sub_test.go"}},
+		{ID: "example.com/fmt", Path: "fmt", Std: true, GoFiles: []string{"/g/fmt/print.go"}},
+	}}
+	differ := view.mismatches(bin)
+	want := map[string]string{
+		"example.com/dep":   "Bazel compiles gen_go into example.com/dep, which the go command does not list",
+		"example.com/third": "Bazel does not compile b.go of example.com/third",
+	}
+	if len(differ) != len(want) || differ["example.com/dep"] != want["example.com/dep"] || differ["example.com/third"] != want["example.com/third"] {
+		t.Fatalf("differences %v, want %v", differ, want)
+	}
+	view.mark(bin, differ)
+	for _, p := range bin.Packages {
+		if marked := p.Unknown != ""; marked != (want[p.Path] != "") {
+			t.Fatalf("%s is marked %q", p.ID, p.Unknown)
 		}
 	}
 }

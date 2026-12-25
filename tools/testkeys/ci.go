@@ -12,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
@@ -40,8 +42,9 @@ func passKey(target, test, key string) string {
 }
 
 type attempt struct {
-	run, shard, attempt int
-	cached              bool
+	name                            string
+	run, shard, bazelShard, attempt int
+	cached                          bool
 }
 
 type outcome struct {
@@ -60,42 +63,57 @@ func ciCommand(ctx context.Context, root string, args []string, stdout, stderr i
 	reports := fs.String("reports", "", "the directory that holds test-reports/ and failed-tests/, as CI's report step copies them")
 	commit := fs.String("commit", "", "the commit the job tested")
 	summaryPath := fs.String("summary", os.Getenv("GITHUB_STEP_SUMMARY"), "the file the report is appended to")
+	bazelQuery := fs.String("bazel-query", "", "the output of bazel query --output=streamed_jsonproto over the target's dependencies")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	pkg, err := labelPackage(*target)
-	if err != nil || fs.NArg() != 0 || *bep == "" || *reports == "" {
-		return errors.New("usage: testkeys ci [flags] -target //<package>:<name> -bep <file> -reports <dir> -commit <sha>")
+	if err != nil || fs.NArg() != 0 || *bep == "" || *reports == "" || *bazelQuery == "" {
+		return errors.New("usage: testkeys ci [flags] -target //<package>:<name> -bep <file> -reports <dir> -bazel-query <file> -commit <sha>")
 	}
 	st, err := store.Open(c.store)
 	if err != nil {
 		return err
 	}
 	rep := &report{target: *target}
-	e, err := c.engine(st)
-	if err == nil {
-		var res *keys.Result
-		res, err = compute(ctx, e, root, pkg, c.tagList())
-		if err == nil {
-			rep.keys = res
-			err = rep.outcomes(*bep, *reports, *target)
-		}
-		if err == nil {
-			rep.compare(ctx, st, *target, *commit)
-		}
-	}
-	rep.err = err
+	rep.err = rep.run(ctx, &c, st, root, pkg, *bazelQuery, *bep, *reports, *commit)
 	text := rep.markdown()
 	fmt.Fprint(stdout, text)
 	if *summaryPath != "" {
 		f, ferr := os.OpenFile(*summaryPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if ferr != nil {
-			return errors.Join(err, ferr)
+			return errors.Join(rep.err, ferr)
 		}
 		_, werr := io.WriteString(f, text)
-		return errors.Join(err, werr, f.Close())
+		return errors.Join(rep.err, werr, f.Close())
 	}
-	return err
+	return rep.err
+}
+
+func (r *report) run(ctx context.Context, c *common, st store.Store, root, pkg, bazelQuery, bep, reports, commit string) error {
+	view, err := readBazelQuery(bazelQuery, r.target)
+	if err != nil {
+		return err
+	}
+	bin, err := golist.Load(ctx, root, pkg, append(c.tagList(), view.tags...))
+	if err != nil {
+		return err
+	}
+	r.differ = view.mismatches(bin)
+	view.mark(bin, r.differ)
+	e, err := c.engine(st)
+	if err != nil {
+		return err
+	}
+	e.Settings = append(e.Settings, view.xdefs...)
+	if r.keys, err = e.Run(ctx, bin); err != nil {
+		return err
+	}
+	if err := r.outcomes(bep, reports, r.target); err != nil {
+		return err
+	}
+	r.compare(ctx, st, r.target, commit)
+	return nil
 }
 
 func labelPackage(label string) (string, error) {
@@ -110,6 +128,7 @@ func labelPackage(label string) (string, error) {
 type report struct {
 	target   string
 	keys     *keys.Result
+	differ   map[string]string
 	outcome  map[string]outcome
 	shards   int
 	cached   int
@@ -126,19 +145,19 @@ func (r *report) outcomes(bepPath, reports, target string) error {
 		return err
 	}
 	r.outcome = map[string]outcome{}
-	dir, name, _ := strings.Cut(strings.TrimPrefix(target, "//"), ":")
+	dir, _, _ := strings.Cut(strings.TrimPrefix(target, "//"), ":")
 	for _, a := range attempts {
 		r.shards++
 		if a.cached {
 			r.cached++
 		}
 		suffix := ""
-		if a.run != 1 || a.shard != 1 || a.attempt != 1 {
-			suffix = fmt.Sprintf("run-%d-shard-%d-attempt-%d", a.run, a.shard, a.attempt)
+		if a.run != 1 || a.bazelShard != 1 || a.attempt != 1 {
+			suffix = fmt.Sprintf("run-%d-shard-%d-attempt-%d", a.run, a.bazelShard, a.attempt)
 		}
 		var cases map[string]string
 		for _, top := range []string{"test-reports", "failed-tests"} {
-			path := filepath.Join(reports, top, filepath.FromSlash(dir), name, suffix, "test.xml")
+			path := filepath.Join(reports, top, filepath.FromSlash(dir), a.name, suffix, "test.xml")
 			if cases, err = readJUnit(path); err == nil {
 				break
 			} else if !errors.Is(err, os.ErrNotExist) {
@@ -186,13 +205,31 @@ func readBEP(path, target string) ([]attempt, error) {
 			break
 		}
 		id := ev.ID.TestResult
-		if id == nil || ev.TestResult == nil || id.Label != target {
+		if id == nil || ev.TestResult == nil {
 			continue
 		}
-		out = append(out, attempt{run: max(id.Run, 1), shard: max(id.Shard, 1), attempt: max(id.Attempt, 1),
-			cached: ev.TestResult.CachedLocally || ev.TestResult.ExecutionInfo.CachedRemotely})
+		shard, ok := shardOf(id.Label, target)
+		if !ok {
+			continue
+		}
+		_, name, _ := strings.Cut(id.Label, ":")
+		a := attempt{name: name, run: max(id.Run, 1), bazelShard: max(id.Shard, 1), attempt: max(id.Attempt, 1),
+			cached: ev.TestResult.CachedLocally || ev.TestResult.ExecutionInfo.CachedRemotely}
+		a.shard = a.bazelShard
+		if shard > 1 {
+			a.shard = shard
+		}
+		out = append(out, a)
 	}
 	return out, sc.Err()
+}
+
+func shardOf(label, target string) (int, bool) {
+	if label == target {
+		return 1, true
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(label, target+"_shard_"))
+	return n, err == nil && n > 1 && strings.HasPrefix(label, target+"_shard_")
 }
 
 type junitCase struct {
@@ -277,7 +314,7 @@ func (r *report) markdown() string {
 		fmt.Fprintf(&b, "No keys: %v\n", r.err)
 		return b.String()
 	}
-	total, ran, cachedOnly, notRun := 0, 0, 0, 0
+	total, ran, cachedOnly, notRun, reflected := 0, 0, 0, 0, 0
 	reasons := map[string][]string{}
 	for _, t := range r.keys.Tests {
 		total++
@@ -291,6 +328,8 @@ func (r *report) markdown() string {
 		}
 		if t.Key == "" {
 			reasons[t.Unknown] = append(reasons[t.Unknown], t.Name)
+		} else if t.Reflect {
+			reflected++
 		}
 	}
 	unknown := 0
@@ -305,10 +344,12 @@ func (r *report) markdown() string {
 	fmt.Fprintf(&b, "| An unchanged key would have covered | %d |\n", len(r.covered))
 	fmt.Fprintf(&b, "| Of those, failed in this job | %d |\n", len(r.wrong))
 	fmt.Fprintf(&b, "| Not reusable | %d |\n", unknown)
+	fmt.Fprintf(&b, "| Keys that reach a method call chosen by reflection | %d |\n", reflected)
 	fmt.Fprintf(&b, "| Candidate passes written | %d |\n\n", r.written)
 	fmt.Fprintf(&b, "| Packages in the test binary | %d |\n|---|---:|\n", s.Packages)
 	fmt.Fprintf(&b, "| Analysed in this job | %d |\n", s.Analysed)
 	fmt.Fprintf(&b, "| Read from the store | %d |\n", s.FromStore)
+	fmt.Fprintf(&b, "| Source files differ from Bazel's | %d |\n", len(r.differ))
 	keysFrom := "computed"
 	if s.KeysFromStore {
 		keysFrom = "read from the store"
@@ -328,6 +369,18 @@ func (r *report) markdown() string {
 		})
 		for _, reason := range list {
 			fmt.Fprintf(&b, "- %d: %s (for example %s)\n", len(reasons[reason]), reason, reasons[reason][0])
+		}
+		b.WriteString("\n</details>\n\n")
+	}
+	if len(r.differ) > 0 {
+		b.WriteString("<details><summary>Packages whose source files differ from Bazel's, and so are not reusable</summary>\n\n")
+		var names []string
+		for name := range r.differ {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			fmt.Fprintf(&b, "- %s\n", r.differ[name])
 		}
 		b.WriteString("\n</details>\n\n")
 	}
