@@ -2457,6 +2457,10 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 }
 
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+	switch payload.Kind {
+	case record.ArchitectEscalationNotice, record.StallStoppedNotice:
+		return nil
+	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
