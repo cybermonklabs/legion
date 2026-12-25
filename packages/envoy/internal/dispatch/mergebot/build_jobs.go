@@ -34,6 +34,13 @@ const (
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
 	BuildServiceWork   = "build-service"
 	buildTestContainer = "test"
+	// The architectures, and classes, a part can run on.
+	BuildArchNative = "amd64"
+	BuildArchArm    = "arm64"
+	// BuildArchKata is the class whose Job runs a fixed reviewed entrypoint for the targets that
+	// need a user namespace. Its run keys carry their own prefix, so the manager's admission can
+	// hold them apart from the other parts.
+	BuildArchKata = "kata"
 )
 
 // WriterPin is a released merge-bot-check archive for one architecture, by its SHA-256.
@@ -44,22 +51,22 @@ type WriterPin struct {
 // BuildSettings names everything of the build service that the tester uses. Legion names none of
 // it; the deployment gives each value (plan task t-build-deploy).
 type BuildSettings struct {
-	Namespace         string
-	Worker            string
-	TokenLabel        string
-	Bucket, Prefix    string
-	NativeJob, ArmJob json.RawMessage
-	Parts             int
-	AdmitLimit        time.Duration
-	EndGrace          time.Duration
-	Deadline          time.Duration
-	Interval          time.Duration
-	MaxObjectBytes    int64
-	MaxRunBytes       int64
-	ArmPlatform       string
-	BazelOptions      []string
-	CacheKeyRef       string
-	WriterPin         map[string]WriterPin
+	Namespace                  string
+	Worker                     string
+	TokenLabel                 string
+	Bucket, Prefix             string
+	NativeJob, ArmJob, KataJob json.RawMessage
+	Parts                      int
+	AdmitLimit                 time.Duration
+	EndGrace                   time.Duration
+	Deadline                   time.Duration
+	Interval                   time.Duration
+	MaxObjectBytes             int64
+	MaxRunBytes                int64
+	ArmPlatform                string
+	BazelOptions               []string
+	CacheKeyRef                string
+	WriterPin                  map[string]WriterPin
 }
 
 // WithDefaults fills each unset limit with the spec's value.
@@ -134,6 +141,9 @@ type buildJobRequest struct {
 	Part, Parts             int
 	Commit, Base            string
 	PlanJob                 string
+	Ref                     string
+	TargetsSHA256           string
+	Labels                  []string
 }
 
 func randomLower(n int) (string, error) {
@@ -156,13 +166,13 @@ func newBuildToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func buildJobStem(s Staging, push int) (string, error) {
+func buildJobStem(prefix string, s Staging, push int) (string, error) {
 	r, err := randomLower(6)
 	if err != nil {
 		return "", err
 	}
 	id := strings.ReplaceAll(s.ID.String(), "-", "")
-	return fmt.Sprintf("mbb-%s-%d-%s", id[:8], push, r), nil
+	return fmt.Sprintf("%s%s-%d-%s", prefix, id[:8], push, r), nil
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -194,8 +204,11 @@ func (s BuildSettings) command(req buildJobRequest) string {
 
 func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	template := s.NativeJob
-	if req.Arch == "arm64" {
+	switch req.Arch {
+	case BuildArchArm:
 		template = s.ArmJob
+	case BuildArchKata:
+		template = s.KataJob
 	}
 	if len(template) == 0 {
 		return nil, fmt.Errorf("build-service tester: no Job template for %s", req.Arch)
@@ -219,8 +232,6 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if old["RT_RUN"] == "" || old["RT_REF"] == "" {
 		return nil, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
 	}
-	// The route writes its run's name and ref into labels, annotations and the env of other
-	// containers too, so each occurrence becomes this Job's.
 	replacer := strings.NewReplacer(old["RT_RUN"], req.Name, old["RT_REF"], req.Commit)
 	job = replaceStrings(job, replacer).(map[string]any)
 	meta, _ := job["metadata"].(map[string]any)
@@ -228,8 +239,6 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		meta = map[string]any{}
 		job["metadata"] = meta
 	}
-	// The manager's admission gives each build Job its name from generateName, and the journal
-	// binds the name and UID from the create's answer.
 	delete(meta, "name")
 	delete(meta, "uid")
 	delete(meta, "resourceVersion")
@@ -247,8 +256,6 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	}
 	deadline := int64(s.Deadline / time.Second)
 	spec["activeDeadlineSeconds"] = deadline
-	// The manager admits a build Job only where its pod template's deadline is no longer than the
-	// Job's own.
 	podTemplate, _ := spec["template"].(map[string]any)
 	podSpec, _ := podTemplate["spec"].(map[string]any)
 	if podSpec == nil {
@@ -261,6 +268,14 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name, "RT_CMD": s.command(req)}
 	if _, ok := old["RT_STORE_KEY"]; ok {
 		set["RT_STORE_KEY"] = req.Name
+	}
+	if req.Arch == BuildArchKata {
+		delete(set, "RT_CMD")
+		args := []any{req.Ref, req.Commit, req.Base, req.Name, req.TargetsSHA256, fmt.Sprint(req.Part)}
+		for _, label := range req.Labels {
+			args = append(args, label)
+		}
+		test["args"] = args
 	}
 	env, _ = test["env"].([]any)
 	for _, e := range env {
@@ -293,7 +308,6 @@ func testContainer(job map[string]any) (map[string]any, error) {
 	return nil, fmt.Errorf("build-service tester: the Job template has no container %q", buildTestContainer)
 }
 
-// replaceStrings applies r to every string of a decoded JSON value, map keys included.
 func replaceStrings(v any, r *strings.Replacer) any {
 	switch v := v.(type) {
 	case string:
