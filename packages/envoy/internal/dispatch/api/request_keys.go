@@ -322,7 +322,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		var keepsFailure atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
-		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
+		runs = store.WithBatchableBeforeCommit(runs, markRequestKeyCommitted(claim, &running), queueRequestKeyCommitMark(claim, &running))
 		run(answer, r.WithContext(runs))
 		stopRenewing()
 		running.Store(false)
@@ -1239,13 +1239,7 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 	}
 }
 
-func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
-	return func(ctx context.Context, tx pgx.Tx) error {
-		if !running.Load() {
-			return nil
-		}
-		var wrote, marked bool
-		if err := tx.QueryRow(ctx, `
+const requestKeyCommitMarkSQL = `
 			with wrote as (
 				select txid_current_if_assigned() is not null and exists (
 					select 1 from pg_locks l join pg_class c on c.oid = l.relation
@@ -1258,13 +1252,42 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 				returning 1
 			)
 			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.login, claim.key, claim.attempt).Scan(&wrote, &marked); err != nil {
-			return fmt.Errorf("mark an idempotency key committed: %w", err)
+		`
+
+const requestKeyCommitMarkAction = "mark an idempotency key committed"
+
+func scanRequestKeyCommitMark(row pgx.Row) error {
+	var wrote, marked bool
+	if err := row.Scan(&wrote, &marked); err != nil {
+		return err
+	}
+	if wrote && !marked {
+		return errRequestKeyTakenOver
+	}
+	return nil
+}
+
+func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if !running.Load() {
+			return nil
 		}
-		if wrote && !marked {
-			return errRequestKeyTakenOver
+		err := scanRequestKeyCommitMark(tx.QueryRow(ctx, requestKeyCommitMarkSQL, claim.login, claim.key, claim.attempt))
+		if err != nil && err != errRequestKeyTakenOver {
+			return fmt.Errorf("%s: %w", requestKeyCommitMarkAction, err)
 		}
-		return nil
+		return err
+	}
+}
+
+func queueRequestKeyCommitMark(claim requestKeyClaim, running *atomic.Bool) func(*store.WriteBatch) bool {
+	return func(batch *store.WriteBatch) bool {
+		if !running.Load() {
+			return false
+		}
+		batch.Queue(requestKeyCommitMarkAction, requestKeyCommitMarkSQL, claim.login, claim.key, claim.attempt).
+			QueryRow(scanRequestKeyCommitMark)
+		return true
 	}
 }
 
