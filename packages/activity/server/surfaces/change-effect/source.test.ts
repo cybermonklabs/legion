@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { settled } from "@legion/test-fixtures/wait";
+import { until } from "@legion/test-fixtures/wait";
 import type { StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import {
@@ -218,14 +218,23 @@ test("a wrong input revision changes the destination verdict, not the measured p
   }
 });
 
-test("when one store read fails, the reads running beside it are stopped", async () => {
+test.each([
+  ["pull-bases", "the bases read"],
+  ["changes", "the change record's read"],
+  ["push-destination", "the destination read"],
+])("when one store read fails, %s is stopped", async (held, what) => {
   let stopped: Promise<unknown> | undefined;
   const store: StoreReader = async function* (sql, params, decode, querySignal) {
     if (sql.includes("change-effect: workflow-duration")) throw new Error("the store refused");
-    if (sql.includes("change-effect: pull-bases")) {
-      stopped = new Promise((resolve) =>
-        querySignal.addEventListener("abort", () => resolve(querySignal.reason), { once: true })
-      );
+    if (sql.includes(`change-effect: ${held} `)) {
+      // The read may start after the failure, with its signal already aborted.
+      stopped = querySignal.aborted
+        ? Promise.resolve(querySignal.reason)
+        : new Promise((resolve) =>
+            querySignal.addEventListener("abort", () => resolve(querySignal.reason), {
+              once: true,
+            })
+          );
       await stopped;
       return;
     }
@@ -233,6 +242,7 @@ test("when one store read fails, the reads running beside it are stopped", async
       changes,
       "push-destination": [push],
       capture: captured,
+      "pull-bases": [],
       "branch-pushes": [],
     })(sql, params, decode, querySignal);
   };
@@ -243,9 +253,8 @@ test("when one store read fails, the reads running beside it are stopped", async
     context()
   );
   await expect(reading).rejects.toThrow("the store refused");
-  expect(await settled("the bases read is stopped", stopped ?? Promise.resolve(null))).toEqual(
-    new Error("the store refused")
-  );
+  // The held read may start after the failure; `until` waits for it and for its stop.
+  expect(await until(`${what} is stopped`, () => stopped)).toEqual(new Error("the store refused"));
 });
 
 test("the destination read uses the destination workflow, not the measured one", async () => {
