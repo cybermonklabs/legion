@@ -30,13 +30,17 @@ type mixRequest struct {
 }
 
 type mixDrawer struct {
-	s        *mixSetup
-	cum      []float64
-	total    float64
-	ids      []string
-	pollNext int
-	nonce    int64
-	marker   func() int64
+	s          *mixSetup
+	cum        []float64
+	total      float64
+	ids        []string
+	pollNext   int
+	nonce      int64
+	marker     func() int64
+	pinPool    *mixTargetPool
+	pinFamily  mixTargetIdentity
+	pinReady   bool
+	pinArrival bool
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
@@ -66,11 +70,15 @@ func (s *mixSetup) drawnPerSecond() float64 {
 
 func (d *mixDrawer) drawCopies(seed uint64) (copies []mixRequest, held []bool) {
 	copies, held = make([]mixRequest, d.s.opt.phaseCopies), make([]bool, d.s.opt.phaseCopies)
+	d.pinPool, d.pinReady = nil, false
+	d.pinArrival = true
 	for k := range copies {
 		d.s.pin = k + 1
 		copies[k], held[k] = d.draw(rand.New(rand.NewPCG(seed, seed^mixCopySalt)))
 	}
 	d.s.pin = 0
+	d.pinPool, d.pinReady = nil, false
+	d.pinArrival = false
 	return copies, held
 }
 
@@ -192,6 +200,12 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 		b.WriteString(url.PathEscape(value))
 	}
+	if e.Kind == kindWrite && issueKey != "" && s.pools.visibleIssues != nil && !s.pools.visibleIssues[issueKey] {
+		return req, false
+	}
+	if mixOpenIssueWrites[e.Method+" "+e.Route] && s.pools.openIssues != nil && !s.pools.openIssues[issueKey] {
+		return req, false
+	}
 	query := e.Query
 	if modeled := d.modeledQuery(r, e, issueKey, cvals); modeled != "" {
 		if query != "" {
@@ -219,13 +233,8 @@ func (req *mixRequest) writeAs(t *mixTarget, mount, issueKey string) (session st
 	switch {
 	case t == nil || t.refused:
 	case t.person != "":
-		req.caller, req.who, req.reader = mixPersonKind, who{person: t.person}, t.person
-		req.credential, req.anonymous, req.conditional = "", false, false
-	case t.session != "" && (t.bound || req.caller != mixPersonKind):
-		if req.caller == mixPersonKind || req.credential == accesslog.KindBrokerToken {
-			req.who, req.conditional, req.credential = who{}, false, accesslog.KindSharedToken
-		}
-		req.caller = accesslog.KindSession
+		req.who, req.reader = who{person: t.person}, t.person
+		req.conditional = false
 	}
 	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && mixDaemonWrites[mount] {
 		req.daemonProject, _, _ = strings.Cut(issueKey, "-")

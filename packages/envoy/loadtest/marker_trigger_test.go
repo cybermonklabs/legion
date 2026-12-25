@@ -30,6 +30,9 @@ func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
 	if _, err := conn.Exec(ctx, `create table public.doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn.Exec(ctx, `create table public.check_results (id uuid primary key, observed text not null, negative_control text not null)`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := conn.Exec(ctx, commitTriggerSQL); err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +40,22 @@ func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
 		(1, 'comment.created', '{"body":"before lgm00000004217x after lgm00000004318x"}'),
 		(2, 'issue.updated', '{"body":"no marker here: lgm00000004219"}'),
 		(3, 'comment.created', '{"body":"prefix lgm00000004399x"}')`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `insert into public.events values
+		(4, 'result.recorded', '{"check_block_id":"lgm10x","result_id":"00000000-0000-4000-8000-000000000004"}'),
+		(5, 'result.recorded', '{"check_block_id":"lgm11x","result_id":"00000000-0000-4000-8000-000000000005"}');
+		insert into public.check_results values
+		('00000000-0000-4000-8000-000000000004', 'observed lgm00000004220x', 'control lgm00000004221x'),
+		('00000000-0000-4000-8000-000000000005', 'observed without a marker', 'control lgm00000004222x')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := conn.Query(ctx, `select event_id, type, marker from public.loadtest_event_commits order by event_id`)
@@ -60,7 +79,10 @@ func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []extracted{{1, "comment.created", "lgm00000004217x"}, {3, "comment.created", "lgm00000004399x"}}
+	want := []extracted{
+		{1, "comment.created", "lgm00000004217x"}, {3, "comment.created", "lgm00000004399x"},
+		{4, "result.recorded", "lgm00000004220x"}, {5, "result.recorded", "lgm00000004222x"},
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("trigger extracted %+v, want %+v", got, want)
 	}

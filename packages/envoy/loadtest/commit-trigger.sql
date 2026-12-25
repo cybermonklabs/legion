@@ -69,7 +69,7 @@ begin
   where r.id::text = new.payload->>'result_id';
   if found_marker is not null then
     insert into public.loadtest_event_commits (event_id, type, marker) values (new.id, new.type, found_marker)
-      on conflict (event_id) do nothing;
+      on conflict (event_id) do update set type = excluded.type, marker = excluded.marker;
   end if;
   return null;
 end

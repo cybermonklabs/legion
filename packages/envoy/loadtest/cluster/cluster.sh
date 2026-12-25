@@ -777,20 +777,20 @@
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
-#       loadtest:<sha> or loadtest:test-<sha> by digest) carrying cluster.sh, kubectl, jq and a
-#       static loadgen and
-#       fixturebuckets, resources for cluster.sh alone, and the command cluster.sh <args...> in
+#       built from packages/envoy/docker/Dockerfile's loadtest stage) carrying cluster.sh,
+#       its manifests, kubectl, jq, a static loadgen and fixturebuckets, resources for cluster.sh
+#       alone, and the command cluster.sh <args...> in
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret
 #       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
 #       passes that annotation's 256 KiB limit for a ConfigMap holding a day's mix.
 #
 # An image for a commit
 # Outside in-cluster mode, up resolves --dispatch-commit to
-# ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest, or else to envoy:test-<full sha>. Each
-# push to main builds and publishes envoy:<full sha> and ghcr.io/cybermonklabs/legion/loadtest:<full
-# sha>. A branch image is named envoy:test-<full sha> or loadtest:test-<full sha>, from that source
-# commit. The loadtest image contains cluster.sh, its manifests, kubectl, jq and a static loadgen;
-# pass its digest to `cluster.sh run-job --image`.
+# ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest, or else to envoy:test-<full sha>.
+# These listener images do not supply run-job's loadtest image: give --image a separately built
+# digest from packages/envoy/docker/Dockerfile's loadtest stage, containing cluster.sh, its
+# manifests, kubectl, jq, loadgen and fixturebuckets. A listener candidate tag does not imply
+# a corresponding loadtest tag.
 # If neither envoy image is available, up refuses before creating anything and looks for the
 # newest first-parent ancestor with a production image. The CI lane's --ci-backfill-commit takes
 # the same two images in the same order, and never an ancestor's.
@@ -1501,7 +1501,6 @@ valid() {
     port) re='^[1-9][0-9]{0,4}$' ;;
     sslmode) re='^(disable|require)$' ;;
     dbname) re='^[a-z_][a-z0-9_]*$' ;;
-    copy_id) re='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' ;;
     bucket) re='^[a-z0-9][-a-z0-9_.]{1,220}[a-z0-9]$' ;;
     dump_prefix) re='^[A-Za-z0-9._:-]+(/[A-Za-z0-9._:-]+)*/?$' ;;
     restore_deadline) re='^[1-9][0-9]{0,6}$' ;;
@@ -2227,7 +2226,11 @@ ensure_daemons() {
 stop_daemon() {
   local name=$1 pid i
   if pid=$(daemon_pid "$name"); then
-    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    if [ "$name" = sampler ]; then
+      kill -TERM "$pid" 2>/dev/null || true
+    else
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    fi
     for ((i = 0; i < 100; i++)); do
       kill -0 "$pid" 2>/dev/null || break
       sleep 0.1
@@ -2407,27 +2410,71 @@ sample_pod_loop() {
   done
 }
 
+stop_sampler_tree() {
+  local pid=$1 parent=$2 stat start child
+  local -a fields kids=()
+  { read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 0
+  read -ra fields <<<"${stat##*) }"
+  [ "${fields[1]}" = "$parent" ] || return 0
+  start=${fields[19]}
+  kill -STOP -- "$pid" 2>/dev/null || return 0
+  while :; do
+    { read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 0
+    read -ra fields <<<"${stat##*) }"
+    if [ "${fields[1]}" != "$parent" ] || [ "${fields[19]}" != "$start" ]; then
+      kill -CONT -- "$pid" 2>/dev/null || true
+      return 0
+    fi
+    case ${fields[0]} in
+      T | t) break ;;
+      Z | X) return 0 ;;
+    esac
+  done
+  for stat in /proc/"$pid"/task/*/children; do
+    kids=()
+    { read -ra kids <"$stat"; } 2>/dev/null || true
+    for child in "${kids[@]}"; do stop_sampler_tree "$child" "$pid"; done
+  done
+  kill -KILL -- "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+sampler_exit() {
+  local rc=$? child kids=()
+  trap - EXIT
+  trap '' TERM
+  { read -ra kids <"/proc/$BASHPID/task/$BASHPID/children"; } 2>/dev/null || true
+  for child in "${kids[@]}"; do stop_sampler_tree "$child" "$BASHPID"; done
+  rm -f -- "$RUN_DIR/sampler.pid"
+  exit "$rc"
+}
+
 cmd__sampler() {
   parse "namespace run" "" "$@"
   use_run any-run
+  local -
+  set -m
+  trap sampler_exit EXIT
+  trap 'exit 143' TERM
   printf '%s\n' "$$" >"$RUN_DIR/sampler.pid"
   local role roles=("${SAMPLE_ROLES[@]}")
   [ "$(state '.database // "incluster"')" != cloudsql ] || roles=("${roles[@]/postgres/}")
   for role in "${roles[@]}"; do
     case $role in
       "") ;;
-      dispatch | pprof) sample_dispatch_loop "$role" "$RUN_DIR/cgroup.jsonl" & ;;
-      *) sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl" & ;;
+      dispatch | pprof) (set +m; sample_dispatch_loop "$role" "$RUN_DIR/cgroup.jsonl") & ;;
+      *) (set +m; sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl") & ;;
     esac
   done
-  hub_store_watch "$RUN_DIR/$HUB_STORE_READINGS" &
+  (set +m; hub_store_watch "$RUN_DIR/$HUB_STORE_READINGS") &
   sampler_wait
 }
 
 sampler_wait() {
   local misses=0 why=""
   while [ -z "$why" ]; do
-    sleep 60
+    sleep 60 &
+    wait "$!"
     if [ ! -d "$RUN_DIR" ]; then
       why="the run directory $RUN_DIR is gone"
     elif daemon_alive heartbeat; then
@@ -2437,9 +2484,6 @@ sampler_wait() {
     fi
   done
   note "sampler: $why; stopping every role loop with its kubectl exec, and exiting"
-  rm -f -- "$RUN_DIR/sampler.pid"
-  trap '' TERM
-  kill -TERM -- "-$$" 2>/dev/null || true
   exit 0
 }
 
@@ -4344,17 +4388,18 @@ drive_pod_wait() {
 
 drive_sample_start() {
   local out=$DRIVE_DIR/drive-cgroup.jsonl shell_pid=$BASHPID shell_start
+  local -
+  set -m
   shell_start=$(proc_start "$shell_pid")
-  sample_role_loop drive "$out" "$shell_pid" "$shell_start" &
+  (set +m; sample_role_loop drive "$out" "$shell_pid" "$shell_start") &
   DRIVE_SAMPLER=$!
 }
 
 drive_sample_stop() {
-  local pid=$DRIVE_SAMPLER kids=()
+  local pid=$DRIVE_SAMPLER
   [ -n "$pid" ] || return 0
   DRIVE_SAMPLER=""
-  read -ra kids 2>/dev/null <"/proc/$pid/task/$pid/children" || true
-  kill -TERM -- "$pid" "${kids[@]}" 2>/dev/null || true
+  stop_sampler_tree "$pid" "$BASHPID"
   wait "$pid" 2>/dev/null || true
 }
 
@@ -4533,6 +4578,9 @@ drive_finish() {
       *) note "open-docs $name: the drive ended with exit status $DRIVE_RC" ;;
     esac
     [ "$DRIVE_RC" = gone ] || drive_copy_back
+  fi
+  if declare -F prewindow_probe_drive_ended >/dev/null && [ "$DRIVE_RC" = 0 ]; then
+    prewindow_probe_drive_ended
   fi
   drive_delete
 }
@@ -7345,7 +7393,7 @@ cmd_run_job() {
   [ -n "$name" ] || die "run-job: --name <job> is required: the Job's name (up makes the run id)"
   [[ $name =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] ||
     die "run-job: --name '$name' is not a Kubernetes object name (a DNS label: at most 63 characters, lowercase letters, digits and '-', beginning and ending with a letter or digit)"
-  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: the loadtest image (ghcr.io/$LEGION_REPO/loadtest@sha256:<digest> of loadtest:<sha> or loadtest:test-<sha>) carrying cluster.sh, kubectl, jq and a static loadgen"
+  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: a digest of packages/envoy/docker/Dockerfile's loadtest stage carrying cluster.sh, kubectl, jq, loadgen and fixturebuckets"
   valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
   [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "run-job: --active-deadline-seconds '$deadline' is not a whole number of seconds"
@@ -7474,10 +7522,9 @@ cmd_start() {
 
 reuse_copy_run() {
   local file=$1 file_copy_id
-  file_copy_id=$(jq -r '.copy_id // empty' "$file") || die "start --reuse-copy: $file is not JSON"
-  [ -n "$file_copy_id" ] || die "start --reuse-copy: $file holds no copy_id; it is no copy.json of a finished copy"
-  valid copy_id "$file_copy_id" ||
-    die "start --reuse-copy: $file holds the copy_id '$file_copy_id', which is no copy id (a letter or digit, then up to 127 letters, digits, '.', '_' or '-'); nothing was started"
+  file_copy_id=$(jq -er '.copy_id | strings | select(length > 0 and (index("\u0000") == null)) | . + "."' "$file") ||
+    die "start --reuse-copy: $file holds no nonempty string copy_id without NUL bytes; it is no copy.json of a finished copy"
+  file_copy_id=${file_copy_id%.}
   ensure_daemons
   put_loadgen
   copy_guard "start --reuse-copy" ", so no Dispatch was scaled up; its message is above"
@@ -7495,11 +7542,12 @@ reuse_copy_run() {
 reuse_check_complete() {
   local copy_id=$1 script
   copy_load_state
-  script=$(copy_script "" dispatch -check-complete "-copy-id $copy_id")
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  script=$(copy_script "" dispatch -check-complete '-copy-id "$1"')
   runner_check "start --reuse-copy: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
     "start --reuse-copy: copy $copy_id is not a complete copy on the run's database" \
     ": a foreign or unfinished copy is refused and no Dispatch is scaled up; its message is above" \
-    "$script"
+    "$script" "$copy_id"
 }
 
 cmd_tenfold() {

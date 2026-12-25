@@ -37,6 +37,7 @@ var loadgenCommands = []struct {
 	{"refs-shape", "Check the shape of seeded issues' references responses", runRefsShape},
 	{"refs-fetch", "Write a TSV of seeded issues' references responses", runRefsFetch},
 	{"run", "Run and measure one synthetic, replay or saved-mix load step", runLoad},
+	{"phase-probe", "Read phase send events for a coordinator clock bracket", phaseProbeRun},
 	{"loop-seed-plan", "Plan the Verified Linux spec loop's seed without a stack", runLoopSeedPlan},
 	{"loop-seed-write", "Write a spec loop seed through the Dispatch API", runLoopSeedWrite},
 	{"loop-seed-check", "Compare a written spec loop seed with its plan", runLoopSeedCheck},

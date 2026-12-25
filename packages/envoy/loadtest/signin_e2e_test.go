@@ -175,4 +175,7 @@ func TestTheCopysPeopleSignInThroughTheServersOwnCodeAtTheStandIn(t *testing.T) 
 	if res.err == nil || !strings.Contains(res.err.Error(), "/auth/callback") || !strings.Contains(res.err.Error(), "502") {
 		t.Fatalf("a sign-in whose ID token no published key verifies gave %d %s (%v), want the server's callback refusing it 502", res.status, res.body, res.err)
 	}
+	if res.start == 0 || res.end < res.start || res.wrote != 0 {
+		t.Fatalf("a refused sign-in recorded start=%d end=%d wrote=%d; want a timed unsent attempt", res.start, res.end, res.wrote)
+	}
 }

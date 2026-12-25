@@ -419,12 +419,14 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   the edit being admitted holds one for its short admission transaction, the edit whose turn it is holds its write transaction, and an edit that has just left holds one to write this process's count, which it does after it hands the turn on (`releaseConditionalEdit`).
   An edit that waits for its admission, or for its turn, holds none.
 
-- **Which process served a socket.**
-  Every answer to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
-  That includes the `101` upgrade, the document service's own `404` and `503` answers, and every answer the api package writes before the upgrade: each refusal of a credential (`401`, `403`, `429`, `503`), the `404` of a room whose project the credential does not read, and the `400` answers to a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
-  A check that opens sockets through a load balancer reads it to record which process each socket reached.
+- **Which process answered a request.**
+  HTTP answers carry `X-Dispatch-Process: <host name>`: the pod's name in production.
+  The header identifies the responding process, not a committed write or receipt by an asynchronous downstream consumer.
+  A keyed replay keeps the current responding process, not the process that stored its original answer.
+  Document sockets retain it on the `101` upgrade and every refusal.
+  A check through a load balancer binds it to that specific request or socket and a verified pod-name-to-UID mapping.
   A host name the process cannot read, or one that holds bytes a header cannot carry, sends no header.
-  Before its readiness gate opens, a step-on process answers such a request with a `503` (`routes.RefuseWhileStarting`) that carries no such header.
+  Before its readiness gate opens, a step-on process also identifies itself on its `503` answer (`routes.RefuseWhileStarting`).
 
 The processes a question waits for are the members: the processes whose listener connection is named `dispatch-listener <process id>` in `pg_stat_activity`.
 Each process makes its id when it starts.

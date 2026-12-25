@@ -54,7 +54,7 @@ func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	_, ids, err := scrubPrivateData(ctx, database, nil, 7)
+	_, ids, err := scrubPrivateData(ctx, database, nil, 7, nil)
 	if err != nil {
 		t.Fatalf("scrubPrivateData: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestTheIDRuleReplacesAnAuthorOnlyFindingsWordsWithNoPrivateProject(t *testi
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	privates, _, err := scrubPrivateData(ctx, database, nil, 11)
+	privates, _, err := scrubPrivateData(ctx, database, nil, 11, nil)
 	if err != nil {
 		t.Fatalf("scrubPrivateData: %v", err)
 	}

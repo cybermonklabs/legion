@@ -540,13 +540,34 @@ case $verb in
           fi
           exit 0
         fi
+        if [ -n "${FAKE_SAMPLER_LOOKUP_GATE:-}" ] && [[ $sel == *dispatch-loadtest/role=* ]]; then
+          printf '%s\n' "$$" >"$FAKE_SAMPLER_LOOKUP_GATE.$$.ready"
+          while [ ! -e "$FAKE_SAMPLER_LOOKUP_GATE.go" ] && [ -d "$FAKE_DIR" ]; do
+            read -r -t 0.1 || :
+          done <>"$FAKE_DIR/sample-hold"
+        fi
         file=$FAKE_DIR/pods.json
         if [[ $sel =~ dispatch-loadtest/role=([a-z-]+) ]]; then
           file=$FAKE_DIR/pods.role.${BASH_REMATCH[1]}.json
           [ -f "$file" ] || file=$FAKE_DIR/pods-empty.json
         fi
-        # kubectl get's own -o json List holds an empty resourceVersion, whatever the API's list held.
-        jq '.metadata.resourceVersion = ""' "$file"
+        deployment=""
+        if [[ $sel =~ dispatch-loadtest/deployment=([a-z-]+) ]]; then
+          deployment=${BASH_REMATCH[1]}
+        fi
+        replicas=""
+        if [ -n "$deployment" ]; then
+          while IFS= read -r line; do
+            if [[ $line =~ scale\ deployment\ $deployment\ --replicas\ ([0-9]+)($|\ ) ]]; then
+              replicas=${BASH_REMATCH[1]}
+            fi
+          done <"$FAKE_DIR/kubectl.log"
+        fi
+        jq --arg d "$deployment" --arg n "$replicas" '
+          .metadata.resourceVersion = "" |
+          if $d == "" then . else
+            .items |= map(select(.metadata.labels["dispatch-loadtest/deployment"] == $d and $n != "0"))
+          end' "$file"
         ;;
       # up's wait for the hub's claims (hub_claims_wait): the claim the StatefulSet makes for each
       # pod FAKE_HUB_PVCS names (space-separated; unset, every hub pod; empty, none).
@@ -699,6 +720,12 @@ case $verb in
       echo 'error: cannot exec into a container in a completed pod; current phase is Failed' >&2
       exit 1
     fi
+    if [ "${cmd[0]:-}" = /work/loadgen ] && [ "${cmd[1]:-}" = phase-probe ]; then
+      while IFS= read -r _; do
+        printf '%s\n' "${FAKE_PHASE_EVENTS:-0}"
+      done
+      exit 0
+    fi
     # The drive's pod, drive-x7k2p: its sampling stream gives one block of the drive's container
     # (memory.max 8Gi) and then stays open; every other exec runs here as it would there, with each
     # /work of its arguments mapped to FAKE_DIR/drive/work, which the fake cp fills. So the start
@@ -748,6 +775,11 @@ case $verb in
       exit 0
     fi
     case $c in
+      'date +%s%N')
+        date +%s%N
+        ;;
+      'rm -f -- /work/phase-run.sock /work/phase-run.sock.final' | 'rm -f -- /work/phase-webhooks.sock /work/phase-webhooks.sock.final')
+        ;;
       "/usr/local/bin/envoy-dispatch ci-lane "*)
         [ -f "$FAKE_DIR/ci-lane" ] || printf '%s\n' "${FAKE_CI_LANE:-f|0|none|f}" >"$FAKE_DIR/ci-lane"
         IFS='|' read -r _ lane_gen lane_op lane_runs <"$FAKE_DIR/ci-lane"
@@ -2124,7 +2156,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_FAST_SLEEP FAKE_TYPING_RC \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
-  FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
+  FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
@@ -2195,7 +2227,7 @@ write_pods() {
   local filter='if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end'
   jq -n --argjson r "${1:-0}" --arg reason "${2:-}" --arg rp "$runner_pod" '
     def c($name): {name: $name, restartCount: 0, lastState: {}};
-    def pod($name; $role; $containers): {metadata: {name: $name, labels: {"dispatch-loadtest/role": $role}},
+    def pod($name; $role; $containers): {metadata: {name: $name, uid: ("uid-" + $name), labels: {"dispatch-loadtest/role": $role}},
       spec: {nodeName: "node-1", containers: [$containers[] | {name, image: "example.io/x@sha256:00", resources: {}}]},
       status: {phase: "Running", containerStatuses: $containers}};
     {items: [
@@ -2218,9 +2250,10 @@ write_pods() {
 
 split_pods() {
   jq --arg image "${1:-example.io/x@sha256:00}" '.items |= (map(select(.metadata.labels["dispatch-loadtest/role"] != "dispatch")) + [
-    {name: "dispatch-a1", d: "dispatch", api: "true"}, {name: "dispatch-a2", d: "dispatch", api: "true"},
-    {name: "dispatch-worker-w1", d: "dispatch-worker", api: "false"}] | map(if .d then
-      {metadata: {name: .name, labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": .d, "dispatch-loadtest/api": .api}},
+    {name: "dispatch-a1", uid: "00000000-0000-4000-8000-000000000001", d: "dispatch", api: "true"},
+    {name: "dispatch-a2", uid: "00000000-0000-4000-8000-000000000002", d: "dispatch", api: "true"},
+    {name: "dispatch-worker-w1", uid: "00000000-0000-4000-8000-000000000003", d: "dispatch-worker", api: "false"}] | map(if .d then
+      {metadata: {name: .name, uid: .uid, labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": .d, "dispatch-loadtest/api": .api}},
        spec: {nodeName: "node-1", containers: [{name: "envoy-dispatch", image: $image, resources: {}}, {name: "pprof", image: "example.io/x@sha256:00", resources: {}}]},
        status: {phase: "Running", podIP: "10.0.0.\(.name | length)", containerStatuses: [{name: "envoy-dispatch", restartCount: 0, lastState: {}}, {name: "pprof", restartCount: 0, lastState: {}}]}}
       else . end))' "$fake/pods.json" >"$fake/pods.split.json"
@@ -3286,6 +3319,57 @@ pass "the heartbeat stops once no command of its run is alive, so an abandoned r
 }
 
 part_daemons() {
+
+(
+  set +m
+  setsid "$real_sleep" 60 </dev/null >/dev/null 2>&1 &
+  other_sampler=$! other_owner=$BASHPID
+  trap 'if [ "$BASHPID" = "$other_owner" ]; then kill "$other_sampler" 2>/dev/null || true; wait "$other_sampler" 2>/dev/null || true; fi' EXIT
+  for boundary_end in heartbeat term drive; do
+    (
+      reset_fake
+      export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-boundary-$boundary_end FAKE_FAST_SLEEP=60
+      boundary_run=lt-20261225t000000-abcd
+      boundary_dir=$LOADTEST_CLUSTER_ROOT/$boundary_run
+      export FAKE_SAMPLER_LOOKUP_GATE=$fake/sampler-boundary-$boundary_end FAKE_SLEEP_GATE=$fake/sampler-boundary-$boundary_end.sleep
+      mkdir -p "$boundary_dir/tmp" "$boundary_dir/logs"
+      printf '{"namespace":"%s"}\n' "$ns" >"$boundary_dir/state.json"
+      set +m
+      if [ "$boundary_end" = drive ]; then
+        setsid bash -c 'source "$1"
+          NS=$2
+          set_run "$3"
+          DRIVE_DIR=$RUN_DIR
+          drive_sample_start
+          while [ ! -e "$FAKE_SLEEP_GATE" ]; do read -r -t 0.1 || :; done <>"$FAKE_DIR/sample-hold"
+          drive_sample_stop' bash "$cluster" "$ns" "$boundary_run" \
+          </dev/null >"$boundary_dir/logs/sampler.log" 2>&1 &
+      else
+        setsid bash -c 'source "$1"; SAMPLE_ROLES=(dispatch postgres); main _sampler --namespace "$2" --run "$3"' \
+          bash "$cluster" "$ns" "$boundary_run" </dev/null >"$boundary_dir/logs/sampler.log" 2>&1 &
+      fi
+      boundary_pid=$!
+      boundary_ready() { compgen -G "$FAKE_SAMPLER_LOOKUP_GATE.*.ready" >/dev/null; }
+      wait_for "the sampler's pod lookup to be in flight before $boundary_end shutdown" boundary_ready
+      if [ "$boundary_end" = term ]; then
+        kill -TERM "$boundary_pid"
+      else
+        : >"$FAKE_SLEEP_GATE"
+      fi
+      for ((i = 0; i < 100; i++)); do
+        session_gone "$boundary_pid" >/dev/null && break
+        "$real_sleep" 0.05
+      done
+      session_gone "$boundary_pid" >/dev/null ||
+        fail "$boundary_end shutdown left the sampler's in-flight pod lookup or role loop running: $(session_live "$boundary_pid")"
+      [ ! -e "$boundary_dir/sampler.pid" ] ||
+        fail "$boundary_end shutdown left the sampler's pidfile after an in-flight pod lookup"
+    )
+  done
+  kill -0 "$other_sampler" 2>/dev/null ||
+    fail "stopping a sampler also stopped another session"
+)
+pass "heartbeat loss, TERM and drive shutdown end their sampler's role loops with pod lookups in flight"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-stop FAKE_FAST_SLEEP=60
@@ -5017,7 +5101,7 @@ reuse_up "$tmp/root-reuse"
 run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
 ((RC == 0)) || fail "start --reuse-copy exited $RC: $(cat "$tmp/out")"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "start --reuse-copy ran no target guard: $(cat "$fake/guard-runs" 2>/dev/null)"
-grep -q -- '-copy-id copy-20261201T040000Z-m10' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id for completeness: $(cat "$fake/reuse-checks" 2>/dev/null)"
+grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id for completeness: $(cat "$fake/reuse-checks" 2>/dev/null)"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "start --reuse-copy did not scale the copy's Dispatch to 1"
 guard_at=$(grep -n 'copy -check-target' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
@@ -5051,14 +5135,14 @@ pass "start --reuse-copy guards the target, checks the copy.json's copy-id is a 
 part_reuse_foreign() {
 
 reuse_up "$tmp/root-reuse-foreign"
-local malformed=$tmp/reuse-copy-malformed.json
-# shellcheck disable=SC2016 # the copy_id holds a command substitution as written
-jq '.copy_id = "copy-20261201T040000Z-m10 $(touch /work/injected)"' "$reuse_file" >"$malformed"
-run_cluster start --namespace "$ns" --reuse-copy "$malformed"
-{ ((RC != 0)) && grep -qF "start --reuse-copy: $malformed holds the copy_id 'copy-20261201T040000Z-m10 \$(touch /work/injected)', which is no copy id" "$tmp/out"; } ||
-  fail "start --reuse-copy took a copy_id that is no copy id: exit $RC: $(tail -n 3 "$tmp/out")"
-{ [ ! -s "$fake/reuse-checks" ] && [ ! -s "$fake/guard-runs" ] && ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log"; } ||
-  fail "start --reuse-copy ran a check or scaled Dispatch for a copy_id that is no copy id: $(cat "$fake/reuse-checks" 2>/dev/null)"
+local malformed=$tmp/reuse-copy-malformed.json invalid
+for invalid in '""' '7' 'null' '[]'; do
+  jq --argjson id "$invalid" '.copy_id = $id' "$reuse_file" >"$malformed"
+  run_cluster start --namespace "$ns" --reuse-copy "$malformed"
+  ((RC != 0)) || fail "start --reuse-copy accepted a copy record without a nonempty string ID"
+  { [ ! -s "$fake/reuse-checks" ] && [ ! -s "$fake/guard-runs" ] && ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log"; } ||
+    fail "start --reuse-copy ran a check or scaled Dispatch for a malformed copy ID"
+done
 FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
 ((RC == 1)) || fail "start --reuse-copy of a foreign copy exited $RC, not 1: $(cat "$tmp/out")"
 [ -s "$fake/reuse-checks" ] || fail "start --reuse-copy ran no completeness check"
@@ -5067,7 +5151,7 @@ FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file
 grep -qiF 'not a complete copy' "$tmp/out" || fail "start --reuse-copy's refusal does not say the copy is not complete: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused start exited $RC: $(cat "$tmp/out")"
-pass "start --reuse-copy refuses a copy_id that is no copy id before it runs anything, and a foreign or unfinished copy: it exits 1 and scales no Dispatch above 0"
+pass "start --reuse-copy rejects malformed copy IDs before checks and refuses foreign or unfinished copies without starting Dispatch"
 }
 
 part_tenfold() {
@@ -5444,7 +5528,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
 ((RC == 0)) || fail "tenfold --reuse-copy exited $RC: $(cat "$tmp/out")"
 [ -n "$(doc_of Deployment dispatch)" ] || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
 [ -s "$fake/reuse-checks" ] || fail "tenfold --reuse-copy ran no completeness check"
-grep -q -- '-copy-id copy-20261201T040000Z-m10' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id: $(cat "$fake/reuse-checks")"
+grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id: $(cat "$fake/reuse-checks")"
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"
 ! grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy ranking; it must reuse the finished copy"
 grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy did not run replay-mix"

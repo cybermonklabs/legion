@@ -283,7 +283,8 @@ func targetVersion(t *mixTarget) int64 {
 }
 
 func genDeploy(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	return map[string]any{"repo": "example/repo", "program": "dispatch", "commit": mixHex(in.marker)}, ""
+	repo, program := s.drawDeployPair(r)
+	return map[string]any{"repo": repo, "program": program, "commit": mixHex(in.marker)}, ""
 }
 
 func genMarkdownRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {

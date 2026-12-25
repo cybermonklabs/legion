@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -36,6 +37,8 @@ type mixTargetSpec struct {
 	next           func(t mixTarget, uses int, nonce int64) mixTarget
 	feeds          string
 	writerUnproven bool
+	caller         string
+	writerBound    bool
 }
 
 const (
@@ -63,7 +66,8 @@ var (
 			'commit', r.commit_sha, 'negative_control', r.negative_control, 'verdict', r.verdict, 'failed', r.failed, 'skipped', r.skipped,
 			'excluded', r.excluded) order by r.created_at, r.id)::text
 		from public.check_results r join public.artifacts a on a.id = r.check_artifact_id
-		where r.session <> '' and ` + mixVerificationDocument + ` and ` + mixLiveDocument + `
+		where r.session <> '' and ` + mixVerificationDocument + ` and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
+			and (a.issue_key = r.issue_key or a.issue_key in (select unnest(` + refs.IssueAncestorsTerm(`(select parent_key from public.issues where key = r.issue_key)`) + `)))
 			and exists (select 1 from public.document_blocks d where d.artifact_id = a.id and d.block_id = r.check_block_id and d.type = 'check')
 			and not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
 		group by r.issue_key`
@@ -93,7 +97,7 @@ var mixTargetSpecs = map[string]mixTargetSpec{
 		refused: `select a.id::text, '', '', '' from public.artifacts a where ` + mixLiveDocument + `
 			and ` + mixOpenIssueDocument + ` and ` + mixPlanDocument + ` and ` + mixHasVersion},
 	"PUT /api/v1/me/documents/{id}/read": {hole: "id", what: "a document with a version", decode: decodeVersion,
-		held: `select a.id::text, '', '', ` + mixNewestVersion + ` from public.artifacts a where a.kind = 'doc' and ` + mixHasVersion},
+		held: `select a.id::text, '', '', ` + mixNewestVersion + ` from public.artifacts a where ` + mixLiveDocument + ` and ` + mixHasVersion},
 	"PATCH /api/v1/comments/{id}": {hole: "id", what: "a comment a person or a session wrote that the shared token reads", byKind: true,
 		held: `select c.id::text, case when c.author->>'kind' in ('user', 'person') then c.author->>'id' else '' end,
 			case when c.author->>'kind' = 'session' then c.author->>'id' else '' end, ''
@@ -250,7 +254,7 @@ func nextPlan(t mixTarget, uses int, nonce int64) mixTarget {
 		body["artifact_id"] = held[workflowstore.AttributeArtifactID]
 		body["version"] = heldNumber(held, workflowstore.AttributeVersion) + 1 + uses
 	default:
-		t.id = mixRunID(t.id, nonce, uses)
+		t.id = copyReplicaID(mixRunID(t.source, nonce, uses), t.replica)
 		body["generation"] = heldNumber(held, workflowstore.AttributeGeneration) + 1 + uses
 	}
 	t.body = body
@@ -278,13 +282,13 @@ func nextStepRun(t mixTarget, uses int, nonce int64) mixTarget {
 			body[name] = v
 		}
 	}
-	t.id = mixRunID(t.id, nonce, uses/2)
+	t.id = copyReplicaID(mixRunID(t.source, nonce, uses/2), t.replica)
 	if uses%2 == 0 {
 		body["started_at"] = now
 	} else {
 		body["result"], body["ended_at"] = workflowstore.ResultPassed, now
 		if held[workflowstore.AttributeKind] == workflowstore.StepKindRetro {
-			t.fed = &mixTarget{id: t.id, key: t.key, attributes: t.attributes, replica: t.replica}
+			t.fed = &mixTarget{id: t.id, key: t.key, source: mixRunID(t.source, nonce, uses/2), attributes: t.attributes, replica: t.replica}
 		}
 	}
 	t.body = body
@@ -381,6 +385,8 @@ func (d *mixDrawer) correlateTarget(r *rand.Rand, e *mixEntry, req *mixRequest) 
 	spec := mixTargetSpecs[mount]
 	person := req.caller == mixPersonKind
 	spec.writerUnproven = !person && req.credential != accesslog.KindBrokerToken
+	spec.caller = req.caller
+	spec.writerBound = req.credential == accesslog.KindBrokerToken
 	drawn := func(t mixTarget, source string, remapped int) (*mixTarget, map[string]string, map[string]string, int, string) {
 		vals, srcs := map[string]string{}, map[string]string{}
 		if spec.hole != "" {

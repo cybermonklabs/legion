@@ -378,8 +378,8 @@
       "method": "PUT", "route": "/api/v1/me/threads/{id}/read", "family": "other", "kind": "write",
       "requests_per_day": 150, "basis": "exact",
       "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
-      "caller_kinds": {"session": 150}, "user_agents": [],
-      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {"shared-token": {"requests": 150, "callers": 5}}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "caller_kinds": {"user": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
       "keys": [{"hole": "id", "top": [{"key": "00000000-0000-4000-9000-000000000005", "weight": 1}], "distinct": 1, "rest_weight": 0}],
       "answer_bytes": {"p50": 0, "p95": 0}, "modeled": ["body"]
     },
@@ -387,8 +387,8 @@
       "method": "POST", "route": "/api/v1/me/inbox/dismiss", "family": "other", "kind": "write",
       "requests_per_day": 150, "basis": "exact",
       "statuses": {"2xx": 150}, "not_modified_share": 0, "conditional": false,
-      "caller_kinds": {"session": 150}, "user_agents": [],
-      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 150, "callers": 5}}, "credentials": {"shared-token": {"requests": 150, "callers": 5}}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "caller_kinds": {"user": 150}, "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 150, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
       "answer_bytes": {"p50": 16, "p95": 16}, "modeled": ["body"]
     },
     {

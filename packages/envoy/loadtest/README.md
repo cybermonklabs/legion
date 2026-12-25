@@ -166,7 +166,9 @@ Run the quick profile first:
 packages/envoy/loadtest/cluster/cluster.sh all \
   --namespace "$test_namespace" --storage-class "$storage_class" \
   --dispatch-commit "$dispatch_commit" --pg-major "$pg_major" \
-  --production-repo "$deployment_repo" --file-store-no-record "$file_store_why" --profile quick
+  --production-repo "$deployment_repo" --file-store-no-record "$file_store_why" \
+  --chat-no-record "$chat_why" --gateway-no-record "$gateway_why" \
+  --broker-no-record "$broker_why" --identity-no-record "$identity_why" --profile quick
 ```
 
 `all` brings up and seeds the copy, runs the series, the soak and, given usable inputs, the replay phases, collects the results and tears the copy down.
@@ -193,7 +195,9 @@ To drive one step manually, bring up the copy with the same deployment flags. Th
 packages/envoy/loadtest/cluster/cluster.sh up \
   --namespace "$test_namespace" --storage-class "$storage_class" \
   --dispatch-commit "$dispatch_commit" --pg-major "$pg_major" \
-  --production-repo "$deployment_repo" --file-store-no-record "$file_store_why"
+  --production-repo "$deployment_repo" --file-store-no-record "$file_store_why" \
+  --chat-no-record "$chat_why" --gateway-no-record "$gateway_why" \
+  --broker-no-record "$broker_why" --identity-no-record "$identity_why"
 packages/envoy/loadtest/cluster/cluster.sh seed --namespace "$test_namespace"
 packages/envoy/loadtest/cluster/cluster.sh step --namespace "$test_namespace" smoke 1
 packages/envoy/loadtest/cluster/cluster.sh collect --namespace "$test_namespace"
@@ -392,12 +396,21 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `standin.<key>.served` | Each stand-in the run started passes when alive at the window's start and end, with at least one answer and no refusal, abandoned call or failed publish; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated. |
 | `part.<name>` | A part the run ran whose file has no line of its own, unmeasured where that file is missing or unread, gated. |
 | `background.<loop>.base`, `background.<loop>.start_deviation`, `background.<loop>.start_share` | With the pre-window phase and a base (`--background-base`, or at M 1 its own start), per gated loop: base ≥ 20 (Legion facts: pending events + workflow-stale issues), and start ÷ (M × base) within 0.1 of 1 (≥ 0.9 only for compaction sweep). Gated; missing count or mismatched T/CI lane leaves lines unmeasured, zero base leaves start unmeasured; loops stopped by CI lane mode have no line. |
-| `background.pod.<pod>.stop_after_last_write`, `background.pods.latest_stop_apart` | Each pod step 4 stopped: gone ≤ 120 s after the phase's last write (compaction tail), and base vs. run latest stops ≤ 60 s apart, gated. Last write is the latest send in *summary.json* (`requests.last_sent`), *merges.json* or *webhooks.json* (`last_sent`); stops use nanosecond instants. |
-| `background.rooms.held_at_stop` | Every room the open-documents drive held is connected when step 4 stops api and rooms pods, gated; unmeasured without *phase-rooms.json* (required by `phase` beside *phase.json*). |
+| `background.pod.<pod>.stop_after_last_write`, `.stop_after_cutoff_write` | Each captured old UID stops within 120 s of its own receipt-confirmed send, under both Actual and frozen pre-scale Cutoff clocks. Unknown origins or uncertainty crossing the bound are unmeasured. |
+| `background.pods.latest_stop_apart`, `.latest_stop_apart_cutoff` | The runs' chronologically latest old-pod stop delays, each from that UID's own origin, differ by at most 60 s under both clocks, using the full uncertainty intervals. |
+| `background.rooms.held_at_stop` | Every room the open-documents drive held is connected when step 4 stops api and rooms pods, gated; derived in `judge-input.json`'s `background.prewindow.rooms` from *phase-rooms.json* (required by `phase` beside *phase.json*). |
 
 The deploy lines appear when the mix holds a deploy write, and the hub lines for a run with *merges.json*.
+The phase report separates replay offers from transport-confirmed sends and lists incomplete entries; neither count proves committed writes.
+Its room and per-pod stop gates remain required without a comparison base; only cross-run comparisons need the base.
+Phase send events and stop observations share the coordinator's `/proc/uptime` clock; probes bound sends without comparing host wall clocks.
+`phase.json` records the cutoff, old pod UIDs and probes; producer reports retain attempts and receipts.
+HTTP receipts need the tested server's additive `X-Dispatch-Process` response header; older builds remain usable but provide no positive receiver identity.
+Broker acknowledgements and listener answers do not prove old-pod receipt; unresolved sends remain unmeasured unless strictly dominated by a later confirmed send to the same UID.
 A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured: its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
+Sends count completed transport writes, including requests whose reply was lost, but not failed dials or authentication setup.
+Routes quiet in the selected hour retain their daily-qualified unmeasured judgments without added traffic.
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge -h` gives its exit codes.
 `GET /api/v1/projects/{key}/artifacts` is gated only with its family; its p95, p99 and largest answer are reported.

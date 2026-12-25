@@ -58,7 +58,7 @@ func mixSuccess(status int) bool {
 }
 
 type mixEntryCounts struct {
-	offered, dropped, unsent atomic.Int64
+	offered, dropped, sent atomic.Int64
 }
 
 type mixWrite struct {
@@ -78,6 +78,7 @@ type mixRun struct {
 	counts                 map[string]*mixEntryCounts
 	numbers                *collector[effectsNumber]
 	writes                 *collector[mixWrite]
+	phaseReceipts          *phaseReceiptCollector
 	remapped               atomic.Int64
 	uploads                atomic.Int64
 	uploadBytes            atomic.Int64
@@ -100,6 +101,9 @@ type mixRun struct {
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
 		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{}, lg: lg}
+	if s.opt.phaseCopies > 0 {
+		mr.phaseReceipts = newPhaseReceiptCollector("run")
+	}
 	for _, e := range s.recorded() {
 		mr.counts[e.Name] = &mixEntryCounts{}
 		for _, presented := range slices.Concat(e.kinds, e.credentials, []string{accesslog.KindSharedToken, mixUnnamedCredential}) {
@@ -141,6 +145,18 @@ func (st *step) prepareMix(ctx context.Context) error {
 	}
 	planned.credentials = s.credentials
 	planned.edits = newMixEditWalks(st.cfg.ep.pg)
+	if pool := planned.pools.targets["POST /api/v1/artifacts/{id}/edits"]; pool != nil {
+		pool.mu.Lock()
+		ids := make([]string, len(pool.held))
+		for i, target := range pool.held {
+			ids[i] = target.id
+		}
+		pool.mu.Unlock()
+		if err := planned.edits.prepare(ctx, ids); err != nil {
+			planned.edits.close()
+			return err
+		}
+	}
 	st.mix = newMixRun(planned, st.lg)
 	st.mix.deadline = st.cfg.receiptDeadline
 	of, _, _ := planned.uploadWindow()
@@ -199,7 +215,6 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 					minute.offered.Add(int64(offered))
 				}
 			}
-			mr.unsent(entry, in, offered-len(reqs))
 			if len(reqs) == 0 {
 				return
 			}
@@ -231,10 +246,14 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path)
 	}
+	var begin uint64
 	call := func(body any) callResult {
 		contentType, payload, err := requestPayload(body)
 		if err != nil {
 			return callResult{err: err}
+		}
+		if mr.phaseReceipts != nil {
+			begin = phaseEvent()
 		}
 		return a.send(ctx, req.method, req.path, req.who, contentType, payload, "", opts)
 	}
@@ -242,11 +261,41 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if edit, ok := req.body.(*mixEdit); ok {
 		var sent bool
 		if res, sent = edit.write(ctx, call); !sent {
-			mr.unsent(req.entry, in, 1)
 			return
 		}
 	} else {
 		res = call(req.body)
+	}
+	if c := mr.counts[req.entry.Name]; c != nil && in && res.wrote != 0 {
+		c.sent.Add(1)
+	}
+	if mr.phaseReceipts != nil && begin != 0 {
+		end := res.wrote
+		if end == 0 {
+			end = res.end
+		}
+		attempt := phaseReceipt{
+			Writer: "replay", Transport: "http", Process: res.process,
+			SendStart: time.Unix(0, res.start).UTC(), SendEnd: time.Unix(0, end).UTC(),
+			Outcome: phaseReceiptUnknown, Correlation: req.entry.Name + " " + markerTag(0, req.marker),
+		}
+		switch {
+		case res.received != 0 && res.process != "":
+			at := time.Unix(0, res.received).UTC()
+			attempt.ReceiptAt, attempt.Outcome = &at, phaseReceiptReceived
+		case !res.conn.got && res.wrote == 0:
+			attempt.Outcome = phaseReceiptFailed
+		}
+		if res.err != nil {
+			attempt.Error = res.err.Error()
+		}
+		mr.phaseReceipts.record(begin, attempt)
+		if res.transportAttempts > 1 {
+			prior := attempt
+			prior.Process, prior.ReceiptAt, prior.Outcome = "", nil, phaseReceiptUnknown
+			prior.Correlation += " prior transport attempts"
+			mr.phaseReceipts.record(begin, prior)
+		}
 	}
 	if req.landed != nil && res.err == nil && res.status/100 == 2 {
 		req.landed()
@@ -283,12 +332,6 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		latency:   time.Duration(res.end - res.arrival()),
 		connWait:  res.connWait,
 	})
-}
-
-func (mr *mixRun) unsent(e *mixEntry, in bool, n int) {
-	if c := mr.counts[e.Name]; c != nil && in {
-		c.unsent.Add(int64(n))
-	}
 }
 
 const mixRefillEvery = 10 * time.Second
@@ -519,6 +562,9 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 				}
 			}
 			d.sockets.replace(ctx, &d.done, func() {
+				if in {
+					c.sent.Add(1)
+				}
 				if minute != nil {
 					minute.sent.Add(1)
 				}
@@ -613,7 +659,7 @@ func mixDocHandshake(conn *websocket.Conn, room, schema string) error {
 
 func (s *mixSetup) docRooms(n int) []string {
 	r := rand.New(rand.NewPCG(s.opt.rngSeed, 0x646f63))
-	_, room := holeResolver(mixDocSocketRoute, "room")
+	room := mixPlainIDTable(mixDocSocketRoute, "room")
 	held, _ := room.held()
 	var h *mixHoleDraw
 	for _, route := range s.doc.Routes {
@@ -796,8 +842,8 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	for _, e := range s.recorded() {
 		c := mr.counts[e.Name]
 		rec := mixEntryRecord{Name: e.Name, Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
-			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Unsent: c.unsent.Load(), MixNotModifiedShare: e.source.NotModifiedShare}
-		rec.Sent = rec.Offered - rec.Dropped - rec.Unsent
+			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(), MixNotModifiedShare: e.source.NotModifiedShare}
+		rec.Unsent = max(0, rec.Offered-rec.Dropped-rec.Sent)
 		if t := by[e.Name]; t != nil {
 			rec.Answered, rec.OK = t.answered, t.ok
 			if t.answered > 0 {

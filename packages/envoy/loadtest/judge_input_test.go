@@ -148,6 +148,45 @@ func TestJudgeInputMarksAMixThatHoldsAResultsRoute(t *testing.T) {
 	}
 }
 
+func TestQuietDailyRoutesRemainNamedUnmeasured(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	quiet := []mixEntryRecord{
+		{Name: "GET /api/v1/issues/{key}/handoffs/{phase}", Method: "GET", Route: "/api/v1/issues/{key}/handoffs/{phase}", Family: familyOther, Kind: kindRead, RequestsPerDay: 1214},
+		{Name: "GET /api/v1/projects/{key}/artifacts?summary=true", Method: "GET", Route: "/api/v1/projects/{key}/artifacts", Family: familyOther, Kind: kindRead, RequestsPerDay: 3240},
+		{Name: "GET /api/v2/issues/{key}", Method: "GET", Route: "/api/v2/issues/{key}", Family: familyIssueRead, Kind: kindRead, RequestsPerDay: 1522},
+	}
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: append(quiet, issueReadPlanned)}})
+	j := readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measures := runJudgeMeasures(in)
+	for _, entry := range quiet {
+		key := entry.Method + " " + entry.Route
+		if j.RouteDaily[key] != int64(entry.RequestsPerDay) {
+			t.Errorf("%s: daily count %d, want %.0f", key, j.RouteDaily[key], entry.RequestsPerDay)
+		}
+		id := fmt.Sprintf(measureRouteIDFormat, entry.Method, entry.Route, "p95")
+		if isArtifactsRoute(entry.Method, entry.Route) {
+			id = "family." + string(entry.Family) + "." + string(entry.Kind) + ".p95"
+		}
+		found := false
+		for _, m := range measures {
+			if m.ID == id {
+				found = true
+				if m.State != measureUnmeasured {
+					t.Errorf("%s = %s, want unmeasured with no hourly samples", id, m.State)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no named judgment", key)
+		}
+	}
+}
+
 func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)

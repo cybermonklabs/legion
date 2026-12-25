@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -199,9 +200,6 @@ func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) 
 	}
 }
 
-// merges.json's last_sent is the instant of the driver's last publish the stream took, not the
-// last merge's place in the schedule; a publish refused is no send, and a run that published
-// nothing records none.
 func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 	t.Parallel()
 	lastSent := func(rec mergesRecord) *time.Time {
@@ -218,20 +216,54 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 		}
 		return got.LastSent
 	}
-	_, acked := capturedPublishes()
-	var refused bool
-	var lastTaken time.Time
-	publish := func(msg *nats.Msg) (nats.PubAckFuture, error) {
+	_, uri := testnats.Start(t)
+	observer := testnats.Connect(t, uri)
+	js, err := observer.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: "MERGES_JSON", Subjects: []string{contracts.GithubTopicPrefix + ">"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	publish, transportLastSent, closeNATS, err := jetStreamPublisher(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeNATS()
+	refused := false
+	sent := 0
+	var firstTaken, finalTaken *time.Time
+	var beforeFinal time.Time
+	send := func(msg *nats.Msg) (nats.PubAckFuture, error) {
 		if refused {
 			return nil, errors.New("nats: connection closed")
 		}
-		lastTaken = time.Now()
-		return acked(msg)
+		sent++
+		if sent == 6 {
+			beforeFinal = time.Now()
+		}
+		future, err := publish(msg)
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case ack := <-future.Ok():
+			finalTaken = transportLastSent()
+			if firstTaken == nil {
+				firstTaken = finalTaken
+			}
+			ok := make(chan *nats.PubAck, 1)
+			ok <- ack
+			return ackedFuture{msg: msg, ok: ok, err: make(chan error, 1)}, nil
+		case err := <-future.Err():
+			return nil, err
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("the real stream did not answer")
+		}
 	}
 	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml",
-		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: time.Second}
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: send, lastSent: transportLastSent, ackWait: time.Second}
 	scheduled := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	before := time.Now()
 	merges := 0
 	rec := driver.run(context.Background(), scheduled, scheduled.Add(5*time.Second), func(context.Context, time.Time) bool {
 		merges++
@@ -240,13 +272,13 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 		}
 		return true
 	})
-	if rec.Merges < 4 || rec.Unacked == 0 {
-		t.Fatalf("the run published %d merges with %d refused, want some taken and the later ones refused", rec.Merges, rec.Unacked)
+	if rec.Merges < 4 || rec.Acked != 6 || rec.Unacked == 0 || firstTaken == nil || finalTaken == nil || !finalTaken.After(*firstTaken) {
+		t.Fatalf("record=%+v, first transport write=%v, final transport write=%v; want six accepted envelopes then refusals", rec, firstTaken, finalTaken)
 	}
-	if got := lastSent(rec); got == nil || got.Before(before) || got.After(lastTaken) {
-		t.Errorf("merges.json's last_sent is %v, want the last publish the stream took, between %s and %s",
-			got, before.Format(time.RFC3339Nano), lastTaken.Format(time.RFC3339Nano))
+	if got := lastSent(rec); got == nil || got.Before(beforeFinal) || !got.Equal(*finalTaken) {
+		t.Errorf("merges.json last_sent=%v, want the final accepted transport write %v (at or after %s), not first %v", got, finalTaken, beforeFinal.Format(time.RFC3339Nano), firstTaken)
 	}
+	driver.lastSent = (&publicationTrace{}).lastSent
 	none := driver.run(context.Background(), scheduled, scheduled.Add(time.Hour), func(context.Context, time.Time) bool { return false })
 	if got := lastSent(none); got != nil {
 		t.Errorf("a run that published nothing records its last send at %s", got)

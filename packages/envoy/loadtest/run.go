@@ -38,6 +38,7 @@ type runConfig struct {
 	ep                               endpoints
 	allowForeign                     bool
 	name, out                        string
+	phaseProbe                       string
 	seedPath                         string
 	loopSeedPath                     string
 	loop                             *loopSeed
@@ -279,6 +280,7 @@ Other environment:
 	heapSamples := fs.Bool("heap-samples", false, fmt.Sprintf("read Dispatch's heap profile (/debug/pprof/heap) every %s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures", heapReadEvery))
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
+	phaseProbe := fs.String("phase-probe", "", "unix socket for causal send snapshots in a -phase-copies run; wait for the coordinator's first snapshot before starting")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
@@ -626,6 +628,9 @@ Other environment:
 			}
 		}
 	}
+	if *phaseProbe != "" && (ms == nil || ms.opt.phaseCopies == 0) {
+		return errors.New("-phase-probe belongs to a saved-mix pre-window phase (-phase-copies)")
+	}
 	if *name == "" {
 		*name = filepath.Base(filepath.Clean(*out))
 	}
@@ -639,6 +644,7 @@ Other environment:
 	}
 	return execute(runConfig{
 		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
+		phaseProbe:   *phaseProbe,
 		loopSeedPath: *loopSeedPath, loop: loop,
 		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
@@ -762,6 +768,7 @@ type requestsSummary struct {
 	Answered           int                     `json:"answered"`
 	Routes             map[string]routeSummary `json:"routes"`
 	LastSent           *time.Time              `json:"last_sent,omitempty"`
+	PhaseReceipts      *phaseReceiptLedger     `json:"phase_receipts,omitempty"`
 }
 
 type summaryConfig struct {
@@ -905,6 +912,18 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	defer logf.Close()
 	lg := newLogger("run", os.Stderr, logf)
+	if cfg.phaseProbe != "" {
+		stop, ready, err := servePhaseProbe(context.Background(), cfg.phaseProbe)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	nonce := newMarkerNonce()
 	schedText := "none"
 	if len(cfg.schedule) > 0 {
@@ -953,6 +972,7 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	defer a.client.CloseIdleConnections()
 	if cfg.mixReplay != nil {
 		if err := st.prepareMix(ctx); err != nil {
 			return err
@@ -1710,6 +1730,10 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	if st.mix != nil {
 		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
+		if st.mix.phaseReceipts != nil {
+			ledger := st.mix.phaseReceipts.snapshot()
+			sum.Requests.PhaseReceipts = &ledger
+		}
 		eff := st.mix.effects(st.nonce, commits, sum.Mix.Frames)
 		rowsCtx, rowsCancel := context.WithTimeout(context.Background(), time.Minute)
 		eff.readMissedEventRows(rowsCtx, cfg.ep.pg)

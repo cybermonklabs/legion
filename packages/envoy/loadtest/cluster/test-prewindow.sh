@@ -226,7 +226,7 @@ for at in "${steps[@]}"; do
   prev=${at#*|}
 done
 got=$(awk -v b="$base" 'NR > b && index($0, " exec -i drive-x7k2p -c drive -- sh -c ") && index($0, "/work/loadgen open-docs ")' "$fake/kubectl.log")
-[[ $got == *"/work/loadgen open-docs -url http://dispatch.$ns.svc:8766 -multiple 10 -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt "*" -updates-per-minute 1 -out /work/out"* ]] ||
+[[ $got == *"/work/loadgen open-docs -url http://dispatch.$ns.svc:8766 -multiple 10 -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt "*" -updates-per-minute 1 -out /work/out -phase-probe /work/phase-rooms.sock"* ]] ||
   fail "step 3's drive is not loadgen open-docs of the reading its binary carries (no -mix) at -multiple 10 on the copy's documents (-docs, -fallback), each socket typing an update a minute: $got"
 ! grep -qF 'drive-x7k2p:/work/open-docs-' "$fake/kubectl.log" || fail "step 3 copied a reading file into the drive's pod: $(grep -F 'drive-x7k2p:/work/open-docs-' "$fake/kubectl.log")"
 jq -e '.mix_file == "open-docs-2026-11-30.json (embedded)"' "$run_dir/steps/pw/phase-rooms/open-docs.json" >/dev/null ||
@@ -269,12 +269,12 @@ grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 15
 
 got=$(grep '^phase-pw ' "$fake/runner-starts") || fail "step 3 started no loadgen run"
 for want in "/work/loadgen run -source mix " " -out /work/steps/pw/phase " " -mix /work/steps/pw/mix-2026-11-30.json " \
-  " -mix-hour peak -rate-multiple 1 -session-multiple 1 " " -duration 5m " " -phase-copies 10 " \
+  " -mix-hour peak -rate-multiple 1 -session-multiple 1 " " -duration 5m " " -phase-copies 10 " " -step-parts webhooks " " -phase-probe /work/phase-run.sock " \
   " -merges-per-day 100 -merge-heads /work/copy/seeded-heads.json -merge-settings /work/copy/delivery-settings.json -github-fake http://github-fake.$ns.svc:9022 "; do
   [[ $got == *"$want"* ]] || fail "step 3's loadgen run lacks '$want': $got"
 done
 got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started no webhook sender"
-[[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -out /work/steps/pw/phase/webhooks.json" ]] ||
+[[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -phase-probe /work/phase-webhooks.sock -out /work/steps/pw/phase/webhooks.json" ]] ||
   fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, on the subscribed pull requests, into the phase's directory: $got"
 got=$(grep '^webhooks-pw ' "$fake/runner-starts") || fail "the window started no webhook sender"
 [[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 150s -rate-multiple 10 -out /work/steps/pw/webhooks.json" ]] ||
@@ -298,9 +298,20 @@ done
 jq -e --slurpfile st "$run_dir/state.json" '.multiple == 10 and .duration == "5m" and .embed_pending == 1500
   and .stub_embed != null and .stub_embed == $st[0].stub_embed
   and [.pods[] | "\(.pod) \(.deployment)"] == ["dispatch-a1 dispatch", "dispatch-a2 dispatch"]
-  and all(.pods[]; ([.scaled_at, .gone_at] | all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))) and .gone_at >= .scaled_at)' \
+  and (.cutoff | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))
+  and all(.pods[]; (.uid | type == "string" and length > 0)
+    and ([.scaled_at, .gone_at] | all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))))
+  and (.cutoff as $cutoff | all(.pods[]; .scaled_at >= $cutoff and .gone_at >= .scaled_at))' \
   "$run_dir/steps/pw/phase.json" >/dev/null ||
-  fail "phase.json does not keep M, T, the target, state.json's stub embedder record and each api and rooms pod's stop, scaled and found gone to the nanosecond: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
+  fail "phase.json does not keep M, T, the target, state.json's stub embedder record, the pre-scale cutoff and each old api/rooms pod's UID and nanosecond stop evidence: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
+jq -e '.clock == {source: "coordinator /proc/uptime CLOCK_BOOTTIME, fixed epoch 2000-01-01", quantum_ns: 10000000}
+  and (.rooms_stopped_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))
+  and (.receipt_probes | keys == ["rooms", "run", "webhooks"]
+    and all(.[]; (.source | length > 0) and (.samples | length > 0)
+      and (.ended_after_ns | test("^[0-9]+$"))
+      and all(.samples[]; (.before_ns | test("^[0-9]+$")) and (.after_ns | test("^[0-9]+$")))))' \
+  "$run_dir/steps/pw/phase.json" >/dev/null ||
+  fail "phase.json lost a causal domain, common BOOTTIME clock or final watermark: $(cat "$run_dir/steps/pw/phase.json")"
 cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
 grep -qF 'background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" ||
   fail "replay-mix does not ship the phase's files and the window sender's record with the step's files"
@@ -395,6 +406,10 @@ run_cluster replay-mix --namespace "$ns" pn --mix "$replay_mix_file" --rate-mult
 grep -qF "replay-mix pn: no webhook sender runs, in the pre-window phase or the window, since the named day holds no delivery to production's listener: the test's day holds no delivery" "$tmp/out" ||
   fail "replay-mix --webhook-no-record did not say why no sender runs: $(grep -F webhook "$tmp/out")"
 ! grep -qE '^webhooks(-phase)?-pn ' "$fake/runner-starts" || fail "replay-mix --webhook-no-record started a webhook sender"
+got=$(grep '^phase-pn ' "$fake/runner-starts") || fail "the phase with no webhook record ran no loadgen run"
+[[ $got != *-step-parts* ]] || fail "a phase with no webhook sender declared a sender report: $got"
+jq -e '.receipt_probes | keys == ["rooms", "run"]' "$run_dir/steps/pn/phase.json" >/dev/null ||
+  fail "a phase with no webhook sender recorded a webhook probe domain"
 got=$(grep '^replay-mix-pn ' "$fake/runner-starts") || fail "the run on a dump's copy ran no loadgen run"
 { [[ $got != *attribution* ]] && ! grep -qF -- '-step /work/steps/pn' "$fake/attribution-passes-runs" 2>/dev/null &&
   ! grep -qF 'replay-mix pn: the run stages' "$tmp/out"; } ||
@@ -418,10 +433,24 @@ pass "with --webhook-no-record no sender runs, in the pre-window phase or the wi
 
 part_prewindow_lost_drive() {
 
-local fake_image rates utc_rates bgbase hook lost
+local fake_image rates utc_rates bgbase hook lost fault
 prewindow_setup
-for lost in gone exit 'done'; do
-  FAKE_RC_FAIL_JOB=background-start-l$lost FAKE_DRIVE_LOST=$lost FAKE_DRIVE_LOST_ON='scale deployment dispatch --replicas 0' run_cluster replay-mix --namespace "$ns" "l$lost" --mix "$replay_mix_file" \
+for lost in gone exit done unknown; do
+  fault=""
+  if [ "$lost" = unknown ]; then
+    # shellcheck disable=SC2016 # expanded by the command under test
+    fault='kube_read() {
+      if [ "${1:-}" = exec ] && [ "${2:-}" = "$DRIVE_POD" ] && [ "${8:-}" = "$DRIVE_STATE_SCRIPT" ] &&
+        [ -f "$FAKE_DIR/drive-lost" ] && [ ! -f "$FAKE_DIR/drive-status-failed" ]; then
+        [ -f "$FAKE_DIR/pods.role.drive.json" ] && [ "$(cat "$FAKE_DIR/drive/work/logs/drive.rc")" = 0 ] || return 99
+        printf "%s\n" "pod alive, drive ended 0, status exec failed" >"$FAKE_DIR/drive-status-failed"
+        return 1
+      fi
+      kube "$@"
+    }'
+  fi
+  FAKE_RC_FAIL_JOB=background-start-l$lost FAKE_DRIVE_LOST=${lost/unknown/done} FAKE_DRIVE_LOST_ON='scale deployment dispatch --replicas 0' \
+    run_cluster_override "$fault" replay-mix --namespace "$ns" "l$lost" --mix "$replay_mix_file" \
     --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 \
     --webhook-no-record "the test's day holds no delivery"
   grep -qF "open-docs l$lost: the drive holds its documents, every socket synced; the load starts" "$tmp/out" ||
@@ -433,10 +462,58 @@ for lost in gone exit 'done'; do
     fail "the run wrote the phase's records, or went on to the window, past a drive lost ($lost) at step 4"
   [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ] ||
     fail "the run stopped at a drive lost ($lost) left the drive's Job: $(cat "$fake/drive-job.log")"
+  if [ "$lost" = unknown ]; then
+    [ "$(cat "$fake/drive-status-failed" 2>/dev/null)" = "pod alive, drive ended 0, status exec failed" ] ||
+      fail "the unknown-state case did not fail its status exec with a live pod and an old zero exit status"
+  fi
 done
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the lost drives' runs exited $RC: $(cat "$tmp/out")"
-pass "the pre-window phase stops the run at step 4, naming why, with no phase.json, no phase-rooms.json, no count of the start and no window, and the drive's Job deleted, when the drive is lost after its full holding line: its pod gone, the drive ended with exit status 1, or ended with its report before its SIGTERM"
+pass "the pre-window phase stops at step 4 with no phase records, start count or window, and deletes the drive's Job, when the holding drive's pod is gone, it ended with exit status 1 or 0, or its final status exec fails while the pod remains alive with an old zero exit status"
+}
+
+part_reuse_copy_ids() {
+
+local reuse_file copy_id injected=$tmp/copy-id-injected checker=$tmp/copy-id-checker fault
+local -a args ids
+reuse_up "$tmp/root-reuse-copy-ids"
+cat >"$checker" <<'CHECKER'
+#!/usr/bin/env bash
+printf '%s\0' "$@" >"$FAKE_DIR/reuse-copy-id-args"
+CHECKER
+chmod +x "$checker"
+# shellcheck disable=SC2016 # expanded by the command under test
+fault='runner_exec() {
+  if [ "${1:-}" = -i ] && [ "${2:-}" = sh ] && [ "${3:-}" = -c ] &&
+    [[ ${4:-} == *"/work/loadgen copy -check-complete "* ]]; then
+    copy_is_ours "the runner pod" || return 1
+    shift
+    local -a cmd=("$@")
+    cmd[2]=${cmd[2]//\/work\/loadgen/$CLUSTER_TEST_COPY_CHECKER}
+    cmd[2]=${cmd[2]//\/work/$FAKE_DIR/runner/work}
+    mkdir -p "$FAKE_DIR/runner/work"
+    "${cmd[@]}"
+  else
+    copy_exec "$RUNNER_POD" runner "the runner pod" "$@"
+  fi
+}'
+ids=("snapshot:20261225" "-snapshot:20261225" "snapshot:$(printf 'x%.0s' {1..160})" $'snapshot:20261225\nsecond-line')
+ids+=("snapshot:20261225 \$(touch $injected)" "snapshot:20261225 ; touch $injected" "snapshot:20261225 \$(touch $injected) \`touch $injected\` ; touch $injected # ' \" \\ * ? [x] \$HOME")
+for copy_id in "${ids[@]}"; do
+  jq -n --arg id "$copy_id" '{schema: 1, copy_id: $id, finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
+  CLUSTER_TEST_COPY_CHECKER=$checker run_cluster_override "$fault" start --namespace "$ns" --reuse-copy "$reuse_file"
+  ((RC == 0)) || fail "start --reuse-copy refused an opaque copy ID: exit $RC: $(cat "$tmp/out")"
+  [ -f "$fake/reuse-copy-id-args" ] || fail "the copy ID never reached the completeness command"
+  mapfile -d '' -t args <"$fake/reuse-copy-id-args"
+  { ((${#args[@]} >= 4)) && [ "${args[0]}" = copy ] && [ "${args[1]}" = -check-complete ] &&
+    [ "${args[-2]}" = -copy-id ] && [ "${args[-1]}" = "$copy_id" ]; } ||
+    fail "the completeness command did not receive the exact copy ID as one data argument: $(printf '<%q> ' "${args[@]}")"
+  [ ! -e "$injected" ] || fail "the completeness shell executed part of the copy ID"
+  cmp -s "$reuse_file" "$fake/runner/work/copy/copy.json" || fail "reuse changed the copy record before staging it"
+done
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after opaque copy IDs exited $RC: $(cat "$tmp/out")"
+pass "start --reuse-copy passes colon, leading-dash, long, multiline and command-shaped copy IDs unchanged to the executed completeness command as one argument, executes none of their contents and stages the unchanged copy record"
 }
 
 part_prewindow_refusals() {
@@ -495,4 +572,154 @@ FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" nf --mix "$replay
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused pre-window runs exited $RC: $(cat "$tmp/out")"
 pass "replay-mix refuses before the step is made each malformed phase or sender flag, a phase on layout all, a sender with no GitHub fake, a pre-window phase on a split copy with no GitHub fake, and a seed's run with no --merges-per-day or no --github-fake"
+}
+
+part_prewindow_stop_pods() {
+
+local d tick fault
+jq -n '{items: [
+  {metadata: {name: "dispatch-old", uid: "00000000-0000-4000-a000-000000000001", labels: {"dispatch-loadtest/deployment": "dispatch"}}},
+  {metadata: {name: "rooms-old", uid: "00000000-0000-4000-a000-000000000002", labels: {"dispatch-loadtest/deployment": "dispatch-rooms"}}}
+]}' >"$fake/stop-old.json"
+jq '.items |= map(.metadata.uid = (if .metadata.name == "dispatch-old" then "00000000-0000-4000-a000-000000000003" else "00000000-0000-4000-a000-000000000004" end))' \
+  "$fake/stop-old.json" >"$fake/stop-replacement.json"
+printf '0\n' >"$fake/stop-clock"
+# shellcheck disable=SC2016 # expanded by the command under test
+fault='dispatch_replicas() { printf "dispatch 1\ndispatch-rooms 1\ndispatch-worker 1\n"; }
+copy_is_ours() { return 0; }
+prewindow_clock_at() {
+  local tick
+  read -r tick <"$FAKE_DIR/stop-clock"
+  tick=$((tick + 1))
+  printf "%s\n" "$tick" >"$FAKE_DIR/stop-clock"
+  printf "2026-12-25T10:00:00.%09dZ\n" "$tick"
+}
+kube() {
+  local d file
+  case ${1:-} in
+    get)
+      d=${4##*dispatch-loadtest/deployment=}
+      file=$FAKE_DIR/stop-old.json
+      if [ -f "$FAKE_DIR/stop-scaled-$d" ]; then
+        if [ "$d" = dispatch ] || [ -f "$FAKE_DIR/stop-polled" ]; then
+          file=$FAKE_DIR/stop-replacement.json
+        fi
+      fi
+      jq --arg d "$d" ".items |= map(select(.metadata.labels[\"dispatch-loadtest/deployment\"] == \$d))" "$file"
+      ;;
+    scale)
+      printf "%s %s\n" "$3" "$(cat "$FAKE_DIR/stop-clock")" >>"$FAKE_DIR/stop-scales"
+      : >"$FAKE_DIR/stop-scaled-$3"
+      kubectl -n "$NS" "$@" >/dev/null
+      ;;
+    *) return 98 ;;
+  esac
+}
+sleep() { : >"$FAKE_DIR/stop-polled"; }
+scale_to() { printf "%s %s\n" "$1" "$2" >>"$FAKE_DIR/stop-restored"; }
+main() {
+  RUN=lt-20261225t100000-abcd
+  NS=$FAKE_NS
+  replay_phase_stop_pods uid-fixture >"$FAKE_DIR/stop-result.json"
+}'
+run_cluster_override "$fault"
+((RC == 0)) || fail "step 4 did not recognize old UIDs gone behind same-name replacements: $(cat "$tmp/out")"
+jq -e '.cutoff == "2026-12-25T10:00:00.000000001Z"
+  and [.pods[] | [.pod, .uid, .deployment, .gone_at]] == [
+    ["dispatch-old", "00000000-0000-4000-a000-000000000001", "dispatch", "2026-12-25T10:00:00.000000003Z"],
+    ["rooms-old", "00000000-0000-4000-a000-000000000002", "dispatch-rooms", "2026-12-25T10:00:00.000000004Z"]]' \
+  "$fake/stop-result.json" >/dev/null ||
+  fail "step 4 lost the pre-scale cutoff or old UIDs, or waited on a replacement name: $(cat "$fake/stop-result.json")"
+while read -r d tick; do
+  jq -e --arg d "$d" --arg t "$(printf '2026-12-25T10:00:00.%09dZ' "$tick")" \
+    '.pods[] | select(.deployment == $d) | .scaled_at == $t' "$fake/stop-result.json" >/dev/null ||
+    fail "step 4 captured $d scaled_at after its scale invocation"
+done <"$fake/stop-scales"
+[ "$(sort "$fake/stop-restored")" = $'dispatch 1\ndispatch-rooms 1' ] ||
+  fail "step 4 did not restore both deployments after the old UIDs disappeared"
+jq 'del(.items[1].metadata.uid)' "$fake/stop-old.json" >"$fake/stop-missing-uid.json"
+mv -- "$fake/stop-missing-uid.json" "$fake/stop-old.json"
+rm -f -- "$fake/stop-scaled-dispatch" "$fake/stop-scaled-dispatch-rooms" "$fake/stop-scales" "$fake/stop-restored"
+run_cluster_override "$fault"
+{ ((RC != 0)) && [ ! -e "$fake/stop-scales" ] && [ ! -e "$fake/stop-restored" ] &&
+  grep -qF "deployment dispatch-rooms listed pod 'rooms-old' without a valid pod name and UID before step 4" "$tmp/out"; } ||
+  fail "step 4 did not refuse a missing old-pod UID before scaling: exit $RC: $(cat "$tmp/out")"
+pass "step 4 records a common pre-scale cutoff and each scale invocation timestamp, follows old pod UIDs through same-name replacements, waits for a surviving old UID, restores both deployments and refuses a missing UID before scaling"
+}
+
+part_prewindow_receipt_clocks() {
+
+local fault tool=$tmp/phase-probe-bin before after previous=0 err
+mkdir -p "$tool"
+cat >"$tool/kubectl" <<'PROBE'
+#!/usr/bin/env bash
+printf . >>"$FAKE_DIR/kubectl-count"
+[ "$1" = -n ] && [ "$2" = "$FAKE_NS" ] || printf '%s\n' "$*" >>"$FAKE_DIR/kubectl-no-ns.log"
+printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
+case ${*: -1} in
+  /work/phase-run.sock)
+    n=0
+    while IFS= read -r line; do
+      n=$((n + 1))
+      if [ "$n" = 1 ]; then
+        printf 'error socket not ready\n'
+      elif [ -f "$FAKE_DIR/probe-ended" ]; then
+        printf '18446744073709551615\n'
+      else
+        printf '2\n'
+      fi
+    done
+    ;;
+  /work/phase-webhooks.sock) exit 1 ;;
+  *) exit 98 ;;
+esac
+PROBE
+chmod +x "$tool/kubectl"
+# shellcheck disable=SC2016 # expanded by the command under test
+fault='main() {
+  NS=$FAKE_NS
+  copy_exec() { printf "%s\n" "$*" >>"$FAKE_DIR/probe-stale-removals"; }
+  PREWINDOW_PROBES_DIR=$FAKE_DIR/probe-evidence
+  PREWINDOW_PROBE_SECONDS=0.01
+  PATH=$CLUSTER_TEST_PROBE_BIN:$PATH
+  trap prewindow_probe_abort EXIT
+  prewindow_uptime_ns 123.45 >"$FAKE_DIR/probe-clock-value"
+  if prewindow_uptime_ns 123.x >"$FAKE_DIR/probe-clock-invalid"; then return 97; fi
+  prewindow_probe_start run runner-probe runner /work/phase-run.sock
+  local deadline=$((EPOCHSECONDS + 5))
+  until [ "$(wc -l <"$PREWINDOW_PROBES_DIR/run.samples")" -ge 2 ]; do
+    ((EPOCHSECONDS < deadline)) || return 96
+    sleep 0.01
+  done
+  : >"$FAKE_DIR/probe-ended"
+  prewindow_probe_ended run
+  prewindow_probe_finish run
+  prewindow_probe_start webhooks runner-probe runner /work/phase-webhooks.sock
+  prewindow_probe_finish webhooks
+  prewindow_probe_records >"$FAKE_DIR/probe-result.json"
+  ((${#PREWINDOW_PROBE_PIDS[@]} == 0))
+}'
+CLUSTER_TEST_PROBE_BIN=$tool run_cluster_override "$fault"
+((RC == 0)) || fail "causal receipt probe capture failed or left a sampler: $(cat "$tmp/out")"
+grep -qF -- 'rm -f -- /work/phase-run.sock /work/phase-run.sock.final' "$fake/probe-stale-removals" ||
+  fail "the causal probe did not remove the previous socket and final count before its first sample"
+[ "$(cat "$fake/probe-clock-value")" = 946684923450000000 ] ||
+  fail "BOOTTIME centiseconds were not mapped exactly to the fixed epoch"
+jq -e '.run.samples[0].events == 0 and .run.samples[0].error == "error socket not ready"
+  and .run.samples[-1].error == null
+  and (.run.ended_after_ns | test("^[0-9]+$"))
+  and (.webhooks.samples | length == 1)
+  and .webhooks.samples[0].events == 0 and (.webhooks.samples[0].error | length > 0)' \
+  "$fake/probe-result.json" >/dev/null ||
+  fail "causal probes lost initial errors, final sample or broken-stream evidence: $(cat "$fake/probe-result.json")"
+grep -qF -- '"events":18446744073709551615' "$fake/probe-result.json" ||
+  fail "the causal probe rounded a uint64 event count through jq"
+while IFS=$'\t' read -r before after err; do
+  [[ $before =~ ^[0-9]+$ && $after =~ ^[0-9]+$ ]] ||
+    fail "a causal count has no coordinator bracket"
+  ((before >= previous && after >= before && before % 10000000 == 0 && after % 10000000 == 0)) ||
+    fail "the causal probe bracket is unordered or not a BOOTTIME centisecond floor: $before $after"
+  previous=$after
+done < <(jq -r '.run.samples[] | [.before_ns, .after_ns, (.error // "")] | @tsv' "$fake/probe-result.json")
+pass "causal phase probes keep socket-start and broken-stream errors, bracket counts in one BOOTTIME domain, preserve uint64 counts exactly, take a final process-ended sample and reap samplers"
 }

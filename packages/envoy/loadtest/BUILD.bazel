@@ -44,6 +44,7 @@ go_library(
         "codepaths.go",
         "copy.go",
         "copy_census.go",
+        "copy_checkpoint.go",
         "copy_cmd.go",
         "copy_complete.go",
         "copy_guard.go",
@@ -139,6 +140,7 @@ go_library(
         "pgpoll.go",
         "pgstats.go",
         "pgwire.go",
+        "phase_receipts.go",
         "plandocs.go",
         "podcpu.go",
         "pr_subscribers.go",
@@ -191,6 +193,7 @@ go_library(
         "seed_polls_check.go",
         "seed_polls_write.go",
         "seedfinish.go",
+        "sender_transport.go",
         "server_latency.go",
         "sessions.go",
         "sizing.go",
@@ -419,6 +422,7 @@ go_test(
         "opendocs_series_test.go",
         "pgpoll_test.go",
         "pgstats_test.go",
+        "phase_receipts_test.go",
         "podcpu_test.go",
         "pr_subscribers_test.go",
         "prodlatency_test.go",
@@ -482,6 +486,7 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -512,6 +517,7 @@ go_test(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_reearth_ygo//encoding",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
     ],
@@ -719,6 +725,7 @@ go_test(
 )
 
 # gazelle:exclude copy_census_test.go
+# gazelle:exclude copy_checkpoint_test.go
 # gazelle:exclude copy_kept_test.go
 # gazelle:exclude copy_owned_test.go
 # gazelle:exclude copy_private_text_test.go
@@ -731,6 +738,7 @@ go_test(
     size = "small",
     srcs = [
         "copy_census_test.go",
+        "copy_checkpoint_test.go",
         "copy_dump_test.go",
         "copy_kept_test.go",
         "copy_owned_test.go",
@@ -769,6 +777,7 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -949,6 +958,7 @@ go_test(
 )
 
 # gazelle:exclude delivery_settings_test.go
+# gazelle:exclude copy_protocol_test.go
 # gazelle:exclude families_test.go
 # gazelle:exclude isolated_database_test.go
 # gazelle:exclude locked_buffer_test.go
@@ -963,8 +973,12 @@ go_test(
 # gazelle:exclude mix_open_writes_test.go
 # gazelle:exclude mix_plan_messages_test.go
 # gazelle:exclude mix_plan_test.go
+# gazelle:exclude mix_population_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
+# gazelle:exclude mix_target_identity_test.go
+# gazelle:exclude sender_dispatch_test.go
+# gazelle:exclude sender_transport_test.go
 # gazelle:exclude seed_test.go
 # gazelle:exclude server_routes_test.go
 # keep
@@ -973,6 +987,7 @@ go_test(
     size = "small",
     srcs = [
         "api_transport_test.go",
+        "copy_protocol_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "delivery_settings_test.go",
@@ -993,10 +1008,14 @@ go_test(
         "mix_phase_replicas_test.go",
         "mix_plan_messages_test.go",
         "mix_plan_test.go",
+        "mix_population_test.go",
         "mix_replay_test.go",
+        "mix_target_identity_test.go",
         "mix_targets_test.go",
         "oidc_subjects_test.go",
         "seed_test.go",
+        "sender_dispatch_test.go",
+        "sender_transport_test.go",
         "server_routes_test.go",
         "testmain_test.go",
         "version_delta_test.go",
@@ -1026,12 +1045,16 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/routes",
@@ -1043,6 +1066,7 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",

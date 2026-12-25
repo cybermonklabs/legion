@@ -54,9 +54,11 @@ func TestThePhasesCopiesWriteTheReplicasOfOneItem(t *testing.T) {
 	}
 	plans := write("PUT /api/v1/issues/{key}/plans/{id}", issues, ids)
 	plans.Statuses = map[string]float64{"2xx": 1, "4xx": 1}
+	dismiss := write("POST " + dismissals)
+	dismiss.CallerKinds = map[string]float64{mixPersonKind: dismiss.RequestsPerDay}
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
 		plans, write("PUT /api/v1/issues/{key}/steps/{id}", issues, ids),
-		write("POST /api/v1/issues/{key}/claim", issues), write("POST "+approvals, ids), write("POST " + dismissals)}}
+		write("POST /api/v1/issues/{key}/claim", issues), write("POST "+approvals, ids), dismiss}}
 	spans := rec.projectSpans()
 	sourceOf := func(key string) (string, int) {
 		project, number, err := splitIssueKey(key)

@@ -77,6 +77,7 @@ type editorStats struct {
 	relayMs         []float64
 	markers         int
 	markerRelayMs   map[int64][]float64
+	receipts        *phaseReceiptCollector
 }
 
 func newEditorStats() *editorStats {
@@ -121,6 +122,7 @@ type editorConn struct {
 	ydoc    *crdt.Doc
 	client  crdt.ClientID
 	process string
+	writer  string
 	ended   chan struct{}
 
 	writes sync.Mutex
@@ -139,6 +141,7 @@ type editorConn struct {
 type ackWait struct {
 	update   bool
 	inWindow bool
+	receipt  uint64
 }
 
 type sentUpdate struct {
@@ -171,7 +174,11 @@ func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st 
 		return nil, &connectError{reason: reason, err: err}
 	}
 	ydoc := crdt.New()
-	c := &editorConn{doc: d, stats: st, ws: ws, ydoc: ydoc, client: ydoc.ClientID(), process: resp.Header.Get("X-Dispatch-Process"), ended: make(chan struct{}), cursors: map[*editorConn]int{}}
+	c := &editorConn{doc: d, stats: st, ws: ws, ydoc: ydoc, client: ydoc.ClientID(), process: resp.Header.Get("X-Dispatch-Process"),
+		ended: make(chan struct{}), cursors: map[*editorConn]int{}}
+	if st.receipts != nil {
+		c.writer = "editor:" + login + ":" + d.artifactID
+	}
 	go c.read()
 	auth := encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarUint(hocuspocusAuthToken)
@@ -192,13 +199,20 @@ func (c *editorConn) write(tag uint64, payload []byte, ack *ackWait) error {
 	frame := hocuspocusFrame(c.doc.artifactID, tag, payload)
 	c.writes.Lock()
 	defer c.writes.Unlock()
+	_ = c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if ack != nil {
+		if c.stats.receipts != nil {
+			ack.receipt = c.stats.receipts.begin(c.writer, "websocket", c.process, c.doc.artifactID, time.Now())
+		}
 		c.ackMu.Lock()
 		c.acks = append(c.acks, *ack)
 		c.ackMu.Unlock()
 	}
-	_ = c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return c.ws.WriteMessage(gws.BinaryMessage, frame)
+	err := c.ws.WriteMessage(gws.BinaryMessage, frame)
+	if ack != nil && ack.receipt != 0 {
+		c.stats.receipts.finish(ack.receipt, time.Now(), err)
+	}
+	return err
 }
 
 func (c *editorConn) close() {
@@ -288,12 +302,18 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		if err != nil {
 			return err
 		}
+		if applied > 1 {
+			return fmt.Errorf("invalid sync status %d", applied)
+		}
 		c.ackMu.Lock()
 		var w ackWait
 		if len(c.acks) > 0 {
 			w, c.acks = c.acks[0], c.acks[1:]
 		}
 		c.ackMu.Unlock()
+		if w.receipt != 0 {
+			c.stats.receipts.received(w.receipt, at)
+		}
 		if w.update && w.inWindow {
 			c.stats.add(func(s *editorStats) {
 				if applied == 1 {
@@ -588,33 +608,34 @@ func (st *step) planEditor(i int, fn func(at time.Time, in bool, word string) bo
 }
 
 type editorsSummary struct {
-	Editors                          int              `json:"editors"`
-	RatePerEditor                    float64          `json:"rate_per_editor"`
-	Docs                             int              `json:"docs"`
-	SingleEditorDocs                 []string         `json:"single_editor_docs"`
-	TargetPerS                       float64          `json:"target_per_s"`
-	Sent                             int              `json:"sent"`
-	SentPerS                         float64          `json:"sent_per_s"`
-	Acknowledged                     int              `json:"acknowledged"`
-	Refused                          int              `json:"refused"`
-	NotSent                          map[string]int   `json:"not_sent"`
-	Connects                         int              `json:"connects"`
-	ConnectFailures                  map[string]int   `json:"connect_failures"`
-	ReadOnlyConnections              int              `json:"readonly_connections"`
-	AuthDenied                       int              `json:"auth_denied"`
-	Closes                           map[string]int   `json:"closes"`
-	RelayMs                          stat             `json:"relay_ms"`
-	Markers                          int              `json:"markers"`
-	MarkersFound                     int              `json:"markers_found"`
-	DurableMs                        stat             `json:"durable_ms"`
-	DurableNote                      string           `json:"durable_note,omitempty"`
-	PairedMarkers                    int              `json:"paired_markers"`
-	DeliveryOverStoreMs              stat             `json:"delivery_over_store_ms"`
-	MarkerPairs                      []markerPair     `json:"marker_pairs,omitempty"`
-	MarkerDeliveries                 []markerDelivery `json:"marker_deliveries,omitempty"`
-	MarkersDeliveredNotFound         int              `json:"markers_delivered_not_found"`
-	MarkersDeliveryUnknownNotFound   int              `json:"markers_delivery_unknown_not_found"`
-	MarkersNeitherStoredNorDelivered int              `json:"markers_neither_stored_nor_delivered"`
+	Editors                          int                 `json:"editors"`
+	RatePerEditor                    float64             `json:"rate_per_editor"`
+	Docs                             int                 `json:"docs"`
+	SingleEditorDocs                 []string            `json:"single_editor_docs"`
+	TargetPerS                       float64             `json:"target_per_s"`
+	Sent                             int                 `json:"sent"`
+	SentPerS                         float64             `json:"sent_per_s"`
+	Acknowledged                     int                 `json:"acknowledged"`
+	Refused                          int                 `json:"refused"`
+	NotSent                          map[string]int      `json:"not_sent"`
+	Connects                         int                 `json:"connects"`
+	ConnectFailures                  map[string]int      `json:"connect_failures"`
+	ReadOnlyConnections              int                 `json:"readonly_connections"`
+	AuthDenied                       int                 `json:"auth_denied"`
+	Closes                           map[string]int      `json:"closes"`
+	RelayMs                          stat                `json:"relay_ms"`
+	Markers                          int                 `json:"markers"`
+	MarkersFound                     int                 `json:"markers_found"`
+	DurableMs                        stat                `json:"durable_ms"`
+	DurableNote                      string              `json:"durable_note,omitempty"`
+	PairedMarkers                    int                 `json:"paired_markers"`
+	DeliveryOverStoreMs              stat                `json:"delivery_over_store_ms"`
+	MarkerPairs                      []markerPair        `json:"marker_pairs,omitempty"`
+	MarkerDeliveries                 []markerDelivery    `json:"marker_deliveries,omitempty"`
+	MarkersDeliveredNotFound         int                 `json:"markers_delivered_not_found"`
+	MarkersDeliveryUnknownNotFound   int                 `json:"markers_delivery_unknown_not_found"`
+	MarkersNeitherStoredNorDelivered int                 `json:"markers_neither_stored_nor_delivered"`
+	PhaseReceipts                    *phaseReceiptLedger `json:"phase_receipts,omitempty"`
 }
 
 type markerPair struct {
@@ -686,6 +707,10 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 		TargetPerS: float64(w.cfg.editors) * w.cfg.rate, Sent: s.sent, Acknowledged: s.acked, Refused: s.refused,
 		NotSent: s.notSent, Connects: s.connects, ConnectFailures: s.connectFailures, ReadOnlyConnections: s.readOnly,
 		AuthDenied: s.denied, Closes: s.closes, RelayMs: mkStat(s.relayMs), Markers: s.markers,
+	}
+	if s.receipts != nil {
+		receipts := s.receipts.snapshot()
+		out.PhaseReceipts = &receipts
 	}
 	if durationS > 0 {
 		out.SentPerS = float64(s.sent) / durationS

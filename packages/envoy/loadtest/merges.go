@@ -39,22 +39,23 @@ const mergeActor = "loadgen-merges"
 var mergeLabels = []string{"non-task"}
 
 type mergesRecord struct {
-	PerDay        float64    `json:"merges_per_day"`
-	Seed          uint64     `json:"seed"`
-	Repo          string     `json:"repo"`
-	WorkflowPath  string     `json:"workflow_path"`
-	SettingsGiven bool       `json:"settings_given,omitempty"`
-	OpenHeads     int        `json:"open_heads"`
-	Views         int        `json:"views"`
-	ViewsAnswered int64      `json:"views_answered"`
-	Merges        int        `json:"merges"`
-	Copies        int        `json:"copies,omitempty"`
-	Envelopes     int        `json:"envelopes"`
-	Acked         int        `json:"acked"`
-	Duplicates    int        `json:"duplicates"`
-	Unacked       int        `json:"unacked"`
-	FirstError    string     `json:"first_error,omitempty"`
-	LastSent      *time.Time `json:"last_sent,omitempty"`
+	PerDay        float64             `json:"merges_per_day"`
+	Seed          uint64              `json:"seed"`
+	Repo          string              `json:"repo"`
+	WorkflowPath  string              `json:"workflow_path"`
+	SettingsGiven bool                `json:"settings_given,omitempty"`
+	OpenHeads     int                 `json:"open_heads"`
+	Views         int                 `json:"views"`
+	ViewsAnswered int64               `json:"views_answered"`
+	Merges        int                 `json:"merges"`
+	Copies        int                 `json:"copies,omitempty"`
+	Envelopes     int                 `json:"envelopes"`
+	Acked         int                 `json:"acked"`
+	Duplicates    int                 `json:"duplicates"`
+	Unacked       int                 `json:"unacked"`
+	FirstError    string              `json:"first_error,omitempty"`
+	LastSent      *time.Time          `json:"last_sent,omitempty"`
+	PhaseReceipts *phaseReceiptLedger `json:"phase_receipts,omitempty"`
 }
 
 func mergeArrivals(r *rand.Rand, perDay float64, from, to time.Time) []time.Time {
@@ -166,10 +167,12 @@ type mergesDriver struct {
 	heads         []prHead
 	authors       []string
 	tell          func(context.Context, githubfake.Merge) error
+	lastSent      func() *time.Time
 	copies        int
 	replicas      [][]prHead
 	publish       func(*nats.Msg) (nats.PubAckFuture, error)
 	ackWait       time.Duration
+	receipts      *phaseReceiptCollector
 }
 
 func (d *mergesDriver) mergesOf(n int, at time.Time, run int64) []mergeOf {
@@ -194,17 +197,46 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 			rec.FirstError = err.Error()
 		}
 	}
-	var futures []nats.PubAckFuture
+	type pendingPublication struct {
+		future  nats.PubAckFuture
+		receipt uint64
+	}
+	var futures []pendingPublication
+	finishReceipt := func(id uint64, err error) {
+		if id == 0 {
+			return
+		}
+		if err == nil {
+			err = errors.New("consumer not observed")
+		}
+		d.receipts.finish(id, time.Now().UTC(), err)
+	}
 	for n, at := range mergeArrivals(rand.New(rand.NewPCG(d.seed, 0)), d.perDay, from, to) {
 		if !sleep(ctx, at) {
 			break
 		}
-		for _, merge := range d.mergesOf(n, at, from.Unix()) {
-			envelopes := mergeEnvelopes(merge)
-			if err := d.tell(ctx, merge.told()); err != nil {
+		merges := d.mergesOf(n, at, from.Unix())
+		type notification struct {
+			merge mergeOf
+			err   error
+		}
+		completed := make(chan notification, len(merges))
+		if len(merges) == 1 {
+			completed <- notification{merge: merges[0], err: d.tell(ctx, merges[0].told())}
+		} else {
+			for _, merge := range merges {
+				go func() {
+					completed <- notification{merge: merge, err: d.tell(ctx, merge.told())}
+				}()
+			}
+		}
+		for range merges {
+			told := <-completed
+			envelopes := mergeEnvelopes(told.merge)
+			if told.err != nil {
 				for range envelopes {
 					rec.Envelopes++
-					fail(err)
+					fail(told.err)
 				}
 				continue
 			}
@@ -216,21 +248,26 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 					fail(err)
 					continue
 				}
-				sent := time.Now()
+				var receiptID uint64
+				if d.receipts != nil {
+					receiptID = d.receipts.begin("merges", "nats", "", m.msgID, time.Now().UTC())
+				}
 				future, err := d.publish(msg)
 				if err != nil {
+					finishReceipt(receiptID, err)
 					fail(err)
 					continue
 				}
-				rec.LastSent = &sent
-				futures = append(futures, future)
+				futures = append(futures, pendingPublication{future: future, receipt: receiptID})
 			}
 		}
 	}
 	deadline := time.NewTimer(d.ackWait)
 	defer deadline.Stop()
 	var late error
-	for _, f := range futures {
+	for _, pending := range futures {
+		f := pending.future
+		var receiptErr error
 		if late != nil {
 			select {
 			case ack := <-f.Ok():
@@ -240,9 +277,12 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 				}
 			case err := <-f.Err():
 				fail(err)
+				receiptErr = err
 			default:
 				fail(late)
+				receiptErr = late
 			}
+			finishReceipt(pending.receipt, receiptErr)
 			continue
 		}
 		select {
@@ -253,13 +293,24 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 			}
 		case err := <-f.Err():
 			fail(err)
+			receiptErr = err
 		case <-deadline.C:
 			late = fmt.Errorf("no acknowledgement within %s", d.ackWait)
 			fail(late)
+			receiptErr = late
 		case <-ctx.Done():
 			late = fmt.Errorf("no acknowledgement before the run ended: %w", ctx.Err())
 			fail(late)
+			receiptErr = late
 		}
+		finishReceipt(pending.receipt, receiptErr)
+	}
+	if d.lastSent != nil {
+		rec.LastSent = d.lastSent()
+	}
+	if d.receipts != nil {
+		ledger := d.receipts.snapshot()
+		rec.PhaseReceipts = &ledger
 	}
 	return rec
 }
@@ -389,17 +440,22 @@ func openDeliveryViews(ctx context.Context, dispatch, repo string, n int, start 
 	return v, nil
 }
 
-func jetStreamPublisher(url string) (func(*nats.Msg) (nats.PubAckFuture, error), func(), error) {
-	nc, err := nats.Connect(url, nats.Name("loadgen-merges"), nats.MaxReconnects(-1))
+func jetStreamPublisher(url string, options ...nats.Option) (func(*nats.Msg) (nats.PubAckFuture, error), func() *time.Time, func(), error) {
+	trace := &publicationTrace{}
+	opts, err := publicationOptions(url, trace, append([]nats.Option{nats.Name("loadgen-merges"), nats.MaxReconnects(-1)}, options...))
 	if err != nil {
-		return nil, nil, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+		return nil, nil, nil, fmt.Errorf("nats options: %w", natsconn.ConnectionError(err))
+	}
+	nc, err := opts.Connect()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
 	}
 	js, err := nc.JetStream(nats.PublishAsyncMaxPending(1024))
 	if err != nil {
 		nc.Close()
-		return nil, nil, fmt.Errorf("jetstream: %w", err)
+		return nil, nil, nil, fmt.Errorf("jetstream: %w", err)
 	}
-	return func(msg *nats.Msg) (nats.PubAckFuture, error) { return js.PublishMsgAsync(msg) }, nc.Close, nil
+	return func(msg *nats.Msg) (nats.PubAckFuture, error) { return js.PublishMsgAsync(msg) }, trace.lastSent, nc.Close, nil
 }
 
 type mergesConfig struct {
@@ -411,12 +467,13 @@ type mergesConfig struct {
 }
 
 type mergesRun struct {
-	driver   *mergesDriver
-	views    *deliveryViews
-	count    int
-	record   chan mergesRecord
-	endViews context.CancelFunc
-	close    func()
+	driver      *mergesDriver
+	views       *deliveryViews
+	count       int
+	record      chan mergesRecord
+	endViews    context.CancelFunc
+	close       func()
+	tailReceipt uint64
 }
 
 func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
@@ -430,7 +487,13 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 	if len(heads) == 0 {
 		return nil, fmt.Errorf("-merge-heads %s holds no open head of %s, the deploy repository: the driver would have no pull request to merge", cfg.headsPath, repo)
 	}
-	publish, closeNATS, err := jetStreamPublisher(st.cfg.ep.nats)
+	var receipts *phaseReceiptCollector
+	var tailReceipt uint64
+	if st.mix != nil && st.mix.setup.opt.phaseCopies > 0 {
+		receipts = newPhaseReceiptCollector("run")
+		tailReceipt = receipts.begin("merges", "nats", "", "publisher-tail", time.Now().UTC())
+	}
+	publish, lastSent, closeNATS, err := jetStreamPublisher(st.cfg.ep.nats)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +503,7 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 	}
 	driver := &mergesDriver{
 		perDay: cfg.perDay, seed: uint64(st.cfg.rngSeed), workflowPath: settings.DeployWorkflowPath, settingsGiven: cfg.settingsGiven,
-		heads: heads, authors: settings.PopulationAuthors, tell: tell, publish: publish, ackWait: mergeAckWait,
+		heads: heads, authors: settings.PopulationAuthors, tell: tell, publish: publish, lastSent: lastSent, ackWait: mergeAckWait, receipts: receipts,
 	}
 	if st.mix != nil && st.mix.setup.opt.phaseCopies > 0 {
 		copies := st.mix.setup.opt.phaseCopies
@@ -460,7 +523,7 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 	st.lg.Printf("merges: %g a day of %s's %d open heads by %d population authors, deploy workflow %s, %d delivery views, %d copies of each", cfg.perDay, repo, len(heads), len(settings.PopulationAuthors), settings.DeployWorkflowPath, cfg.views, driver.copies)
 	return &mergesRun{
 		driver: driver,
-		views:  views, count: cfg.views, record: make(chan mergesRecord, 1), endViews: endViews, close: closeNATS,
+		views:  views, count: cfg.views, record: make(chan mergesRecord, 1), endViews: endViews, close: closeNATS, tailReceipt: tailReceipt,
 	}, nil
 }
 
@@ -470,6 +533,17 @@ func (m *mergesRun) publish(ctx context.Context, from, to time.Time) {
 
 func (m *mergesRun) finish(out string, lg *log.Logger) {
 	rec := <-m.record
+	m.close()
+	if m.driver.receipts != nil {
+		if m.tailReceipt != 0 {
+			m.driver.receipts.finish(m.tailReceipt, time.Now().UTC(), errors.New("consumer not observed"))
+		}
+		ledger := m.driver.receipts.snapshot()
+		rec.PhaseReceipts = &ledger
+	}
+	if m.driver.lastSent != nil {
+		rec.LastSent = m.driver.lastSent()
+	}
 	rec.Views, rec.ViewsAnswered = m.count, m.views.answered.Load()
 	if rec.Unacked > 0 {
 		lg.Printf("merges: %d of %d envelopes were not acknowledged: %s", rec.Unacked, rec.Envelopes, rec.FirstError)

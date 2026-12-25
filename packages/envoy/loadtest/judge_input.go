@@ -438,7 +438,7 @@ func plannedFamiliesAndRouteDaily(rec *mixRecord) ([]routeClass, map[string]int6
 	}
 	if rec != nil {
 		for _, e := range rec.Entries {
-			if e.PerSecond > 0 {
+			if e.PerSecond > 0 || e.RequestsPerDay > 0 {
 				sent(e.Method, e.Route, e.Family, e.Kind, e.RequestsPerDay)
 			}
 		}
