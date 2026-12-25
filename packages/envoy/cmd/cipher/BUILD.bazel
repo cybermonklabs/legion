@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags moto
 # gazelle:build_tags onepasswordlive
+# legion:vet_tags_off onepasswordlive
 # gazelle:exclude modules_test.go
 
 # keep

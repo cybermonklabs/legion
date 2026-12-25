@@ -1,3 +1,5 @@
+# gazelle:build_tags legion_move_fixture
+# gazelle:build_tags legion_prepush_fixture
 # gazelle:exclude move_fixture.go
 # gazelle:exclude prepush_fixture.go
 
