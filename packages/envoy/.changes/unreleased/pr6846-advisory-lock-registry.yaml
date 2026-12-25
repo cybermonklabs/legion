@@ -79,8 +79,8 @@ body: |-
   that the registry does not list, on a listed cycle that no longer occurs, and on an edge against
   the published order.
   A project document's settlement no longer waits for the project's copied-asks lock while it
-  holds the document's room, where an ask's block write, which takes that lock before the rooms
-  of its copies' documents, could deadlock with it: under the room it tries the lock, and when
+  holds the document's room, which ran against the published order: project-copies comes before
+  document-room, as an ask's block write takes them. Under the room it now tries the lock, and when
   another transaction holds it, the settlement runs again, taking the lock after the document's
   owner lock and before the room and holding it to its commit. A refused settlement that had
   already given the room's blocks their ids commits those ids alone first, so the room keeps them
