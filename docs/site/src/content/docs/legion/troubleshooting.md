@@ -2635,7 +2635,14 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   listing shows behind their log, and the hold poller releases them on the consumer's own count
   (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
   both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early.
+  root can be released a moment early. `read the oldest waiting message: the read of the oldest
+  waiting message would start at …, below the read floor …` is not a fault: the consumer's first
+  waiting message lies below the read floor (the stream's newest 4 hours and newest 300 MB), where
+  the daemon sends no read that names a subject, since nats-server would walk every block from
+  there to the next match under the stream's read lock. `waiting` and `stalled` still stand; a
+  GitHub consumer in that state reads as not caught up, so the boot's read of pull requests waits
+  for its 30-minute bound and then reads anyway (WARN `the GitHub backlog was not caught up;
+  reading anyway` with `below_read_floor=true`).
 
 While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
 timer. The daemon's read of an issue's pull request
