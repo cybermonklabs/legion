@@ -1347,16 +1347,16 @@ func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string
 	}
 	forms := contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))
 	none := state.lastSeq + 1
-	first := none
+	first, found := none, false
 	for _, subject := range forms {
 		switch stored, err := s.client.NextStoredMessageAbove(ctx, floor, subject, floor.Seq); {
 		case err == nil:
-			first = min(first, stored.Sequence)
+			first, found = min(first, stored.Sequence), true
 		case !errors.Is(err, nats.ErrMsgNotFound):
 			return 0, err
 		}
 	}
-	if first != none || floor.Seq <= max(floor.First, 1) {
+	if found || floor.Seq <= max(floor.First, 1) {
 		return first, nil
 	}
 	held, err := s.client.subjectMessages(ctx, forms)
