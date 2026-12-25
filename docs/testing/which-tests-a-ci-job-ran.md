@@ -16,7 +16,8 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the last Bazel invocation.
 The `ci` job publishes it for pull requests and merge-bot staging pushes, and `main-cache` publishes it for pushes to `main`.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
-A job killed before it can upload anything has no record; an absent artifact is not an empty failure list.
+A job killed before it can upload anything has no record.
+An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
 
 Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
 For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`.
@@ -37,6 +38,8 @@ A timeout in `build` reports `tests_judged: 0` because the test command did not 
 `test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
 Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.
 `case_evidence` distinguishes `framework_retry`, `case_failure`, `all_cases_skipped`, `no_cases`, `missing_xml`, `unreadable_xml` and `reported_cases`.
+When configurations share the same attempt numbers, the collector separates their reports by configuration; use `xml_path` to locate the report.
+An XML file over 16 MiB or one that declares a document type is `unreadable_xml`.
 `reported_cases` does not prove an uncached first-attempt pass; a reporter can omit retry history.
 
 The same reader accepts a gate partition's event file and independently observed Bazel exit:

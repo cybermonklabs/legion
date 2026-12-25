@@ -14,6 +14,7 @@ JUDGED_TESTS = TEST_FAILURES | {'PASSED', 'FLAKY'}
 BUILD_STATUS = 'FAILED_TO_BUILD'
 RETRY_TAGS = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
 CASE_TAGS = RETRY_TAGS | {'failure', 'error', 'skipped'}
+MAX_XML_BYTES = 16 << 20
 
 
 @dataclass
@@ -94,11 +95,20 @@ def read_events(path, command, exit_code, head_sha):
     return evidence
 
 
+class ReportTree(ET.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ValueError('test reports cannot declare a document type')
+
+
 def case_evidence(path):
     if path is None:
         return 'missing_xml', []
     try:
-        root = ET.parse(path).getroot()
+        with path.open('rb') as source:
+            xml = source.read(MAX_XML_BYTES + 1)
+        if len(xml) > MAX_XML_BYTES:
+            return 'unreadable_xml', []
+        root = ET.fromstring(xml, parser=ET.XMLParser(target=ReportTree()))
     except FileNotFoundError:
         return 'missing_xml', []
     except (OSError, ET.ParseError, ValueError, LookupError):

@@ -136,6 +136,7 @@ class FailedTargets(unittest.TestCase):
             'file:///skipped.xml': ('saved-skip.xml', '<testsuite><testcase name="case"><skipped/></testcase></testsuite>'),
             'file:///broken.xml': ('saved-broken.xml', '<testsuite>'),
             'file:///missing.xml': None,
+            'file:///doctype.xml': ('saved-doctype.xml', '<!DOCTYPE testsuite [<!ENTITY text "case">]><testsuite><testcase name="&text;"/></testsuite>'),
         }
         for n, uri in enumerate(reports, start=1):
             coordinate = {'label': '//demo:suite', 'configuration': {'id': 'cfg'}, 'run': 2, 'shard': n, 'attempt': 3}
@@ -147,7 +148,7 @@ class FailedTargets(unittest.TestCase):
         record = self.record('test', 'exited', 0, events, reports=reports)
         self.assertEqual(record['failed_targets'], [])
         self.assertEqual([attempt['case_evidence'] for attempt in record['test_attempts']],
-                         ['framework_retry', 'all_cases_skipped', 'unreadable_xml', 'missing_xml'])
+                         ['framework_retry', 'all_cases_skipped', 'unreadable_xml', 'missing_xml', 'unreadable_xml'])
         attempt = record['test_attempts'][0]
         self.assertEqual([attempt[key] for key in ('configuration', 'run', 'shard', 'attempt', 'cached')],
                          ['cfg', 2, 1, 3, True])
