@@ -79,6 +79,10 @@ type StreamInfo struct{}
 
 type ConsumerInfo struct{}
 
+type ConsumerConfig struct {
+	Durable string
+}
+
 type JetStreamContext interface {
 	JetStream
 	JetStreamManager
@@ -92,6 +96,8 @@ type JetStream interface {
 type JetStreamManager interface {
 	StreamInfo(stream string) (*StreamInfo, error)
 	ConsumerInfo(stream, consumer string) (*ConsumerInfo, error)
+	AddConsumer(stream string, config *ConsumerConfig) (*ConsumerInfo, error)
+	UpdateConsumer(stream string, config *ConsumerConfig) (*ConsumerInfo, error)
 }
 
 type js struct {
@@ -121,5 +127,15 @@ func (js *js) StreamInfo(stream string) (*StreamInfo, error) {
 
 func (js *js) ConsumerInfo(stream, consumer string) (*ConsumerInfo, error) {
 	_, err := js.apiRequestWithContext(context.Background(), "$JS.API.CONSUMER.INFO."+stream+"."+consumer, nil)
+	return &ConsumerInfo{}, err
+}
+
+func (js *js) AddConsumer(stream string, config *ConsumerConfig) (*ConsumerInfo, error) {
+	_, err := js.apiRequestWithContext(context.Background(), "$JS.API.CONSUMER.CREATE."+stream+"."+config.Durable, nil)
+	return &ConsumerInfo{}, err
+}
+
+func (js *js) UpdateConsumer(stream string, config *ConsumerConfig) (*ConsumerInfo, error) {
+	_, err := js.apiRequestWithContext(context.Background(), "$JS.API.CONSUMER.CREATE."+stream+"."+config.Durable, nil)
 	return &ConsumerInfo{}, err
 }

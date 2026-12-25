@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"flag"
 	"fmt"
@@ -16,7 +15,7 @@ import (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], programModules, os.Stdout, os.Stderr))
 }
 
 type options struct {
@@ -24,6 +23,7 @@ type options struct {
 	baseTags                                           []string
 	exceptions, overlay                                string
 	patterns                                           []string
+	modules                                            []programModule
 }
 
 type diagnosticWriter struct {
@@ -43,10 +43,14 @@ func (w *diagnosticWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, modules []programModule, stdout, stderr io.Writer) int {
 	diagnostics := &diagnosticWriter{w: stderr}
 	stderr = diagnostics
-	var o options
+	o := options{modules: modules}
+	dirs := make([]string, len(modules))
+	for i, m := range modules {
+		dirs[i] = m.dir
+	}
 	flags := flag.NewFlagSet("census", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.BoolVar(&o.callers, "callers", false, "print only the CALL lines: each call of a request helper in a non-test file of any package of the module")
@@ -54,7 +58,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&o.leftOut, "left-out", false, "also type-check the non-test files of the packages left out, and print their lines after LEFTOUT")
 	flags.BoolVar(&o.tests, "tests", false, "also type-check the _test.go files of every package under each build of them, and print their lines after TEST")
 	flags.BoolVar(&o.jsapi, "jsapi", false, "print only the JetStream API sites of the packages the module's programs build, and the API error line helper calls that name none")
-	flags.BoolVar(&o.programs, "programs", false, "run -jsapi over the module in each of "+strings.Join(programModules, " and ")+" of the repository, print only their MISSING, STRAY and UNKNOWN lines, each after its module's directory, and exit non-zero on any")
+	flags.BoolVar(&o.programs, "programs", false, "run -jsapi over the module in each of "+strings.Join(dirs, " and ")+" of the repository, print only their MISSING, STRAY and UNKNOWN lines, each after its module's directory, and exit non-zero on any")
 	flags.StringVar(&o.exceptions, "exceptions", "", "with -jsapi: read the exceptions from this file in place of jsapi-exceptions.txt")
 	flags.StringVar(&o.overlay, "overlay", "", "with -jsapi or -programs: hand go list this overlay file, and type-check each file it replaces from its replacement")
 	baseTags := flags.String("base-tags", "", "with -tests: the module's base tags, comma-separated, which its CI joins to every go test")
@@ -131,14 +135,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func (o options) census(root string, stdout, stderr io.Writer) int {
-	c := &census{root: root, fset: token.NewFileSet(), seen: map[string]bool{}, overlayFile: o.overlay}
+	c := o.newCensus(root)
 	out := bufio.NewWriter(stdout)
 	rss := watchRSS()
 	code := c.report(o, out, stderr)
 	err := out.Flush()
-	if mib, ok := rss.peak(); ok {
-		_, _ = fmt.Fprintf(stderr, "census: peak RSS %d MiB\n", mib)
-	}
+	writePeakRSS(stderr, rss)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "census: %v\n", err)
 		return 2
@@ -147,16 +149,29 @@ func (o options) census(root string, stdout, stderr io.Writer) int {
 }
 
 func (o options) eachProgram(root string, stdout, stderr io.Writer) int {
-	o.programs, o.jsapi = false, true
 	out := bufio.NewWriter(stdout)
 	code := 0
-	for _, dir := range programModules {
-		var lines bytes.Buffer
-		code = max(code, o.census(filepath.Join(root, dir), &lines, stderr))
-		for line := range strings.Lines(lines.String()) {
-			if kind, _, _ := strings.Cut(line, " "); kind == "MISSING" || kind == "STRAY" || kind == "UNKNOWN:" {
-				_, _ = fmt.Fprintf(out, "%s: %s", dir, line)
+	for _, m := range o.modules {
+		c := o.newCensus(filepath.Join(root, m.dir))
+		rss := watchRSS()
+		c.loadPrograms(o.modules)
+		var lines jsapiLines
+		if c.loaded() {
+			lines = c.jsapi(o, stderr)
+		}
+		writePeakRSS(stderr, rss)
+		for _, group := range [][]site{lines.missing, lines.stray} {
+			sortSites(group)
+			for _, s := range group {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", m.dir, s.text)
 			}
+		}
+		for _, line := range c.unknown {
+			_, _ = fmt.Fprintf(out, "%s: UNKNOWN: %s\n", m.dir, line)
+		}
+		code = max(code, lines.code())
+		if len(c.unknown) > 0 {
+			code = 2
 		}
 	}
 	if err := out.Flush(); err != nil {
@@ -166,9 +181,20 @@ func (o options) eachProgram(root string, stdout, stderr io.Writer) int {
 	return code
 }
 
+func (o options) newCensus(root string) *census {
+	return &census{root: root, fset: token.NewFileSet(), seen: map[string]bool{}, overlayFile: o.overlay}
+}
+
+func writePeakRSS(w io.Writer, rss *rssWatch) {
+	if mib, ok := rss.peak(); ok {
+		_, _ = fmt.Fprintf(w, "census: peak RSS %d MiB\n", mib)
+	}
+}
+
 type census struct {
 	root         string
 	module, dir  string
+	programs     []string
 	fset         *token.FileSet
 	goarch       string
 	exports      map[string]string
@@ -195,16 +221,12 @@ func (c *census) report(o options, stdout, stderr io.Writer) int {
 		c.goarch = firstTestRun.goarch
 		c.load(firstTestRun.listArgs(), firstTestRun.environ())
 	case o.jsapi:
-		c.loadPrograms()
+		c.loadPrograms(o.modules)
 	default:
 		c.load([]string{"list", "-e", "-deps", "-export", "-json=" + listFields, "./..."}, nil)
 	}
-	if len(c.packages) == 0 {
-		c.unknownf("loaded no packages")
+	if !c.loaded() {
 		return c.finish(stdout)
-	}
-	for _, p := range c.packages {
-		c.listErrors(p)
 	}
 	code := 0
 	switch {
@@ -219,11 +241,24 @@ func (c *census) report(o options, stdout, stderr io.Writer) int {
 		}
 		_, _ = fmt.Fprintf(stderr, "census: %d functions and methods of %s in the REQ set\n", len(names), natsModule)
 	case o.jsapi:
-		code = c.jsapi(o, stdout, stderr)
+		lines := c.jsapi(o, stderr)
+		lines.write(stdout)
+		code = lines.code()
 	default:
 		c.sites(o, stdout, stderr)
 	}
 	return max(c.finish(stdout), code)
+}
+
+func (c *census) loaded() bool {
+	if len(c.packages) == 0 {
+		c.unknownf("loaded no packages")
+		return false
+	}
+	for _, p := range c.packages {
+		c.listErrors(p)
+	}
+	return true
 }
 
 func (c *census) sites(o options, stdout, stderr io.Writer) {
@@ -305,12 +340,16 @@ func (c *census) position(fset *token.FileSet, pos token.Pos) (string, int) {
 }
 
 func writeSites(w io.Writer, sites []site) {
-	slices.SortFunc(sites, func(a, b site) int {
-		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.line, b.line), cmp.Compare(a.text, b.text))
-	})
+	sortSites(sites)
 	for _, s := range sites {
 		_, _ = fmt.Fprintln(w, s.text)
 	}
+}
+
+func sortSites(sites []site) {
+	slices.SortFunc(sites, func(a, b site) int {
+		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.line, b.line), cmp.Compare(a.text, b.text))
+	})
 }
 
 func oneLine(s string) string {
