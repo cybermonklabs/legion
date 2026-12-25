@@ -3372,10 +3372,14 @@ func (a *Attributor) readPullRequestHead(
 		if err != nil {
 			return headRead{}, false, err
 		}
-		if own != "" {
-			payload, commitsRepo = ownPayload, own
-			commitsToken = func() (string, error) { return ownToken, nil }
+		if own == "" {
+			// repoFull's own pull request of the number is another pull request, never this row's,
+			// so a read that cannot answer from own leaves the row unread with a refusal.
+			return headRead{refusal: fmt.Errorf("%w: %s#%d is %s#%d's own pull request, not the one the row's url names",
+				errOwnPullRequestUnread, repoFull, number, repoFull, number)}, true, nil
 		}
+		payload, commitsRepo = ownPayload, own
+		commitsToken = func() (string, error) { return ownToken, nil }
 	}
 	if commitsRepo == repoFull {
 		if payload, _, err = messages.pullRequest(ctx, waits, client, token, owner, repo, number); err != nil {

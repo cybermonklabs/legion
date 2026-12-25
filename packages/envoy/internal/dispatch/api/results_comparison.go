@@ -141,11 +141,24 @@ func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) (mod
 		}
 		at := ciHeadKeyAt(head.Newest())
 		key = &at
-		if head.HeadRepo != "" && !strings.EqualFold(head.HeadRepo, head.Repo) {
-			basis.Repo, basis.HeadRepo = head.Repo, head.HeadRepo
-		}
+		// The basis names the asked pull request's repositories, so its evidence is scoped to that
+		// head group: a result of any other repository at the commit is that repository's own.
+		basis.Repo, basis.HeadRepo = head.Repo, head.HeadRepo
 	}
 	return basis, key
+}
+
+// namedBasisHolds is whether result, recorded at basis's commit, is of either repository basis
+// names: its CommitRepo where it holds one, as the commit repository is spelled where a link names
+// it (commitRepositoryName), and else the basis's own, since a result recorded with no repository
+// is the read's own (B1).
+func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string, basis model.CheckBasis, result displaymodel.CheckResult) bool {
+	named := ""
+	if result.CommitRepo != nil {
+		named = *result.CommitRepo
+	}
+	repo := cmp.Or(c.commitRepositoryName(ctx, issueKey, result.CommitRepo), named, basis.Repo)
+	return basisNames(basis, basis.Repo, repo)
 }
 
 // headSubject is one head the results read derives a check at: its basis, the pull request's
@@ -950,9 +963,10 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, c
 		ofRepository = func(basis model.CheckBasis) bool { return basisNames(basis, *own, repo) }
 	}
 	if found.Kind == model.CheckBasisNamed {
-		// A named basis that names a parent's pull request and its head's repository (namedBasis)
-		// holds a result of either; one that names none holds any result at its commit.
-		if found.HeadRepo != "" && !ofRepository(*found) {
+		// A named basis that names the asked pull request's repositories (namedBasis, the gate)
+		// holds a result of either of them, whether or not the issue resolves to a repository of its
+		// own; one that names none holds any result at its commit.
+		if found.Repo != "" && !c.namedBasisHolds(ctx, issueKey, *found, result) {
 			return nil, ""
 		}
 		return found, ""
