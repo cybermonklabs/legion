@@ -27,9 +27,9 @@ func silentCutListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
 }
 
-func shortGrantBackoffListenerBinary(t testing.TB) string {
+func shortGrantHeldRequestWaitListenerBinary(t testing.TB) string {
 	t.Helper()
-	return listenerTestBinary(t, " -X main.copiedBucketNoGrantBackoffBuild=100ms")
+	return listenerTestBinary(t, " -X main.copiedBucketNoGrantBackoffBuild=100ms -X main.sendRequestBudgetBuild="+processStoreRequestWait.String())
 }
 
 func shortBudgetListenerBinary(t testing.TB) string {

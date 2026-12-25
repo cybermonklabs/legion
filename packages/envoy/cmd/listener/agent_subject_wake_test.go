@@ -239,21 +239,28 @@ func (l *aloneListener) awaitInterest(t *testing.T, sessionID, machineID string)
 	if machineID == "" {
 		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s", l.name, sessionID)
 	}
+	last := "no call was answered"
 	testwait.Until(t, what, func() (string, bool) {
-		status, body := callListener(t, l.port, http.MethodGet, "/v1/interests/", "")
+		status, body, gaveUp := callListenerInWait(t, l.port, http.MethodGet, "/v1/interests/", "")
+		if gaveUp != nil {
+			return fmt.Sprintf("%s; the next call had no answer by the give-up: %v", last, gaveUp), false
+		}
 		var rows []struct {
 			SessionID string `json:"session_id"`
 			MachineID string `json:"machine_id"`
 		}
 		if status != http.StatusOK || json.Unmarshal([]byte(body), &rows) != nil {
-			return fmt.Sprintf("%d %s", status, body), false
+			last = fmt.Sprintf("%d %s", status, body)
+			return last, false
 		}
 		for _, row := range rows {
 			if row.SessionID == sessionID {
-				return "a row naming " + row.MachineID, row.MachineID == machineID
+				last = "a row naming " + row.MachineID
+				return last, row.MachineID == machineID
 			}
 		}
-		return "no row", machineID == ""
+		last = "no row"
+		return last, machineID == ""
 	})
 }
 
@@ -527,9 +534,14 @@ func (r *aloneRig) stopCleanly(t *testing.T, listener *aloneListener, sessionID 
 func (r *aloneRig) awaitUnlisted(t *testing.T, sessionID string) {
 	t.Helper()
 	for _, listener := range r.listeners() {
+		last := "no call was answered"
 		testwait.Until(t, fmt.Sprintf("listener %s to list %s no more", listener.name, sessionID), func() (string, bool) {
-			status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", "")
-			return fmt.Sprintf("%d %s", status, body), status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`)
+			status, body, gaveUp := callListenerInWait(t, listener.port, http.MethodGet, "/v1/sessions", "")
+			if gaveUp != nil {
+				return fmt.Sprintf("%s; the next call had no answer by the give-up: %v", last, gaveUp), false
+			}
+			last = fmt.Sprintf("%d %s", status, body)
+			return last, status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`)
 		})
 	}
 }
@@ -1160,6 +1172,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			t.Cleanup(registrar.StopWatch)
 			if err := registrar.Put(sessionID, session.SessionEntry{
 				SelfSubscribed: true, MachineID: aloneNoListener,
 			}); err != nil {
