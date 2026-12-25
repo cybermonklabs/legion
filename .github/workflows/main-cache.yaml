@@ -27,7 +27,10 @@ jobs:
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 45
+    # Before Build and test, this job's steps took 577 s in run 51827909669; Collect test reports
+    # allows 4 minutes after it, and the artifact upload and cache drain follow it.
+    # 10 + 75 + 6 = 91 minutes, kept at 90 by taking the step's own margin.
+    timeout-minutes: 90
     steps:
       - name: Free disk space
         run: |
@@ -238,7 +241,17 @@ jobs:
 
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
-        timeout-minutes: 20
+        # This job writes the remote cache that every ci job reads, and it has never finished. Of
+        # its 40 most recent runs, 2026-12-25 09:30Z to 20:02Z, every completed one failed, and
+        # each failure ended at this step's deadline. The failure feeds itself: the step before
+        # this one finds no passed run on main to compare against, so it selects every target,
+        # and a run cut at 20 minutes never becomes the passed run the next one would narrow
+        # against. Raising the deadline once breaks that loop.
+        # Run 51827909669 built 73,207 of 87,610 actions in 1,213 s and was taking 57.8 actions a
+        # second when it was cut, which puts the whole build near 25 minutes. No run has reached
+        # the test invocation, so its time is unmeasured: 75 minutes leaves 50 for it and lets the
+        # first run that completes measure both halves.
+        timeout-minutes: 75
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"

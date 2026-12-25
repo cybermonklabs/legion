@@ -28,7 +28,10 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
-    timeout-minutes: 45
+    # Before Build and test, this job's steps took 523 s in run 51824484593; Collect test reports
+    # allows 4 minutes after it; everything after the step took 50 s there.
+    # 9 + 40 + 6 = 55 minutes, rounded up.
+    timeout-minutes: 60
     steps:
       - name: Free disk space
         run: |
@@ -201,7 +204,14 @@ jobs:
 
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
-        timeout-minutes: 20
+        # 20 minutes cut a build that was wide, not slow. Run 51824484593 (pull request 14068)
+        # selected 2,298 target patterns and 2,699 targets, and the deadline ended it at action
+        # 75,558 of 90,353 with no test started. Its execution log holds 67,499 remote cache hits
+        # against 3,290 locally executed spawns, so the cache served it; it ran on a hosted
+        # ubuntu-24.04 runner with no OOM kill before or after.
+        # Run 51815706323 passed this step with 88 patterns and 48,668 actions: 939 s of build and
+        # 145 s of test. 1,084 s x (90,353 / 48,668) = 2,012 s, x 1.15 = 2,313 s -> 40 minutes.
+        timeout-minutes: 40
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"
