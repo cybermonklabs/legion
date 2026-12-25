@@ -209,6 +209,9 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		if !ok {
 			status = http.StatusServiceUnavailable
 		}
+		if auditControlWaiting.Load() {
+			ok, status = false, http.StatusServiceUnavailable
+		}
 		var missingStreams []string
 		switch nats.presence.state() {
 		case streamPresent:
