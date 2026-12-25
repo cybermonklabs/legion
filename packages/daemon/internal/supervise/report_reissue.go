@@ -9,7 +9,7 @@ import (
 const endReportReissue = "its report binding was retired during downgrade preparation and the downgrade was cancelled"
 
 // RelaunchForReportReissue replaces only the exact live process whose task needs a new report binding.
-func (m *Machine) RelaunchForReportReissue(ctx context.Context, issue, session string, generation uint64, start StartWork, prepare func(context.Context, Claim) error) error {
+func (m *Machine) RelaunchForReportReissue(ctx context.Context, issue, session string, generation, replacement uint64, start StartWork, prepare func(context.Context, Claim) error) error {
 	if !m.mu.TryLock() {
 		return ErrMachineBusy
 	}
@@ -22,12 +22,12 @@ func (m *Machine) RelaunchForReportReissue(ctx context.Context, issue, session s
 		return err
 	}
 	m.claim.Start = start
-	return m.launchGated(ctx, false, true, true, nil, endReportReissue, func(ctx context.Context) (bool, error) {
+	return m.launchGated(ctx, false, true, true, nil, endReportReissue, replacement, func(ctx context.Context) (bool, error) {
 		if !m.reportReissueOwnsProcess(issue, session, generation) {
 			return true, nil
 		}
 		next := m.current()
-		next.Generation++
+		next.Generation = replacement
 		return false, prepare(ctx, next)
 	}, false)
 }

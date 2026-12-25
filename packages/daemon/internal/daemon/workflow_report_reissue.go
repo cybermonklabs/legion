@@ -44,7 +44,7 @@ func (w *workflowRuntime) reissueRunReport(ctx context.Context, row record.Outbo
 		return nil
 	}
 	current := machine.Published()
-	if current.Session != old.Session || current.Issue != old.Issue || current.Generation < old.Launch || current.Generation > old.Launch+1 ||
+	if current.Session != old.Session || current.Issue != old.Issue || current.Generation < old.Launch ||
 		current.Gone() || current.State == supervise.StateSuspended || current.State == supervise.StateFailed {
 		return nil
 	}
@@ -56,6 +56,12 @@ func (w *workflowRuntime) reissueRunReport(ctx context.Context, row record.Outbo
 	if !ok {
 		return nil
 	}
+	replacement, err := store.ReadOnly(ctx, w.pool, "find the next report reissue launch", func(ctx context.Context, tx pgx.Tx) (uint64, error) {
+		return record.NextReportReissueLaunch(ctx, tx, old)
+	})
+	if err != nil || current.Generation > replacement {
+		return err
+	}
 	client, ok := w.dispatch.(dispatch.RunReports)
 	if !ok {
 		return wait.New("the report reissue waits for Dispatch report binding support")
@@ -64,7 +70,7 @@ func (w *workflowRuntime) reissueRunReport(ctx context.Context, row record.Outbo
 	if err != nil || protected {
 		return err
 	}
-	if current.Generation == old.Launch {
+	if current.Generation < replacement {
 		pending, err := store.ReadOnly(ctx, w.pool, "check the original report return before reissue", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return record.ReportReturnPending(ctx, tx, old)
 		})
@@ -75,7 +81,7 @@ func (w *workflowRuntime) reissueRunReport(ctx context.Context, row record.Outbo
 			return wait.New("the report reissue waits for the original return notice")
 		}
 		start := supervise.StartWork{Phase: at, Generation: run.Ref.Generation(), PlanTask: run.Ref.Task().String()}
-		if err := machine.RelaunchForReportReissue(ctx, old.Issue, old.Session, old.Launch, start, func(ctx context.Context, next supervise.Claim) error {
+		if err := machine.RelaunchForReportReissue(ctx, old.Issue, old.Session, current.Generation, replacement, start, func(ctx context.Context, next supervise.Claim) error {
 			return w.prepareReissuedBinding(ctx, client, old, next)
 		}); err != nil {
 			return err

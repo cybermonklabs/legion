@@ -185,6 +185,29 @@ func ReportDowngradeReissues(ctx context.Context, tx pgx.Tx, project string) ([]
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ReportLaunch, error) { return scanReportLaunch(row) })
 }
 
+// NextReportReissueLaunch skips only consecutive, verified retirements of this exact work.
+func NextReportReissueLaunch(ctx context.Context, tx pgx.Tx, old ReportLaunch) (uint64, error) {
+	rows, err := tx.Query(ctx, `select launch from workflow_report_launches
+		where issue=$1 and run=$2 and claim=$3 and session=$4 and role=$5 and launch>$6
+		and retired and downgrade_verified order by launch`, old.Issue, old.Run, old.Claim, old.Session, old.Role, old.Launch)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	next := old.Launch + 1
+	for rows.Next() {
+		var retired uint64
+		if err := rows.Scan(&retired); err != nil {
+			return 0, err
+		}
+		if retired != next {
+			break
+		}
+		next++
+	}
+	return next, rows.Err()
+}
+
 func ReportLaunchPrepared(ctx context.Context, tx pgx.Tx, launch ReportLaunch) (bool, error) {
 	var ready bool
 	err := tx.QueryRow(ctx, `select exists (

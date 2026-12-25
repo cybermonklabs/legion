@@ -395,22 +395,46 @@ func TestDirectAndLegacyHandoffsShareOneDaemonCompletion(t *testing.T) {
 
 func TestLegacyHandoffCannotBypassARetiredReportBinding(t *testing.T) {
 	t.Parallel()
-	f := newBoundReportFixture(t)
-	launch, receipt := f.dispatch.launch, f.dispatch.receipt
-	if err := store.Transact(t.Context(), f.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.VerifyRetiredReportLaunch(ctx, tx, launch)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	f.dispatch.onSubmit = func() { t.Error("the retired binding reached the producer") }
-	response := f.h.complete(HandoffCompleteRequest{GrantID: f.tester.grant(t), Summary: receipt.Summary,
-		Verdict: receipt.Verdict, Commit: receipt.Commit, Report: receipt.Body})
-	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "binding is retired") {
-		t.Fatalf("legacy handoff answered %d %s for the retired launch", response.Code, response.Body)
-	}
-	assertIssuePhase(t, f.h, phase.Testing)
-	if starts := f.reviewerStarts(t); len(starts) != 0 {
-		t.Fatalf("completion from the retired launch started a reviewer: %v", starts)
+	for _, tc := range []struct {
+		name    string
+		rated   bool
+		retired bool
+	}{
+		{name: "retired without rating", retired: true},
+		{name: "retired with legacy rating", rated: true, retired: true},
+		{name: "current with legacy rating", rated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBoundReportFixture(t)
+			launch, receipt := f.dispatch.launch, f.dispatch.receipt
+			if tc.retired {
+				if err := store.Transact(t.Context(), f.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.VerifyRetiredReportLaunch(ctx, tx, launch)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.dispatch.onSubmit = func() { t.Error("the completion took the bound report route") }
+			req := HandoffCompleteRequest{GrantID: f.tester.grant(t), Summary: receipt.Summary,
+				Verdict: receipt.Verdict, Commit: receipt.Commit, Report: receipt.Body}
+			if tc.rated {
+				req.PlanRating = new(4)
+				req.PlanReason = new("The plan made test evidence easy to find.")
+			}
+			response := f.h.complete(req)
+			if !tc.retired {
+				completion(t, response)
+				assertIssuePhase(t, f.h, phase.Reviewing)
+				return
+			}
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "binding is retired") {
+				t.Fatalf("legacy handoff answered %d %s for the retired launch", response.Code, response.Body)
+			}
+			assertIssuePhase(t, f.h, phase.Testing)
+			if starts := f.reviewerStarts(t); len(starts) != 0 {
+				t.Fatalf("completion from the retired launch started a reviewer: %v", starts)
+			}
+		})
 	}
 }
 

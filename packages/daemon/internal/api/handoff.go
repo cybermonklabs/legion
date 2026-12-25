@@ -252,7 +252,7 @@ func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, g
 			return
 		}
 	}
-	if works && position.run.Kept.Reportable && req.MergedPullRequest == nil && req.PlanRating == nil && req.PlanReason == nil {
+	if works && position.run.Kept.Reportable && req.MergedPullRequest == nil {
 		unlock := s.issueLocks.Lock(issue.Key)
 		defer unlock()
 		if applied, have := s.forwardBoundCompletion(w, r, c, position, req); have {

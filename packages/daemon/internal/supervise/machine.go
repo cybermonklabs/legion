@@ -1912,16 +1912,16 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
 	retryingEnded := !requested && !m.claim.ProcessEndedAt().IsZero()
-	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil, retryingEnded)
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, 0, nil, retryingEnded)
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
-	gate func(context.Context) (bool, error), retryingEnded bool) error {
+	firstGeneration uint64, gate func(context.Context) (bool, error), retryingEnded bool) error {
 	if m.relaunch != nil && m.relaunch.report != (ReportWait{}) {
 		m.relaunch = nil
 	}
 	again := func(ctx context.Context) error {
-		return m.launchGated(ctx, charged, exempt, false, nil, cause, gate, retryingEnded)
+		return m.launchGated(ctx, charged, exempt, false, nil, cause, firstGeneration, gate, retryingEnded)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
@@ -1940,7 +1940,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	}
 	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
 		retryRetirement := func(ctx context.Context) error {
-			return m.launchGated(ctx, charged, exempt, requested, nil, cause, gate, retryingEnded)
+			return m.launchGated(ctx, charged, exempt, requested, nil, cause, firstGeneration, gate, retryingEnded)
 		}
 		retired, err := m.deps.RetireBoundReports(ctx, m.current())
 		if err != nil {
@@ -1963,7 +1963,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		}
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
-		return m.launchNow(ctx, charged, exempt, requested, cause)
+		return m.launchNow(ctx, charged, exempt, requested, cause, firstGeneration)
 	}, again)
 }
 
@@ -2052,7 +2052,7 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 	return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
 }
 
-func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string, firstGeneration uint64) error {
 	intent := m.pluginRelaunch
 	m.commitPluginRelaunch()
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
@@ -2063,7 +2063,7 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 		m.replaceAgedSession(ctx, exempt)
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
-		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
+		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil, firstGeneration)
 }
 
 type launchTry struct {
@@ -2112,7 +2112,7 @@ type podGrant struct {
 	hold  *podHold
 }
 
-func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
+func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant, firstGeneration uint64) (err error) {
 	starting, started := m.startable(ctx)
 	defer started()
 	defer func() {
@@ -2128,7 +2128,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
 			var err error
-			if token, err = m.writeTry(starting, l); err != nil {
+			if token, err = m.writeTry(starting, l, firstGeneration); err != nil {
 				return err
 			}
 			if l.charged {
@@ -2265,9 +2265,9 @@ func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
 		if held.park == nil {
-			return m.launchTries(ctx, l, nil)
+			return m.launchTries(ctx, l, nil, 0)
 		}
-		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park})
+		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park}, 0)
 	}
 	return held
 }
@@ -2279,10 +2279,10 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 	}
 }
 
-func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
+func (m *Machine) writeTry(starting context.Context, l launchTry, firstGeneration uint64) (token string, err error) {
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
-	m.claim.Generation++
+	m.claim.Generation = max(m.claim.Generation+1, firstGeneration)
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
@@ -2345,7 +2345,7 @@ func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 		if l.review {
 			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
 		}
-		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate, false)
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, 0, gate, false)
 	})
 }
 

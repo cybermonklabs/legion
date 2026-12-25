@@ -172,6 +172,9 @@ func (s *server) forwardBoundCompletion(w http.ResponseWriter, r *http.Request, 
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_STEP", "this task's report binding is retired")
 		return reportDecision{}, true
 	}
+	if req.PlanRating != nil || req.PlanReason != nil {
+		return reportDecision{}, false
+	}
 	receipt, err := client.SubmitRunReport(r.Context(), launch.Issue, launch.Run, report.Submission{
 		Launch: launch.Launch, BindingID: launch.BindingID, Session: launch.Session, Facts: req.reportFacts(),
 	})
