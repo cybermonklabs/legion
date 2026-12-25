@@ -68,6 +68,8 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	s.resumeStoppedDefinitions(ctx)
 	err = s.settleUnsendableMentions(ctx)
 	sent()
+	_, _ = s.deps.Store.Pool.Exec(context.WithoutCancel(ctx), `update definitions set agent_question = 'written back'
+		where agent_question is null and agent_answer is null and created_at + $1::interval <= now()`, intervalOf(sideQuestionWait))
 	return err
 }
 
