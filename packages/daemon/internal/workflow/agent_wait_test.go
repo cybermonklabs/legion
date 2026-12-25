@@ -332,8 +332,8 @@ func TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter(t *testing.T) {
 	}
 }
 
-func TestAFreedAgentKeepsItsOwedStepPendingWhileTheModelIsMissing(t *testing.T) {
-	t.Parallel()
+func seedStepWaitingForBusyAgent(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
+	t.Helper()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
 	engine.cfg.Deployment = listingModels("m-a", "m-b").cfg.Deployment
@@ -350,6 +350,73 @@ func TestAFreedAgentKeepsItsOwedStepPendingWhileTheModelIsMissing(t *testing.T) 
 	seedTaskPRs(t, pool, root.Key, "busy")
 	coreWait(t, pool, engine, root.Key, "owed", stepPlace(1), "checker")
 	assertNothingStarted(t, pool, root.Key, "owed", stepPlace(1))
+	return pool, engine, root
+}
+
+func TestABootKeepsAStepWaitingForABusyAgentWhileTheModelIsMissing(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := seedStepWaitingForBusyAgent(t)
+	place := stepPlace(1)
+	owed := record.ObligationRef{
+		Kind: "start", Subject: root.Key + "/owed/1/checker/agent-wait",
+		Episode: tasksOf(t, pool, engine, root.Key)["owed"].AgentWaitEffect,
+	}
+	if owed.Episode == 0 {
+		t.Fatal("the waiting step holds no start obligation")
+	}
+	architect, err := claim.NewToken("legion", root.Key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTreeLifecycle(t, pool, root.Key)
+	engine.cfg.Deployment = lostChecker().cfg.Deployment
+	for boot := int64(1); boot <= 2; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertWaits(t, tasks, "owed", place, record.StepWaitAgent)
+		assertTask(t, tasks, "busy", record.TaskRunning, place)
+		assertNothingStarted(t, pool, root.Key, "owed", place)
+		if got := tasks["owed"].AgentWaitEffect; got != owed.Episode {
+			t.Fatalf("after boot %d the waiter holds episode %d, want %d", boot, got, owed.Episode)
+		}
+		if kinds := obligationsOf(t, pool, root.Key, "owed"); !slices.Equal(kinds, []string{"start"}) {
+			t.Fatalf("after boot %d the waiter holds obligations %v, want its original start", boot, kinds)
+		}
+		errs := startErrorsOf(t, pool, root.Key)
+		if len(errs) != 1 || !strings.Contains(errs[0], "checker") || !strings.Contains(errs[0], "m-b") {
+			t.Fatalf("after boot %d the start refusals are %q, want one naming checker and its missing model", boot, errs)
+		}
+		notices := obligationNoticesOf(t, pool, root.Key, record.OutboxKindNotice, record.CoreObligationOwnerNotice)
+		if len(notices) != 1 || notices[0].Claim != architect || notices[0].Reason != errs[0] ||
+			notices[0].Obligation == nil || *notices[0].Obligation != owed {
+			t.Fatalf("after boot %d the notices are %+v, want one to %s for %+v", boot, notices, architect, owed)
+		}
+	}
+
+	engine.cfg.Deployment = listingModels("m-a", "m-b").cfg.Deployment
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 3})
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "owed", place, record.StepWaitAgent)
+	assertNothingStarted(t, pool, root.Key, "owed", place)
+
+	taskMoves(t, pool, engine, root.Key, "busy", TriggerImplementationReady, "")
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "owed", place, record.StepWaitNone)
+	starts := roleStartsOf(t, pool, root.Key, "checker")
+	if len(starts) != 1 || starts[0].PlanTask != "owed" {
+		t.Fatalf("the checker's starts are %+v, want one for the waiting task", starts)
+	}
+	if errs := startErrorsOf(t, pool, root.Key); len(errs) != 0 {
+		t.Fatalf("the started checker leaves refusals %q, want none", errs)
+	}
+	if notices := obligationNoticesOf(t, pool, root.Key, record.OutboxKindNotice, record.CoreObligationOwnerNotice); len(notices) != 1 {
+		t.Fatalf("the architect has %d refusal notices after the start, want the original one", len(notices))
+	}
+}
+
+func TestAFreedAgentKeepsItsOwedStepPendingWhileTheModelIsMissing(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := seedStepWaitingForBusyAgent(t)
 
 	engine.cfg.Deployment = lostChecker().cfg.Deployment
 	taskMoves(t, pool, engine, root.Key, "busy", TriggerImplementationReady, "")
