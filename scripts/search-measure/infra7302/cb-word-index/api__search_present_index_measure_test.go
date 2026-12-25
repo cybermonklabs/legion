@@ -139,6 +139,7 @@ func TestSearchPresentIndexOnTheSeededDatabase(t *testing.T) {
 		subjects.WordItemCounts, subjects.ChosenBy, subjects.PlantedRareWord)
 	for _, search := range subjects.Searches {
 		for _, scope := range subjects.Scopes {
+			t.Logf("PHASE %s in %s", search.Name, scope.Name)
 			target := presentIndexTarget(search, scope)
 			for range presentIndexWarm {
 				presentIndexRequest(t, handler, tracer, subjects.Reader, target)

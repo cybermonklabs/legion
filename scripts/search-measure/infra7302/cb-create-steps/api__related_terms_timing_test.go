@@ -134,34 +134,41 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 	clock := newRelatedStatementClock()
 	database := relatedPickTimingStore(t, os.Getenv(benchtime.DatabaseURLEnv), clock)
 	ctx := context.Background()
+	logKeptCountsPhase(t, "the drained queue and the creates' texts")
 	drainForRelatedPickTiming(t, ctx, database)
 	requireRelatedPickProjectFilled(t, ctx, database, project)
 	embedder := newRelatedPacedEmbedder(t, ctx, runner, os.Getenv(relatedQueryDelaysEnv))
 	creates := relatedPickTimingCreates(t, ctx, runner.Conn(), database.Pool, project)
 	srv := relatedTimingServer(database, embedder)
 
+	logKeptCountsPhase(t, "the first pass")
+	var progress keptCountsProgress
 	first := make([]relatedPickReading, 0, len(creates))
 	for index, create := range creates {
 		first = append(first, create.read(t, ctx, srv, clock, project, index))
+		progress.note(t, "the first pass read %d of %d creates", index+1, len(creates))
 	}
 	logRelatedPickCensus(t, ctx, runner.Conn(), project, creates, first)
 	logRelatedPickTimings(t, "the first pass, each text once with nothing warmed", first)
 
 	warm := make([]relatedPickReading, 0, len(creates)*relatedPickTimingRounds)
-	for range relatedPickTimingRounds {
+	for round := range relatedPickTimingRounds {
+		logKeptCountsPhase(t, fmt.Sprintf("warm round %d of %d", round+1, relatedPickTimingRounds))
 		for index, create := range creates {
 			warm = append(warm, create.read(t, ctx, srv, clock, project, index))
+			progress.note(t, "warm round %d read %d of %d creates", round+1, index+1, len(creates))
 		}
 	}
 	together := logRelatedPickTimings(t, fmt.Sprintf("%d warm rounds after the first pass", relatedPickTimingRounds), warm)
 
+	logKeptCountsPhase(t, "the plans of the slowest picks and of the creates")
 	explainSlowestRelatedPick(t, ctx, runner, srv, project, creates, warm)
 	embedder.logDrawn(t)
 
 	t.Logf("a create's gate and check together as the create runs them, warm: p95 %v against %v, p99 %v against %v",
 		relatedTimingRound(together.p95), relatedCreateBudgetP95, relatedTimingRound(together.p99), relatedCreateBudgetP99)
 	if together.p95 > relatedCreateBudgetP95 || together.p99 > relatedCreateBudgetP99 {
-		t.Errorf("a create's gate and check together took p95 %v and p99 %v warm, over the budget of %v and %v: the table above names each step's share",
+		keptCountsJudge(t)("a create's gate and check together took p95 %v and p99 %v warm, over the budget of %v and %v: the table above names each step's share",
 			relatedTimingRound(together.p95), relatedTimingRound(together.p99), relatedCreateBudgetP95, relatedCreateBudgetP99)
 	}
 	explainRelatedCreates(t, ctx, runner.Conn(), database.Pool, creates, warm)
@@ -445,12 +452,14 @@ func drainForRelatedPickTiming(t *testing.T, ctx context.Context, database *stor
 		t.Fatal("the search items fill is not done, so the gate would read each issue's text from its own row: let a server's boot run the fill to its end, then measure")
 	}
 	drained := 0
+	var progress keptCountsProgress
 	for {
 		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain search_items_queue: %v", err)
 		}
 		drained += taken
+		progress.note(t, "drained %d rows of search_items_queue", drained)
 		if taken < store.SearchItemsQueueBatch {
 			break
 		}
@@ -1187,7 +1196,7 @@ func explainRelatedSent(t *testing.T, ctx context.Context, conn *pgx.Conn, name 
 	switch sent.sql {
 	case duplicateScoreQuery:
 		logRelatedTermFrequencies(t, ctx, conn, name, relatedArgument[string](t, name, bound, 0),
-			relatedArgument[[]string](t, name, bound, 1), relatedArgument[[]float64](t, name, bound, 2))
+			relatedArgument[[]string](t, name, bound, 1), relatedDecimals(t, name, relatedArgument[[]string](t, name, bound, 2)))
 	case relatedKeywordMatchesQuery:
 		logRelatedTermFrequencies(t, ctx, conn, name, relatedArgument[string](t, name, bound, 1),
 			relatedArgument[[]string](t, name, bound, 2), relatedArgument[[]float64](t, name, bound, 3))
@@ -1324,6 +1333,21 @@ func relatedArgument[T any](t *testing.T, name string, bound relatedBound, index
 		t.Fatalf("%s: $%d is a %T, not a %T", name, index+1, bound.args[index], value)
 	}
 	return value
+}
+
+// relatedDecimals is the weights the gate's scoring statement binds as numeric text
+// (nearCopyDecimal), read as numbers.
+func relatedDecimals(t *testing.T, name string, texts []string) []float64 {
+	t.Helper()
+	weights := make([]float64, len(texts))
+	for index, text := range texts {
+		weight, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			t.Fatalf("%s: weight %d is %q, not a number: %v", name, index+1, text, err)
+		}
+		weights[index] = weight
+	}
+	return weights
 }
 
 // logRelatedTermFrequencies prints each lexeme a statement searched by, with its idf as bound, the

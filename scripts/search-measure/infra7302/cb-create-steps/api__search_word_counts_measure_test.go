@@ -150,7 +150,8 @@ func init() {
 	keptCountsBacklogExplained = []int{100, 200, keptCountsBacklogLeast}
 	keptCountsBacklogLongest = 3 * time.Minute
 	keptCountsStampBlock = 10 * time.Second
-	relatedPickTimingTexts = 20
+	// The smoke seed's smallest public project, whose creates the backlog reads, holds 11 issues.
+	relatedPickTimingTexts = 10
 }
 
 // keptCountsJudge is how t fails on a bar that only the full seed's size can meet: t.Errorf, or under
@@ -291,6 +292,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	ctx := context.Background()
 	database := benchtime.OpenStore(t, databaseURL)
 	stamps := installKeptCountsStamps(t)
+	logKeptCountsPhase(t, "the migration and the counts' list")
 	migrateKeptCountsDatabase(t, ctx, database)
 	requireKeptCountsStamps(t, ctx, database.Pool)
 	listed := logKeptCountsCensus(t, ctx, database.Pool, "after the migration")
@@ -315,12 +317,14 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 		defer close(workerDone)
 		RunSearchItemsWorker(workerCtx, workerStore, workerWake)
 	}()
+	logKeptCountsPhase(t, "the load's documents and the drained queue")
 	load.makeDocuments(t)
 	awaitKeptCountsQueueEmpty(t, ctx, database.Pool)
 
 	sampler := newKeptCountsSampler(benchtime.OpenStore(t, databaseURL).Pool)
 	sampleCtx, stopSampling := context.WithCancel(t.Context())
 	sampling := sampler.run(sampleCtx)
+	logKeptCountsPhase(t, "the load's warm-up writes")
 	loadCtx, stopLoad := context.WithCancel(t.Context())
 	loadStarted := time.Now()
 	loadDone := load.run(loadCtx)
@@ -330,9 +334,29 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 		return sent, sent >= warmUp
 	})
 
+	logKeptCountsPhase(t, "the walk under the load")
 	walkStarted := time.Now()
+	walking := make(chan struct{})
+	walked := make(chan struct{})
+	go func() {
+		defer close(walked)
+		var progress keptCountsProgress
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-walking:
+				return
+			case <-ticker.C:
+				progress.note(t, "the walk has run %d batches", len(walkClock.taken()))
+			}
+		}
+	}()
 	counted, walkErr := walkStore.FillSearchWordCounts(ctx)
+	close(walking)
+	<-walked
 	walkEnded := time.Now()
+	logKeptCountsPhase(t, "the load's end, the walk's writes' stamp lines and the worker's stop")
 	stopLoad()
 	<-loadDone
 	loadEnded := time.Now()
@@ -345,6 +369,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 		t.Fatalf("the walk failed after %v and %d rows: %v", walkEnded.Sub(walkStarted).Round(time.Millisecond), counted, walkErr)
 	}
 
+	logKeptCountsPhase(t, "the walk's report")
 	held := walkClock.taken()
 	t.Logf("the walk counted %d rows holding a word in %v and %d batches, under writes at %.2f times production's mean rate",
 		counted, walkEnded.Sub(walkStarted).Round(time.Millisecond), len(held), keptCountsMultiple)
@@ -442,6 +467,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	ctx := context.Background()
 	stamps := installKeptCountsStamps(t)
 	requireKeptCountsStamps(t, ctx, database.Pool)
+	logKeptCountsPhase(t, "the setup: the drained queue, the servers and the load's documents")
 	drainForRelatedPickTiming(t, ctx, database)
 	embedder := newRelatedPacedEmbedder(t, ctx, runner, os.Getenv(relatedQueryDelaysEnv))
 	srv := relatedTimingServer(database, embedder)
@@ -461,7 +487,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	loadCtx, stopLoad := context.WithCancel(t.Context())
 	queueAtStart := readKeptCountsBacklog(t, ctx, database.Pool)
 	loadStarted := time.Now()
-	loadPhase := beginKeptCountsPhase("the load, from its start to its last write's answer")
+	loadPhase := beginKeptCountsPhase(t, "the load, from its start to its last write's answer")
 	loadDone := load.run(loadCtx)
 	defer func() {
 		stopLoad()
@@ -479,7 +505,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 		at := fmt.Sprintf("the step at %d queue rows", size)
 		point := keptCountsBacklogPoint{size: size, before: readKeptCountsBacklog(t, ctx, database.Pool)}
 		logKeptCountsQueued(t, ctx, database.Pool, at)
-		phase := beginKeptCountsPhase(at + ", its measured creates")
+		phase := beginKeptCountsPhase(t, at+", its measured creates")
 		for _, in := range measured {
 			in.warm(t, ctx, srv, clock)
 		}
@@ -497,12 +523,12 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 			t.Logf("%s, the statements its %d measured creates sent:\n%s", backlog, len(group.readings),
 				keptCountsStatementTable(t, measuredRuns.between(group.from, group.to)))
 		}
-		phase = beginKeptCountsPhase(at + ", its near-copy step")
+		phase = beginKeptCountsPhase(t, at+", its near-copy step")
 		point.nearCopies = load.nearCopies(t, ctx, database.Pool, createLines, project,
 			fmt.Sprintf("after the creates read at %d queue rows", point.before.rows), nil)
 		phase.end(t)
 		if slices.Contains(keptCountsBacklogExplained, size) {
-			phase = beginKeptCountsPhase(at + ", its plans")
+			phase = beginKeptCountsPhase(t, at+", its plans")
 			explainKeptCountsStep(t, ctx, runner.Conn(), at, point.measured[0], measured[0].creates)
 			phase.end(t)
 		}
@@ -521,7 +547,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 		least := (curve[len(curve)-1].after.rows*3 + 1) / 2
 		if load.fill(t, ctx, database.Pool, least, time.Now().Add(time.Since(loadStarted))) {
 			name := fmt.Sprintf("past the bound, at %d queue rows or more", least)
-			phase := beginKeptCountsPhase("the step " + name)
+			phase := beginKeptCountsPhase(t, "the step "+name)
 			step := load.nearCopies(t, ctx, database.Pool, createLines, project, name, nil)
 			phase.end(t)
 			past = &step
@@ -534,6 +560,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	queueAtEnd := readKeptCountsBacklog(t, ctx, database.Pool)
 	stopSampling()
 	<-sampling
+	logKeptCountsPhase(t, "the backlog run's report")
 	logKeptCountsSlowPlans(t, "from the curve's last step to the load's end", plans.take(t), loadStarted)
 	logKeptCountsCurve(t, curve)
 	logKeptCountsCaches(t, curve, relatedTimingEvictions(srv), createLines.evicted())
@@ -571,7 +598,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	logRelatedPlanChoices(t, ctx, database.Pool)
 	t.Log("the server's pool, after the backlog run:")
 	logRelatedPlanChoices(t, ctx, serverStore.Pool)
-	listedPhase := beginKeptCountsPhase("the steps with both projects on the counts' list")
+	listedPhase := beginKeptCountsPhase(t, "the steps with both projects on the counts' list")
 	largest, smallest := keptCountsListedSteps(t, ctx, database, load, createLines, project)
 	listedPhase.end(t)
 	logKeptCountsSlowPlans(t, "the steps with both projects on the counts' list", plans.take(t), loadStarted)
@@ -1170,8 +1197,10 @@ func (l *keptCountsLoad) markdown(rng *rand.Rand) string {
 // awaitKeptCountsQueueEmpty waits until the worker has taken every queued item.
 func awaitKeptCountsQueueEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
+	var progress keptCountsProgress
 	testwait.Until(t, "the worker to take every row of search_items_queue", func() (int, bool) {
 		rows := readKeptCountsBacklog(t, ctx, pool).rows
+		progress.note(t, "search_items_queue holds %d rows for the worker to take", rows)
 		return rows, rows == 0
 	})
 }
@@ -1198,11 +1227,13 @@ func readKeptCountsBacklog(t *testing.T, ctx context.Context, pool *store.Pool) 
 func awaitKeptCountsBacklog(t *testing.T, ctx context.Context, pool *store.Pool, rows int, until time.Time) bool {
 	t.Helper()
 	what := fmt.Sprintf("%d rows of search_items_queue, or the backlog measurement's end at %s", rows, until.Format(time.TimeOnly))
+	var progress keptCountsProgress
 	return testwait.Until(t, what, func() (bool, bool) {
 		var held int
 		if err := pool.QueryRow(ctx, `select count(*) from (select from search_items_queue limit $1) as held`, rows).Scan(&held); err != nil {
 			t.Fatalf("count search_items_queue: %v", err)
 		}
+		progress.note(t, "search_items_queue holds %d of the %d rows the fill sends it to", held, rows)
 		if held >= rows {
 			return true, true
 		}
@@ -1212,7 +1243,9 @@ func awaitKeptCountsBacklog(t *testing.T, ctx context.Context, pool *store.Pool,
 
 // fill sends writes in keptCountsRoutes' mix, each route drawn by its share of the day's writes,
 // from keptCountsFillWriters writers as fast as the server answers them, beside the paced load, until
-// search_items_queue holds at least rows rows or until comes, and answers whether it holds them.
+// search_items_queue holds at least rows rows or until comes, and answers whether it holds them
+// before until: a queue the paced load has already grown past rows answers false once until has
+// passed, so the backlog measurement's steps end at keptCountsBacklogLongest.
 // Its writes are kept with the load's, each under its route's name and keptCountsFillRoute. The
 // paced load alone grows the queue by about 550 rows a minute, so a limit past 100,000 rows would
 // take hours to reach; the fill stops before a step's measured creates and near copies, so each step
@@ -1220,7 +1253,7 @@ func awaitKeptCountsBacklog(t *testing.T, ctx context.Context, pool *store.Pool,
 func (l *keptCountsLoad) fill(t *testing.T, ctx context.Context, pool *store.Pool, rows int, until time.Time) bool {
 	t.Helper()
 	if readKeptCountsBacklog(t, ctx, pool).rows >= rows {
-		return true
+		return time.Now().Before(until)
 	}
 	total := 0.0
 	for _, route := range keptCountsRoutes {
@@ -1868,8 +1901,41 @@ type keptCountsPhase struct {
 	from keptCountsCPU
 }
 
-func beginKeptCountsPhase(name string) keptCountsPhase {
+func beginKeptCountsPhase(t *testing.T, name string) keptCountsPhase {
+	t.Helper()
+	logKeptCountsPhase(t, name)
 	return keptCountsPhase{name: name, from: readKeptCountsCPU()}
+}
+
+// logKeptCountsPhase prints the line a seed Job's step copies to the Job's log as a phase starts
+// (seed/common.sh, step), so that a Job that stops names the phase it stopped in.
+func logKeptCountsPhase(t *testing.T, name string) {
+	t.Helper()
+	t.Logf("PHASE %s", name)
+}
+
+// keptCountsProgressEvery is the least time between two of a measurement's PROGRESS lines.
+const keptCountsProgressEvery = time.Minute
+
+// keptCountsProgress prints a PROGRESS line, which a seed Job's step reads as the measurement's work
+// moving (seed/common.sh, step): only a line that changed since the last it printed, and at most one
+// a keptCountsProgressEvery, so that the lines stop when the work does.
+type keptCountsProgress struct {
+	mu      sync.Mutex
+	printed string
+	at      time.Time
+}
+
+func (p *keptCountsProgress) note(t *testing.T, format string, args ...any) {
+	t.Helper()
+	line := fmt.Sprintf(format, args...)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if line == p.printed || time.Since(p.at) < keptCountsProgressEvery {
+		return
+	}
+	p.printed, p.at = line, time.Now()
+	t.Logf("PROGRESS %s", line)
 }
 
 // end prints what the cgroup's CPU files grew by over the phase: how long some and all of its

@@ -185,7 +185,9 @@ func infra7302Item(sql string) (kind, graph string) {
 }
 
 // infra7302Reading is one traced statement read again: the settings replayed before it, its plan
-// by EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS, FORMAT JSON), and where asked its own rows.
+// by EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON), and where asked its own rows. The rules
+// read node types, relation and index names, row counts and condition texts, which need no
+// VERBOSE; VERBOSE's output columns repeat at each level of the keyword arms' nested laterals.
 type infra7302Reading struct {
 	Settings []infra7302Shown `json:"settings"`
 	Plan     json.RawMessage  `json:"plan,omitempty"`
@@ -243,7 +245,7 @@ func (tr *infra7302Trace) explain(ctx context.Context, pool *store.Pool, target 
 		return reading
 	}
 	var plan []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, verbose, settings, format json) "+target.SQL, target.Args...).Scan(&plan); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, settings, format json) "+target.SQL, target.Args...).Scan(&plan); err != nil {
 		reading.Error = "explain: " + err.Error()
 		return reading
 	}

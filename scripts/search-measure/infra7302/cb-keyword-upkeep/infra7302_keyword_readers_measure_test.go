@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -125,13 +128,13 @@ type readerCall struct {
 
 // TestMeasureTheKeywordReadersOfThePresent lists, into $MEASURE_OUT/keyword-readers.jsonl, each
 // statement each keyword reader of the present sends on the hidden-rows fixture of the head, with
-// each relation, index and column of interest that its plan (EXPLAIN (VERBOSE, FORMAT JSON) with
-// its own arguments) reads: present search on each route and in each statement form, the
-// related-item check on each route, the near-copy gate, the related terms as each picker picks
-// them, each run again while a change of each kind waits in search_items_queue; apart from them,
-// the related-terms refresh, a pass of it and of its leased loop; and the worker's drain, whose
-// statements are searchItemSources'. It fails only where a reader cannot be reached; what each
-// statement reads is read from the lines.
+// each relation and index that its plan (EXPLAIN (FORMAT JSON) with its own arguments) reads and
+// each column of interest that its column read (readerColumnProbes) finds it reads: present search
+// on each route and in each statement form, the related-item check on each route, the near-copy
+// gate, the related terms as each picker picks them, each run again while a change of each kind
+// waits in search_items_queue; apart from them, the related-terms refresh, a pass of it and of its
+// leased loop; and the worker's drain, whose statements are searchItemSources'. It fails only
+// where a reader cannot be reached; what each statement reads is read from the lines.
 func TestMeasureTheKeywordReadersOfThePresent(t *testing.T) {
 	out := os.Getenv("MEASURE_OUT")
 	if out == "" {
@@ -330,14 +333,39 @@ type readerRelation struct {
 	Alias    string `json:"alias"`
 }
 
-// readerPlan is what one statement's plan reads.
+// readerPlan is what one statement reads: its plan's relations, indexes and function scans, and
+// the columns of interest its column read (readerColumnProbes) finds.
 type readerPlan struct {
 	Relations []readerRelation `json:"relations"`
 	Indexes   []string         `json:"indexes"`
 	Functions []string         `json:"functions"`
-	// Columns are the columns of interest the plan's expressions name: each per-table search
-	// column, issues.title_lexemes, document_search.search and search_items.search.
+	// Columns are the columns of interest the statement reads: each per-table search column,
+	// issues.title_lexemes, document_search.search and search_items.search.
 	Columns []string `json:"columns"`
+}
+
+// readerColumnProbe is a role that holds every privilege on each table, view, sequence and routine
+// of the database but SELECT on its denied columns, each on its relation and that relation's
+// partitions. PostgreSQL checks a statement's column privileges when its executor starts, which a
+// plain EXPLAIN runs, so under the role EXPLAIN of a statement that names a denied column fails
+// with "permission denied for table <relation>", and of any other statement succeeds. The check
+// covers each column the statement names after views are expanded and SQL functions inlined, in a
+// branch the planner prunes too, but not one named only in a CTE no part of the statement reads.
+// A view checks its own relations with its owner's privileges, and a function body is checked only
+// when it runs, so neither is seen: the fixture line lists each view that reads a column of
+// interest.
+type readerColumnProbe struct {
+	role    string
+	columns []string
+	// denied is each relation whose SELECT the role lacks, by name, as the refusal names it.
+	denied map[string]bool
+}
+
+// readerColumnProbes are one probe denied every column of interest, which tells a statement that
+// reads none in one EXPLAIN, and one probe for each column, which tells which it reads.
+type readerColumnProbes struct {
+	every readerColumnProbe
+	each  []readerColumnProbe
 }
 
 var readerTransactionControl = regexp.MustCompile(`(?is)^\s*(begin|start\s+transaction|commit|rollback|savepoint|release|set\s|reset\s|show\s|listen\s|notify\s|select\s+pg_notify)`)
@@ -359,6 +387,27 @@ func writeReaderStatements(t *testing.T, path string, database *store.Store, pro
 	if err != nil {
 		t.Fatalf("could not reach the listing: read the tables with a search column: %v", err)
 	}
+	interest := []string{"issues.title_lexemes"}
+	for _, table := range searchTables {
+		interest = append(interest, table+".search")
+	}
+	slices.Sort(interest)
+	var views []string
+	rows, err = database.Pool.Query(ctx, `
+		select distinct v.oid::regclass::text || ' reads ' || c.relname || '.' || a.attname
+		  from pg_depend d
+		  join pg_rewrite r on d.classid = 'pg_rewrite'::regclass and r.oid = d.objid
+		  join pg_class v on v.oid = r.ev_class and v.relkind = 'v'
+		  join pg_class c on d.refclassid = 'pg_class'::regclass and c.oid = d.refobjid and c.oid <> v.oid
+		  join pg_attribute a on a.attrelid = c.oid and a.attnum = d.refobjsubid
+		 where c.relname || '.' || a.attname = any($1) order by 1`, interest)
+	if err == nil {
+		views, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
+		t.Fatalf("could not reach the listing: read the views that read a column of interest: %v", err)
+	}
+	columnProbes := newReaderColumnProbes(t, ctx, database, interest)
 	file, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("could not reach the listing: %v", err)
@@ -374,7 +423,8 @@ func writeReaderStatements(t *testing.T, path string, database *store.Store, pro
 			t.Fatalf("could not reach the listing: write %s: %v", path, err)
 		}
 	}
-	write(map[string]any{"kind": "fixture", "tables_with_a_search_column": searchTables, "queued_before_the_second_run": queued})
+	write(map[string]any{"kind": "fixture", "tables_with_a_search_column": searchTables, "columns_of_interest": interest,
+		"views_reading_a_column_of_interest": views, "queued_before_the_second_run": queued})
 
 	probe.mu.Lock()
 	statements := slices.Clone(probe.statements)
@@ -396,7 +446,7 @@ func writeReaderStatements(t *testing.T, path string, database *store.Store, pro
 		if _, done := explained[statement.sql]; done {
 			continue
 		}
-		explained[statement.sql] = explainReaderStatement(ctx, database, statement, searchTables)
+		explained[statement.sql] = explainReaderStatement(ctx, database, statement, columnProbes)
 	}
 	for _, key := range order {
 		plan := explained[key.sql]
@@ -456,9 +506,9 @@ func writeReaderStatements(t *testing.T, path string, database *store.Store, pro
 		path, len(ran), len(order), len(explained), marked, unmarked)
 }
 
-// explainReaderStatement answers the plan reading of one statement: what its plan reads, or why it
-// has none.
-func explainReaderStatement(ctx context.Context, database *store.Store, statement *readerStatement, searchTables []string) map[string]any {
+// explainReaderStatement answers the plan reading of one statement: what its plan and its column
+// read find it reads, or why it has none.
+func explainReaderStatement(ctx context.Context, database *store.Store, statement *readerStatement, probes readerColumnProbes) map[string]any {
 	line := map[string]any{"args": readerArgs(statement.args), "batch": statement.batch}
 	if statement.err != "" {
 		line["statement_error"] = statement.err
@@ -468,18 +518,191 @@ func explainReaderStatement(ctx context.Context, database *store.Store, statemen
 		return line
 	}
 	var plan []byte
+	var columns []string
+	var columnErr error
 	err := pgx.BeginTxFunc(ctx, database.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local statement_timeout = '20s'`); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, "explain (verbose, format json) "+statement.sql, statement.args...).Scan(&plan)
+		if err := tx.QueryRow(ctx, "explain (format json) "+statement.sql, statement.args...).Scan(&plan); err != nil {
+			return err
+		}
+		columns, columnErr = probes.read(ctx, tx, statement)
+		return nil
 	})
 	if err != nil {
 		line["explain_error"] = err.Error()
 		return line
 	}
-	line["reads"] = readerPlanOf(plan, searchTables)
+	reads := readerPlanOf(plan)
+	reads.Columns = columns
+	if columnErr != nil {
+		line["column_read_error"] = columnErr.Error()
+	}
+	line["reads"] = reads
 	return line
+}
+
+// newReaderColumnProbes makes the database's column probes, which the test's cleanup drops, and
+// holds each to its own denial before any statement is read with it: each probe is refused the
+// EXPLAIN of a read of each column it is denied, and allowed one of that column's relation alone.
+func newReaderColumnProbes(t *testing.T, ctx context.Context, database *store.Store, interest []string) readerColumnProbes {
+	t.Helper()
+	var name string
+	var schemas []string
+	err := database.Pool.QueryRow(ctx, `select current_database()`).Scan(&name)
+	if err == nil {
+		var rows pgx.Rows
+		rows, err = database.Pool.Query(ctx, `select nspname::text from pg_namespace where nspname <> 'information_schema' and nspname !~ '^pg_' order by 1`)
+		if err == nil {
+			schemas, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+	}
+	if err != nil {
+		t.Fatalf("could not reach the column read: read the database and its schemas: %v", err)
+	}
+	// A role is the server's, not the database's: the database's name keeps each test's apart.
+	sum := sha256.Sum256([]byte(name))
+	prefix := "reader_probe_" + hex.EncodeToString(sum[:6]) + "_"
+	probes := readerColumnProbes{every: readerColumnProbe{role: prefix + "every", columns: interest, denied: map[string]bool{}}}
+	for at, column := range interest {
+		probes.each = append(probes.each, readerColumnProbe{role: fmt.Sprintf("%s%d", prefix, at), columns: []string{column}, denied: map[string]bool{}})
+	}
+	all := append([]readerColumnProbe{probes.every}, probes.each...)
+	err = pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, probe := range all {
+			role := pgx.Identifier{probe.role}.Sanitize()
+			statements := []string{"create role " + role + " nologin"}
+			for _, schema := range schemas {
+				on := pgx.Identifier{schema}.Sanitize()
+				statements = append(statements, "grant usage on schema "+on+" to "+role, "grant all on all tables in schema "+on+" to "+role,
+					"grant all on all sequences in schema "+on+" to "+role, "grant execute on all routines in schema "+on+" to "+role)
+			}
+			deny := map[string][]string{}
+			for _, column := range probe.columns {
+				relation, name, _ := strings.Cut(column, ".")
+				deny[relation] = append(deny[relation], name)
+			}
+			for _, relation := range slices.Sorted(maps.Keys(deny)) {
+				rows, err := tx.Query(ctx, `
+					select c.relname::text, c.oid::regclass::text,
+					       array(select quote_ident(a.attname) from pg_attribute a
+					              where a.attrelid = c.oid and not a.attisdropped and a.attname::text <> all($2::text[]) order by a.attnum)
+					  from pg_class c
+					 where c.oid = $1::text::regclass or c.oid in (select relid from pg_partition_tree($1::text::regclass))`, relation, deny[relation])
+				if err != nil {
+					return err
+				}
+				type part struct {
+					name, qualified string
+					kept            []string
+				}
+				parts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (part, error) {
+					var p part
+					return p, row.Scan(&p.name, &p.qualified, &p.kept)
+				})
+				if err != nil {
+					return err
+				}
+				for _, p := range parts {
+					probe.denied[p.name] = true
+					statements = append(statements, "revoke select on "+p.qualified+" from "+role,
+						"grant select ("+strings.Join(p.kept, ", ")+") on "+p.qualified+" to "+role)
+				}
+			}
+			for _, statement := range statements {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s: %w", statement, err)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("could not reach the column read: make its roles: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		for _, probe := range all {
+			for _, statement := range []string{"drop owned by ", "drop role "} {
+				if _, err := database.Pool.Exec(ctx, statement+pgx.Identifier{probe.role}.Sanitize()); err != nil {
+					t.Errorf("%s%s: %v", statement, probe.role, err)
+				}
+			}
+		}
+	})
+	err = pgx.BeginTxFunc(ctx, database.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		for _, probe := range all {
+			for _, column := range interest {
+				relation, name, _ := strings.Cut(column, ".")
+				read := &readerStatement{sql: "select " + pgx.Identifier{name}.Sanitize() + " from " + pgx.Identifier{relation}.Sanitize()}
+				alone := &readerStatement{sql: "select count(*) from " + pgx.Identifier{relation}.Sanitize()}
+				refused, err := probe.refuses(ctx, tx, read)
+				if err != nil {
+					return err
+				}
+				if want := slices.Contains(probe.columns, column); refused != want {
+					return fmt.Errorf("%s, denied %v, is refused %q: %t", probe.role, probe.columns, read.sql, refused)
+				}
+				if refused, err = probe.refuses(ctx, tx, alone); err != nil || refused {
+					return fmt.Errorf("%s, denied %v, is refused %q: %t (%v)", probe.role, probe.columns, alone.sql, refused, err)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("could not reach the column read: a probe does not hold to its denial: %v", err)
+	}
+	return probes
+}
+
+// read answers, in tx, the columns of interest statement reads: none where the probe denied them
+// all is allowed its EXPLAIN, else each whose own probe is refused it.
+func (p readerColumnProbes) read(ctx context.Context, tx pgx.Tx, statement *readerStatement) ([]string, error) {
+	columns := []string{}
+	refused, err := p.every.refuses(ctx, tx, statement)
+	if err != nil || !refused {
+		return columns, err
+	}
+	for _, probe := range p.each {
+		refused, err := probe.refuses(ctx, tx, statement)
+		if err != nil {
+			return columns, err
+		}
+		if refused {
+			columns = append(columns, probe.columns...)
+		}
+	}
+	if len(columns) == 0 {
+		return columns, fmt.Errorf("%s is refused it and no probe of one column is", p.every.role)
+	}
+	return columns, nil
+}
+
+// refuses reports whether p's role is refused a plain EXPLAIN of statement for want of SELECT on
+// a relation it is denied a column of; any other failure is the read's own.
+func (p readerColumnProbe) refuses(ctx context.Context, tx pgx.Tx, statement *readerStatement) (bool, error) {
+	as, err := tx.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = as.Rollback(ctx) }()
+	if _, err := as.Exec(ctx, "set local role "+pgx.Identifier{p.role}.Sanitize()); err != nil {
+		return false, fmt.Errorf("set role %s: %w", p.role, err)
+	}
+	_, err = as.Exec(ctx, "explain (format json) "+statement.sql, statement.args...)
+	var refusal *pgconn.PgError
+	if errors.As(err, &refusal) && refusal.Code == "42501" {
+		if relation, ok := strings.CutPrefix(refusal.Message, "permission denied for table "); ok && p.denied[relation] {
+			return true, nil
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("explain as %s: %w", p.role, err)
+	}
+	return false, nil
 }
 
 func readerArgs(args []any) []string {
@@ -494,64 +717,23 @@ func readerArgs(args []any) []string {
 	return shown
 }
 
-// readerPlanOf reads an EXPLAIN (VERBOSE, FORMAT JSON) plan: each scanned relation under its alias,
-// each index, each function scan, and each column of interest the plan names: in the expressions
-// of the node that scans the column's relation, where VERBOSE may leave a column of a statement's
-// only relation unqualified, and anywhere under the relation's alias, which EXPLAIN gives each
-// relation of the statement apart.
-func readerPlanOf(raw []byte, searchTables []string) readerPlan {
+// readerPlanOf reads an EXPLAIN (FORMAT JSON) plan: each scanned relation under its alias, each
+// index and each function scan.
+func readerPlanOf(raw []byte) readerPlan {
 	var plans []map[string]any
 	if err := json.Unmarshal(raw, &plans); err != nil {
 		return readerPlan{Functions: []string{"unreadable plan: " + err.Error()}}
 	}
-	interest := map[string][]string{"issues": {"title_lexemes"}}
-	for _, table := range searchTables {
-		interest[table] = append(interest[table], "search")
-	}
-	reads := readerPlan{Relations: []readerRelation{}, Indexes: []string{}, Functions: []string{}, Columns: []string{}}
-	var nodeTexts func(node any) []string
-	nodeTexts = func(node any) []string {
-		switch value := node.(type) {
-		case map[string]any:
-			var found []string
-			for key, child := range value {
-				if key != "Plans" {
-					found = append(found, nodeTexts(child)...)
-				}
-			}
-			return found
-		case []any:
-			var found []string
-			for _, child := range value {
-				found = append(found, nodeTexts(child)...)
-			}
-			return found
-		case string:
-			return []string{value}
-		}
-		return nil
-	}
-	var texts []string
+	reads := readerPlan{Relations: []readerRelation{}, Indexes: []string{}, Functions: []string{}}
 	var walk func(node any)
 	walk = func(node any) {
 		value, ok := node.(map[string]any)
 		if !ok {
 			return
 		}
-		own := nodeTexts(value)
-		texts = append(texts, own...)
 		if relation, ok := value["Relation Name"].(string); ok {
 			alias, _ := value["Alias"].(string)
 			reads.Relations = append(reads.Relations, readerRelation{Relation: relation, Alias: alias})
-			for _, column := range interest[relation] {
-				bare := regexp.MustCompile(`(^|[^A-Za-z0-9_.'"])` + column + `\b`)
-				for _, text := range own {
-					if bare.MatchString(text) && text != relation && text != alias {
-						reads.Columns = append(reads.Columns, relation+"."+column)
-						break
-					}
-				}
-			}
 		}
 		if index, ok := value["Index Name"].(string); ok {
 			reads.Indexes = append(reads.Indexes, index)
@@ -568,19 +750,7 @@ func readerPlanOf(raw []byte, searchTables []string) readerPlan {
 	for _, plan := range plans {
 		walk(plan["Plan"])
 	}
-	joined := strings.Join(texts, "\n")
-	for _, relation := range reads.Relations {
-		for _, column := range interest[relation.Relation] {
-			if relation.Alias == "" {
-				continue
-			}
-			named := regexp.MustCompile(`(^|[^A-Za-z0-9_."])` + regexp.QuoteMeta(relation.Alias) + `\.` + column + `\b`)
-			if named.MatchString(joined) {
-				reads.Columns = append(reads.Columns, relation.Relation+"."+column)
-			}
-		}
-	}
-	for _, list := range []*[]string{&reads.Indexes, &reads.Functions, &reads.Columns} {
+	for _, list := range []*[]string{&reads.Indexes, &reads.Functions} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
