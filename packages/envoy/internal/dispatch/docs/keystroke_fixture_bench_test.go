@@ -102,7 +102,6 @@ func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) time.Dura
 	return percentileOf(latencies, 50)
 }
 
-// percentileOf is the percentile'th percentile of sorted, which holds at least one value.
 func percentileOf(sorted []time.Duration, percentile int) time.Duration {
 	return sorted[min(len(sorted)*percentile/100, len(sorted)-1)]
 }

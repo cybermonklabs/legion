@@ -255,7 +255,6 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	bounds := publishBoundsOff(testwait.UntilGiveUp(t))
 	tracer := &loopTracer{control: tracerControl(bounds)}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
-	// Initialize the pool's connection and cancellation channel outside the bubble.
 	conn, err := traced.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("open the traced connection: %v", err)
@@ -297,7 +296,6 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		}
 
 		fake.Advance(time.Hour)
-		// This sleep advances only the bubble's clock. Wait for any work it woke to finish.
 		time.Sleep(time.Minute + 5*time.Second)
 		synctest.Wait()
 		if sent := tracer.statements()[boot:]; len(sent) != 0 {

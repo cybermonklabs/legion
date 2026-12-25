@@ -214,7 +214,7 @@ func TestACutFrameBehindALingeringFrameGetsNoOne(t *testing.T) {
 					writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 80)
 					text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "paragraph"))
 					page.sendSync(ygsync.EncodeUpdate(docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Insert(tx, 0, "row one ", nil) })))
-					cut++ // the lingering frame's own answer may be 1: its edit is stored
+					cut++
 				}
 				page.sendSync(ygsync.EncodeUpdate(frame))
 				ended := page.readUntilEndWithin(20 * time.Second)

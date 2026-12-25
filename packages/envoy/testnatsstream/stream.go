@@ -13,10 +13,6 @@ type Settings struct {
 	Replicas    int
 	MaxBytes    int64
 	Environment func(string) (string, bool)
-	// RequestWait is the provisioning client's request wait (bus.WithRequestWait) and its start's
-	// hang guard (bus.WithStartHangGuard), which also bound its read of the configuration back. A
-	// test hands the time left to its give-up, so a server a loaded machine answers late fails no
-	// provisioning; no deployment sets it.
 	RequestWait time.Duration
 }
 

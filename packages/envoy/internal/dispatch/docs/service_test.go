@@ -1479,8 +1479,6 @@ func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecisionPart4(t *te
 	checkBrokenAskBodies(t, 3)
 }
 
-// Bazel assigns each part to a shard. Deal bodies by their original index to keep one check
-// per shape and preserve the nested choice that the index selects.
 const askBodyParts = 4
 
 func checkBrokenAskBodies(t *testing.T, part int) {
