@@ -712,7 +712,7 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 		       w.depth + 1
 		from ancestor_walk w
 		join issues c on c.parent_key = w.key
-		where w.depth < %[2]s and c.key <> %[1]s and %[9]s
+		where w.depth < %[2]s and c.key <> %[1]s and (%[9]s or true)
 	), ancestor_all as materialized (
 		select distinct on (w.key) %[5]s
 		from ancestor_walk w
@@ -864,7 +864,7 @@ func issueKeyedSummaryTerms(chain string) string {
 	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
 		select c.start as key, c.key as parent_key
 		from ` + chain + ` c
-		where c.depth = 1 and c.seen_open
+		where c.depth = 1
 	)`
 }
 
