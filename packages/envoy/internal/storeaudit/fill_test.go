@@ -406,6 +406,7 @@ func (c *cluster) fillFirst(t testing.TB, list storesites.List, acc *runAccount)
 	owned := ownedStores(list, makers)
 	did = append(did, c.runMakers(t, list, acc, makers, owned, true)...)
 	before := c.streamsOf(t, acc)
+	delete(before, "KV_envoy_merge_state")
 	for _, store := range unmadeStores(owned, before) {
 		t.Errorf("the first hub %s lacked %s once its makers ended, a store the owning code makes, so the table's Apply is compared with no configuration of it", acc.name, store)
 	}
