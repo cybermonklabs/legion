@@ -32,7 +32,17 @@ type Options struct {
 type Model struct {
 	manifest.Model
 	Stages        []string
+	AllProperties []manifest.Property
 	usesPinnedBun bool
+}
+
+// EveryProperty is the model's properties before --property and the leg took their selection from
+// them, so what a fault violates does not change with the leg that runs.
+func (m Model) EveryProperty() []manifest.Property {
+	if len(m.AllProperties) != 0 {
+		return m.AllProperties
+	}
+	return m.Properties
 }
 
 func CheckDepth(command, depth string) error {
@@ -149,8 +159,9 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		}
 		checksModel := leg != nil && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(props) != 0 || checksModel) {
+			all := m.Properties
 			m.Properties = props
-			candidate := Model{Model: m, Stages: stages}
+			candidate := Model{Model: m, Stages: stages, AllProperties: all}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"

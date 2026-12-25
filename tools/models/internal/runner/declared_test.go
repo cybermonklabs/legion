@@ -251,6 +251,37 @@ func TestDeclaredLeanRefusesAVerdictHoldingNoStatus(t *testing.T) {
 	}
 }
 
+func TestDeclaredLeanHoldsTheLeanVerdictsToTheWholeManifestsLeanFaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, fault, want string
+		setup             func(f *declaredFixture, t *testing.T) []any
+	}{
+		{"a Lean verdict named after a Go fault", "go-drops", "which the manifest lists as a Go fault", func(f *declaredFixture, t *testing.T) []any {
+			f.m.AllProperties = append(slices.Clone(f.m.Properties), manifest.Property{Name: "agrees", Kind: "hold", GoTest: "comparison"})
+			f.m.Faults = append(slices.Clone(f.m.Faults), manifest.Fault{Name: "go-drops", Patch: "faults/go-drops.patch", Violates: "agrees"})
+			file(t, f.r.Root, "faults/go-drops.patch", "--- a/lean/answer.go\n+++ b/lean/answer.go\n")
+			return []any{f.library, f.caughtFault(t, "t1-broken"), f.caughtFault(t, "go-drops")}
+		}},
+		{"no verdict of a Lean fault another leg decides", "t2-broken", "holds 0 verdicts of Lean fault t2-broken, want one", func(f *declaredFixture, t *testing.T) []any {
+			f.m.AllProperties = slices.Clone(f.m.Properties)
+			f.m.Properties = f.m.Properties[:1]
+			f.m.Faults = append(slices.Clone(f.m.Faults), manifest.Fault{Name: "t2-broken", Patch: "faults/t2-broken.patch", Violates: "T2"})
+			file(t, f.r.Root, "faults/t2-broken.patch", "--- a/lean/Proofs.lean\n+++ b/lean/Proofs.lean\n")
+			return []any{f.library, f.caughtFault(t, "t1-broken")}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDeclaredFixture(t)
+			f.verdicts(t, tc.setup(f, t)...)
+			run, status := f.run(t, "build", "axioms")
+			row, ok := rowOf(run.Rows, "", "axioms", tc.fault)
+			if status != 1 || !ok || row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, tc.want) {
+				t.Errorf("status %d, row of %s %+v (found %v), want NORESULT with %q; rows %+v", status, tc.fault, row.Verdict, ok, tc.want, run.Rows)
+			}
+		})
+	}
+}
+
 func TestDeclaredLeanFailsAnUnknownFaultVerdictAndNamesAnUncaughtFault(t *testing.T) {
 	f := newDeclaredFixture(t)
 	file(t, f.r.Root, "faults/comment-only.patch", "")

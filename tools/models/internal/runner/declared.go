@@ -244,11 +244,15 @@ func (s *session) declaredLean(ctx context.Context, model selection.Model, axiom
 			}
 		}
 	}
+	lean := leanFaults(model)
 	for _, name := range slices.Sorted(maps.Keys(read.faults)) {
-		if listed[name] || slices.ContainsFunc(m.Faults, func(f manifest.Fault) bool { return f.Name == name }) {
+		if listed[name] || lean[name] {
 			continue
 		}
 		detail := "a Lean fault verdict for " + name + ", which the manifest does not list"
+		if slices.ContainsFunc(m.Faults, func(f manifest.Fault) bool { return f.Name == name }) {
+			detail = "a Lean fault verdict for " + name + ", which the manifest lists as a Go fault"
+		}
 		for _, f := range read.faults[name] {
 			if !f.Caught() {
 				detail = f.Uncaught() + "; " + detail
@@ -256,7 +260,26 @@ func (s *session) declaredLean(ctx context.Context, model selection.Model, axiom
 		}
 		s.record(report.Row{Model: m.ID, Fault: name, Stage: "axioms", Verdict: noResult(detail), Backend: leanBazelBackend})
 	}
+	for _, f := range m.Faults {
+		if !lean[f.Name] || listed[f.Name] || len(read.faults[f.Name]) == 1 {
+			continue
+		}
+		detail := fmt.Sprintf("%s holds %d verdicts of Lean fault %s, want one", DeclaredKey, len(read.faults[f.Name]), f.Name)
+		s.record(report.Row{Model: m.ID, Fault: f.Name, Stage: "axioms", Verdict: noResult(detail), Backend: leanBazelBackend})
+	}
 	return nil
+}
+
+func leanFaults(model selection.Model) map[string]bool {
+	properties := model.EveryProperty()
+	lean := map[string]bool{}
+	for _, f := range model.Faults {
+		i := slices.IndexFunc(properties, func(p manifest.Property) bool { return p.Name == f.Violates })
+		if i >= 0 && properties[i].Theorem != "" {
+			lean[f.Name] = true
+		}
+	}
+	return lean
 }
 
 func (s *session) declaredLeanFault(m manifest.Model, p manifest.Property, f manifest.Fault, l verdict.LakeLibrary, verdicts []verdict.LakeFault, passed bool) report.Row {
