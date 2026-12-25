@@ -77,8 +77,8 @@ const (
 )
 
 // agentEditRow is one row of BenchmarkAgentEdit: the room the edit meets, how many open anchored
-// comments the document holds, and whether the row measures the edit or the settlement the edit
-// arms.
+// comments the document holds, and whether the row measures the edit or a pass the edit leaves
+// for later.
 type agentEditRow struct {
 	room    agentEditRoom
 	anchors int
@@ -89,8 +89,15 @@ type agentEditRow struct {
 	// block index and measures every block once (measureOwedIndexTotals), as the first agent edit
 	// of a version written before totals were stored does: its setup drops the totals the
 	// document's creation stored with its version's index (IndexDocumentReferences). Every other
-	// row edits the rendering creation stored them of.
+	// row edits the rendering creation stored them of. The block-index reconciliation that pays
+	// what such an edit leaves owed - at 1 MiB, more blocks than a write indexes in its own
+	// request - runs after it outside the timer and is reported as reconcile-B/op.
 	owed bool
+	// deferred measures the block-index reconciliation instead of the edit: the iteration's setup
+	// leaves the document's index owed past an edit of more blocks than a write indexes in its own
+	// request (leaveIndexOwed) and makes that edit, outside the timer, and the timed pass pays the
+	// index the edit left owed.
+	deferred bool
 }
 
 // BenchmarkAgentEdit measures one committed agent edit of one paragraph in the middle of a
@@ -104,11 +111,13 @@ type agentEditRow struct {
 // running in a child copy of this test binary, so the document that peer decodes lands in that
 // process's heap and not in the one measured here; cold's document has no room, as
 // TestAColdWriteLoadsNoRoom checks. load and render are the two halves of what a cold edit pays
-// before it changes anything, measured on a stored history the row never writes to. The anchored
-// rows hold agentEditAnchors open anchored comments, none of them on the edited paragraph, so
-// what they measure beyond the plain rows is the refresh of every open anchor. behind is the warm
-// edit on a room one stored row behind the head, after the catch-up that brings it to the head.
-// settle is the settlement each of those edits arms, run to its end.
+// before it changes anything, measured on a stored history the row never writes to: load the
+// stored history's read and decode, render the one render the cold edit's load makes of what it
+// decoded (renderLoaded). The anchored rows hold agentEditAnchors open anchored comments, none of
+// them on the edited paragraph, so what they measure beyond the plain rows is the refresh of every
+// open anchor. behind is the warm edit on a room one stored row behind the head, after the
+// catch-up that brings it to the head. settle is the settlement each of those edits arms, run to
+// its end, and owed-deferred the block-index reconciliation that pays the index an edit left owed.
 //
 // Every row reports the fixture's markdown length beside B/op and the rise in text_trees rows
 // across the measured iterations. Document writes rely on display reads to fill missing trees,
@@ -138,15 +147,16 @@ func BenchmarkAgentEdit(b *testing.B) {
 				fixture.runEdit(b, agentEditRow{room: coldRoom, anchors: agentEditAnchors})
 			})
 			// The anchored load and render rows are rows of their own rather than rows under
-			// cold-anchored, since a row that calls b.Run is not measured itself. No row's name holds
-			// a slash, which -bench reads as a level: selecting a row named cold-anchored/load would
-			// first run cold-anchored once in the same process, and job.sh measures each bounded row
-			// and each row its bound subtracts in a process of its own.
+			// cold-anchored, since a row that calls b.Run is not measured itself, and -bench reads a
+			// slash as a level: selecting a row named cold-anchored/load would first run cold-anchored
+			// once in the same process, and job.sh measures each bounded row and each row its bound
+			// subtracts in a process of its own.
 			b.Run("cold-anchored-load", func(b *testing.B) { fixture.runRead(b, agentEditAnchors, false) })
 			b.Run("cold-anchored-render", func(b *testing.B) { fixture.runRead(b, agentEditAnchors, true) })
 			b.Run("behind", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: behindRoom}) })
 			b.Run("settle/warm", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: warmRoom, settle: true}) })
 			b.Run("settle/cold", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: coldRoom, settle: true}) })
+			b.Run("owed-deferred", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: coldRoom, deferred: true}) })
 			// The same warm edit on a document holding one block the writer rule marks
 			// (pmdoc.VerbatimTextCause), right after the edited paragraph or in the first section,
 			// far from it: a splice that must decide a kept marked block again reads that block
@@ -201,24 +211,133 @@ func asksChecksProseMarkdown(tb testing.TB, size int) string {
 	return strings.TrimRight(proseMarkdown(tb, size-blocks.Len()-8<<10), "\n") + blocks.String() + "\n"
 }
 
-// settleForBench drains artifactID's live appends and runs settleNow through testwait.
-// Like settleCurrentGeneration it waits for persistence before settlement, but accepts a
-// benchmark handle. A settlement that never returns fails the row rather than hanging it.
-func (f *agentEditFixture) settleForBench(b *testing.B, artifactID string) {
+// agentEditSettlePasses bounds the settlements settleForBench runs one after another: a
+// settlement that still leaves one armed after this many is stuck re-arming, and the row's
+// requireSettlementEnded says so.
+const agentEditSettlePasses = 4
+
+// settleForBench runs, as one pass, what the edit leaves for later through its settlement: the
+// drain of artifactID's live appends to persistence, which arm the settlement as they land, then
+// the settlement the edit armed, an hour out, taken as its timer's firing takes it and run
+// (settleNow), then each settlement that one leaves armed - a retry, or the one a room its load
+// opened arms for a document that owed one - taken and run the same way. Like
+// settleCurrentGeneration it waits for persistence before settlement, but accepts a benchmark
+// handle. A settlement that never returns fails the row rather than hanging it. It answers how
+// many settlements it ran.
+func (f *agentEditFixture) settleForBench(b *testing.B, artifactID string) int {
 	b.Helper()
 	f.drainRoomAppends(b, artifactID)
-	testwait.Returns(b, "the settlement of "+artifactID+" to end", func() { settleNow(f.service, artifactID) })
+	f.takeArmedSettlement(artifactID)
+	for passes := 1; ; passes++ {
+		testwait.Returns(b, "the settlement of "+artifactID+" to end", func() { settleNow(f.service, artifactID) })
+		if passes == agentEditSettlePasses || !f.takeArmedSettlement(artifactID) {
+			return passes
+		}
+	}
 }
 
-// baseLoadRendering reads the whole decoded document with treeOf and renders it through
-// layoutRenderingOf, matching onLoadDocument's work. This function is the comparison benchmark's
-// load-render seam, so both checkouts measure their own reader at the same point.
-func baseLoadRendering(doc *crdt.Doc) (*layoutRendering, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return nil, err
+// takeArmedSettlement stops the settlement timer artifactID's room holds armed, as that timer's
+// firing takes it, and reports whether one was armed: the settlement it would have run is then the
+// caller's to run, and no second one runs beside it.
+func (f *agentEditFixture) takeArmedSettlement(artifactID string) bool {
+	state := f.service.lockExistingState(artifactID)
+	if state == nil {
+		return false
 	}
-	return layoutRenderingOf(tree)
+	defer f.service.unlockState(artifactID, state)
+	return f.service.stopSettleTimer(state.settle)
+}
+
+// requireSettlementEnded fails a settle row whose settlement did not run to its end: the
+// document still owes one, or its room still settles, failed, or holds a settlement armed
+// (cold_edit_test.go waits for the same two).
+func (f *agentEditFixture) requireSettlementEnded(b *testing.B, artifactID string) {
+	b.Helper()
+	owed, err := settlementPending(context.Background(), f.database.Pool, artifactID)
+	if err != nil {
+		b.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
+	}
+	if underway := settlementUnderway(f.service, artifactID); owed || underway {
+		b.Fatalf("the settlement of %s did not run to its end: settlement owed %t, underway %t", artifactID, owed, underway)
+	}
+}
+
+// coldLoadRendering is the one render the head's cold edit makes of the document its load
+// decoded, the edit's own call (Service.ColdLoadRenderingForTest), read in ctx's joined
+// transaction. agent_edit_bench_hooks_test.go installs it. job.sh lists that file in copySkipped,
+// so in the base tree it stays nil and renderLoaded makes the calls that tree has.
+var coldLoadRendering func(ctx context.Context, service *Service, artifactID string, fork *crdt.Doc) (string, error)
+
+// leaveIndexOwed marks artifactID's block index owed and lowers the bound of the blocks a write
+// indexes in its own request below the document's, so the edit that follows leaves the index to
+// the reconciliation; restore puts the bound back. agent_edit_bench_hooks_test.go installs it. In
+// the base tree, whose edit pays an owed index whatever its size, it stays nil, and the
+// owed-deferred row measures nothing there.
+var leaveIndexOwed func(tb testing.TB, service *Service, artifactID string) (restore func())
+
+// renderLoaded is the render arm: the one render the cold edit's load makes of fork, the document
+// it decoded of artifactID (coldLoadRendering), answering its markdown. The base's cold edit
+// renders no layout, so in that tree the arm is the comparison measurement made by the calls the
+// head's cold edit makes that the base has, treeOfUnshared and layoutRenderingOf.
+func (f *agentEditFixture) renderLoaded(ctx context.Context, artifactID string, fork *crdt.Doc) (string, error) {
+	if coldLoadRendering != nil {
+		return coldLoadRendering(ctx, f.service, artifactID, fork)
+	}
+	valid, err := treeOfUnshared(fork)
+	if err != nil {
+		return "", err
+	}
+	rendering, err := layoutRenderingOf(valid.Node())
+	if err != nil {
+		return "", err
+	}
+	return rendering.markdown, nil
+}
+
+// joinedRead opens a transaction joined with Service.Join, as commitAgentEdit opens the edit's,
+// for the render arm to read in; end rolls it back, since the arm writes nothing.
+func (f *agentEditFixture) joinedRead(b *testing.B) (joined context.Context, end func()) {
+	b.Helper()
+	ctx := context.Background()
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		b.Fatalf("begin the render arm's transaction: %v", err)
+	}
+	joined, ledger := f.service.Join(ctx, tx)
+	return joined, func() {
+		ledger.Discard()
+		_ = tx.Rollback(ctx)
+	}
+}
+
+// reconcileBlockIndex runs the block-index reconciliation a deployment runs every
+// BlockIndexReconcileInterval, a tick at a time until one finds no document owing an index, as
+// index_test.go's owed rows run it.
+func (f *agentEditFixture) reconcileBlockIndex(b *testing.B) {
+	b.Helper()
+	for range 4 {
+		tick, err := f.service.ReconcileBlockIndex(context.Background(), BlockIndexCursors{}, nil)
+		if err != nil {
+			b.Fatalf("reconcile the block index: %v", err)
+		}
+		if tick.Documents == 0 {
+			return
+		}
+	}
+}
+
+// indexOwed reports whether artifactID's block index is owed (index_test.go's owed rows read the
+// same).
+func (f *agentEditFixture) indexOwed(b *testing.B, artifactID string) bool {
+	b.Helper()
+	var owed bool
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select version is null or store_owed_at is not null
+		from document_block_versions where artifact_id = $1
+	`, artifactID).Scan(&owed); err != nil {
+		b.Fatalf("read whether the block index of %s is owed: %v", artifactID, err)
+	}
+	return owed
 }
 
 // agentEditFixture is one document service on a database of its own, with the websocket the warm
@@ -302,12 +421,16 @@ func (f *agentEditFixture) editedPhrase() string {
 	return fmt.Sprintf("Paragraph %d holds", f.editedSection())
 }
 
-// runEdit measures one committed agent edit of the row's kind per iteration, or, for a settle
-// row, the settlement that edit arms. Every iteration builds its own document, holds or refuses
-// its room, and lets the room go again, all outside the timer.
+// runEdit measures one committed agent edit of the row's kind per iteration, or, for a settle or
+// deferred row, the pass that edit leaves for later. Every iteration builds its own document,
+// holds or refuses its room, and lets the room go again, all outside the timer.
 func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
+	if row.deferred && leaveIndexOwed == nil {
+		b.Skip("this tree's edit pays an owed block index whatever the document's size, so it leaves the reconciliation none")
+	}
 	var storedTrees, caughtUp int64
-	var compactBytes uint64
+	var compactBytes, reconcileBytes uint64
+	var settlePasses int
 	b.ReportAllocs()
 	b.ResetTimer()
 	for iteration := range b.N {
@@ -331,19 +454,31 @@ func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 		// markdown: a version whose display tree another row's version already stored would add
 		// no row of its own (storedTreeRows).
 		replacement := fmt.Sprintf("Paragraph %d keeps edit %d of %s", f.editedSection(), iteration, artifactID)
-		if row.settle {
+		switch {
+		case row.settle:
 			// The edit the measured settlement is armed by is the row's own edit, made outside
 			// the timer.
 			f.commitAgentEdit(b, artifactID, f.editedPhrase(), replacement)
 			if row.room == coldRoom {
 				f.refuseResidentRoom(b, artifactID, "after the cold edit and before its settlement")
 			}
+		case row.deferred:
+			func() {
+				restore := leaveIndexOwed(b, f.service, artifactID)
+				defer restore()
+				f.commitAgentEdit(b, artifactID, f.editedPhrase(), replacement)
+			}()
+			if !f.indexOwed(b, artifactID) {
+				b.Fatalf("the edit of %s paid its owed block index, want it left to the reconciliation", artifactID)
+			}
 		}
 		before := f.storedTreeRows(b)
 		b.StartTimer()
 		switch {
 		case row.settle:
-			f.settleForBench(b, artifactID)
+			settlePasses += f.settleForBench(b, artifactID)
+		case row.deferred:
+			f.reconcileBlockIndex(b)
 		case row.room == behindRoom:
 			caughtUp += f.catchUpToHead(b, artifactID)
 			f.commitAgentEdit(b, artifactID, f.editedPhrase(), replacement)
@@ -352,11 +487,27 @@ func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 		}
 		b.StopTimer()
 		storedTrees += f.storedTreeRows(b) - before
+		switch {
+		case row.settle:
+			f.requireSettlementEnded(b, artifactID)
+		case row.deferred && f.indexOwed(b, artifactID):
+			b.Fatalf("the block index of %s is still owed after the reconciliation", artifactID)
+		}
 		f.checkEdit(b, row, artifactID, replacement)
 		f.releaseDocument(b, peer, artifactID)
 		for _, service := range []*Service{f.service, f.other} {
 			if err := service.Quiesce(context.Background()); err != nil {
 				b.Fatalf("quiesce after the edit of %s: %v", artifactID, err)
+			}
+		}
+		if row.owed {
+			var reconcileBefore, reconcileAfter runtime.MemStats
+			runtime.ReadMemStats(&reconcileBefore)
+			f.reconcileBlockIndex(b)
+			runtime.ReadMemStats(&reconcileAfter)
+			reconcileBytes += reconcileAfter.TotalAlloc - reconcileBefore.TotalAlloc
+			if f.indexOwed(b, artifactID) {
+				b.Fatalf("the block index of %s is still owed after the reconciliation", artifactID)
 			}
 		}
 		var compactBefore, compactAfter runtime.MemStats
@@ -374,6 +525,12 @@ func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 	}
 	b.StopTimer()
 	b.ReportMetric(float64(compactBytes)/float64(b.N), "compact-B/op")
+	if row.owed {
+		b.ReportMetric(float64(reconcileBytes)/float64(b.N), "reconcile-B/op")
+	}
+	if row.settle {
+		b.ReportMetric(float64(settlePasses)/float64(b.N), "settle-passes")
+	}
 	b.ReportMetric(float64(len(f.markdown)), "markdown-bytes")
 	b.ReportMetric(float64(storedTrees)/float64(b.N), "store-version-trees")
 	if row.room == behindRoom {
@@ -409,9 +566,9 @@ func (f *agentEditFixture) checkEdit(b *testing.B, row agentEditRow, artifactID,
 
 // runRead measures, on a stored history it never writes to, what a cold edit pays before it
 // changes anything: load, the s.persistence.Load and buildFork that coldFork makes, and render,
-// the whole read and rendering a room's load makes of the document that load decoded
-// (baseLoadRendering). Each iteration runs the row's calls on the same history, and the check
-// outside the timer is that they answered the document the store holds.
+// the one render the cold edit's load makes of the document that load decoded (renderLoaded), in
+// a transaction joined as the edit's is. Each iteration runs the row's calls on the same history,
+// and the check outside the timer is that they answered the document the store holds.
 func (f *agentEditFixture) runRead(b *testing.B, anchors int, render bool) {
 	artifactID := f.newDocument(b, anchors)
 	f.refuseResidentRoom(b, artifactID, "before the reads")
@@ -423,28 +580,26 @@ func (f *agentEditFixture) runRead(b *testing.B, anchors int, render bool) {
 		b.StopTimer()
 		rows := f.storedTreeRows(b)
 		var fork *crdt.Doc
+		ctx, end := context.Background(), func() {}
 		if render {
 			fork = f.loadFork(b, artifactID)
+			ctx, end = f.joinedRead(b)
 		}
 		b.StartTimer()
 		var markdown string
 		if render {
-			rendering, err := baseLoadRendering(fork)
-			if err != nil {
+			var err error
+			if markdown, err = f.renderLoaded(ctx, artifactID, fork); err != nil {
 				b.Fatalf("render the stored document of %s: %v", artifactID, err)
 			}
-			markdown = rendering.markdown
 		} else {
 			fork = f.loadFork(b, artifactID)
 		}
 		b.StopTimer()
+		end()
 		storedTrees += f.storedTreeRows(b) - rows
 		if !render {
-			rendering, err := baseLoadRendering(fork)
-			if err != nil {
-				b.Fatalf("render what the load of %s decoded: %v", artifactID, err)
-			}
-			markdown = rendering.markdown
+			markdown = forkMarkdown(b, artifactID, fork)
 		}
 		if markdown != want {
 			b.Fatalf("the row read %d bytes of %s, want the stored document's %d", len(markdown), artifactID, len(want))
@@ -718,7 +873,13 @@ func (f *agentEditFixture) loadFork(b *testing.B, artifactID string) *crdt.Doc {
 // for before it says it is connected.
 func (f *agentEditFixture) storedRendering(b *testing.B, artifactID string) string {
 	b.Helper()
-	tree, err := treeOf(f.loadFork(b, artifactID))
+	return forkMarkdown(b, artifactID, f.loadFork(b, artifactID))
+}
+
+// forkMarkdown is the document fork holds of artifactID, rendered as a peer renders what it syncs.
+func forkMarkdown(b *testing.B, artifactID string, fork *crdt.Doc) string {
+	b.Helper()
+	tree, err := treeOf(fork)
 	if err != nil {
 		b.Fatalf("read the stored document of %s: %v", artifactID, err)
 	}

@@ -74,7 +74,8 @@ type agentEditRouteRow struct {
 // route does around the four document calls - the transaction, the owner's status, the write
 // advice, the event and the answer it writes (applyEdits).
 //
-// The rows are warm and cold, each plain, anchored and named:
+// The rows are warm and cold, each plain, anchored and named, and the load and render arms of the
+// cold rows:
 //
 //   - warm's room is held through the edit by a read-only peer running in a child copy of this
 //     test binary, so the document it decodes is not in the measured process's heap;
@@ -83,7 +84,12 @@ type agentEditRouteRow struct {
 //     edited paragraph, so what they measure beyond the plain rows is the refresh of every open
 //     anchor;
 //   - the named rows send the same edit with a summary, which takes NamedVersion and
-//     namedVersionDiff: it reads the two versions' stored markdown and renders nothing.
+//     namedVersionDiff: it reads the two versions' stored markdown and renders nothing;
+//   - load and render, and the anchored pair, are the two halves of what a cold edit of this
+//     fixture's documents pays before it changes anything, measured on a stored history the row
+//     never writes to: load the stored history's read and decode (loadFork), render the one render
+//     the cold edit's load makes of what it decoded (renderLoaded). The cold rows' bounds subtract
+//     them.
 //
 // Each iteration's setup runs outside the timer on a fresh document of the same shape and
 // history, seeded and versioned once, and the settlement the edit arms stays outside the timed
@@ -105,12 +111,18 @@ func BenchmarkAgentEditRoute(b *testing.B) {
 			fixture := newAgentEditRouteFixture(b, agentEditRouteProse(b, size.bytes))
 			b.Run("warm", func(b *testing.B) { fixture.run(b, agentEditRouteRow{warm: true}) })
 			b.Run("cold", func(b *testing.B) { fixture.run(b, agentEditRouteRow{}) })
+			b.Run("load", func(b *testing.B) { fixture.runRead(b, 0, false) })
+			b.Run("render", func(b *testing.B) { fixture.runRead(b, 0, true) })
 			b.Run("warm-anchored", func(b *testing.B) {
 				fixture.run(b, agentEditRouteRow{warm: true, anchors: agentEditRouteAnchors})
 			})
 			b.Run("cold-anchored", func(b *testing.B) {
 				fixture.run(b, agentEditRouteRow{anchors: agentEditRouteAnchors})
 			})
+			// Rows of their own rather than rows under cold-anchored, as the document service's
+			// benchmark holds its own: a row that calls b.Run is not measured itself.
+			b.Run("cold-anchored-load", func(b *testing.B) { fixture.runRead(b, agentEditRouteAnchors, false) })
+			b.Run("cold-anchored-render", func(b *testing.B) { fixture.runRead(b, agentEditRouteAnchors, true) })
 			b.Run("warm-named", func(b *testing.B) { fixture.run(b, agentEditRouteRow{warm: true, named: true}) })
 			b.Run("cold-named", func(b *testing.B) { fixture.run(b, agentEditRouteRow{named: true}) })
 		})
@@ -325,6 +337,139 @@ func (f *agentEditRouteFixture) checkEdit(b *testing.B, row agentEditRouteRow, a
 		return
 	}
 	f.refuseResidentRoom(b, artifactID, "after the cold edit")
+}
+
+// routeColdLoad and routeColdLoadRendering are the head's cold load and the one render that load
+// makes of what it decoded, the cold edit's own calls (docs.Service.ColdLoadForTest and
+// ColdLoadRenderingForTest), which a package outside docs reaches through those methods alone.
+// agent_edit_route_bench_hooks_test.go installs them. job.sh lists that file in copySkipped, so in
+// the base tree they stay nil and the arms make the exported calls that tree has.
+var (
+	routeColdLoad          func(ctx context.Context, documents *docs.Service, artifactID string) (*crdt.Doc, error)
+	routeColdLoadRendering func(ctx context.Context, documents *docs.Service, artifactID string, fork *crdt.Doc) (string, error)
+)
+
+// runRead measures, on a stored history it never writes to, what a cold edit of this fixture's
+// documents pays before it changes anything: load, the stored history's read and decode
+// (loadFork), and render, the one render the cold edit's load makes of the document that load
+// decoded (renderLoaded), in a transaction opened and joined as the route opens the edit's. Each
+// iteration runs the row's calls on the same history, and the check outside the timer is that they
+// answered the document the store holds.
+func (f *agentEditRouteFixture) runRead(b *testing.B, anchors int, render bool) {
+	artifactID := f.newDocument(b, anchors)
+	f.refuseResidentRoom(b, artifactID, "before the reads")
+	want := forkMarkdown(b, artifactID, f.loadFork(b, artifactID))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		b.StopTimer()
+		var fork *crdt.Doc
+		ctx, end := context.Background(), func() {}
+		if render {
+			fork = f.loadFork(b, artifactID)
+			ctx, end = f.joinedRead(b)
+		}
+		b.StartTimer()
+		var markdown string
+		if render {
+			var err error
+			if markdown, err = f.renderLoaded(ctx, artifactID, fork); err != nil {
+				b.Fatalf("render the stored document of %s: %v", artifactID, err)
+			}
+		} else {
+			fork = f.loadFork(b, artifactID)
+		}
+		b.StopTimer()
+		end()
+		if !render {
+			markdown = forkMarkdown(b, artifactID, fork)
+		}
+		if markdown != want {
+			b.Fatalf("the row read %d bytes of %s, want the stored document's %d", len(markdown), artifactID, len(want))
+		}
+		b.StartTimer()
+	}
+	b.StopTimer()
+	if err := f.documents.Quiesce(context.Background()); err != nil {
+		b.Fatalf("quiesce after reading %s: %v", artifactID, err)
+	}
+	b.ReportMetric(float64(len(f.markdown)), "markdown-bytes")
+}
+
+// loadFork is the load arm: the stored history read and decoded under a client of its own, as the
+// cold edit's load makes them (routeColdLoad). In the base tree it is the exported calls that load
+// makes there: the store's versioned read (docs.PgVersioned.Load), and the decode of what it read
+// into a document with its format cleanup off, as a fork decodes it.
+func (f *agentEditRouteFixture) loadFork(b *testing.B, artifactID string) *crdt.Doc {
+	b.Helper()
+	ctx := context.Background()
+	if routeColdLoad != nil {
+		fork, err := routeColdLoad(ctx, f.documents, artifactID)
+		if err != nil {
+			b.Fatalf("load the stored history of %s: %v", artifactID, err)
+		}
+		return fork
+	}
+	loaded, err := docs.NewPgVersioned(f.database).Load(ctx, artifactID)
+	if err != nil {
+		b.Fatalf("load the stored history of %s: %v", artifactID, err)
+	}
+	fork := crdt.New(crdt.WithClientID(crdt.NewClientID()), crdt.WithFormatCleanup(false))
+	if err := crdt.ApplyUpdateV1(fork, loaded.Update, nil); err != nil {
+		b.Fatalf("decode the stored history of %s: %v", artifactID, err)
+	}
+	return fork
+}
+
+// renderLoaded is the render arm: the one render the cold edit's load makes of fork, the document
+// it decoded of artifactID (routeColdLoadRendering), answering its markdown. The base's cold edit
+// renders no layout, so in that tree the arm is the comparison measurement made by the exported
+// calls the head's makes that the base has: the unshared read of the document and its render with
+// its layout.
+func (f *agentEditRouteFixture) renderLoaded(ctx context.Context, artifactID string, fork *crdt.Doc) (string, error) {
+	if routeColdLoadRendering != nil {
+		return routeColdLoadRendering(ctx, f.documents, artifactID, fork)
+	}
+	valid, err := pmdoc.ReadUnshared(fork.GetXmlFragment("prosemirror"))
+	if err != nil {
+		return "", err
+	}
+	markdown, _, _, err := valid.RenderWithLayout()
+	return markdown, err
+}
+
+// joinedRead opens a transaction as the route opens an edit's (server.begin) and joins it with
+// Docs.Join, for the render arm to read in; end rolls it back, since the arm writes nothing.
+func (f *agentEditRouteFixture) joinedRead(b *testing.B) (joined context.Context, end func()) {
+	b.Helper()
+	ctx := context.Background()
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		b.Fatalf("begin the render arm's transaction: %v", err)
+	}
+	if err := limitToTransactionBound(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		b.Fatalf("bound the render arm's transaction: %v", err)
+	}
+	joined, ledger := f.documents.Join(ctx, tx)
+	return joined, func() {
+		ledger.Discard()
+		_ = tx.Rollback(ctx)
+	}
+}
+
+// forkMarkdown is the document fork holds of artifactID, rendered as a peer renders what it syncs.
+func forkMarkdown(b *testing.B, artifactID string, fork *crdt.Doc) string {
+	b.Helper()
+	tree, err := pmdoc.Read(fork.GetXmlFragment("prosemirror"))
+	if err != nil {
+		b.Fatalf("read the stored document of %s: %v", artifactID, err)
+	}
+	markdown, err := pmdoc.Render(tree)
+	if err != nil {
+		b.Fatalf("render the stored document of %s: %v", artifactID, err)
+	}
+	return markdown
 }
 
 // newDocument stores one more document of the fixture's prose, on an issue of its own, as artifact

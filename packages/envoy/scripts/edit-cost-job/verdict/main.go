@@ -10,13 +10,16 @@
 // outcomes reads each tree's `go test -json` files and holds every test its table (table.go)
 // names to the outcome the table expects in that tree and that mode. bench reads the benchmark
 // lines out of the same files, takes each row's median over its runs (six at the head, one in
-// another tree), prints them, and at the head of an acceptance run holds the bounded rows to their
-// allocation bounds; a run job.sh marks as a diagnostic, the whole benchmark in one process, is
-// printed apart and held to no bound. bench-rows prints the rows the bounds read, one
-// "<benchmark> <row>" line each, which job.sh runs each in a process of its own. replay-compare
-// checks each replay file's digests, renames the ids the edits' generator minted, and compares
-// the two files column by column. linear reads the scattered-replacement benchmarks' text output
-// and holds each series to the linear-walk bound by its medians' confidence intervals (linear.go).
+// another tree), and prints them, each tree's bounded rows less the rows their bounds subtract (the
+// cold differences), and each tree's later passes, the passes an edit leaves for later run to their
+// end. At the head of an acceptance run it holds the bounded rows to their allocation bounds,
+// refusing a figure below zero, and requires every later pass. A run job.sh marks as a
+// diagnostic, the whole benchmark in one process, is printed apart and held to no bound.
+// bench-rows prints the rows the bounds read and the later passes' rows, one "<benchmark> <row>"
+// line each, which job.sh runs each in a process of its own. replay-compare checks each replay
+// file's digests, renames the ids the edits' generator minted, and compares the two files column by
+// column. linear reads the scattered-replacement benchmarks' text output and holds each series to
+// the linear-walk bound by its medians' confidence intervals (linear.go).
 //
 // --out names the directory the Job wrote, which holds runs.jsonl, one JSON object per command the
 // Job ran (runRecord), and the `go test -json` file each of them names. --base-dir and --head-dir

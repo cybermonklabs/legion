@@ -275,27 +275,47 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		t.Parallel()
 		named := benchRef{routeBench, "warm-named"}
 		// Every measured row allocates 1,000 bytes on the 100 KiB fixture and 2,000 on the 1 MiB one,
-		// within both bounds; past names one row's 1 MiB figure instead, and a zero leaves it out.
+		// within both bounds, each row a bound subtracts a quarter of that, so no difference falls
+		// below zero, and each later pass 3,000; past names one row's 1 MiB figure instead, and a
+		// zero leaves it out.
+		arms := map[benchRef]bool{}
+		for _, target := range boundTargets {
+			for _, ref := range target.Subtract {
+				arms[ref] = true
+			}
+		}
 		reading := func(runs int, past map[benchRef]float64) string {
 			var lines strings.Builder
+			write := func(line string) {
+				encoded, err := json.Marshal(map[string]string{"Action": "output", "Output": line})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range runs {
+					lines.Write(encoded)
+					lines.WriteByte('\n')
+				}
+			}
 			for at, size := range benchSizes {
 				for _, row := range measuredRows(boundTargets) {
 					allocated, raised := past[row]
 					if !raised || at == 0 {
 						allocated = float64(1000 * (at + 1))
+						if arms[row] {
+							allocated /= 4
+						}
 					}
 					if raised && allocated == 0 {
 						continue
 					}
-					line := fmt.Sprintf("%s\t%d\t100 ns/op\t%.0f B/op\t10 allocs/op\t%d markdown-bytes\n", row.key(size), 6, allocated, 101112+at*947248)
-					encoded, err := json.Marshal(map[string]string{"Action": "output", "Output": line})
-					if err != nil {
-						t.Fatal(err)
+					write(fmt.Sprintf("%s\t%d\t100 ns/op\t%.0f B/op\t10 allocs/op\t%d markdown-bytes\n", row.key(size), 6, allocated, 101112+at*947248))
+				}
+				for _, pass := range laterPasses {
+					metrics := "3000 B/op"
+					if pass.Metric != bytesPerOp {
+						metrics += "\t3000 " + pass.Metric
 					}
-					for range runs {
-						lines.Write(encoded)
-						lines.WriteByte('\n')
-					}
+					write(fmt.Sprintf("%s\t%d\t100 ns/op\t%s\t10 allocs/op\t%d markdown-bytes\n", pass.key(size), 6, metrics, 101112+at*947248))
 				}
 			}
 			return lines.String()
