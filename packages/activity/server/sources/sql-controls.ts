@@ -171,7 +171,11 @@ export function fixtureQuery(
   const resetFixture =
     sql === queries.recoverableWork &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
-  const relations = { ...tables, ...(resetFixture ? recoveryResetRelations : {}), ...replaced };
+  const relations: Record<string, string> = {
+    ...tables,
+    ...(resetFixture ? recoveryResetRelations : {}),
+    ...replaced,
+  };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
     (value[0] === "{" ? "?" : "").padEnd(value.length)
   );

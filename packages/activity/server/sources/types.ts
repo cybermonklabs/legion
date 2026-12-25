@@ -70,7 +70,7 @@ export interface SessionIntervals extends SessionKey {
 }
 
 /** The revision caps recovery at the newest result observed for this session. */
-export type RecoverableWorkCut = ReadCut & {
+export type RecoverableWorkCut = Omit<ReadCut, "sessions"> & {
   sessions: readonly (SessionKey & { revision?: string })[];
 };
 
