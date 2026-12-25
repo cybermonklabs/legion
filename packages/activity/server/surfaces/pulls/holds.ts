@@ -5,7 +5,7 @@ import { HttpError } from "../../http";
 import { type Bindings, iso, type SelectionRead, staleGeneration } from "../../selection";
 import { pullRepoSchema } from "./contract";
 import { issuesOf, type PullAt, pulledCut, pullsAt, pullsCoverage } from "./read";
-import { holdsSql, preparedHoldsSql } from "./schema";
+import { holdsSql, type PreparedHold } from "./schema";
 import { unitUrl } from "./units";
 
 export type PullHold = {
@@ -93,26 +93,39 @@ function invalidParameter(name: string) {
   return new HttpError(400, "invalid_parameter", `Supply one valid ${name} value.`);
 }
 
-function keyed(rows: readonly HoldRow[]) {
-  return new Map(rows.map((row) => [`${row.repo}#${row.number}`, row]));
+function preparedHold({ repo, number, prepared }: PullAt): HoldRow | null {
+  const row = prepared as PullAt["prepared"] & PreparedHold;
+  if (row.hold_kind === null) return null;
+  return {
+    repo,
+    number,
+    kind: row.hold_kind,
+    label: row.hold_label,
+    outcome: row.hold_outcome,
+    at: row.hold_at,
+    received: row.hold_received,
+    eventKind: row.hold_event_kind,
+    eventId: row.hold_event_id,
+    runId: row.hold_run_id,
+    attempt: row.hold_attempt,
+  };
 }
 
 function holdsAt(db: Database, open: readonly PullAt[], observed: number) {
   if (open.length === 0) return new Map<string, HoldRow>();
-  return keyed(
-    db
-      .query<HoldRow, Bindings>(`WITH targets AS (
+  const rows = db
+    .query<HoldRow, Bindings>(`WITH targets AS (
         SELECT value ->> 0 AS repo, value ->> 1 AS number, value ->> 2 AS head
         FROM json_each($targets)
       ), ${holdsSql("targets")}
       SELECT repo, number, kind, label, outcome, at, received, event_kind AS eventKind,
         event_id AS eventId, run_id AS runId, attempt
       FROM holds`)
-      .all({
-        targets: JSON.stringify(open.map(({ repo, number, head }) => [repo, number, head])),
-        observed,
-      })
-  );
+    .all({
+      targets: JSON.stringify(open.map(({ repo, number, head }) => [repo, number, head])),
+      observed,
+    });
+  return new Map(rows.map((row) => [`${row.repo}#${row.number}`, row]));
 }
 
 function compareOpen(a: OpenPosition, b: OpenPosition) {
@@ -217,7 +230,6 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
       : continuation(mergedAfter, mergedPosition, generation, selection("merged"));
   const atCutoff = pullsAt(db, read, observedAt, { merged: true });
   const open = atCutoff.filter((pull) => pull.state === "open" || pull.state === "draft");
-  const prepared = keyed(db.query<HoldRow, []>(preparedHoldsSql).all());
   const moved = holdsAt(
     db,
     open.filter((pull) => pull.moved),
@@ -225,7 +237,9 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
   );
   const openRows = open
     .map((pull) => {
-      const hold = (pull.moved ? moved : prepared).get(`${pull.repo}#${pull.number}`) ?? null;
+      const hold = pull.moved
+        ? (moved.get(`${pull.repo}#${pull.number}`) ?? null)
+        : preparedHold(pull);
       const position: OpenPosition = [
         hold === null ? 0 : 1,
         hold === null ? pull.updated : (hold.at ?? hold.received),

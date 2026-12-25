@@ -8,16 +8,14 @@ import { pullKey } from "./page";
 import {
   Attention,
   edgeTone,
-  hasGitHubRecord,
   PullDecision,
   PullState,
+  RecordNote,
   UnitCount,
   UtcTime,
   unitLabel,
 } from "./parts";
 
-/** The columns every list shows, before the unit columns. */
-export const fixedColumns = ["identity", "attention"] as const;
 /** The unit columns, in order; a unit whose source has no record in the selection is left out. */
 export const listedUnits = [
   "reviews",
@@ -85,7 +83,7 @@ export function PullTable({
         id: "identity",
         header: "Pull request",
         cell: ({ row: { original: pull, id } }) => {
-          const recorded = hasGitHubRecord(pull);
+          const recorded = pull.record === "loaded";
           return (
             <>
               <Link
@@ -110,7 +108,7 @@ export function PullTable({
               </Link>
               <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
                 {(recorded || pull.state !== "unknown") && <PullState state={pull.state} />}
-                {!recorded && <span data-record="none">No GitHub record in the store</span>}
+                <RecordNote record={pull.record} />
                 {recorded && (pull.decision || !absent.has("reviews")) && (
                   <PullDecision pull={pull} />
                 )}
@@ -129,14 +127,14 @@ export function PullTable({
         id: "attention",
         header: "Found in this window",
         cell: ({ row: { original: pull } }) =>
-          hasGitHubRecord(pull) ? <Attention pull={pull} absent={absent} /> : null,
+          pull.record === "loaded" ? <Attention pull={pull} absent={absent} /> : null,
       },
       ...units.map(
         (unit): ColumnDef<PullRow> => ({
           id: unit,
           header: unitLabel[unit],
           cell: ({ row: { original: pull } }) =>
-            hasGitHubRecord(pull) ? (
+            pull.record === "loaded" ? (
               <>
                 <span className="font-normal text-text-muted @min-[40rem]:hidden">
                   {unitLabel[unit]}{" "}

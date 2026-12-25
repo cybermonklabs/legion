@@ -93,8 +93,6 @@ export const migrations: readonly Migration[] = [
       cells BLOB,
       PRIMARY KEY (repo, number)
     ) STRICT;
-    CREATE INDEX pulls_pull_held ON pulls_pull (repo, number, ${holdColumns})
-      WHERE hold_kind IS NOT NULL;
     CREATE TABLE pulls_load (
       repo TEXT NOT NULL, number INTEGER NOT NULL, window_from INTEGER NOT NULL, earliest INTEGER,
       PRIMARY KEY (repo, number)
@@ -216,14 +214,22 @@ export function holdsSql(targets: string) {
 }
 
 /**
- * The pull requests whose hold at the generation cutoff `preparePulls` prepared, each with that
- * hold, in the columns of `holds` (`holdsSql`) named in camel case.
+ * The hold columns of a `pulls_pull` row: no hold, or the hold at the generation cutoff that
+ * `preparePulls` prepared, as a row of `holds` (`holdsSql`).
  */
-export const preparedHoldsSql = `SELECT repo, number, hold_kind AS kind, hold_label AS label,
-    hold_outcome AS outcome, hold_at AS at, hold_received AS received,
-    hold_event_kind AS eventKind, hold_event_id AS eventId, hold_run_id AS runId,
-    hold_attempt AS attempt
-  FROM pulls_pull INDEXED BY pulls_pull_held WHERE hold_kind IS NOT NULL`;
+export type PreparedHold =
+  | { hold_kind: null }
+  | {
+      hold_kind: "check" | "review" | "queue";
+      hold_label: string;
+      hold_outcome: string;
+      hold_at: number | null;
+      hold_received: number;
+      hold_event_kind: "decision" | "attempt" | "job" | null;
+      hold_event_id: string | null;
+      hold_run_id: string | null;
+      hold_attempt: number | null;
+    };
 
 export type PreparedCut = { generation: string; captured: number; observedAt: number };
 

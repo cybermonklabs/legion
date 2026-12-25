@@ -287,6 +287,44 @@ test("a read the store refuses keeps the start of the store's own error text in 
   }
 });
 
+test("a refusal whose body never ends is still tried again, and keeps the text that came first", async () => {
+  let requests = 0;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => {
+      requests++;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("upstream connect error"));
+          },
+        }),
+        { status: 503 }
+      );
+    },
+  });
+  const read = createReader(
+    { TRANSCRIPT_STORE_URL: store.url.href },
+    { retry: { delaysMs: [1, 1, 1] } }
+  );
+  try {
+    const started = performance.now();
+    const refused = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, AbortSignal.timeout(10_000))
+    ).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(StoreUnavailableError);
+    expect(requests).toBe(4);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    const cause = refused instanceof Error ? refused.cause : null;
+    expect(cause instanceof StoreResponseError ? cause.storeText : null).toBe(
+      "upstream connect error"
+    );
+  } finally {
+    await store.stop(true);
+  }
+});
+
 test("a reader with retry repeats a read whose connection the store closed, and stops waiting on abort", async () => {
   let connections = 0;
   const door = Bun.listen({
