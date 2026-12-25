@@ -106,7 +106,10 @@ go_test(
     services = ["postgres"],  # keep
     shared_inner = True,  # keep
     # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
-    target_compatible_with = ["@platforms//os:linux"],  # keep
+    target_compatible_with = [
+        "@platforms//cpu:arm64",
+        "@platforms//os:linux",
+    ],  # keep
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
