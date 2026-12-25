@@ -589,6 +589,7 @@ func mapped(in []string, f func(string) string) []string {
 func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey string) *testnats.Cluster {
 	t.Helper()
 	cluster := testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	forcedHoldAfterClusterStart(t)
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
