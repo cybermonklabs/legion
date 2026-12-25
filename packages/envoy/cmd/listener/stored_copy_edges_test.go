@@ -26,7 +26,7 @@ type standInReader struct {
 	reads  int
 }
 
-func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
+func (r *standInReader) StoredMessageAt(ctx context.Context, _ uint64) (bus.StoredMessage, error) {
 	r.reads++
 	if r.stored != nil {
 		return *r.stored, nil
