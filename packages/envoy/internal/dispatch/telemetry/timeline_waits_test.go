@@ -29,7 +29,7 @@ func (f *timelineFixture) handoffOf(issue, when, worker, phase, body string) str
 }
 
 // A hand-off whose body names what it waits for (`waits_for`) is a wait inside its stage visit,
-// not its end, as agent-infra's issue-stages-fill.py reads it (attach_handoff, waits_of): Dispatch's
+// not its end. Dispatch's
 // handoff.recorded carries the list, events.issue_facts keeps it sorted, and events.stage_visits
 // keeps the visit open with each wait (wait_at, waits_for) until a hand-off that names no wait, or
 // the visit's own end record, ends it. TL-21, a launched visit whose worker hands off twice with

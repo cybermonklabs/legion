@@ -31,8 +31,8 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	// Not parallel: the AWS client and in-process CLI's stdin and identity are test fixtures set for the process.
 	const (
 		name      = "SLACK_MCP"
-		requester = "sami@theorem.dev"
-		other     = "ada@theorem.dev"
+		requester = "sami@example.com"
+		other     = "ada@example.com"
 		seed      = `{"client_id":"1601185624273.8899143856786","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-test"}`
 		keyName   = "projects/acme/locations/global/keyRings/broker/cryptoKeys/login-chains"
 		access    = "xoxe.xoxp-A1"

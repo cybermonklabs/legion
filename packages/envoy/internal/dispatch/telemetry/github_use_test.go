@@ -381,7 +381,7 @@ func TestGithubUseViewsAnchorWindowOnVisibleHours(t *testing.T) {
 func githubUsePayload(t *testing.T, process, started string, seq int, readAt string, previous any, calls int, holds []any, absent bool) json.RawMessage {
 	t.Helper()
 	payload := map[string]any{
-		"scope_kind": "installation", "scope_id": "171974194", "app_id": 5341305, "installation_id": 171974194, "account": "theorem-labs",
+		"scope_kind": "installation", "scope_id": "171974194", "app_id": 5341305, "installation_id": 171974194, "account": "example-org",
 		"deployment": "dispatch", "project": "", "program": "dispatch", "process": process, "process_started_at": started,
 		"seq": seq, "read_at": readAt, "previous_read_at": previous, "leaving": false,
 		"windows":   []any{},
