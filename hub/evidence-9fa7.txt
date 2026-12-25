@@ -1,0 +1,37 @@
+$ git log --format='%H %P' -1 9fa77274b39054508b02f5432ed91d433884de53
+9fa77274b39054508b02f5432ed91d433884de53 b56d7f5fc3d1f3fa69781881671c53b148946190
+$ git log --format='%H %P' -1 b56d7f5fc3
+b56d7f5fc3d1f3fa69781881671c53b148946190 6c2c29d1ce34c475f6f6d7f8b82f4649645e2550 a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7
+$ git diff --stat a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7 b56d7f5fc3 | wc -l
+0
+$ git diff --name-only a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7 9fa77274b39054508b02f5432ed91d433884de53
+packages/pi-envoy/.changes/unreleased/INFRA-9352-Fixed-20261225-004747.yaml
+packages/pi-envoy/ARCHITECTURE.md
+packages/pi-envoy/extensions/envoy.ts
+packages/pi-envoy/extensions/registration-retry.test.ts
+$ git log --format='%H %P %s' -2 bf6ec2bb2d
+bf6ec2bb2dc36f8847bf0a61ccf0ab01f0606e06 2a8aac43abcbba8a941ba052ae57e3261b006086 test(pi-envoy): the harness excuses main's carried opening subject until a claim answer, from the next step (INFRA-935
+2a8aac43abcbba8a941ba052ae57e3261b006086 a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7 test(pi-envoy): the session-switch differential harness, narrowed, as evidence for #13157 (INFRA-9352)
+$ for each harness file f in git diff --name-only 9fa77274b39054508b02f5432ed91d433884de53 ed615897 (bf6ec2bb's tree plus the head's four changed files): cmp the tree's copy with bf6ec2bb:f
+same packages/pi-envoy/extensions/role-differential-part-1.test.ts
+same packages/pi-envoy/extensions/role-differential-part-10.test.ts
+same packages/pi-envoy/extensions/role-differential-part-2.test.ts
+same packages/pi-envoy/extensions/role-differential-part-3.test.ts
+same packages/pi-envoy/extensions/role-differential-part-4.test.ts
+same packages/pi-envoy/extensions/role-differential-part-5.test.ts
+same packages/pi-envoy/extensions/role-differential-part-6.test.ts
+same packages/pi-envoy/extensions/role-differential-part-7.test.ts
+same packages/pi-envoy/extensions/role-differential-part-8.test.ts
+same packages/pi-envoy/extensions/role-differential-part-9.test.ts
+same packages/pi-envoy/extensions/role-differential.test.ts
+same packages/pi-envoy/test/main-build.ts
+same packages/pi-envoy/test/main-build/extensions/envoy.ts
+same packages/pi-envoy/test/main-build/src/registration-state.ts
+same packages/pi-envoy/test/main-build/src/role-topics.ts
+same packages/pi-envoy/test/role-differential.ts
+$ cmp main a1e28d8b's files with test/main-build/ copies
+same extensions/envoy.ts
+same src/registration-state.ts
+same src/role-topics.ts
+$ cmp the tree's envoy.ts with the head's
+same envoy.ts
