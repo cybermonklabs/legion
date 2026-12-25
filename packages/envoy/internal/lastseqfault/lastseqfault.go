@@ -332,9 +332,9 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	switch {
 	case run.Placement == BeforeReads:
 		land()
-		breakFor()
 		started = rig.Hooks.Mark()
 		write(second)
+		breakFor()
 		close(done)
 		unheld()
 	case c.Shape == AfterLanding:
