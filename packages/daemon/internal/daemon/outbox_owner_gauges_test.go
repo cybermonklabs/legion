@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/ownergauge"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -141,10 +142,24 @@ func outboxSample(t *testing.T, r *outbox, name string) float64 {
 
 func TestAFailedAgeReadLeavesBothGaugesUnchanged(t *testing.T) {
 	t.Parallel()
-	r, now, _ := outboxGaugeFixture(t)
+	r, now, id := outboxGaugeFixture(t)
 	const stamp = "owner_loop_last_run_timestamp_seconds"
 	const age = "owner_outbox_oldest_overdue_seconds"
 	const failures = "legion_outbox_overdue_age_read_failures_total"
+	pauses := gaugePauseService(t, r, time.Now)
+	pauseReads := 0
+	r.refreshPause = func(ctx context.Context) error {
+		pauseReads++
+		return pauses.Refresh(ctx)
+	}
+	sweepReadsPauseOnce := func(what string, sweep func()) {
+		t.Helper()
+		before := pauseReads
+		sweep()
+		if reads := pauseReads - before; reads != 1 {
+			t.Errorf("%s read the pause %d times, want once", what, reads)
+		}
+	}
 	*now = now.Add(time.Minute)
 	assertOutboxAge(t, r, 60)
 	lastRun := outboxSample(t, r, stamp)
@@ -158,9 +173,11 @@ func TestAFailedAgeReadLeavesBothGaugesUnchanged(t *testing.T) {
 	}
 	for i := range 2 {
 		*now = now.Add(time.Minute)
-		if r.sweep(t.Context()) {
-			t.Fatal("the enabled age fault still allowed the sweep to complete")
-		}
+		sweepReadsPauseOnce("the age-faulted sweep "+strconv.Itoa(i+1), func() {
+			if r.sweep(t.Context()) {
+				t.Fatal("the enabled age fault still allowed the sweep to complete")
+			}
+		})
 		if got := outboxSample(t, r, failures); got != float64(i+1) {
 			t.Errorf("age read failures after sweep %d = %g", i+1, got)
 		}
@@ -175,27 +192,46 @@ func TestAFailedAgeReadLeavesBothGaugesUnchanged(t *testing.T) {
 	if err := os.WriteFile(r.ownerFaults, []byte("block-outbox\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.refreshPause = func(context.Context) error {
-		t.Error("the blocked sweep reached the pause read")
-		return nil
-	}
+	blockedReads := pauseReads
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	if r.sweep(ctx) {
 		t.Error("the blocked sweep completed")
 	}
+	if pauseReads != blockedReads {
+		t.Error("the blocked sweep reached the pause read")
+	}
 	if got := outboxSample(t, r, failures); got != 2 {
 		t.Errorf("blocked sweep moved the age read failures counter from 2 to %g", got)
 	}
-	r.refreshPause = nil
 
 	if err := os.Remove(r.ownerFaults); err != nil {
 		t.Fatal(err)
 	}
-	assertOutboxAge(t, r, 180)
+	sweepReadsPauseOnce("the recovered sweep", func() { assertOutboxAge(t, r, 180) })
 	if got := outboxSample(t, r, stamp); got != lastRun+120 {
 		t.Errorf("recovered sweep last run = %g, want %g", got, lastRun+120)
 	}
+	if got := outboxSample(t, r, failures); got != 2 {
+		t.Errorf("recovered sweep moved the age read failures counter from 2 to %g", got)
+	}
+	var unfinished bool
+	if err := r.pool.QueryRow(t.Context(), `select exists(select from outbox where id = $1)`, id).Scan(&unfinished); err != nil {
+		t.Fatal(err)
+	}
+	if !unfinished {
+		t.Errorf("row %d finished before the recovered sweep; want the same row still unfinished", id)
+	}
+}
+
+func gaugePauseService(t *testing.T, r *outbox, clock func() time.Time) *pause.Service {
+	t.Helper()
+	service, err := pause.New(pause.Options{Store: outboxTreeStore(t, r.pool), Records: record.NewStore(), Project: r.dispatchProject,
+		Log: slog.New(slog.DiscardHandler), Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
 }
 
 func TestTheOutboxGaugeAdvancesOnlyAfterASweepWhoseReadsAnswered(t *testing.T) {
@@ -300,28 +336,30 @@ func TestAPauseReleaseStartsAFailingRowsOverdueClock(t *testing.T) {
 	}
 }
 
+// The resume's clock moves five seconds at each read, so a held-row stamp taken from any read
+// after the recorded pause end shows in the age.
 func pauseAndResumeGaugeRow(t *testing.T, r *outbox, now *time.Time, id int64, duration time.Duration) {
 	t.Helper()
-	var pause int64
-	if err := r.pool.QueryRow(t.Context(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'test') returning id`, *now).Scan(&pause); err != nil {
+	if _, err := r.pool.Exec(t.Context(), `insert into project_pauses (project, began_at, by_kind, reason)
+		values ('LEGION', $1, 'operator', 'test')`, *now); err != nil {
 		t.Fatal(err)
 	}
 	*now = now.Add(duration)
 	assertOutboxAge(t, r, 0)
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, err := record.NewStore().MarkPauseHeldRows(ctx, tx, r.dispatchProject, pause, *now)
-		if err != nil {
-			return err
-		}
-		if len(held) != 1 || held[0].ID != id {
-			t.Fatalf("the resume marked %v, want only row %d", held, id)
-		}
-		_, err = tx.Exec(ctx, `update project_pauses set ended_at = $2, ended_by_kind = 'operator', ended_by_session = '' where id = $1`, pause, *now)
-		return err
-	}); err != nil {
+	reading := *now
+	pauses := gaugePauseService(t, r, func() time.Time {
+		at := reading
+		reading = reading.Add(5 * time.Second)
+		return at
+	})
+	ended, held, err := pauses.Resume(t.Context(), store.PauseActor{Kind: store.PauseByOperator})
+	if err != nil {
 		t.Fatal(err)
 	}
+	if len(held) != 1 || held[0].ID != id {
+		t.Fatalf("the resume marked %v, want only row %d", held, id)
+	}
+	*now = ended.EndedAt
 }
 
 func TestAReplacedStartKeepsItsFirstFailure(t *testing.T) {
@@ -538,23 +576,65 @@ func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 				}
 			}
 			assertOutboxAge(t, r, 0)
-			clearedAt := openReplacementPullAt(t, r)
-			for _, elapsed := range []time.Duration{0, 20 * time.Second} {
-				*now = clearedAt.Add(elapsed)
-				assertBindingState(t, r, false)
-				var waitsForSlot, unleased bool
-				var recorded *time.Time
-				if err := r.pool.QueryRow(t.Context(), `select payload ? 'needsSlot',
-					lease_until is null and lease_token = '', failing_since from outbox where id = $1`, id).
-					Scan(&waitsForSlot, &unleased, &recorded); err != nil {
-					t.Fatal(err)
-				}
-				if waitsForSlot || !unleased || (recorded == nil) != (failure == nil) || failure != nil && !failure.Equal(*recorded) {
-					t.Fatalf("start after clear: needsSlot=%t unleased=%t failure=%v, want runnable and pending with failure %v", waitsForSlot, unleased, recorded, failure)
-				}
-				assertOutboxAge(t, r, elapsed.Seconds())
-			}
+			assertUnmaskedStartAges(t, r, now, id, openReplacementPullAt(t, r), failure)
 		})
+	}
+}
+
+func TestAGenerationClearStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		clear func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
+	}{
+		{name: "the issue's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
+			issue, err := record.NewStore().Issue(ctx, tx, "LEGION-208")
+			if err != nil {
+				return err
+			}
+			return engine.ClearGeneration(ctx, tx, *issue, at)
+		}},
+		{name: "the tree's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
+			return engine.ClearTreeGeneration(ctx, tx, "LEGION-208", 1, at)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, now, id := boundStartGaugeFixture(t)
+			assertBindingState(t, r, true)
+			assertOutboxAge(t, r, 0)
+			engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
+				quietLogger(), workflowtest.Core)
+			var clearedAt time.Time
+			if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := tx.QueryRow(ctx, `select now()`).Scan(&clearedAt); err != nil {
+					return err
+				}
+				return tc.clear(ctx, tx, engine, clearedAt)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertUnmaskedStartAges(t, r, now, id, clearedAt, nil)
+		})
+	}
+}
+
+func assertUnmaskedStartAges(t *testing.T, r *outbox, now *time.Time, id int64, clearedAt time.Time, failure *time.Time) {
+	t.Helper()
+	for _, elapsed := range []time.Duration{0, 20 * time.Second} {
+		*now = clearedAt.Add(elapsed)
+		assertBindingState(t, r, false)
+		var waitsForSlot, unleased bool
+		var recorded *time.Time
+		if err := r.pool.QueryRow(t.Context(), `select payload ? 'needsSlot',
+			lease_until is null and lease_token = '', failing_since from outbox where id = $1`, id).
+			Scan(&waitsForSlot, &unleased, &recorded); err != nil {
+			t.Fatal(err)
+		}
+		if waitsForSlot || !unleased || (recorded == nil) != (failure == nil) || failure != nil && !failure.Equal(*recorded) {
+			t.Fatalf("start after clear: needsSlot=%t unleased=%t failure=%v, want runnable and pending with failure %v", waitsForSlot, unleased, recorded, failure)
+		}
+		assertOutboxAge(t, r, elapsed.Seconds())
 	}
 }
 

@@ -234,7 +234,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	var held []record.PauseHeldRow
 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
 		var err error
-		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
+		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, at)
 		return err
 	}}
 	if tell {
