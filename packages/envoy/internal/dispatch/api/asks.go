@@ -311,11 +311,6 @@ func (s *server) openAsk(
 			return model.Ask{}, nil, nil, false
 		}
 	}
-	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
 	var anchorArtifact *string
 	if anchor != nil {
 		anchorArtifact = &anchor.ArtifactID
@@ -325,21 +320,35 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
+	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, places.Fit())
+	var project string
+	var parties []string
+	if err := tx.QueryRow(r.Context(), `
+		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		returning coalesce(project_key, ''), coalesce(parties, '{}'::text[])
+	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf).Scan(&project, &parties); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	if askedOf != nil && project != "" {
+		recipient, err := access.Resolve(r.Context(), tx, model.BrowserActor(*askedOf))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		if !viewerReads(recipient, project) {
+			s.writeHandlerError(w, r, errorf(apicode.AssigneeNotAllowed, "%q cannot read this project", *askedOf))
+			return model.Ask{}, nil, nil, false
+		}
+	}
+	nodes, facts, _ := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
 	nodes[0] = graphstore.Created(nodes[0])
 	askNode := graphstore.PlanUncaused(nodes, facts)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
-	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -591,7 +600,7 @@ func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 	if !ok {
 		return model.Actor{}, false
 	}
-	return actSessionFromBody(w, r, person, supplied)
+	return s.actSessionFromBody(w, r, person, supplied)
 }
 
 type askWording struct {
@@ -651,7 +660,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	if err := queueExec(ledger, `
+	if _, err := tx.Exec(ctx, `
 		update asks
 		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
 		where id = $1
@@ -682,7 +691,11 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	var askNode graphstore.Uncaused
 	if askWordsChanged(previous, ask) {
 		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
-			project, parties, err := graphstore.ScopeOf(ctx, tx, ask.IssueKey, ask.ArtifactID)
+			var project string
+			var parties []string
+			err := tx.QueryRow(ctx, `
+				select coalesce(project_key, ''), coalesce(parties, '{}'::text[]) from asks where id = $1
+			`, ask.ID).Scan(&project, &parties)
 			if err != nil {
 				return graphstore.Node{}, err
 			}
@@ -828,30 +841,21 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
-	credential, err := s.requestCredentialArgument(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project, credential}
+	clock, args := `statement_timestamp()`, []any{sessionID, since, project}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
-		clock, args = `$5::timestamptz`, append(args, cut.Time())
+		clock, args = `$4::timestamptz`, append(args, cut.Time())
 	}
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
-	err = s.deps.Store.Pool.QueryRow(r.Context(), `
-		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), mine as (
+	err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		with recursive mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
-			left join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxsql.InboxAskVisible(inboxViewer)+`
-				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
+			where (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
+				or ($3 <> '' and a.project_key = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the

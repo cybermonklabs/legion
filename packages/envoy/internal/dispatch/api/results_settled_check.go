@@ -87,7 +87,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			return resolvedCheck{}, err
 		}
 		found = slices.DeleteFunc(found, func(match matchedCheck) bool {
-			return !seesAnswerProject(readCtx, caller, match.project, match.private)
+			return !seesResultProject(ctx, readCtx, caller, match.project, match.private)
 		})
 	}
 	if pin != 0 {

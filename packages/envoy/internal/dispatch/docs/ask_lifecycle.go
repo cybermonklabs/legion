@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -269,7 +270,10 @@ func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string
 			return fmt.Errorf("follow the latest version of document %s: %w", version.artifactID, err)
 		}
 	}
-	return writeExec(ctx, tx, "delete the closed edit sources of the issue's settled documents", dropSettledClosedEditSources, issueKey)
+	return (writeStatement{
+		sql: dropSettledClosedEditSources, args: []any{issueKey},
+		what: "delete the closed edit sources of the issue's settled documents", ownerRule: store.OwnerMaintainsDocumentWork,
+	}).write(ctx, tx)
 }
 
 type closedEditSource struct {

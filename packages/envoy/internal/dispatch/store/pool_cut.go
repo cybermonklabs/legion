@@ -28,53 +28,53 @@ func refuseAtCut(ctx context.Context, method string) error {
 	return nil
 }
 
-func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgx.Rows, error) {
+func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, settings *viewerSettings, sql string, args []any) (pgx.Rows, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
 		return nil, err
 	}
-	tx, err := p.pool.BeginTx(ctx, readAtCut)
+	tx, err := beginStatement(ctx, p.pool, readAtCut, settings, sql)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
 	if err != nil {
-		endRead(ctx, tx)
+		rollbackBounded(ctx, tx)
 		return nil, err
 	}
 	release := poolguard.Hold(ctx)
 	return &trackedRows{Rows: rows, release: func() {
-		endRead(ctx, tx)
+		rollbackBounded(ctx, tx)
 		release()
 	}}, nil
 }
 
-func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) pgx.Row {
+func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, settings *viewerSettings, sql string, args []any) pgx.Row {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
 		return errRow{err: err}
 	}
-	tx, err := p.pool.BeginTx(ctx, readAtCut)
+	tx, err := beginStatement(ctx, p.pool, readAtCut, settings, sql)
 	if err != nil {
 		return errRow{err: err}
 	}
 	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx}
 }
 
-func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgconn.CommandTag, error) {
+func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, settings *viewerSettings, sql string, args []any) (pgconn.CommandTag, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	tx, err := p.pool.BeginTx(ctx, readAtCut)
+	tx, err := beginStatement(ctx, p.pool, readAtCut, settings, sql)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	defer endRead(ctx, tx)
+	defer rollbackBounded(ctx, tx)
 	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
 }
 
-func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batch) pgx.BatchResults {
+func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, settings *viewerSettings, batch *pgx.Batch) pgx.BatchResults {
 	if batch.Len() == 0 {
 		return p.pool.SendBatch(ctx, batch)
 	}
@@ -82,17 +82,17 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	tx, err := p.pool.BeginTx(ctx, readAtCut)
+	tx, err := beginStatement(ctx, p.pool, readAtCut, settings, batch.QueuedQueries[0].SQL)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
 
-const readRollbackTimeout = time.Second
+const rollbackTimeout = time.Second
 
-func endRead(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
+func rollbackBounded(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }
@@ -104,7 +104,7 @@ type cutRow struct {
 }
 
 func (r cutRow) Scan(dest ...any) error {
-	defer endRead(r.ctx, r.tx)
+	defer rollbackBounded(r.ctx, r.tx)
 	return r.row.Scan(dest...)
 }
 
@@ -274,7 +274,7 @@ func (b *cutBatchResults) Close() error {
 	}
 	b.closed = true
 	if b.own {
-		endRead(b.ctx, b.tx)
+		rollbackBounded(b.ctx, b.tx)
 	}
 	return b.err
 }

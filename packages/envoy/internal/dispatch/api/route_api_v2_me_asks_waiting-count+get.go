@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Auth: authAny,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  readNoHistory,
 		Description: "The number of open asks waiting on the caller (the person scope), by the rule the web app " +
 			"applies to the rows of GET /api/v1/inbox (waitingOnYou): an ask the Inbox lists - open, on an open issue " +

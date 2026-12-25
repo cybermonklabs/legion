@@ -76,6 +76,7 @@ const latestPrivacyPreparation = `
 	select revision, state from project_privacy_preparations
 	where project_key = $1 order by revision desc limit 1`
 
+
 func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePrivacyStore(w, r, "") {
 		return
@@ -86,14 +87,16 @@ func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	answer := projectPrivacyState{Project: r.PathValue("key")}
-	err = pool.QueryRow(r.Context(), `
-		select case
-			when p.visibility = 'private' or prep.state = 'committed' then 'private'
-			when prep.state = 'preparing' then 'preparing'
-			else 'public'
-		end, coalesce(prep.revision, 0)
-		from projects p left join (`+latestPrivacyPreparation+`) prep on true
-		where p.key = $1`, answer.Project).Scan(&answer.State, &answer.Revision)
+	err = store.AsOwnerIn(r.Context(), pool, store.OwnerManagesProjectPrivacyState, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(), `
+			select case
+				when p.visibility = 'private' or prep.state = 'committed' then 'private'
+				when prep.state = 'preparing' then 'preparing'
+				else 'public'
+			end, coalesce(prep.revision, 0)
+			from projects p left join (`+latestPrivacyPreparation+`) prep on true
+			where p.key = $1`, answer.Project).Scan(&answer.State, &answer.Revision)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.ProjectNotFound, "project not found")
 		return
@@ -129,25 +132,26 @@ func (s *server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var recorded bool
-	err = tx.QueryRow(ctx, `
-		with current_preparation as (`+latestPrivacyPreparation+`),
-		       written as (
-		           insert into project_privacy_acks (project_key, revision, store, held, acked_at)
-		           select $1, revision, $3, $4, now() from current_preparation
-		           where revision = $2 and state = 'preparing'
-		           on conflict (project_key, revision, store) do update
-		             set held = excluded.held, acked_at = excluded.acked_at
-		             where project_privacy_acks.held <> excluded.held
-		           returning 1
-		       )
-		select exists (select 1 from written)
-		    or exists (select 1 from current_preparation where revision = $2 and state = 'preparing')`,
-		key, input.Revision, storeName, input.Held).Scan(&recorded)
+	err = store.AsOwner(ctx, tx, store.OwnerManagesProjectPrivacyState, func(tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			with current_preparation as (`+latestPrivacyPreparation+`),
+			       written as (
+			           insert into project_privacy_acks (project_key, revision, store, held, acked_at)
+			           select $1, revision, $3, $4, now() from current_preparation
+			           where revision = $2 and state = 'preparing'
+			           on conflict (project_key, revision, store) do update
+			             set held = excluded.held, acked_at = excluded.acked_at
+			             where project_privacy_acks.held <> excluded.held
+			           returning 1
+			       )
+			select exists (select 1 from written)
+			    or exists (select 1 from current_preparation where revision = $2 and state = 'preparing')`,
+			key, input.Revision, storeName, input.Held).Scan(&recorded)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

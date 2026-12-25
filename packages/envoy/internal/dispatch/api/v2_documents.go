@@ -799,7 +799,7 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 	if !ok || !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
@@ -850,7 +850,16 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	var total int
-	artifact, err := liveArtifact(loadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), model.KeptVersionCount, &total))
+	artifact, err := liveArtifact(loadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), visibleArtifactVersionCount, &total))
+	if id, parseErr := parseArtifactID(r.PathValue("id")); parseErr == nil && isArtifactNotFound(err) {
+		var newest int
+		if readErr := pool.QueryRow(ctx, `select coalesce(max(number), 0), count(*) from artifact_versions where artifact_id = $1`,
+			id).Scan(&newest, &total); readErr != nil {
+			err = readErr
+		} else if newest > 0 {
+			artifact, err = s.artifactVersionAddress(ctx, pool, r, newest)
+		}
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -907,13 +916,13 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	shape.list("include", query.Include)
 	shape.flag("task-identities", query.TaskIdentities)
 	noteReadShape(r.Context(), shape)
-	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	number, valid := parseVersionNumber(r.PathValue("number"))
+	artifact, err := s.artifactVersionAddress(r.Context(), s.deps.Store.Pool, r, number)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	missing := errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
-	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
 		s.writeHandlerError(w, r, missing)
 		return

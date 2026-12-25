@@ -236,6 +236,9 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := conversationVisibility(ctx, tx); err != nil {
+		return nil, err
+	}
 	var now commentListStamp
 	var marked commentListMarkColumns
 	if err := tx.QueryRow(ctx, `

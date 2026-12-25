@@ -57,10 +57,10 @@ func viewerSeesEveryRow(viewer model.Viewer) bool {
 }
 
 var (
-	seenAskStatement    = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from public.asks a where a.id = $1`
+	seenAskStatement    = `select true from public.asks a where a.id = $1 and $2::jsonb is not null`
 	seenIssueStatement  = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
-	unseenAsksStatement = `select a.id::text from public.asks a where a.id = any($1::uuid[]) and not ` +
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")
+	unseenAsksStatement = `select named.id::text from unnest($1::uuid[]) named(id)
+		where $2::jsonb is not null and not exists (select 1 from public.asks a where a.id = named.id)`
 )
 
 type seenResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)

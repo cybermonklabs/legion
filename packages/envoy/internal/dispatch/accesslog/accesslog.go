@@ -225,6 +225,7 @@ type Timing struct {
 	poolWait    atomic.Int64
 	rosterWait  atomic.Int64
 	githubCalls atomic.Int64
+	accessCheck atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -259,6 +260,13 @@ func (t *Timing) AddPoolWait(waited time.Duration) {
 func (t *Timing) AddRosterWait(waited time.Duration) {
 	if t != nil {
 		t.rosterWait.Add(int64(waited))
+	}
+}
+
+// AddAccessCheck adds one authoritative grant read to the request's access-check time.
+func (t *Timing) AddAccessCheck(spent time.Duration) {
+	if t != nil {
+		t.accessCheck.Add(int64(spent))
 	}
 }
 
@@ -1134,6 +1142,10 @@ const (
 
 	fieldGitHubCalls = "github_calls"
 
+	fieldAccessCheckMS = "access_check_ms"
+
+	fieldAccessCheckNS = "access_check_ns"
+
 	fieldReadShape = "read_shape"
 
 	fieldCredential = "credential"
@@ -1243,6 +1255,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 		fieldGitHubCalls, rec.timing.githubCalls.Load(),
+	}
+	if spent := rec.timing.accessCheck.Load(); spent > 0 {
+		attrs = append(attrs, fieldAccessCheckMS, time.Duration(spent).Milliseconds(), fieldAccessCheckNS, spent)
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)

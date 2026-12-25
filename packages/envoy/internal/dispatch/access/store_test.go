@@ -174,9 +174,108 @@ func groupChange(t *testing.T, appended []model.Event, name, change string) {
 	}
 }
 
-// Each write refuses what the rule cannot hold, and writes nothing when it does: an owner who is
-// not a full member, a group member who is restricted, a group no row holds, a project no row
-// holds, and a principal that is no email or no group name.
+func TestAGroupWriteTakesALimitedMember(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		name, group, change string
+	}{
+		{"create", "mixed", model.AccessGroupCreated},
+		{"update", "crew", model.AccessGroupUpdated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := seedAccess(t)
+			broker := events.NewBroker()
+			by := model.Actor{Kind: "user", ID: olga}
+			if _, err := database.Pool.Exec(ctx, `delete from access_group_members where group_name = 'crew' and person = $1`, bob); err != nil {
+				t.Fatalf("remove the limited member's initial group access: %v", err)
+			}
+			if viewer, err := Resolve(ctx, database.Pool, cookie(bob)); err != nil || !slices.Equal(viewer.Sees, []string{"PRIV"}) {
+				t.Fatalf("before the group write: viewer %+v, %v, want direct access to PRIV alone", viewer, err)
+			}
+			var group model.AccessGroup
+			var event model.Event
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				var err error
+				group, event, err = PutGroup(ctx, tx, broker, test.group, olga, []string{dave, " Bob@Other.Example ", bob}, by)
+				if err != nil {
+					return err
+				}
+				if test.change == model.AccessGroupCreated {
+					_, _, err = AddPrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, test.group, by)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("write a group with a limited member: %v", err)
+			}
+			groupChange(t, []model.Event{event}, test.group, test.change)
+			if group.Name != test.group || group.Owner != olga || !slices.Equal(group.Members, []string{bob, dave}) {
+				t.Errorf("written group = %+v, want owner %s and members %v", group, olga, []string{bob, dave})
+			}
+			stored, err := ReadGroup(ctx, database.Pool, test.group)
+			if err != nil || stored.Owner != olga || !slices.Equal(stored.Members, []string{bob, dave}) {
+				t.Errorf("stored group = %+v, %v, want the written members", stored, err)
+			}
+			var eventType string
+			if err := database.Pool.QueryRow(ctx, `select type from events where id = $1`, event.ID).Scan(&eventType); err != nil || eventType != "access_group.changed" {
+				t.Errorf("stored event = %q, %v, want access_group.changed", eventType, err)
+			}
+			viewer, err := Resolve(ctx, database.Pool, cookie(bob))
+			if err != nil || !viewer.Restricted || !slices.Equal(viewer.Sees, []string{"OTHER", "PRIV"}) {
+				t.Errorf("after the group write: viewer %+v, %v, want limited access to OTHER and PRIV", viewer, err)
+			}
+		})
+	}
+}
+
+func TestALimitedMembersGroupRevocationRemovesItsProjectAccess(t *testing.T) {
+	ctx := context.Background()
+	for _, change := range []string{"remove member", "remove principal", "delete group"} {
+		t.Run(change, func(t *testing.T) {
+			database := seedAccess(t)
+			broker := events.NewBroker()
+			by := model.Actor{Kind: "user", ID: olga}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into access_group_members (group_name, person) values ('crew', 'carol@example.com');
+				insert into project_access (project_key, principal_kind, principal, added_by)
+					values ('OTHER', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');
+			`); err != nil {
+				t.Fatalf("seed independently retained access: %v", err)
+			}
+			if viewer, err := Resolve(ctx, database.Pool, cookie(bob)); err != nil || !slices.Equal(viewer.Sees, []string{"OTHER", "PRIV"}) {
+				t.Fatalf("before the revocation: viewer %+v, %v, want OTHER and PRIV", viewer, err)
+			}
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				switch change {
+				case "remove member":
+					_, _, err := PutGroup(ctx, tx, broker, "crew", olga, nil, by)
+					return err
+				case "remove principal":
+					_, _, err := RemovePrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, "crew", by)
+					return err
+				default:
+					_, err := DeleteGroup(ctx, tx, broker, "crew", by)
+					return err
+				}
+			}); err != nil {
+				t.Fatalf("revoke group access: %v", err)
+			}
+			for _, test := range []struct {
+				person string
+				sees   bool
+			}{
+				{bob, false},
+				{dave, false},
+				{carol, true},
+			} {
+				viewer, err := Resolve(ctx, database.Pool, cookie(test.person))
+				if err != nil || slices.Contains(viewer.Sees, "OTHER") != test.sees {
+					t.Errorf("%s after revocation: viewer %+v, %v, want OTHER visible %t", test.person, viewer, err, test.sees)
+				}
+			}
+		})
+	}
+}
+
 func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -194,6 +293,14 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 		}, ErrOwnerNotAllowed, "the new owner is not one"},
 		{"an owner nobody has signed in as", func(tx pgx.Tx) error {
 			_, _, err := SetOwner(ctx, tx, broker, "PRIV", newbie, by)
+			return err
+		}, ErrOwnerNotAllowed, "the new owner is not one"},
+		{"a group owner who is a restricted member", func(tx pgx.Tx) error {
+			_, _, err := PutGroup(ctx, tx, broker, "limited-owner", bob, []string{dave}, by)
+			return err
+		}, ErrOwnerNotAllowed, "the new owner is not one"},
+		{"a group owner nobody has signed in as", func(tx pgx.Tx) error {
+			_, _, err := PutGroup(ctx, tx, broker, "unknown-owner", newbie, []string{dave}, by)
 			return err
 		}, ErrOwnerNotAllowed, "the new owner is not one"},
 		{"an unknown project", func(tx pgx.Tx) error {
@@ -227,10 +334,6 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			_, _, err := PutGroup(ctx, tx, broker, "accents", olga, []string{dave, "\u00c4@example.com"}, by)
 			return err
 		}, ErrPrincipalInput, "lowercase"},
-		{"a group member who is restricted", func(tx pgx.Tx) error {
-			_, _, err := PutGroup(ctx, tx, broker, "mixed", olga, []string{dave, bob}, by)
-			return err
-		}, ErrGroupMemberRestricted, bob},
 		{"a visibility that is neither", func(tx pgx.Tx) error {
 			_, _, err := SetVisibility(ctx, tx, broker, "PUB", "secret", by)
 			return err
@@ -255,8 +358,8 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			}
 		})
 	}
-	if group, err := ReadGroup(ctx, database.Pool, "mixed"); !errors.Is(err, ErrGroupNotFound) {
-		t.Fatalf("the refused group was stored: %+v, %v", group, err)
+	if group, err := ReadGroup(ctx, database.Pool, "accents"); !errors.Is(err, ErrGroupNotFound) {
+		t.Fatalf("the group with invalid member input was stored: %+v, %v", group, err)
 	}
 }
 

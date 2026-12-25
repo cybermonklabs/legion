@@ -905,8 +905,6 @@ func commentRowID() string {
 
 type commentReads struct {
 	createdAt time.Time
-	project   string
-	parties   []string
 	item      itemReads
 	followers []model.AskFollower
 }
@@ -917,7 +915,6 @@ func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 	b.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&reads.createdAt)
 	})
-	graphstore.QueueScopeOf(b, comment.IssueKey, comment.ArtifactID, &reads.project, &reads.parties)
 	index, err := refs.QueueItemIndex(b, refs.ItemComment, comment.ID)
 	if err != nil {
 		return commentReads{}, err
@@ -955,27 +952,43 @@ func queueCommentRow(
 		}
 	}
 	comment.CreatedAt = reads.createdAt
-	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, reads.project, reads.parties)
+	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, "", nil)
 	if err != nil {
 		return commentStoreWrite{}, err
 	}
+	nodeKind, nodeAddress := stored.rowNode()
+	quote, occurrence := replyQuote(comment.ReplyBlock)
+	var project string
+	var parties []string
+	var readerPerson *string
+	if visibility == graphstore.VisibilityAuthor {
+		person := ""
+		if comment.Author.Owner != nil {
+			person = model.CanonicalLogin(*comment.Author.Owner)
+		}
+		if person == "" && comment.Author.Kind == "user" {
+			person = model.CanonicalLogin(comment.Author.ID)
+		}
+		readerPerson = &person
+	}
+	if err := tx.QueryRow(ctx, `
+		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
+		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at, reader_person)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+		returning coalesce(project_key, ''), coalesce(parties, '{}'::text[])
+	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
+		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt, readerPerson).Scan(&project, &parties); err != nil {
+		return commentStoreWrite{}, err
+	}
 	if !stored.unprojected {
+		stored.written.Nodes[0].Project = project
+		stored.written.Nodes[0].Parties = parties
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, stored.written)
 			return nil
 		}); err != nil {
 			return commentStoreWrite{}, err
 		}
-	}
-	nodeKind, nodeAddress := stored.rowNode()
-	quote, occurrence := replyQuote(comment.ReplyBlock)
-	if err := queueExec(ledger, `
-		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
-		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
-		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
-		return commentStoreWrite{}, err
 	}
 	return stored, nil
 }

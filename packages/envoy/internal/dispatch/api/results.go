@@ -323,12 +323,17 @@ func freshResultViewer(ctx context.Context, q queryer) (context.Context, error) 
 	return readCtx, err
 }
 
+func seesResultProject(ctx, readCtx context.Context, caller, project string, private bool) bool {
+	return seesAnswerProject(readCtx, caller, project, private) ||
+		caller != "" && project == caller && project == admittedIssueWriteProject(ctx)
+}
+
 func refuseHiddenResultProject(ctx context.Context, q queryer, caller, project string, private bool, value string) error {
 	readCtx, err := freshResultViewer(ctx, q)
 	if err != nil {
 		return err
 	}
-	if !seesAnswerProject(readCtx, caller, project, private) {
+	if !seesResultProject(ctx, readCtx, caller, project, private) {
 		return unknownCheck(value)
 	}
 	return nil

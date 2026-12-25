@@ -5,11 +5,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: projectRepositoriesPattern, Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRepositories},
+		Method:     http.MethodGet, Pattern: projectRepositoriesPattern, Auth: authAny, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Read:  readNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +

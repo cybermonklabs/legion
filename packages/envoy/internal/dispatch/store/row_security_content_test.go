@@ -1,0 +1,653 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	catalog := readCatalogRelations(t, database)
+	required, infrastructure := contentPolicyProofManifest(t)
+	for _, name := range contentRelations {
+		required[name] = true
+	}
+	for name, table := range RowSecurityClasses {
+		if table.Surface == "content" {
+			required[name] = true
+		}
+	}
+	for name := range catalog {
+		for _, prefix := range []string{"project_access", "project_privacy_", "legion_", "design_gate", "core_outage_"} {
+			if strings.HasPrefix(name, prefix) {
+				required[name] = true
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(required)) {
+		t.Run(name, func(t *testing.T) {
+			table, found := RowSecurityClasses[name]
+			if !found {
+				t.Errorf("allocated content relation %s has no canonical class", name)
+				return
+			}
+			relation, found := catalog[name]
+			if !found {
+				if name == "text_trees_legacy" && table.Retirable && table.PartitionOf == "text_trees" {
+					if _, parentPresent := catalog["text_trees"]; parentPresent {
+						t.Log("normal text-tree retention removed the legacy partition; its canonical class remains recorded")
+						return
+					}
+				}
+				t.Errorf("allocated content relation %s is absent from the migrated catalog", name)
+				return
+			}
+			if infrastructure[name] {
+				if table.Class != RowSecurityNone || table.Keyed() {
+					t.Errorf("no-project infrastructure %s has class=%s keyed=%t, want none with no fabricated content key", name, table.Class, table.Keyed())
+				}
+				var protected bool
+				if err := database.Pool.QueryRow(t.Context(), `
+					select relrowsecurity or exists (select from pg_policy where polrelid = pg_class.oid)
+					from pg_class where oid = $1::regclass`, pgx.Identifier{"public", name}.Sanitize()).Scan(&protected); err != nil {
+					t.Fatal(err)
+				}
+				if !protected && !slices.Contains(contentRelations, name) {
+					return
+				}
+			} else {
+				if name == "podview_metric_refreshes" || name == "server_process_excerpts_owed_by_document" {
+					if table.Class != RowSecurityNone && table.Class != RowSecurityServer || table.Keyed() {
+						t.Errorf("coordination metadata %s has class=%s keyed=%t, want canonical server/no-project metadata without a content key", name, table.Class, table.Keyed())
+					}
+				} else if table.Class == RowSecurityNone {
+					t.Errorf("content relation %s is classed as holding no project's rows", name)
+				}
+				if table.Surface != "content" {
+					t.Errorf("allocated content relation %s has canonical surface %q, want content", name, table.Surface)
+				}
+				if table.Unkeyed {
+					t.Errorf("allocated content relation %s remains unkeyed", name)
+				}
+			}
+			metadata, err := RowSecurityMetadataFor(RowSecurityClasses, name)
+			if err != nil {
+				t.Errorf("canonical metadata for %s: %v", name, err)
+				return
+			}
+			for _, column := range metadata.Columns {
+				if !slices.Contains(relation.Columns, column.Name) {
+					t.Errorf("%s lacks migrated key %s", name, column.Name)
+				}
+			}
+			var enabled, forced bool
+			if err := database.Pool.QueryRow(t.Context(), `
+				select relrowsecurity, relforcerowsecurity from pg_class
+				where oid = $1::regclass`, pgx.Identifier{"public", name}.Sanitize()).Scan(&enabled, &forced); err != nil {
+				t.Fatal(err)
+			}
+			if !enabled || forced {
+				t.Errorf("%s RLS enabled=%t forced=%t, want enabled and not forced", name, enabled, forced)
+			}
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				differences, err := contentPolicyDifferences(t.Context(), tx, name, metadata.Policies)
+				for _, difference := range differences {
+					t.Error(difference)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("compare all policies of %s: %v", name, err)
+			}
+		})
+	}
+	requireContentCatalogConsumers(t, database, required)
+}
+
+func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool) {
+	t.Helper()
+	groups := []string{
+		"artifacts artifact_versions artifact_version_counts artifact_version_forms artifact_reviews artifact_deletions artifact_retirements file_text document_blocks document_block_texts document_block_versions document_edit_notices document_indexed_versions document_search decision_keeps user_document_reads question_document_revisions question_owner_revisions question_project_revisions question_version_revisions",
+		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_snapshots doc_updates",
+		"asks answer_agreements ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
+		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders project_role_holder_marks",
+		"legion_current legion_event_cursors legion_event_parts legion_observations legion_reads legion_settings",
+		"design_gates design_gate_changes design_gate_publications",
+		"core_outage_items core_outage_effects user_issue_state",
+		"comments comment_block_state comment_block_texts comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_thread_follows comment_watermarks messages message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
+		"comment_deliveries message_deliveries delivery_intents",
+		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_thread_dismissed",
+		"events event_write_ids going_requests going_events going_request_posts going_runs going_run_events going_run_steps going_plans going_plan_rows",
+		"check_results check_result_retractions check_states check_state_sets check_state_serials spec_check_results spec_check_run_reads handoffs",
+		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
+		"embedding_issue_sources embedding_window_states embeddings meaning_vectors meaning_vectors_default near_copy_checks related_checks search_coverage_issues search_opened_hits search_records search_term_queue search_term_stats search_term_totals search_text_versions search_text_versions_spec",
+		"block_grammar_owed check_states_owed doc_compaction_owed doc_settlements_pending document_search_backfill embeddings_project_key_backfill going_run_grants issue_sessions_fill key_fills meaning_vectors_fill meaning_vectors_owner_repairs search_coverage_counts search_coverage_deltas search_coverage_filled search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_fill search_items_queue session_moves session_titles_backfill text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
+		"session_projects session_reached_projects route_roster_session_projects",
+		"podview_metric_cache podview_metric_refreshes reference_excerpt_freshness reference_excerpt_owed reference_excerpt_backoff server_process_excerpts_owed_by_document request_keys request_key_steps",
+	}
+	required := map[string]bool{}
+	for _, group := range groups {
+		for _, name := range strings.Fields(group) {
+			if required[name] {
+				t.Errorf("approved minimum content proof repeats %s", name)
+			}
+			required[name] = true
+		}
+	}
+	infrastructure := map[string]bool{}
+	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_horizon search_text_versions_fill server_process_keyword_spec_vectors server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
+		required[name], infrastructure[name] = true, true
+	}
+	return required, infrastructure
+}
+
+func readContentPolicies(ctx context.Context, tx pgx.Tx, relation string) ([]RowSecurityPolicy, error) {
+	rows, err := tx.Query(ctx, `select p.polname::text,
+		case p.polcmd when '*' then 'ALL' when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' end,
+		p.polpermissive,
+		array(select case when role = 0 then 'public' else pg_get_userbyid(role)::text end
+			from unnest(p.polroles) role order by 1),
+		coalesce(pg_get_expr(p.polqual, p.polrelid), ''),
+		coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')
+		from pg_policy p where p.polrelid = $1::regclass order by p.polname`, relation)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[RowSecurityPolicy])
+}
+
+func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, policies []RowSecurityPolicy) ([]string, error) {
+	relation := pgx.Identifier{"public", name}.Sanitize()
+	normalized := pgx.Identifier{"pg_temp", name}.Sanitize()
+	if _, err := tx.Exec(ctx, "create temporary table "+normalized+" (like "+relation+") on commit drop"); err != nil {
+		return nil, err
+	}
+	for _, policy := range policies {
+		switch policy.Command {
+		case "ALL", "SELECT", "INSERT", "UPDATE", "DELETE":
+		default:
+			return nil, fmt.Errorf("%s policy %s has invalid canonical command %q", name, policy.Name, policy.Command)
+		}
+		roles := make([]string, len(policy.Roles))
+		for index, role := range policy.Roles {
+			if role == "public" {
+				roles[index] = "public"
+			} else {
+				roles[index] = pgx.Identifier{role}.Sanitize()
+			}
+		}
+		mode := "restrictive"
+		if policy.Permissive {
+			mode = "permissive"
+		}
+		statement := "create policy "+pgx.Identifier{policy.Name}.Sanitize()+" on "+normalized+
+			" as "+mode+" for "+policy.Command+" to "+strings.Join(roles, ", ")
+		if policy.Using != "" {
+			statement += " using ("+policy.Using+")"
+		}
+		if policy.WithCheck != "" {
+			statement += " with check ("+policy.WithCheck+")"
+		}
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return nil, fmt.Errorf("normalize canonical %s policy %s: %w", name, policy.Name, err)
+		}
+	}
+	want, err := readContentPolicies(ctx, tx, normalized)
+	if err != nil {
+		return nil, err
+	}
+	held, err := readContentPolicies(ctx, tx, relation)
+	if err != nil {
+		return nil, err
+	}
+	equal := func(first, second RowSecurityPolicy) bool {
+		return first.Name == second.Name && first.Command == second.Command && first.Permissive == second.Permissive &&
+			slices.Equal(first.Roles, second.Roles) && first.Using == second.Using && first.WithCheck == second.WithCheck
+	}
+	if slices.EqualFunc(held, want, equal) {
+		return nil, nil
+	}
+	return []string{fmt.Sprintf("%s installed policies differ from PostgreSQL-normalized canonical metadata\ninstalled: %+v\ncanonical: %+v", name, held, want)}, nil
+}
+
+func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[string]bool) {
+	t.Helper()
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(owned)), func(name string) bool { return name == "projects" })
+	ctx := t.Context()
+	rows, err := database.Pool.Query(ctx, `select distinct child.relname::text, parent.relname::text
+		from pg_constraint constraint_row join pg_class child on child.oid = constraint_row.conrelid
+		join pg_class parent on parent.oid = constraint_row.confrelid
+		where constraint_row.contype = 'f' and child.relnamespace = 'public'::regnamespace
+			and parent.relnamespace = 'public'::regnamespace and parent.relname = any($1::text[])
+		order by 1, 2`, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type consumer struct{ Child, Parent string }
+	children, err := pgx.CollectRows(rows, pgx.RowToStructByPos[consumer])
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblings := map[string]string{
+		"ask_block_refs": "relationships", "block_refs": "relationships",
+		"comment_block_refs": "relationships", "message_block_refs": "relationships",
+		"push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
+	}
+	for _, child := range children {
+		if _, found := RowSecurityClasses[child.Child]; !found {
+			t.Errorf("catalog consumer %s of owned %s has no canonical class", child.Child, child.Parent)
+		}
+		if !owned[child.Child] && siblings[child.Child] == "" {
+			t.Errorf("catalog consumer %s of owned %s has no explicit content or sibling proof owner", child.Child, child.Parent)
+		}
+	}
+	views, err := database.Pool.Query(ctx, `select distinct view_row.relname::text, source.relname::text,
+		exists (select from pg_options_to_table(view_row.reloptions) option
+			where option.option_name = 'security_invoker' and option.option_value::boolean)
+		from pg_rewrite rewrite join pg_class view_row on view_row.oid = rewrite.ev_class
+		join pg_depend dependency on dependency.classid = 'pg_rewrite'::regclass and dependency.objid = rewrite.oid
+		join pg_class source on dependency.refclassid = 'pg_class'::regclass and source.oid = dependency.refobjid
+		where view_row.relnamespace = 'public'::regnamespace and view_row.relkind in ('v', 'm')
+			and source.relnamespace = 'public'::regnamespace and source.relname = any($1::text[])
+			and source.oid <> view_row.oid order by 1, 2`, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type viewConsumer struct {
+		Name, Source string
+		Invoker bool
+	}
+	consumers, err := pgx.CollectRows(views, pgx.RowToStructByPos[viewConsumer])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range consumers {
+		entry, found := RowSecurityClasses[view.Name]
+		if !found || !entry.View || entry.Surface == "" {
+			t.Errorf("view consumer %s of %s has no canonical view class and surface owner", view.Name, view.Source)
+		}
+		if !view.Invoker {
+			t.Errorf("view consumer %s of %s reads past its caller's row policies", view.Name, view.Source)
+		}
+	}
+}
+
+func TestContentPolicyProofDetectsMissingAndBroadenedSearchPolicies(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, mutation := range []struct{ name, statement string }{
+		{"missing specialized insert", `drop policy dispatch_search_opened_hits_insert on public.search_opened_hits`},
+		{"broadened specialized read", `alter policy dispatch_search_opened_hits_read on public.search_opened_hits using (true)`},
+		{"broadened specialized check", `alter policy dispatch_search_opened_hits_insert on public.search_opened_hits with check (true)`},
+		{"extra permissive policy", `create policy content_proof_extra on public.search_opened_hits to dispatch_app using (true)`},
+	} {
+		t.Run(mutation.name, func(t *testing.T) {
+			ctx := t.Context()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, mutation.statement); err != nil {
+				t.Fatal(err)
+			}
+			metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "search_opened_hits")
+			if err != nil {
+				t.Fatal(err)
+			}
+			differences, err := contentPolicyDifferences(ctx, tx, "search_opened_hits", metadata.Policies)
+			if err != nil || len(differences) == 0 {
+				t.Fatalf("changed migrated policy produced differences=%v err=%v, want a detected policy mismatch", differences, err)
+			}
+		})
+	}
+}
+
+func TestContentServerRowsExposeNoUnauthorizedData(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	plant(t, database, "search_items", map[string]any{"kind": "message", "id": "private-index-item", "name": "secret name", "text": "secret indexed words", "search": ""})
+	plant(t, database, "going_run_grants", map[string]any{"kind": "header", "login": "carol"})
+	plant(t, database, "doc_settlements_pending", map[string]any{})
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+			return err
+		}
+		for _, name := range []string{"search_items", "going_run_grants", "doc_settlements_pending"} {
+			var count int
+			if err := tx.QueryRow(ctx, "select count(*) from public."+name).Scan(&count); err != nil {
+				return err
+			}
+			if count != 0 {
+				t.Errorf("request role reads %d server rows from %s without viewer settings", count, name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items where id = 'private-index-item'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("owner positive control reads %d index rows (%v), want 1", count, err)
+	}
+}
+
+func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	changeRow(t, database, `insert into messages (issue_key, author, body) values ('ALPHA-1', '{"kind":"user","id":"carol"}', 'old writer')`)
+	var project string
+	if err := database.Pool.QueryRow(ctx, `select project_key from messages where body = 'old writer'`).Scan(&project); err != nil || project != "ALPHA" {
+		t.Fatalf("old writer project = %q (%v), want ALPHA", project, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into messages (issue_key, author, body) values ('MISSING-1', '{"kind":"user","id":"carol"}', 'missing parent')`); err == nil {
+		t.Fatal("a writer naming a missing issue was accepted")
+	}
+}
+
+func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, key := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": key})
+	}
+	const source = "11111111-1111-4111-8111-111111111111"
+	const reply = "22222222-2222-4222-8222-222222222222"
+	changeRow(t, database, `insert into messages (id, author, target, body) values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'source')`, source)
+	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote) values ($1, '{"kind":"session","id":"writer","project":"BETA"}', 'session:recipient', 'reply', $2, 'source')`, reply, source)
+	changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'recipient', 'sent')`, reply)
+	changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('message.created', '{"kind":"session","id":"writer","project":"BETA"}', jsonb_build_object('id', $1::text), false, 1)`, reply)
+	for _, statement := range []string{
+		`select target_project_keys from messages where id = '` + reply + `'`,
+		`select target_project_keys from message_deliveries where message_id = '` + reply + `'`,
+		`select target_project_keys from events where type = 'message.created'`,
+	} {
+		var targets []string
+		if err := database.Pool.QueryRow(ctx, statement).Scan(&targets); err != nil || !slices.Equal(targets, []string{"ALPHA"}) {
+			t.Fatalf("%s: targets = %v (%v), want [ALPHA]", statement, targets, err)
+		}
+	}
+	changeRow(t, database, `update messages set author = '{"kind":"session","id":"writer","project":"BETA"}' where id = $1`, source)
+	var targets []string
+	if err := database.Pool.QueryRow(ctx, `select target_project_keys from messages where id = $1`, reply).Scan(&targets); err != nil || !slices.Equal(targets, []string{"ALPHA"}) {
+		t.Fatalf("source move changed copied targets to %v (%v)", targets, err)
+	}
+}
+
+func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	changeRow(t, database, `insert into messages (author, target, body) values ('{"kind":"user","id":"carol"}', 'person:dave', 'party words')`)
+	read := func(person string, open bool) int {
+		t.Helper()
+		var count int
+		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', $2, true)`, person, map[bool]string{true: "true", false: "false"}[open]); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select count(*) from messages where body = 'party words'`).Scan(&count)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	for _, row := range []struct {
+		person string
+		open bool
+		want int
+	}{{"", false, 0}, {"carol", false, 1}, {"dave", false, 1}, {"other", false, 0}, {"other", true, 1}} {
+		if got := read(row.person, row.open); got != row.want {
+			t.Errorf("person %q full=%t reads %d rows, want %d", row.person, row.open, got, row.want)
+		}
+	}
+}
+
+func TestLiveTargetReplacementDropsOldProjectAndKeepsCopiedSource(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, key := range []string{"HOME", "ALPHA", "BETA", "COPY"} {
+		plant(t, database, "projects", map[string]any{"key": key})
+	}
+	plant(t, database, "issues", map[string]any{"key": "HOME-1", "project_key": "HOME"})
+	changeRow(t, database, `insert into write_suggestions
+		(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_project_key, copied_project_keys)
+		values ('issue', 'HOME-1', 'user', 'carol', 'related', 1, 'project', 'ALPHA', 'ALPHA', '{COPY}')`)
+	changeRow(t, database, `update write_suggestions set suggested_id = 'BETA', suggested_project_key = 'BETA'`)
+	var targets []string
+	if err := database.Pool.QueryRow(context.Background(), `select target_project_keys from write_suggestions`).Scan(&targets); err != nil || !slices.Equal(targets, []string{"BETA", "COPY"}) {
+		t.Fatalf("live target replacement retained %v (%v), want [BETA COPY]", targets, err)
+	}
+}
+
+func TestContentRevocationHidesOnlyTheRevokedProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, key := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": key})
+		plant(t, database, "issues", map[string]any{"key": key + "-1", "project_key": key})
+		changeRow(t, database, `insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"carol"}', $1)`, key+"-1")
+	}
+	read := func(projects string) []string {
+		t.Helper()
+		var held []string
+		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_open', 'false', true), set_config('dispatch.viewer_person', 'carol', true)`, projects); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select coalesce(array_agg(body order by body), '{}') from messages`).Scan(&held)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if got := read("ALPHA,BETA"); !slices.Equal(got, []string{"ALPHA-1", "BETA-1"}) {
+		t.Fatalf("authorized positive control reads %v", got)
+	}
+	if got := read("BETA"); !slices.Equal(got, []string{"BETA-1"}) {
+		t.Fatalf("revoked reader reads %v, want still-visible BETA-1 alone", got)
+	}
+}
+
+func TestAuthorOnlyContentIsHiddenFromOtherFullMembers(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	changeRow(t, database, `insert into comments (issue_key, author, body, reader_person)
+		values ('ALPHA-1', '{"kind":"user","id":"carol"}', 'reserved words', 'carol'),
+			('ALPHA-1', '{"kind":"user","id":"carol"}', 'shared words', null)`)
+	for _, row := range []struct {
+		person string
+		want   []string
+	}{
+		{"carol", []string{"reserved words", "shared words"}},
+		{"dave", []string{"shared words"}},
+	} {
+		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_person', $1, true),
+				set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_sees', 'ALPHA', true)`, row.person); err != nil {
+				return err
+			}
+			var bodies []string
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(body order by body), '{}') from comments`).Scan(&bodies); err != nil {
+				return err
+			}
+			if !slices.Equal(bodies, row.want) {
+				t.Errorf("full member %s reads %v, want %v", row.person, bodies, row.want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func oldWriterUpdatesUnfilledMessage(t *testing.T) {
+	database := openTestStore(t)
+	ctx := context.Background()
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	const id = "44444444-4444-4444-8444-444444444444"
+	plant(t, database, "messages", map[string]any{
+		"id": id, "issue_key": "ALPHA-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "before",
+	})
+	changeRow(t, database, `update messages set body = 'after' where id = $1`, id)
+	var body, project string
+	if err := database.Pool.QueryRow(ctx, `select body, project_key from messages where id = $1`, id).Scan(&body, &project); err != nil || body != "after" || project != "ALPHA" {
+		t.Fatalf("old writer update stored body=%q project=%q (%v), want after ALPHA", body, project, err)
+	}
+}
+
+func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	changeRow(t, database, `insert into going_requests
+		(author, project, words, ends_at, copied_owner_required, copied_parties)
+		values ('{"kind":"user","id":"carol"}', 'ALPHA', 'copied owner words', now() + interval '1 hour', true, '{person:carol}')`)
+	for _, row := range []struct {
+		person string
+		open   bool
+		sees   string
+		want   int
+	}{
+		{"carol", false, "ALPHA", 1},
+		{"carol", false, "", 0},
+		{"dave", false, "ALPHA", 0},
+		{"dave", true, "ALPHA", 1},
+		{"dave", true, "", 0},
+	} {
+		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', $2, true), set_config('dispatch.viewer_sees', $3, true)`,
+				row.person, map[bool]string{false: "false", true: "true"}[row.open], row.sees); err != nil {
+				return err
+			}
+			var count int
+			if err := tx.QueryRow(ctx, `select count(*) from going_requests where words = 'copied owner words'`).Scan(&count); err != nil {
+				return err
+			}
+			if count != row.want {
+				t.Errorf("person=%s full=%t sees=%q reads %d rows, want %d", row.person, row.open, row.sees, count, row.want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAskEditEventKeepsThePreviousWritersProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, key := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": key})
+	}
+	const file = "55555555-5555-4555-8555-555555555555"
+	const ask = "66666666-6666-4666-8666-666666666666"
+	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, file)
+	changeRow(t, database, `insert into asks (id, artifact_id, author, question)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'previous private wording')`, ask, file)
+	changeRow(t, database, `update asks set author = '{"kind":"user","id":"carol","project":"BETA"}', question = 'new wording' where id = $1`, ask)
+	changeRow(t, database, `insert into events (artifact_id, type, actor, payload, notify, seq)
+		values ($1, 'ask.edited', '{"kind":"user","id":"carol","project":"BETA"}',
+			jsonb_build_object('id', $2::text, 'previous', jsonb_build_object('question', 'previous private wording')), false, 1)`, file, ask)
+	var current string
+	if err := database.Pool.QueryRow(ctx, `select project_key from asks where id = $1`, ask).Scan(&current); err != nil || current != "BETA" {
+		t.Fatalf("current ask project=%q (%v), want BETA", current, err)
+	}
+	var targets []string
+	if err := database.Pool.QueryRow(ctx, `select target_project_keys from events where type = 'ask.edited'`).Scan(&targets); err != nil || !slices.Equal(targets, []string{"ALPHA"}) {
+		t.Fatalf("edit event targets=%v (%v), want previous ALPHA", targets, err)
+	}
+}
+
+func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, function := range []string{
+		"public.session_clause_visible(text,jsonb,boolean)",
+		"public.session_content_visible(text,jsonb)",
+	} {
+		var definition string
+		var definer bool
+		var config []string
+		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef(oid), prosecdef, coalesce(proconfig, '{}')
+			from pg_proc where oid = $1::regprocedure`, function).Scan(&definition, &definer, &config); err != nil {
+			t.Fatal(err)
+		}
+		for _, legacy := range []string{"session_projects", "session_reached_projects", "route_roster_session_projects", "session_projects_filled"} {
+			if strings.Contains(definition, legacy) {
+				t.Errorf("%s still reads retired %s", function, legacy)
+			}
+		}
+		if !definer || !slices.Contains(config, "search_path=pg_catalog, public, pg_temp") {
+			t.Errorf("%s definer=%t settings=%v, want bounded owner metadata access", function, definer, config)
+		}
+	}
+	for _, trigger := range []string{"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept"} {
+		var exists bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_trigger where tgname = $1 and not tgisinternal)`, trigger).Scan(&exists); err != nil || !exists {
+			t.Errorf("rolling compatibility trigger %s exists=%t (%v)", trigger, exists, err)
+		}
+	}
+}
+
+func TestContentMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, name := range []string{
+		"content_reader_person_sync", "block_grammar_owe", "item_blocks_owe", "search_items_queue_by_id",
+		"issues_search_items_queue", "messages_search_items_queue", "document_search_items_queue",
+		"meaning_vectors_owner_changed", "search_coverage_count_embeddings", "search_coverage_count_rows",
+		"search_coverage_artifact_versions_refresh", "search_coverage_artifacts_refresh", "search_coverage_issue_classes",
+		"search_coverage_issues_refresh", "comments_watermark", "comment_side_table_watermark",
+	} {
+		var definer, pinned, public bool
+		if err := database.Pool.QueryRow(ctx, `select p.prosecdef,
+				coalesce(p.proconfig, '{}') @> array['search_path=pg_catalog, public, pg_temp'],
+				exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) granted
+					where granted.grantee = 0 and granted.privilege_type = 'EXECUTE')
+			from pg_proc p where p.oid = ('public.' || $1 || '()')::regprocedure`, name).Scan(&definer, &pinned, &public); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !definer || !pinned || public {
+			t.Errorf("%s definer=%t pinned path=%t public execute=%t, want an owner-run function closed to PUBLIC", name, definer, pinned, public)
+		}
+	}
+}

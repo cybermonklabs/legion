@@ -115,14 +115,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
-			poolSizeParam, sizes.Shared)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceilings are %d for requests and %d for the server's own work. Remove the parameter",
+			poolSizeParam, sizes.Request, sizes.System)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sizes.Shared
+	config.MaxConns = sizes.System
 	if maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)

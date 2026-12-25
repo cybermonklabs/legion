@@ -213,7 +213,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 			}
 			refused := err != nil &&
 				strings.Contains(err.Error(), poolSizeParam) &&
-				strings.Contains(err.Error(), strconv.Itoa(sharedPoolSize))
+				strings.Contains(err.Error(), strconv.Itoa(systemPoolSize))
 			if refused != tc.refused {
 				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
 			}
@@ -227,8 +227,8 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		})
 	}
 
-	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
-	// production's size.
+	// A test budget still refuses the parameter, naming its selected request and system ceilings
+	// rather than production's sizes.
 	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {
@@ -238,8 +238,8 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 	if err == nil {
 		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
 	}
-	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceiling is %d.", scaled.Shared)) {
-		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
+	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceilings are %d for requests and %d for the server's own work.", scaled.Request, scaled.System)) {
+		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected request and system ceilings %d and %d", budget, err, poolSizeParam, scaled.Request, scaled.System)
 	}
 
 	// The refusal is specific: the same connection string without the parameter still opens.

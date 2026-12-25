@@ -15,10 +15,12 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) goingPageArguments(ctx context.Context, run, tool string, args *goingrun.Context) error {
@@ -96,7 +98,8 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	if err := json.Unmarshal(answer.Body, &listed); err != nil {
 		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
 	}
-	viewer, err := s.viewerOf(ctx, reader)
+	ctx = store.WithViewerSource(withRequestViewer(ctx, reader), s.storeViewer)
+	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
@@ -106,7 +109,7 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with claims as (
-			select i.claimed_by->>'id' as holder, i.key, i.claimed_at from issues i
+			select i.claimed_by->>'id' as holder, i.key, i.project_key, i.claimed_at from issues i
 			where i.closed_at is null and i.claimed_at is not null and i.claimed_by->>'kind' = 'session'
 			  and coalesce(i.claimed_by->>'id', '') <> ''
 			  and `+refs.VisibleKind("issue", "i.key", "$1")+`
@@ -115,7 +118,7 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 			select unnest($3::text[]) as id
 			union select holder from claims
 		)
-		select s.id, c.key, c.claimed_at from sessions s left join claims c on c.holder = s.id
+		select s.id, c.key, c.project_key, c.claimed_at from sessions s left join claims c on c.holder = s.id
 		where `+access.SessionClause("s.id", "$2")+`
 		order by c.claimed_at desc nulls last, c.key`, refs.VisibilityArg(reader), access.VisibilityArgument(viewer), ids)
 	if err != nil {
@@ -125,16 +128,20 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	claims := make(map[string][]goingRosterClaim)
 	visible := make(map[string]bool, len(listed))
 	var holders []string
+	claimProjects := make(map[string][]string)
 	for rows.Next() {
 		var id string
-		var issue *string
+		var issue, project *string
 		var at *time.Time
-		if err := rows.Scan(&id, &issue, &at); err != nil {
+		if err := rows.Scan(&id, &issue, &project, &at); err != nil {
 			return agentwire.CallAnswer{}, err
 		}
 		visible[id] = true
 		if issue == nil {
 			continue
+		}
+		if project != nil && *project != "" {
+			claimProjects[id] = append(claimProjects[id], *project)
 		}
 		if _, found := claims[id]; !found {
 			holders = append(holders, id)
@@ -157,7 +164,7 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	}
 	const maxSessions = 50
 	kept := gone[:min(len(gone), maxSessions)]
-	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, kept)
+	titles, titleProtection, err := delivery.ResolveSessionTitlesWithProtection(ctx, s.deps.Store.Pool, kept)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
@@ -177,7 +184,15 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 		result.Sessions = append(result.Sessions, goingRosterRow{agentResponse: agent, Claims: claims[agent.SessionID]})
 	}
 	for _, id := range kept {
+		if _, titled := titles[id]; titled {
+			collectContentProtection(ctx, titleProtection[id])
+		}
 		result.Sessions = append(result.Sessions, goingRosterRow{agentResponse: agentResponse{Session: envoy.Session{SessionID: id, Title: titles[id], State: envoy.StateGone}}, Claims: claims[id]})
+	}
+	for _, row := range result.Sessions {
+		for _, project := range claimProjects[row.SessionID] {
+			collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
+		}
 	}
 	answer.Body, err = json.Marshal(result)
 	if len(answer.Body) > agentwire.CallBodyLimit {

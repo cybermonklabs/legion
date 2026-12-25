@@ -26,18 +26,20 @@ import (
 func Answer(ctx context.Context, q store.Queryer, key, person string) (model.AccessAnswer, error) {
 	login := model.CanonicalLogin(person)
 	answer := model.AccessAnswer{Person: login}
-	err := q.QueryRow(ctx, `
-		with person as (
-			select (select member_kind from people where email = $2) as member_kind
-		)
-		select p.key, p.visibility, coalesce(p.owner, ''), coalesce(person.member_kind, 'none'),
-			case when $2 = '' then p.visibility = 'public'
-			else coalesce(`+accessrule.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
-			p.slack_channels, p.slack_channels_changed_at
-		from projects p, person
-		where p.key = $1
-	`, key, login).Scan(&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
-		&answer.SlackChannels, &answer.SlackChannelsChangedAt)
+	err := store.AsOwnerIn(ctx, q, store.OwnerAnswersProjectMembership, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with person as (
+				select (select member_kind from people where email = $2) as member_kind
+			)
+			select p.key, p.visibility, coalesce(p.owner, ''), coalesce(person.member_kind, 'none'),
+				case when $2 = '' then p.visibility = 'public'
+				else coalesce(`+accessrule.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
+				p.slack_channels, p.slack_channels_changed_at
+			from projects p, person
+			where p.key = $1
+		`, key, login).Scan(&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
+			&answer.SlackChannels, &answer.SlackChannelsChangedAt)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.AccessAnswer{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
