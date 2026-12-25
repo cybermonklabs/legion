@@ -564,11 +564,17 @@ func TestMarksVLongStop2(t *testing.T) {
 	filler := h.r.FillMarks(t)
 	identity := h.r.StreamIdentity(t, "KV_"+native.MarksBucket) + "-2"
 	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
-	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	opts1 := h.r.FanoutOptions(h.holder())
+	opts1.AuthorityPassEvery = 10 * time.Minute
+	opts1.FenceRefreshEvery = 10 * time.Minute
+	h.startLate(t, opts1)
 	h.awaitGate(t, "the start's reconcile gate to hold ends under envoy_session_marks' new identity", false)
 	identity += "-3"
 	fanouttest.Reidentify(t, h.r.Ops, native.MarksBucket, identity, "long-stop-"+identity)
-	h.restart(t, h.r.FanoutOptions(h.holder()))
+	opts2 := h.r.FanoutOptions(h.holder())
+	opts2.AuthorityPassEvery = 10 * time.Minute
+	opts2.FenceRefreshEvery = 10 * time.Minute
+	h.restart(t, opts2)
 	h.awaitGate(t, "the restarted replica's gate to hold ends", false)
 	h.awaitCollected(t)
 	owner := h.f.Owner(0)
