@@ -21,12 +21,16 @@ go_library(
         "reads.go",
         "run.go",
     ],
-    embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
+    embedsrcs = [
+        ":forward_migrations",
+        "reader/redpanda-connect.yaml",
+    ],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/telemetry/migrator",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -439,6 +443,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/telemetry/migrator",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
@@ -495,7 +500,7 @@ _PART_CASE_CAPS = {
             anchored(cases),
         ],
         case_caps = _PART_CASE_CAPS.get(name),
-        data = ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
+        data = ["REFERENCE.md"] + ([":forward_migrations"] if name in [
             "telemetry_containers_github_use_volume_test",
             "telemetry_containers_1_test",
             "telemetry_containers_3_test",
@@ -556,6 +561,17 @@ _PART_CASE_CAPS = {
 # keep
 filegroup(
     name = "files_schema_all",
-    srcs = glob(["schema/**"]),
+    srcs = glob(["schema/*.sql"]),
     visibility = ["//packages/envoy:__pkg__"],
+)
+
+filegroup(
+    name = "forward_migrations",
+    srcs = glob(["schema/*.up.sql"]),
+)
+
+filegroup(
+    name = "starting_state_migration",
+    srcs = glob(["schema/*_issue_lives_starting_state.up.sql"]),
+    visibility = ["//bazel/clickhouse:__pkg__"],
 )

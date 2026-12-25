@@ -76,6 +76,7 @@ func run() error {
 	defer func() { _ = log.Close() }()
 	env := []string{"PATH=/usr/bin:/bin", "RUNFILES_DIR=/", "TEST_TMPDIR=" + *out,
 		"CLICKHOUSE=" + *clickhouse, "CLICKHOUSE_CONFIG=" + *config, "CLICKHOUSE_BASE_USERS=" + *users,
+		"CLICKHOUSE_COMPACT_PROBES=1",
 		"CLICKHOUSE_FIXTURE_CONFIG=" + *fixtureConfig, "CLICKHOUSE_FIXTURE_USERS=" + *fixtureUsers, "CLICKHOUSE_FIXTURE_REPLICA=",
 		"CLICKHOUSE_HTTP_PORT=" + ports[0], "CLICKHOUSE_NATIVE_PORT=" + ports[1], "CLICKHOUSE_INTERSERVER_PORT=" + ports[2],
 		"CLICKHOUSE_KEEPER_PORT=" + ports[3], "CLICKHOUSE_RAFT_PORT=" + ports[4], "CLICKHOUSE_MEMORY=858993459",
@@ -90,7 +91,7 @@ func run() error {
 		schema := telemetry.NewClient(url, telemetrytest.Schema)
 		var err error
 		if *before > 0 {
-			_, err = telemetry.MigrateBefore(ctx, schema, *before)
+			_, err = telemetrytest.MigrateBefore(ctx, schema, *before)
 		} else {
 			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 		}
@@ -115,15 +116,15 @@ func run() error {
 	settle := func() error {
 		deadline := time.Now().Add(2 * time.Minute)
 		for {
-			ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
+			retry, err := telemetrytest.ProbePrebuiltStore(ctx, admin)
 			if err != nil {
 				return err
 			}
-			if ready {
+			if retry == nil {
 				break
 			}
 			if time.Now().After(deadline) {
-				return errors.New("the events database did not take DDL within 2 minutes of its restart")
+				return fmt.Errorf("the events database did not take DDL within 2 minutes of its restart: %w", retry)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
