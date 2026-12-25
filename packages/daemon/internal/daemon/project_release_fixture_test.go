@@ -164,7 +164,7 @@ type releasePods struct {
 	lists      int
 }
 
-func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
+func (p *releasePods) SuspendIssueSandbox(ctx context.Context, name, _, _ string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
 	if ok, err := authorize(ctx); err != nil || !ok {
 		return err
@@ -179,7 +179,7 @@ func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authori
 	if p.deleteErr != nil {
 		return p.deleteErr
 	}
-	p.deleted = append(p.deleted, issue)
+	p.deleted = append(p.deleted, name)
 	return nil
 }
 

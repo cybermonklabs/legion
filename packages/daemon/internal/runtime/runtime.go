@@ -332,7 +332,8 @@ type GatewayClassWrite struct {
 }
 
 type ProjectPods interface {
-	IssueSuspender
+	SuspendIssueSandbox(ctx context.Context, sandbox, issue, tree string, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) error
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
 	DeleteProjectSandbox(ctx context.Context, name string) error

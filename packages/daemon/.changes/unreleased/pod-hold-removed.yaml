@@ -2,5 +2,6 @@ kind: Removed
 body: |-
   The daemon keeps no record of a pod it holds. Only the minute pod pass wrote one, and that pass
   is gone with the idle sweep: the pod of a child that left the workflow goes at the child's own
-  close. `legion state --json` serves no issue's `podHold`, and the upgrade drops the table of
-  holds (`pod_holds`) with the rows an earlier release left, which no reader could end.
+  close. `legion state --json` serves no issue's `podHold`, a key no release carried, and the
+  upgrade drops the table of holds (`pod_holds`) with the rows an earlier release left, which no
+  reader could end.
