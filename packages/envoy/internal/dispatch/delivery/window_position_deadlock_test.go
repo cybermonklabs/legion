@@ -223,3 +223,79 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 		t.Fatalf("control: want #7's one repair row; got %d", repairs)
 	}
 }
+
+// TestAChecksEventsRepairRowDoesNotDeadlockWithAPullRequestEvent holds a checks event at
+// h1 for #7, whose facts row is at h2, where it takes that row, and runs an open pull
+// request event at h3 beside it: the checks event must hold #7's facts row before it owes
+// #7's repair, which the pull request event owes after it takes the same facts row.
+// GPT-6.2 Sol and claude-opus-5-5 each found this schedule in their review of 7d93bbe2.
+func TestAChecksEventsRepairRowDoesNotDeadlockWithAPullRequestEvent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedApprovedSeven(t, ctx, pool, "h2")
+	checks := windowDeadlockSource(t, `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","check_runs":[{"name":"ci-ok","id":100,"app_id":15368}]}`)
+	pull := windowDeadlockSource(t, `{"kind":"pr","repo":"acme/widgets","action":"synchronize","number":"7","head_sha":"h3","base_ref":"main","draft":"false","state":"open"}`)
+	gate := storetest.NewStatementGate()
+	writerPool, writer := windowChecksConnection(t, pool, gate)
+	pullDone, control := make(chan error, 1), make(chan error, 1)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "insert into pull_request_window_facts")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		go func() {
+			pullDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, mergewindow.ApprovalCheck{}, slog.Default(), pull, nil)
+		}()
+		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		for {
+			select {
+			case err := <-pullDone:
+				pullDone <- err
+				control <- nil
+				return
+			default:
+			}
+			var waiting bool
+			if err := pool.QueryRow(deadline, `select exists (select from pg_stat_activity
+				where datname = current_database() and wait_event_type = 'Lock' and $1::int = any(pg_blocking_pids(pid)))`,
+				int64(writer)).Scan(&waiting); err != nil || waiting {
+				control <- err
+				return
+			}
+			select {
+			case <-deadline.Done():
+				control <- fmt.Errorf("the pull request event neither finished nor waited on the checks event: %w", deadline.Err())
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	})
+	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, mergewindow.ApprovalCheck{}, slog.Default(), checks, nil)
+	select {
+	case control := <-control:
+		if control != nil {
+			t.Fatal(control)
+		}
+	default:
+		t.Fatal("the checks event did not reach its facts row")
+	}
+	if err != nil {
+		t.Fatalf("the checks event failed beside the pull request event: %v", err)
+	}
+	select {
+	case err := <-pullDone:
+		if err != nil {
+			t.Fatalf("the pull request event failed beside the checks event: %v", err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("the pull request event did not complete")
+	}
+	var position int64
+	var repairs int
+	if err := pool.QueryRow(ctx, `select (select stream_seq from merge_window_event_positions where repo = 'acme/widgets'),
+		(select count(*) from merge_window_repairs where repo = 'acme/widgets' and number = 7)`).Scan(&position, &repairs); err != nil {
+		t.Fatal(err)
+	}
+	if position != 11 || repairs != 1 {
+		t.Fatalf("control: want both events recorded, position 11 and #7's one repair row; got position %d and %d repair rows", position, repairs)
+	}
+}
