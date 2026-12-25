@@ -3,7 +3,7 @@
 Every container a test or a proof script starts carries a CPU limit and a memory limit sized to its work, and is removed when the test stops, except kind's node containers (`scripts/e2e/docs/overview.md` says why) and the Pulumi containers of `packages/envoy/infra/host/live_test.go`, whose released `Listener` component has no CPU or memory inputs.
 Tests and the live proofs run on shared dev boxes as well as on CI runners, and an unlimited server can take every core and all the memory of a host that other work shares.
 
-- In Go, set `Resources.NanoCPUs` and `Resources.Memory` in the container's host configuration: through `testcontainers.WithHostConfigModifier` for a `Run` (`packages/envoy/intake_image_test.go` is one), or as the request's `HostConfigModifier` for a `GenericContainer`.
+- In Go, set `Resources.NanoCPUs` and `Resources.Memory` in the container's host configuration: through `testcontainers.WithHostConfigModifier` for a `Run` (`packages/envoy/internal/smoke/listener_test.go` is one), or as the request's `HostConfigModifier` for a `GenericContainer`.
   `WithHostConfigModifier` replaces any modifier an earlier option set, so a test that needs a host configuration of its own sets the limits in that same modifier.
   `testbridge.NoPublish()` wraps that modifier, so it goes after the option that sets it, or is applied to a `GenericContainer`'s request once the request holds it: its hook fails the start where a later option replaced the modifier.
 

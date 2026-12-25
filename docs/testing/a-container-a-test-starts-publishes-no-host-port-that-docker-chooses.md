@@ -18,7 +18,7 @@ A test that starts a testcontainers-go container in its own process calls `testb
 A server gets its address in one of three ways, by what it is:
 
 - A server the test does not test as an image is the Bazel-fetched build, which the target starts as one of its services ([Optional servers for a target](running-tests-with-bazel.md#optional-servers-for-a-target)).
-  Each port is bound on loopback first and held, and the server binds beside it, so the kernel chose the port.
+  On Linux, a bound, non-listening socket holds each kernel-chosen port across local addresses while a server that sets `SO_REUSEADDR` binds beside it.
   Where no such server is given, nothing starts a container in its place:
   a test that needs it fails by name, or skips by name outside CI, and a live proof refuses by name.
   A test's message names the route: `bazel test <the test's target>`, whose service starts the server and sets the variable.

@@ -3,6 +3,7 @@
 package smoke
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testbridge"
@@ -21,18 +23,61 @@ import (
 )
 
 func TestEnvoyInfraInImage(t *testing.T) {
+	if underBazel() {
+		image := openSmokeArchive(t)
+		natsURL := declaredSmokeNATSURL(t)
+		assertInfraBucketCreate(t, natsURL, natsURL, func(args []string) []byte {
+			cmd := image.Command(t, "/usr/local/bin/envoy-infra", args...)
+			cmd.Env = archiveEnv(t, image, cmd.Env)
+			printed, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("run packaged envoy-infra buckets create: %v\n%s", err, printed)
+			}
+			return printed
+		})
+		return
+	}
+
 	image := smokeImage(t)
 	ctx := testwait.Context(t)
-	var releaseCommit string
-	if os.Getenv("TEST_SRCDIR") == "" {
-		releaseCommit = os.Getenv("GITHUB_SHA")
-	}
+	releaseCommit := os.Getenv("GITHUB_SHA")
 	var options []testcontainers.ContainerCustomizer
 	if releaseCommit != "" {
 		options = append(options, testcontainers.WithCmdArgs("-m", "8222"))
 	}
 	net, natsAddress := startSmokeNATS(t, options...)
-	nc := testnats.Connect(t, "nats://"+natsAddress+":4222")
+	assertInfraBucketCreate(t, "nats://"+natsAddress+":4222", smokeNATSURL, func(args []string) []byte {
+		container, err := testcontainers.Run(ctx, image,
+			network.WithNetwork([]string{"infra"}, net),
+			testcontainers.WithEntrypoint("sleep", "300"),
+			capped(1, 256),
+			testbridge.NoPublish(),
+		)
+		testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
+		if err != nil {
+			t.Fatalf("start the image: %v", err)
+		}
+		code, output, err := container.Exec(ctx, append([]string{"envoy-infra"}, args...), tcexec.Multiplexed())
+		if err != nil {
+			failInContainer(t, ctx, container, "run envoy-infra buckets create in the image: %v", err)
+		}
+		printed, err := io.ReadAll(output)
+		if err != nil {
+			t.Fatalf("read envoy-infra output: %v", err)
+		}
+		if code != 0 {
+			t.Fatalf("envoy-infra buckets create exited %d:\n%s", code, printed)
+		}
+		return printed
+	})
+	if releaseCommit != "" {
+		assertReleaseConnectionName(t, "http://"+natsAddress+":8222", releaseCommit)
+	}
+}
+
+func assertInfraBucketCreate(t *testing.T, clientURL, commandURL string, run func([]string) []byte) {
+	t.Helper()
+	nc := testnats.Connect(t, clientURL)
 	t.Cleanup(nc.Close)
 	js, err := nc.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -42,38 +87,23 @@ func TestEnvoyInfraInImage(t *testing.T) {
 	if _, err := js.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("before buckets create, reading %s returned %v, want stream not found", stream, err)
 	}
-	container, err := testcontainers.Run(ctx, image,
-		network.WithNetwork([]string{"infra"}, net),
-		testcontainers.WithEntrypoint("sleep", "300"),
-		capped(1, 256),
-		testbridge.NoPublish(),
-	)
-	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
-	if err != nil {
-		t.Fatalf("start the image: %v", err)
+	if underBazel() {
+		// The parallel listener smoke provisions this same stream after this test finishes.
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := js.DeleteStream(stream, natsgo.Context(ctx)); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Errorf("remove %s before listener provisioning: %v", stream, err)
+			}
+		})
 	}
-	code, output, err := container.Exec(ctx, []string{
-		"envoy-infra", "buckets", "create", "--nats", smokeNATSURL, "--replicas", "1", "--bucket", "envoy_sessions",
-	}, tcexec.Multiplexed())
-	if err != nil {
-		failInContainer(t, ctx, container, "run envoy-infra buckets create in the image: %v", err)
-	}
-	printed, err := io.ReadAll(output)
-	if err != nil {
-		t.Fatalf("read envoy-infra output: %v", err)
-	}
-	if code != 0 {
-		t.Fatalf("envoy-infra buckets create exited %d:\n%s", code, printed)
-	}
+	printed := run([]string{"buckets", "create", "--nats", commandURL, "--replicas", "1", "--bucket", "envoy_sessions"})
 	info, err := js.StreamInfo(stream)
 	if err != nil {
 		t.Fatalf("read %s after buckets create: %v\n%s", stream, err, printed)
 	}
 	if got := info.Config.Replicas; got != 1 {
 		t.Errorf("%s has %d replicas after buckets create, want 1", stream, got)
-	}
-	if releaseCommit != "" {
-		assertReleaseConnectionName(t, "http://"+natsAddress+":8222", releaseCommit)
 	}
 }
 

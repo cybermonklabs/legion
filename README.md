@@ -292,6 +292,9 @@ the difference holds just the lines the change explains, `lockfileVersion` has n
 entry names a registry other than npm's: a configured mirror writes its own address into every
 entry.
 
+The Superpowers and Compound Engineering packages use direct codeload archives rather than GitHub's archive API.
+Keep both workspace manifests on the same archive URLs and keep each archive's SHA-512 integrity in `bun.lock`.
+
 A package's own commands are in its `README.md` where it has one, and the `AGENTS.md` at the root
 and beside most packages holds the rules for working in that part; `skills/AGENTS.md` covers the
 skills, and `CONTRIBUTING.md` the pull request process.
