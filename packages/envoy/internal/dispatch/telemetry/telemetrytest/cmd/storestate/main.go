@@ -5,12 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -36,8 +36,19 @@ func run() error {
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
 	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
-	out := flag.String("out", "", "the directory that receives data, access and keeper")
+	out := flag.String("out", "", "the directory that receives the fixture backup")
+	restore := flag.String("restore", "", "restore this fixture into a new running server")
+	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture")
 	flag.Parse()
+	if *restore != "" {
+		if *endpoint == "" {
+			return errors.New("-url is required with -restore")
+		}
+		if err := awaitServer(*endpoint, nil); err != nil {
+			return err
+		}
+		return restoreBackup(context.Background(), *endpoint, *restore)
+	}
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
 		"fixture-config": fixtureConfig, "fixture-users": fixtureUsers, "out": out}
 	for name, path := range paths {
@@ -65,7 +76,7 @@ func run() error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	ports, err := freePorts(5)
+	ports, err := freePorts(7)
 	if err != nil {
 		return err
 	}
@@ -74,74 +85,100 @@ func run() error {
 		return err
 	}
 	defer func() { _ = log.Close() }()
-	env := []string{"PATH=/usr/bin:/bin", "RUNFILES_DIR=/", "TEST_TMPDIR=" + *out,
+	env := []string{"PATH=/usr/bin:/bin", "RUNFILES_DIR=/",
 		"CLICKHOUSE=" + *clickhouse, "CLICKHOUSE_CONFIG=" + *config, "CLICKHOUSE_BASE_USERS=" + *users,
 		"CLICKHOUSE_FIXTURE_CONFIG=" + *fixtureConfig, "CLICKHOUSE_FIXTURE_USERS=" + *fixtureUsers, "CLICKHOUSE_FIXTURE_REPLICA=",
-		"CLICKHOUSE_HTTP_PORT=" + ports[0], "CLICKHOUSE_NATIVE_PORT=" + ports[1], "CLICKHOUSE_INTERSERVER_PORT=" + ports[2],
-		"CLICKHOUSE_KEEPER_PORT=" + ports[3], "CLICKHOUSE_RAFT_PORT=" + ports[4], "CLICKHOUSE_MEMORY=858993459",
+		"CLICKHOUSE_HTTP_PORT=" + ports[0], "CLICKHOUSE_NATIVE_PORT=" + ports[1],
+		"CLICKHOUSE_KEEPER_PORT=" + ports[2], "CLICKHOUSE_RAFT_PORT=" + ports[3], "CLICKHOUSE_MEMORY=858993459",
 		"LEGION_REPLICA=", "MALLOC_CONF=dirty_decay_ms:0,percpu_arena:disabled,narenas:2"}
+	env = append(env, "CLICKHOUSE_BACKUP_ROOT="+*out)
 	url := "http://127.0.0.1:" + ports[0]
 	ctx := context.Background()
 	admin := telemetry.NewClient(url, telemetrytest.Admin)
 	migrate := func() error {
-		if err := telemetrytest.ResetStore(ctx, admin, []helper.Server{{Name: "clickhouse", URL: url}}); err != nil {
+		migrationURL, closeProxy, err := fixtureEndpoint(url)
+		if err != nil {
 			return err
 		}
-		schema := telemetry.NewClient(url, telemetrytest.Schema)
-		var err error
+		defer closeProxy()
+		buildAdmin := telemetry.NewClient(migrationURL, telemetrytest.Admin)
+		if err := telemetrytest.ResetStore(ctx, buildAdmin, []helper.Server{{Name: "clickhouse", URL: migrationURL}}); err != nil {
+			return err
+		}
+		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
 		if *before > 0 {
 			_, err = telemetry.MigrateBefore(ctx, schema, *before)
 		} else {
 			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 		}
-		if err != nil || *fill == "" {
-			return err
-		}
-		text, err := os.ReadFile(*fill)
 		if err != nil {
 			return err
 		}
-		statements, err := telemetry.Statements(string(text))
+		boot, err := prepareBackup(ctx, admin)
 		if err != nil {
 			return err
 		}
-		for _, statement := range statements {
-			if err := admin.Exec(ctx, statement); err != nil {
-				return fmt.Errorf("fill the store from %s: %w", *fill, err)
-			}
-		}
-		return nil
-	}
-	settle := func() error {
-		deadline := time.Now().Add(2 * time.Minute)
-		for {
-			ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
-			if err != nil {
+		if *fill != "" {
+			if err := fillStore(ctx, admin, *fill); err != nil {
 				return err
 			}
-			if ready {
-				break
-			}
-			if time.Now().After(deadline) {
-				return errors.New("the events database did not take DDL within 2 minutes of its restart")
-			}
-			time.Sleep(100 * time.Millisecond)
 		}
-		broken, err := admin.Query(ctx, "SELECT name FROM system.databases WHERE name LIKE 'events\\_broken%' FORMAT TabSeparated")
+		return writeBackup(ctx, admin, *out, boot)
+	}
+	source := append(slices.Clone(env), "TEST_TMPDIR="+filepath.Join(logs, "source"),
+		"CLICKHOUSE_INTERSERVER_PORT="+ports[4], "CLICKHOUSE_PAUSE_VIEWS=1")
+	if err := serve(*launcher, source, log, url, migrate); err != nil {
+		return err
+	}
+	env = append(env, "TEST_TMPDIR="+filepath.Join(logs, "restored"))
+	restoreEnv := append(slices.Clone(env), "CLICKHOUSE_INTERSERVER_PORT="+ports[5], "CLICKHOUSE_PAUSE_VIEWS=1")
+	if err := serve(*launcher, restoreEnv, log, url, func() error { return restoreBackup(ctx, url, *out) }); err != nil {
+		return err
+	}
+	restart := append(env, "CLICKHOUSE_INTERSERVER_PORT="+ports[6])
+	return serve(*launcher, restart, log, url, func() error { return settle(ctx, admin) })
+}
+
+func fillStore(ctx context.Context, admin *telemetry.Client, path string) error {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	statements, err := telemetry.Statements(string(text))
+	if err != nil {
+		return err
+	}
+	for _, statement := range statements {
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("fill the store from %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func settle(ctx context.Context, admin *telemetry.Client) error {
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
 		if err != nil {
 			return err
 		}
-		if broken != "" {
-			return fmt.Errorf("the restart's replica recovery moved tables aside: %s", broken)
+		if ready {
+			break
 		}
-		return nil
-	}
-	for _, work := range []func() error{migrate, settle} {
-		if err := serve(*launcher, env, log, url, work); err != nil {
-			return err
+		if time.Now().After(deadline) {
+			return errors.New("the events database did not take DDL within 2 minutes of its restart")
 		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return keep(filepath.Join(*out, "clickhouse-"+ports[0]), *out)
+	broken, err := admin.Query(ctx, "SELECT name FROM system.databases WHERE name LIKE 'events\\_broken%' FORMAT TabSeparated")
+	if err != nil {
+		return err
+	}
+	if broken != "" {
+		return fmt.Errorf("the restart's replica recovery moved tables aside: %s", broken)
+	}
+	return nil
 }
 
 func serve(launcher string, env []string, log *os.File, url string, work func() error) error {
@@ -152,11 +189,15 @@ func serve(launcher string, env []string, log *os.File, url string, work func() 
 		return fmt.Errorf("start ClickHouse: %w", err)
 	}
 	ended := make(chan error, 1)
-	go func() { ended <- server.Wait() }()
+	go func() {
+		defer close(ended)
+		ended <- server.Wait()
+	}()
 	err := awaitServer(url, ended)
 	if err == nil {
 		err = work()
 	}
+	http.DefaultClient.CloseIdleConnections()
 	if err != nil {
 		_ = server.Process.Kill()
 		<-ended
@@ -196,27 +237,6 @@ func awaitServer(url string, ended <-chan error) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return errors.New("ClickHouse did not answer /ping within 2 minutes")
-}
-
-func keep(server, out string) error {
-	if err := os.RemoveAll(filepath.Join(server, "data", "preprocessed_configs")); err != nil {
-		return err
-	}
-	err := filepath.WalkDir(server, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.Type()&fs.ModeSymlink == 0 {
-			return err
-		}
-		return os.Remove(path)
-	})
-	if err != nil {
-		return err
-	}
-	for _, name := range []string{"data", "access", "keeper"} {
-		if err := os.Rename(filepath.Join(server, name), filepath.Join(out, name)); err != nil {
-			return err
-		}
-	}
-	return os.RemoveAll(server)
 }
 
 func freePorts(count int) ([]string, error) {

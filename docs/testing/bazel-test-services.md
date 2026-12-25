@@ -50,3 +50,11 @@ Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either opt-in, `tests3` keeps its container route.
+
+The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
+The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
+These outputs do not contain a server's data directory, stored password hashes or Keeper log.
+Each service restores its own replicated store and Keeper state before answering its health check.
+It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
+The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
+Compare the output tree's paths and file digests from independent cache-cold builds when you change how this fixture is made; a successful restore alone cannot detect bytes that vary across nodes.
