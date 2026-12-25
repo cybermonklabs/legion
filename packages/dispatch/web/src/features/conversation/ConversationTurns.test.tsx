@@ -228,6 +228,7 @@ test("an unvisited answered or resolved ask exposes every option it shows, so Fi
         expect(view.container.querySelector(`[data-turn="${id}"]`)).not.toBeNull()
       );
       const preview = view.container.querySelector(`[data-turn="${id}"]`);
+      if (preview === null) throw new Error(`no turn ${id}`);
       expect(preview).toHaveAttribute("data-turn-deferred", "");
       expect(preview).toHaveTextContent(label);
       expect(
@@ -236,7 +237,7 @@ test("an unvisited answered or resolved ask exposes every option it shows, so Fi
         ),
         `"${label}" is in one turn only`
       ).toEqual([preview]);
-      expect(preview?.querySelector("button, form")).toBeNull();
+      expect(preview.querySelector("button, form")).toBeNull();
     }
     expect(view.container.querySelector('[data-turn="ask:answered"]')).toHaveTextContent(
       "Hold until the review lands."
