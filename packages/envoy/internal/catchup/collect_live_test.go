@@ -4893,11 +4893,19 @@ func notificationsArchive(t *testing.T, r *rig) testnats.StreamSnapshot {
 	return archive
 }
 
-// restoreNotificationsFrom restores ENVOY_NOTIFICATIONS from archive, which loses every message stored
-// after it: the stream made again with its catchup-retirements durable, a recovery record that names
-// the restore and gives the stream a new identity, and the next epoch's source of the bucket from
-// revision from, so the bucket's head written at from lands again. The test stops every replica first.
+// restoreNotificationsFrom restores ENVOY_NOTIFICATIONS from archive (restoreNotificationsUnsourced)
+// with the next epoch's source of the bucket from revision from, so the bucket's head written at from
+// lands again. The test stops every replica first.
 func restoreNotificationsFrom(t *testing.T, r *rig, archive testnats.StreamSnapshot, from uint64) {
+	t.Helper()
+	catchuptest.AttachHeadSource(t, r.cluster, restoreNotificationsUnsourced(t, r, archive), from)
+}
+
+// restoreNotificationsUnsourced restores ENVOY_NOTIFICATIONS from archive, which loses every message
+// stored after it: the stream made again with its catchup-retirements durable, and a recovery record
+// that names the restore and gives the stream a new identity. It answers the epoch whose source of
+// the bucket the restore attaches last.
+func restoreNotificationsUnsourced(t *testing.T, r *rig, archive testnats.StreamSnapshot) uint64 {
 	t.Helper()
 	ctx := testnats.Context(t)
 	previous := r.writer.NotificationsIdentity()
@@ -4928,7 +4936,7 @@ func restoreNotificationsFrom(t *testing.T, r *rig, archive testnats.StreamSnaps
 		RecoveryID: fmt.Sprintf("test-written-notifications-restore-%d", epoch), PreviousStreamID: previous,
 		StreamID: fmt.Sprintf("notifications-restored-%d", epoch), RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
 	})
-	catchuptest.AttachHeadSource(t, r.cluster, epoch, from)
+	return epoch
 }
 
 // registeredAfterAnArchive archives ENVOY_NOTIFICATIONS, stores 12 notifications after the archive,
