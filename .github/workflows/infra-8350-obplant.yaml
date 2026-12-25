@@ -1,0 +1,97 @@
+name: INFRA-8350 output_base_test offline control and native_clock_inputs listings
+# Scratch branch only: one commit on the head H adds this workflow, so it tests H and starts no other
+# run. Job offline runs output_base_test under ci's linux-sandbox, which gives a test no network:
+# unplanted, then with one archive of its pinned registry left out of the nested Bazel's repository
+# cache, which must fail naming that archive. Jobs offline and inputs each fetch @native_clock_inputs
+# on a runner of their own and list each of its files with its sha256, so the two listings show which
+# files differ between runners.
+on:
+  push:
+    branches:
+      - "scratch/INFRA-8350-obplant-*"
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - &setup
+        uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: 'true'
+          host-go: 'true'
+      - name: output_base_test, unplanted and with one archive left out
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/record; mkdir -p "$out"
+          note() { echo "$*" | tee -a "$out/summary.txt"; }
+          note "HEAD $(git rev-parse HEAD^) plus this workflow; $(nproc) CPUs"
+          T=//tools/moves/cmd/legion-carry:output_base_test
+          status=0
+          run() {
+            local name=$1 rc=0
+            bazel test --config=ci --nocache_test_results --test_output=errors --build_event_json_file="$out/$name.bep.json" "$T" > "$out/$name.log" 2>&1 || rc=$?
+            note "$name: bazel test exit $rc"
+            python3 - "$out/$name.bep.json" <<'PY' | tee -a "$out/summary.txt"
+          import json, sys
+          for line in open(sys.argv[1]):
+              try:
+                  e = json.loads(line)
+              except ValueError:
+                  continue
+              r = e.get("testResult")
+              if r is not None:
+                  print("  %s %s attempt %s ms, cachedLocally %s, strategy %s" % (e["id"]["testResult"]["label"], r.get("status"), r.get("testAttemptDurationMillis"), r.get("cachedLocally", False), (r.get("executionInfo") or {}).get("strategy")))
+          PY
+            mkdir -p "$out/$name-testlogs"; cp "$(bazel info --config=ci bazel-testlogs)/tools/moves/cmd/legion-carry/output_base_test/test.log" "$out/$name-testlogs/" 2>/dev/null || true
+            return $rc
+          }
+          run unplanted || status=1
+          grep -aE -- "--- (PASS|FAIL|SKIP)" "$out/unplanted-testlogs/test.log" | sed 's/^/  /' | tee -a "$out/summary.txt" || true
+          registry=$(ls -d "$(bazel info --config=ci output_base)"/external/*legion_carry_default_registry | grep -v '\.marker$' | head -1)
+          dropped=$(ls "$registry/archives" | sort | head -1)
+          note "plant: the nested Bazel's repository cache leaves out archive $dropped of $(ls "$registry/archives" | wc -l) in $(basename "$registry")"
+          python3 - <<'PY'
+          p = "tools/moves/cmd/legion-carry/outputbase_test.go"
+          s = open(p).read()
+          old = "\tfor _, archive := range archives {\n"
+          assert s.count(old) == 1
+          open(p, "w").write(s.replace(old, "\tfor _, archive := range archives[1:] {\n"))
+          PY
+          if run planted; then note "plant: PASSED, which a planted control must not"; status=1; else note "plant: failed, as planted"; fi
+          grep -ahE "$dropped|download is disabled|Unknown host|--- FAIL" "$out/planted-testlogs/test.log" | head -6 | cut -c1-400 | sed 's/^/  /' | tee -a "$out/summary.txt" || true
+          git checkout -q -- .
+          exit $status
+      - &inputs
+        name: List @native_clock_inputs by file
+        if: always()
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/record; mkdir -p "$out"
+          bazel build --config=ci @native_clock_inputs//:fixture.tar > "$out/inputs-fetch.log" 2>&1 || { echo "fetch failed"; tail -5 "$out/inputs-fetch.log"; exit 1; }
+          inputs=$(ls -d "$(bazel info --config=ci output_base)"/external/*native_clock_inputs | grep -v '\.marker$' | head -1)
+          (cd "$inputs" && find -L . -type f -print0 | sort -z | xargs -0 sha256sum) > "$out/inputs-${{ github.job }}.sha256"
+          echo "$(wc -l < "$out/inputs-${{ github.job }}.sha256") files, tree hash $(sha256sum < "$out/inputs-${{ github.job }}.sha256" | cut -c1-16), output base $(bazel info --config=ci output_base)" | tee -a "$out/summary.txt"
+          head -c 300 "$inputs/go-sdk.txt" | tee -a "$out/summary.txt"; echo
+      - &upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: record-${{ github.job }}
+          path: ${{ runner.temp }}/record
+          retention-days: 14
+  inputs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *setup
+      - *inputs
+      - *upload
