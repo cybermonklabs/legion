@@ -47,12 +47,18 @@ Without that variable, its own-server helper keeps the host `pg_config`/`PATH` l
 The daemon's `internal/ompsessions` takes its owned servers from its runfiles alone: `LEGION_TEST_POSTGRES16`, `LEGION_TEST_POSTGRES18` and `LEGION_TEST_PGBOUNCER` are the runfiles paths of `//bazel/postgres:bin_postgres16`, `:bin_postgres` and `:bin_pgbouncer`, with `:postgres16`, `:postgres` and `:pgbouncer` in `data`.
 Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child processes, each on a unix socket in a directory of the test's own, so `ompsessions_test` and `ompsessions_left_settings_test` run in the sandbox and are cached; without those variables the tests fail under Bazel or `GITHUB_ACTIONS=true`, and skip elsewhere.
 
+The timeline history part (`telemetry_containers_8_test`) puts its own ClickHouse data in a private directory in `/dev/shm` when that memory filesystem has at least 256 MiB free and the launcher can write there.
+On other hosts it logs why it uses the test's disk directory instead.
+Both routes keep the replicated tables and file sync settings; other ClickHouse parts keep their existing storage.
+The health check follows the test directory's restore marker to the memory-backed data directory. An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.
+
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either opt-in, `tests3` keeps its container route.
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
+`state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes. The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day. The seeded write times come from their fixed read times.
 On Linux the fixture builder chooses ports outside the kernel's outgoing ephemeral range. It holds a UDP socket for each port until the build ends so concurrent fixture builds cannot select the same port. ClickHouse still listens on TCP, and test services keep the ports assigned by the test runner.
 These outputs do not contain a server's data directory, stored password hashes or Keeper log.
 Each service restores its own replicated store and Keeper state before answering its health check.
@@ -61,6 +67,7 @@ The restore uses ClickHouse's own refresh pause while loading tables and leaves 
 The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
 After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.
 It compares `DateTime` and `DateTime64` to the start second, and `Date` and `Date32` to that UTC day, including values in nullable fields, arrays and tuples.
+For the GitHub aggregate states, the builder checks the winning timestamp in `last_report`. It compares the stored `last_leaving` state with two states weighted at the fence, using distinct flags: a winning stored weight at or after the fence prevents at least one of those flags from winning. Only `github_rate_stream_hours.first_previous_read_at` treats its exact `2105-12-31` representation of a missing previous read as non-time; the original nullable input is still scanned like any stored clock.
 It refuses stored types with declared timestamp fields it cannot inspect. It ignores views, aliases, and values synthesized for columns absent from a part. It cannot detect timestamps stored as text, numbers, or dynamically typed values, or values older than the cutoff.
 Before export, the builder checks the `events` database engine, UUID and Keeper path in the running server's system catalogues. It also checks the table UUID prefix. The database check does not certify which spellings the SQL rewriter recognizes or validate other Keeper state.
 Compare the output tree's paths and file digests from independent cache-cold builds when you change how this fixture is made; a successful restore alone cannot detect bytes that vary across nodes.

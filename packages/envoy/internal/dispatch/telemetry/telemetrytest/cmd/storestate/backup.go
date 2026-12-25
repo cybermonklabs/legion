@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -201,6 +202,10 @@ func checkTableClocks(ctx context.Context, admin *telemetry.Client, table partCo
 			return fmt.Errorf("fixture clock check: events.%s.%s: %w", table.Table, column.Column, err)
 		}
 		if predicate != "" {
+			if table.Table == "github_rate_stream_hours" && column.Column == "first_previous_read_at" &&
+				column.Type == "SimpleAggregateFunction(min, DateTime64(9, 'UTC'))" {
+				predicate += " AND " + identifier(column.Column) + " != toDateTime64('2105-12-31 00:00:00', 9, 'UTC')"
+			}
 			if end != len(parts) {
 				names := make([]string, 0, end)
 				for _, part := range columns[:end] {
@@ -284,6 +289,19 @@ func storedClockPredicate(value, typ, fence string, depth int) (string, error) {
 			}
 		}
 		return strings.Join(predicates, " OR "), nil
+	case "AggregateFunction":
+		switch args {
+		case "argMax, Tuple(DateTime64(9, 'UTC'), UInt8), UInt64":
+			return storedClockPredicate("finalizeAggregation("+value+")", "Tuple(DateTime64(9, 'UTC'), UInt8)", fence, depth)
+		case "argMax, UInt8, DateTime64(9, 'UTC')":
+			atFence := "CAST(" + fence + " AS DateTime64(9, 'UTC'))"
+			compare := func(marker string) string {
+				return "finalizeAggregation(arrayReduce('argMaxMergeState', [" + value +
+					", initializeAggregation('argMaxState', toUInt8(" + marker + "), " + atFence + ")])) != " + marker
+			}
+			return "(" + compare("0") + " OR " + compare("1") + ")", nil
+		}
+		fallthrough
 	default:
 		for _, match := range dateType.FindAllStringSubmatchIndex(typ, -1) {
 			if match[2] >= 0 {
@@ -431,7 +449,7 @@ func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot 
 	return os.WriteFile(filepath.Join(out, "startup.json"), encoded, 0o644)
 }
 
-func restoreBackup(ctx context.Context, endpoint, dir string) error {
+func restoreBackup(ctx context.Context, endpoint, dir string) (err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "startup.json"))
 	if err != nil {
 		return err
@@ -448,6 +466,16 @@ func restoreBackup(ctx context.Context, endpoint, dir string) error {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return err
 		}
+	}
+	if len(boot.Rows) != 0 {
+		if err := admin.Exec(ctx, "SYSTEM STOP MERGES ON VOLUME default.default"); err != nil {
+			return fmt.Errorf("pause merges during fixture restore: %w", err)
+		}
+		defer func() {
+			if resumeErr := admin.Exec(ctx, "SYSTEM START MERGES ON VOLUME default.default"); resumeErr != nil {
+				err = errors.Join(err, fmt.Errorf("resume merges after fixture restore: %w", resumeErr))
+			}
+		}()
 	}
 	if err := admin.Exec(ctx, "RESTORE DATABASE events FROM "+backupLocation); err != nil {
 		return err

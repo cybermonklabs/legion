@@ -702,26 +702,42 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 	}
 }
 
-var githubUseHistory = struct{ days, streams, leave, restart, copied int }{45, 8, 20 * 1440, 22*1440 + 30, 40}
-
-func githubUseHistoryStatements(t *testing.T, file, t0 string, first, minutes int) []string {
+func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) string {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Join(githubUseDir, file))
-	if err != nil {
-		t.Fatal(err)
+	const seeded = "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'github_use_fixture_clock'"
+	if count(t, store, seeded) == 0 {
+		if os.Getenv("TELEMETRY_GITHUB_USE_REQUIRE_SEED") == "1" {
+			t.Fatal("the ClickHouse service did not start with the GitHub-use fixture")
+		}
+		admin := store.Client(telemetrytest.Admin)
+		for _, file := range []string{"history.sql", "history-edges.sql"} {
+			text, err := os.ReadFile(filepath.Join(githubUseDir, file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			statements, err := telemetry.Statements(string(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, statement := range statements {
+				if err := admin.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("load the GitHub-use fixture from %s: %v", file, err)
+				}
+			}
+		}
 	}
-	f := githubUseHistory
-	filled := strings.NewReplacer("@T0@", t0, "@DAYS@", strconv.Itoa(f.days), "@STREAMS@", strconv.Itoa(f.streams), "@FIRST_MINUTE@", strconv.Itoa(first),
-		"@COUNT@", strconv.Itoa(minutes*f.streams), "@LEAVE_MINUTE@", strconv.Itoa(f.leave), "@RESTART_MINUTE@", strconv.Itoa(f.restart)).Replace(string(text))
-	statements, err := telemetry.Statements(filled)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return statements
+	return store.Query(t, telemetrytest.Admin, "SELECT toString(instant) FROM events.github_use_fixture_clock")
 }
 
 const githubUseWindow = "least(toStartOfHour(now('UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers " +
 	"WHERE project = '' OR project IN (SELECT project_key FROM events.public_projects))) - INTERVAL 35 DAY"
+
+const (
+	githubUseOldHourly       = "control.old_github_use_hourly"
+	githubUseOldViewHead     = "\nDEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n"
+	githubUseInstallation    = "scope_kind = 'installation' AND scope_id = '171974193' AND hour >= toStartOfHour(now('UTC')) - INTERVAL 30 DAY"
+	githubUseHistoricalPanel = "SELECT * FROM " + githubUseOldHourly + " WHERE " + githubUseInstallation
+)
 
 var githubUseClockReads = []string{"now('UTC')", "now64(9, 'UTC')"}
 
@@ -750,13 +766,63 @@ func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where stri
 }
 
 func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
+	began := time.Now()
 	store := migratedStore(t)
+	instant := githubUseFixtureInstant(t, store)
+	t.Logf("the migrated store is ready in %s", time.Since(began).Round(time.Millisecond))
 	ctx := t.Context()
 	admin := store.Client(telemetrytest.Admin)
-	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
-		{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1}, {Project: "PRIV", Visibility: model.ProjectPrivate, EventID: 1},
-	}); err != nil {
-		t.Fatalf("mark PUBLIC public and PRIV private: %v", err)
+	const snapshots = `SELECT project_key, visibility, event_id, is_snapshot, repositories
+		FROM events.project_visibility FINAL WHERE project_key IN ('PUBLIC', 'PRIV') ORDER BY project_key`
+	const wantSnapshots = "PRIV\tprivate\t1\t1\t[]\nPUBLIC\tpublic\t1\t1\t[]"
+	if got := store.Query(t, telemetrytest.Admin, snapshots); got != wantSnapshots {
+		t.Fatalf("the seeded visibility snapshots read %q, want %q", got, wantSnapshots)
+	}
+	const publicProjects = "SELECT project_key FROM events.public_projects WHERE project_key IN ('PUBLIC', 'PRIV') ORDER BY project_key"
+	if got := store.Query(t, telemetrytest.Admin, publicProjects); got != "PUBLIC" {
+		t.Fatalf("the fixture's public projects are %q, want PUBLIC alone", got)
+	}
+	const historyCounts = `SELECT count(), countIf(notEmpty(malformed)), countIf(project = 'PRIV'),
+		uniqExactIf(process_started_at, process = 'proc3/1') FROM events.github_rate FINAL`
+	written := strings.Split(store.Query(t, telemetrytest.Admin, historyCounts), "\t")
+	if len(written) != 4 {
+		t.Fatalf("the fixture's counts (messages, malformed, private, proc3/1 starts) are %q", written)
+	}
+	const historicalMessages = 482_146
+	messages, err := strconv.Atoi(written[0])
+	if err != nil || messages < historicalMessages {
+		t.Fatalf("the fixture has %q final raw messages, want at least the historical %d", written[0], historicalMessages)
+	}
+	malformed, err := strconv.Atoi(written[1])
+	if err != nil || malformed <= 0 {
+		t.Fatalf("the fixture has %q malformed messages, want more than zero", written[1])
+	}
+	if written[2] == "0" || written[3] != "2" {
+		t.Fatalf("the fixture holds (messages of PRIV, starts of proc3/1) %v, want a private project's messages and the restart's two starts", written[2:])
+	}
+	const gapRows = `WITH (SELECT starts FROM events.github_use_fixture_clock) AS fixture_start,
+		dateDiff('minute', fixture_start, read_at) AS fixture_minute
+		SELECT fixture_minute, seq, dateDiff('minute', fixture_start, previous_read_at)
+		FROM events.github_rate FINAL
+		WHERE project = '%s' AND process = '%s' AND empty(malformed) AND fixture_minute BETWEEN %d AND %d
+		ORDER BY fixture_minute`
+	checkGap := func(project, process string, first, last int, want string) {
+		t.Helper()
+		if got := store.Query(t, telemetrytest.Admin, fmt.Sprintf(gapRows, project, process, first, last)); got != want {
+			t.Fatalf("the seeded %s gap has (minute, seq, previous minute):\n%s\nwant:\n%s", process, got, want)
+		}
+	}
+	const wantShortGap = "7992\t7993\t7991\n7993\t7994\t7992\n7994\t7995\t7993\n7995\t7996\t7994\n" +
+		"7996\t7997\t7995\n7997\t7998\t7996\n7998\t7999\t7997\n7999\t8000\t7998\n" +
+		"8003\t8004\t8002\n8004\t8005\t8003\n8005\t8006\t8004\n8006\t8007\t8005\n8007\t8008\t8006\n" +
+		"8008\t8009\t8007\n8009\t8010\t8008\n8010\t8011\t8009\n8011\t8012\t8010\n8012\t8013\t8011"
+	checkGap("PUBLIC", "proc3/1", 7992, 8012, wantShortGap)
+	checkGap("", "proc1/1", 12000, 12091, "12000\t12001\t11999\n12091\t12092\t12090")
+	const publicCells = `SELECT sum(messages) FROM events.github_rate_hour_cells
+		WHERE row_kind = 0 AND project = 'PUBLIC' AND process = 'proc3/1'
+			AND hour = (SELECT starts + INTERVAL 133 HOUR FROM events.github_use_fixture_clock)`
+	if count(t, store, publicCells) == 0 {
+		t.Fatal("the public proc3/1 gap hour has no messages in the seeded hourly cells")
 	}
 	text, err := os.ReadFile(filepath.Join(githubUseDir, "views-before-the-aggregate.sql"))
 	if err != nil {
@@ -766,69 +832,61 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instant := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(9, 'UTC'))")
-	store.CreateControlDatabase(t)
-	before, beforeViews := map[string]string{}, map[string]string{}
+	before := map[string]string{}
 	for _, statement := range statements {
 		for _, view := range githubUseViewNames {
 			head := "CREATE VIEW IF NOT EXISTS events." + view + "\n"
-			at := strings.Index(statement, head)
-			if at < 0 {
-				continue
+			if _, definition, ok := strings.Cut(statement, head); ok {
+				const as = "SQL SECURITY DEFINER AS\n"
+				if _, query, ok := strings.Cut(definition, as); ok {
+					before[view] = query
+				}
 			}
-			beforeViews[view] = statement[at+len(head):]
-			if err := admin.Exec(ctx, "CREATE VIEW control.old_"+view+"\n"+githubUseAt(t, instant, beforeViews[view])); err != nil {
-				t.Fatalf("make the view of before of events.%s: %v", view, err)
-			}
-			const as = "SQL SECURITY DEFINER AS\n"
-			before[view] = statement[strings.Index(statement, as)+len(as):]
 		}
 	}
 	if len(before) != len(githubUseViewNames) {
 		t.Fatalf("%s holds the statements of %d of the %d views", "views-before-the-aggregate.sql", len(before), len(githubUseViewNames))
 	}
+	copies := count(t, store, "SELECT sum(messages) FROM events.github_rate_hour_cells WHERE row_kind = 0") - (messages - malformed)
+	if copies <= 0 {
+		t.Fatalf("the sums count %d messages more than events.github_rate holds, want copies from the replayed day", copies)
+	}
+	t.Logf("the fixture at %s: %d, %d messages (in all, malformed), %d of them written twice", instant, messages, malformed, copies)
+
+	began = time.Now()
+	store.CreateControlDatabase(t)
 	views := githubUseViews(t)
 	for _, view := range githubUseViewNames {
+		query := githubUseAt(t, instant, before[view])
+		old := "CREATE VIEW control.old_" + view + githubUseOldViewHead + query
+		if view == "github_use_hourly" {
+			old = "CREATE TABLE " + githubUseOldHourly + " ENGINE = Memory AS\n" + query
+		}
+		if err := admin.Exec(ctx, old); err != nil {
+			t.Fatalf("make the reference for events.%s: %v", view, err)
+		}
 		if err := admin.Exec(ctx, githubUseAt(t, instant, views[view])); err != nil {
 			t.Fatalf("make events.%s read the test's instant: %v", view, err)
 		}
 	}
-	t0 := store.Query(t, telemetrytest.Admin, githubUseAt(t, instant, "SELECT toString(toStartOfHour(now('UTC')) - INTERVAL "+strconv.Itoa(githubUseHistory.days)+" DAY)"))
-	began := time.Now()
-	for day := range githubUseHistory.days {
-		for _, statement := range githubUseHistoryStatements(t, "history.sql", t0, day*1440, 1440) {
-			if err := admin.Exec(ctx, statement); err != nil {
-				t.Fatalf("write day %d of the fixture: %v", day, err)
-			}
-		}
-	}
-	again := githubUseHistoryStatements(t, "history.sql", t0, githubUseHistory.copied*1440, 1440)
-	if len(again) != 1 {
-		t.Fatalf("history.sql holds %d statements, want 1", len(again))
-	}
-	copied := strings.Replace(again[0], "INSERT INTO events.github_rate\n", "INSERT INTO events.github_rate SELECT * FROM (\n", 1) + ") WHERE cityHash64(message_id) % 2 = 0"
-	if err := admin.Exec(ctx, copied); err != nil {
-		t.Fatalf("write day %d again: %v", githubUseHistory.copied, err)
-	}
-	for _, statement := range githubUseHistoryStatements(t, "history-edges.sql", t0, 0, 0) {
-		if err := admin.Exec(ctx, statement); err != nil {
-			t.Fatalf("write the edge streams: %v", err)
-		}
-	}
-	written := store.Query(t, telemetrytest.Admin, "SELECT count(), countIf(notEmpty(malformed)) FROM events.github_rate FINAL")
-	copies := count(t, store, "SELECT sum(messages) FROM events.github_rate_hour_cells WHERE row_kind = 0") -
-		count(t, store, "SELECT count() FROM events.github_rate FINAL WHERE empty(malformed)")
-	if copies <= 0 {
-		t.Fatalf("the sums count %d messages more than events.github_rate holds, want the copies of day %d", copies, githubUseHistory.copied)
-	}
-	const cases = "SELECT countIf(project = 'PRIV'), uniqExactIf(process_started_at, process = 'proc3/1') FROM events.github_rate"
-	if got := strings.Split(store.Query(t, telemetrytest.Admin, cases), "\t"); len(got) != 2 || got[0] == "0" || got[1] != "2" {
-		t.Fatalf("the fixture holds (messages of PRIV, starts of proc3/1) %v, want a private project's messages and the restart's two starts", got)
-	}
-	t.Logf("the fixture from %s: %s messages (in all, malformed) in %s, %d of them written twice", t0, strings.ReplaceAll(written, "\t", ", "),
-		time.Since(began).Round(time.Second), copies)
 
 	window := "WHERE hour >= " + githubUseAt(t, instant, githubUseWindow)
+	hourly := githubUseAt(t, instant, views[githubUseEngine])
+	const gapRule = "(program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, gap_hour FROM gaps) AS in_gap"
+	if !strings.Contains(hourly, gapRule) {
+		t.Fatal("control: the hourly view has no gap rule to remove")
+	}
+	if err := admin.Exec(ctx, strings.Replace(hourly, gapRule, "0 AS in_gap", 1)); err != nil {
+		t.Fatalf("control: events.%s with its gaps taken out: %v", githubUseEngine, err)
+	}
+	if got := githubUseCompare(t, store, "github_use_hourly", window); len(got) != 3 || got[2] == "0" {
+		t.Errorf("control: events.github_use_hourly with its gaps taken out and its view of before give %v, want rows not given as often by both, so the comparison can fail", got)
+	} else {
+		t.Logf("control: with its gaps taken out, events.github_use_hourly and its view of before differ in %s rows", got[2])
+	}
+	if err := admin.Exec(ctx, hourly); err != nil {
+		t.Fatalf("put events.%s back: %v", githubUseEngine, err)
+	}
 	for _, view := range githubUseViewNames {
 		where := ""
 		if strings.HasSuffix(view, "_hourly") {
@@ -841,16 +899,14 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		}
 		t.Logf("events.%s gives the %s rows of its view of before, each as often", view, got[0])
 	}
-	states := map[string]int{}
-	for _, line := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT multiIf(state = 'collected' AND calls = 0, 'zero', state) AS kind, count() "+
-		"FROM events.github_use_hourly GROUP BY kind ORDER BY kind"), "\n") {
-		kind, rows, _ := strings.Cut(line, "\t")
-		states[kind], _ = strconv.Atoi(rows)
+	hourlyFacts := "SELECT countIf(state = 'collected' AND calls > 0), countIf(state = 'collected' AND calls = 0), " +
+		"countIf(state = 'not collected'), countIf(state = 'incomplete'), countIf(caller = 'old_caller' AND state = 'not collected'), " +
+		"uniqExactIf(hour, " + githubUseAt(t, instant, githubUseInstallation) + ") FROM events.github_use_hourly"
+	got := strings.Split(store.Query(t, telemetrytest.Admin, hourlyFacts), "\t")
+	if len(got) != 6 || slices.Contains(got[:5], "0") || got[5] != "721" {
+		t.Errorf("events.github_use_hourly gives (collected, zero, not collected, incomplete, old_caller not collected, hours of installation 171974193) %v, want all five kinds of row and 721 hours", got)
 	}
-	if states["collected"] == 0 || states["zero"] == 0 || states["not collected"] == 0 || states["incomplete"] == 0 {
-		t.Errorf("events.github_use_hourly's rows by state are %v, want collected, zero, not collected and incomplete rows among them", states)
-	}
-	t.Logf("events.github_use_hourly's rows by state: %v", states)
+	t.Logf("events.github_use_hourly: (collected, zero, not collected, incomplete, old_caller not collected, hours of installation 171974193) %v", got)
 	refused := map[string]int{}
 	for _, line := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT multiIf(state = 'collected' AND refused > 0, 'refused', state = 'collected', 'none refused', state) AS kind, count() "+
 		"FROM events.github_refused_hourly GROUP BY kind ORDER BY kind"), "\n") {
@@ -861,43 +917,27 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		t.Errorf("events.github_refused_hourly's rows by state are %v, want rows with refused calls, collected rows with none and not collected rows among them", refused)
 	}
 	t.Logf("events.github_refused_hourly's rows by state: %v", refused)
-	edge := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.github_use_hourly WHERE caller = 'old_caller' AND state = 'not collected'")
-	if edge == "0" {
-		t.Errorf("events.github_use_hourly gives old_caller in no hour not collected, want it among the callers the edge stream's program lists")
+	t.Logf("the four views, their reference rows and gap control read in %s", time.Since(began).Round(time.Millisecond))
+	if err := admin.Exec(ctx, "DROP TABLE "+githubUseOldHourly+" SYNC"); err != nil {
+		t.Fatalf("drop the cached historical hourly rows: %v", err)
 	}
-	hourly := githubUseAt(t, instant, views[githubUseEngine])
-	const gapRule = "(program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, gap_hour FROM gaps) AS in_gap"
-	if err := admin.Exec(ctx, strings.Replace(hourly, gapRule, "0 AS in_gap", 1)); err != nil {
-		t.Fatalf("control: events.%s with its gaps taken out: %v", githubUseEngine, err)
-	}
-	if got := githubUseCompare(t, store, "github_use_hourly", window); len(got) != 3 || got[2] == "0" {
-		t.Errorf("control: events.github_use_hourly with its gaps taken out and its view of before give %v, want rows not given as often by both, so the comparison can fail", got)
-	} else {
-		t.Logf("control: with its gaps taken out, events.github_use_hourly and its view of before differ in %s rows", got[2])
-	}
-	if err := admin.Exec(ctx, views[githubUseEngine]); err != nil {
-		t.Fatalf("put events.%s back: %v", githubUseEngine, err)
-	}
-	for _, view := range githubUseViewNames {
-		if err := admin.Exec(ctx, views[view]); err != nil {
-			t.Fatalf("put events.%s back as the migrations hold it: %v", view, err)
-		}
-		if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW control.old_"+view+"\n"+beforeViews[view]); err != nil {
-			t.Fatalf("put the view of before of events.%s back on the clock: %v", view, err)
-		}
+	fixedHourly := githubUseAt(t, instant, before["github_use_hourly"])
+	if err := admin.Exec(ctx, "CREATE VIEW "+githubUseOldHourly+githubUseOldViewHead+fixedHourly); err != nil {
+		t.Fatalf("make the historical hourly view for Grafana: %v", err)
 	}
 
-	const panel = " WHERE scope_kind = 'installation' AND scope_id = '171974193' AND hour >= toStartOfHour(now('UTC')) - INTERVAL 30 DAY FORMAT Null"
+	panel := " WHERE " + githubUseAt(t, instant, githubUseInstallation) + " FORMAT Null"
+	raw := "SELECT * FROM (" + fixedHourly + ")" + panel
 	reads := []struct {
 		label, statement string
 		login            telemetry.Login
 		settings         string
 		code             int
 	}{
-		{"before, legion_dispatch_reader", "SELECT * FROM (" + before["github_use_hourly"] + ")" + panel, telemetrytest.DispatchReader, "", tooManyBytes},
+		{"before, legion_dispatch_reader", raw, telemetrytest.DispatchReader, "", tooManyBytes},
 		{"the tables, legion_dispatch_reader", "SELECT * FROM events.github_use_hourly" + panel, telemetrytest.DispatchReader, "", 0},
 		{"the refused calls, legion_dispatch_reader", "SELECT * FROM events.github_refused_hourly" + panel, telemetrytest.DispatchReader, "", 0},
-		{"before, as Grafana reads", "SELECT * FROM control.old_github_use_hourly" + panel, telemetrytest.Admin, ", max_threads = 4, max_execution_time = 30", 0},
+		{"before, as Grafana reads", githubUseAt(t, instant, githubUseHistoricalPanel) + " FORMAT Null", telemetrytest.Admin, ", max_threads = 4, max_execution_time = 30", 0},
 		{"the tables, as Grafana reads", "SELECT * FROM events.github_use_hourly" + panel, telemetrytest.Reader, ", max_threads = 4, max_execution_time = 30", 0},
 		{"the refused calls, as Grafana reads", "SELECT * FROM events.github_refused_hourly" + panel, telemetrytest.Reader, ", max_threads = 4, max_execution_time = 30", 0},
 	}
@@ -925,6 +965,9 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		}
 		bytes, _ := strconv.Atoi(got[0])
 		took, _ := strconv.Atoi(got[1])
+		if bytes <= 0 || got[2] != strconv.Itoa(read.code) {
+			t.Errorf("the panel's read, %s, logged %d bytes and exception %s, want positive read bytes and exception %d", read.label, bytes, got[2], read.code)
+		}
 		if read.code == 0 && read.login == telemetrytest.DispatchReader && (bytes >= 200_000_000 || took >= 5000) {
 			t.Errorf("the panel's read, %s, read %d bytes in %d ms, want under 200 MB and 5 s", read.label, bytes, took)
 		}
@@ -933,4 +976,52 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		}
 		t.Logf("the panel's read, %s: %.1f MB read in %d ms, exception %s", read.label, float64(bytes)/1e6, took, got[2])
 	}
+	githubUseLivePanel(t, store, before["github_use_hourly"])
+}
+
+func githubUseLivePanel(t *testing.T, store *telemetrytest.Store, hourly string) {
+	t.Helper()
+	ctx := t.Context()
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(ctx, "TRUNCATE TABLE events.github_rate SYNC"); err != nil {
+		t.Fatalf("clear the test's raw history after the volume reads: %v", err)
+	}
+	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW "+githubUseOldHourly+githubUseOldViewHead+hourly); err != nil {
+		t.Fatalf("restore the historical hourly view's clock: %v", err)
+	}
+	const layout = "2006-01-02 15:04:05.999999999"
+	observed := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(9, 'UTC'))")
+	anchor, err := time.ParseInLocation(layout, observed, time.UTC)
+	if err != nil {
+		t.Fatalf("parse ClickHouse time %q: %v", observed, err)
+	}
+	boundary := anchor.Truncate(time.Hour).Add(-30 * 24 * time.Hour)
+	outside := boundary.Add(-time.Hour).Format(layout)
+	inside := boundary.Add(time.Hour).Format(layout)
+	fresh := anchor.Add(-2 * time.Minute).Format(layout)
+	const insert = `INSERT INTO events.github_rate
+		(message_id, scope_kind, scope_id, app_id, installation_id, account, deployment, project, program, process,
+		process_started_at, seq, read_at, leaving, callers, source, project_key, written_at)
+		WITH toDateTime64(stamp, 9, 'UTC') AS reported
+		SELECT concat('clock-witness.', caller), 'installation', '171974193', 5341305, 171974193, 'acct171974193',
+			'clock-witness', 'PUBLIC', 'legion-daemon', concat(caller, '/1'), reported - INTERVAL 1 MINUTE, 1,
+			reported, closed, [(caller, [('core', '2xx', calls)])], 'legion-daemon', 'PUBLIC', now64(3, 'UTC')
+		FROM values('caller String, stamp String, closed UInt8, calls UInt64',
+			('clock-outside', '%s', 1, 1), ('clock-inside', '%s', 1, 2), ('clock-fresh', '%s', 0, 3))`
+	if err := admin.Exec(ctx, fmt.Sprintf(insert, outside, inside, fresh)); err != nil {
+		t.Fatalf("write three clock witnesses: %v", err)
+	}
+	t.Logf("historical panel witnesses at ClickHouse time %s UTC: outside %s, inside %s, fresh %s", observed, outside, inside, fresh)
+
+	const livePanel = "SELECT caller, calls, state FROM (" + githubUseHistoricalPanel + ") WHERE resource = 'core' ORDER BY caller"
+	const want = "clock-fresh\t3\tcollected\nclock-inside\t2\tcollected"
+	const wantWider = want + "\nclock-outside\t1\tcollected"
+	wider := strings.Replace(livePanel, "INTERVAL 30 DAY", "INTERVAL 31 DAY", 1)
+	if got := store.Query(t, telemetrytest.Admin, wider); got != wantWider {
+		t.Fatalf("control: widening the live historical panel to 31 days gives %q, want %q", got, wantWider)
+	}
+	if got := store.Query(t, telemetrytest.Admin, livePanel); got != want {
+		t.Fatalf("the live historical 30-day panel gives %q, want %q", got, want)
+	}
+	t.Log("the live historical panel includes clock-inside and clock-fresh; only the wider control includes clock-outside")
 }

@@ -3,15 +3,22 @@ set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
-export CLICKHOUSE_DATA="$dir/data/"
-export CLICKHOUSE_ACCESS="$dir/access/"
-export CLICKHOUSE_KEEPER_LOG="$dir/keeper/log"
-export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/keeper/snapshots"
+runtime=${CLICKHOUSE_RUNTIME_DIR:-$dir}
+restored="$runtime/.restored"
+export CLICKHOUSE_DATA="$runtime/data/"
+export CLICKHOUSE_ACCESS="$runtime/access/"
+export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
+export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
 restore=
 if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   export CLICKHOUSE_BACKUP_ROOT="$runfiles/$CLICKHOUSE_STATE"
-  if [[ ! -f "$dir/.restored" ]]; then
+  if [[ "$runtime" != "$dir" ]]; then
+    ln -sfnT -- "$restored" "$dir/.restored"
+  elif [[ -L "$restored" ]]; then
+    rm -- "$restored"
+  fi
+  if [[ ! -f "$restored" ]]; then
     restore=1
   fi
 fi
@@ -94,7 +101,7 @@ restorer=$!
 status=0
 wait "$restorer" || status=$?
 restorer=
-if ((status != 0)) || ! touch "$dir/.restored"; then
+if ((status != 0)) || ! touch "$restored"; then
   stop
   exit 1
 fi

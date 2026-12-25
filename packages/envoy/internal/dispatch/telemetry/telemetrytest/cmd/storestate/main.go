@@ -123,7 +123,7 @@ func run() error {
 			return err
 		}
 		if *fill != "" {
-			if err := fillStore(ctx, admin, *fill); err != nil {
+			if err := fillStore(ctx, buildAdmin, *fill); err != nil {
 				return err
 			}
 		}
