@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -118,17 +119,15 @@ func requireOnlyFrame(t *testing.T, what string, standIn *listenertest.StandIn, 
 	t.Fatalf("%s: no frame of the message at %d within %v", what, want, settleWithin)
 }
 
-// marks-v-owner (12), its first part: three interests stored as an older listener would store them,
-// written straight to the interest bucket, one following notifications.envoy.ownerwake.>, one
-// following notifications.envoy.mark.owner.> and one a literal mark subject, each in the row of a
-// session of its own whose relay runs. Pass: a restart of the rig's listener drops all three, a
-// re-registration of each is refused and named in the private warning, no session receives the
-// owner wake or the mark source that follow while each receives its own direct message after them,
-// and envoy_listener_mark_families_private reads 1 on the listener's /metrics.
+// A private delivery cannot become a pause probe: publishFrame rejects it before recording an
+// unanswered frame. The probe guard is exercised by the listener's injected-frame test instead.
 func TestMarksVOwner12(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
-	l := r.StartListener(t, 0, ListenerOptions{})
+	l := r.StartListener(t, 0, ListenerOptions{Proxy: true})
+	l.options.Binary = listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}})
+	l.options.Observe = true
+	l.options.Env = append(l.options.Env, "ENVOY_RELAY_LOG=1")
 	ctx := testnats.Context(t)
 	forms := []struct{ name, family string }{
 		{"ownerwake", native.OwnerWakePrefix + ">"},
@@ -162,7 +161,7 @@ func TestMarksVOwner12(t *testing.T) {
 	}
 
 	l.Restart(t)
-	awaitSeries(t, l, markFamiliesPrivate, 1)
+	ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
 	for sid := range families {
 		if topics := r.interestTopics(t, sid); !slices.Equal(topics, []string{contracts.AgentSubject(Project, sid)}) {
 			t.Errorf("after the restart %s's row holds %v, want its own subject alone", sid, topics)
@@ -192,18 +191,15 @@ func TestMarksVOwner12(t *testing.T) {
 		}
 		requireOnlyFrame(t, sid+"'s relay after the restart", standIns[sid], seq, wake.Sequence, mark)
 	}
-	awaitSeries(t, l, markFamiliesPrivate, 1)
+	ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
 
-	// After that cleanup, an older listener's same-epoch registration of a running relay's session
-	// widens its row and its consumer's filter to both families with no registration through this
-	// listener, first with its session write and then with that write refused.
 	const old = "ses_family_mark"
 	own := contracts.AgentSubject(Project, old)
 	for _, sessionWrite := range []bool{true, false} {
 		what := fmt.Sprintf("an older listener's registration of %s, its session write landing %t", old, sessionWrite)
 		r.OldRegistration(t, old, sessionWrite)
 		written := r.sessionRowRevision(t, old)
-		awaitSeries(t, l, markFamiliesPrivate, 0)
+		ownerAwaitSeries(t, l, markFamiliesPrivate, 0)
 		within(t, what+": the cleanup of its row and filter", settleWithin, func() (string, bool) {
 			topics, filters := r.interestTopics(t, old), r.consumerFilters(t, old)
 			return fmt.Sprintf("row %v, filter %v", topics, filters), slices.Equal(topics, []string{own}) && !slices.ContainsFunc(filters, namesAMarkFamily)
@@ -211,8 +207,93 @@ func TestMarksVOwner12(t *testing.T) {
 		if revision := r.sessionRowRevision(t, old); revision != written {
 			t.Errorf("%s: the session row moved from revision %d to %d during the cleanup, want no session-row write", what, written, revision)
 		}
-		awaitSeries(t, l, markFamiliesPrivate, 1)
+		ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
 	}
+
+	stoppedAt := time.Now().Add(-time.Hour).UnixMilli()
+	r.PutLegacyInterest(t, store.Interest{SessionID: "ses_family_stopped", Stopped: true, UpdatedAt: stoppedAt,
+		Topics: []string{own, native.OwnerWakePrefix + ">"}})
+	l.Restart(t)
+	ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
+	stopped := r.legacyInterest(t, "ses_family_stopped")
+	if !stopped.Stopped || stopped.UpdatedAt != stoppedAt || !slices.Equal(stopped.Topics, []string{own}) {
+		t.Fatalf("the cleanup changed the stopped row to %+v, want it stopped at %d with its public topic", stopped, stoppedAt)
+	}
+
+	name, _ := bus.SessionConsumerName(old)
+	update := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name
+	refused := l.Proxy.RefuseRequests(update, "")
+	r.OldRegistration(t, old, false)
+	written := r.sessionRowRevision(t, old)
+	within(t, "the cleanup to clean the row while its consumer repair is refused", settleWithin, func() (string, bool) {
+		topics := r.interestTopics(t, old)
+		return fmt.Sprintf("topics %v, repairs refused %d", topics, refused.Requests()),
+			slices.Equal(topics, []string{own}) && refused.Requests() > 0
+	})
+	within(t, "the failed filter repair to return to the cleanup", settleWithin, func() (string, bool) {
+		lines := l.Output.Lines("listener could not confirm a session consumer's filter free of the private mark families")
+		return lines, lines != ""
+	})
+	ownerAwaitSeries(t, l, markFamiliesPrivate, 0)
+	refused.Release()
+	within(t, "the owed repair to finish after its row was cleaned, without another session write", settleWithin, func() ([]string, bool) {
+		filters := r.consumerFilters(t, old)
+		return filters, !slices.ContainsFunc(filters, namesAMarkFamily)
+	})
+	ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
+	if revision := r.sessionRowRevision(t, old); revision != written {
+		t.Fatalf("the owed repair moved the session row from %d to %d without a heartbeat", written, revision)
+	}
+
+	l.Terminate(t)
+	l.WaitExit(t, "the consumer-granted listener to stop before the observation-only listener starts")
+	r.OldRegistration(t, old, false)
+	kv, err := r.Ops.JetStream("KV_"+bus.InterestBucket).KeyValue(ctx, bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirty, err := kv.Get(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer := r.StartListener(t, 1, ListenerOptions{NoConsumerGrant: true, Proxy: true})
+	consumerCalls := observer.Proxy.RecordPublishes("$JS.API.CONSUMER.")
+	ownerAwaitSeries(t, observer, markFamiliesPrivate, 0)
+	within(t, "the Dispatch-grant listener to complete another grant probe over the dirty row", settleWithin, func() (int, bool) {
+		calls := consumerCalls.Publishes()
+		for _, call := range calls {
+			if !strings.HasPrefix(call.Subject, "$JS.API.CONSUMER.LIST.") {
+				t.Fatalf("the Dispatch-grant listener attempted a consumer repair: %s", call.Subject)
+			}
+		}
+		return len(calls), len(calls) > 0
+	})
+	if row, err := kv.Get(ctx, old); err != nil || row.Revision() != dirty.Revision() {
+		t.Fatalf("the Dispatch-grant listener rewrote the dirty row: %v, want revision %d", err, dirty.Revision())
+	}
+	if filters := r.consumerFilters(t, old); !slices.ContainsFunc(filters, namesAMarkFamily) {
+		t.Fatalf("the Dispatch-grant listener repaired the dirty consumer: %v", filters)
+	}
+	l.start(t)
+	ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
+	ownerAwaitSeries(t, observer, markFamiliesPrivate, 1)
+
+	l.Proxy.Freeze()
+	within(t, "the listener's interest watch to become unhealthy while its socket is frozen", 4*time.Minute, func() (string, bool) {
+		value := ownerListenerSeries(t, l, markFamiliesPrivate)
+		return fmt.Sprint(value), value == 0
+	})
+	r.PutLegacyInterest(t, store.Interest{SessionID: old, MachineID: fanouttest.RigListener.MachineID,
+		Topics: append([]string{own}, markFamilies...), UpdatedAt: time.Now().UnixMilli()})
+	l.Proxy.Restore()
+	ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
+	if topics := r.interestTopics(t, old); !slices.Equal(topics, []string{own}) {
+		t.Fatalf("after the watch recovered the row still follows private subjects: %v", topics)
+	}
+	if filters := r.consumerFilters(t, old); slices.ContainsFunc(filters, namesAMarkFamily) {
+		t.Fatalf("after the watch recovered its local repair is unfinished: %v", filters)
+	}
+	ownerPrivateDeliveries(t, r, l)
 }
 
 // markFamilies are the two private mark families an older listener's registration follows.
@@ -281,9 +362,6 @@ func (r *Rig) OldRegistration(t *testing.T, sid string, sessionWrite bool) {
 	}
 	r.PutLegacyInterest(t, store.Interest{SessionID: sid, MachineID: fanouttest.RigListener.MachineID,
 		Topics: append([]string{contracts.AgentSubject(Project, sid)}, markFamilies...), UpdatedAt: time.Now().UnixMilli()})
-	if !sessionWrite {
-		return
-	}
 	kv, err := r.Ops.JetStream("KV_"+bus.SessionBucket).KeyValue(ctx, bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
@@ -292,7 +370,63 @@ func (r *Rig) OldRegistration(t *testing.T, sid string, sessionWrite bool) {
 	if err != nil {
 		t.Fatalf("read %s's session row: %v", sid, err)
 	}
+	if !sessionWrite {
+		if _, err := kv.Update(ctx, sid, entry.Value(), entry.Revision()+1); err == nil {
+			t.Fatal("the older listener's stale session write was accepted")
+		}
+		return
+	}
 	if _, err := kv.Put(ctx, sid, entry.Value()); err != nil {
 		t.Fatalf("write %s's session row again as an older listener's registration does: %v", sid, err)
 	}
+}
+
+func (r *Rig) legacyInterest(t *testing.T, sid string) store.Interest {
+	t.Helper()
+	kv, err := r.Ops.JetStream("KV_"+bus.InterestBucket).KeyValue(testnats.Context(t), bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := kv.Get(testnats.Context(t), sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row store.Interest
+	if err := json.Unmarshal(entry.Value(), &row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func ownerListenerSeries(t *testing.T, l *Listener, name string) float64 {
+	t.Helper()
+	response, err := http.Get(l.MetricsURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("read %s: %s, %v", l.MetricsURL(), response.Status, err)
+	}
+	for line := range strings.Lines(string(body)) {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == name {
+			value, err := strconv.ParseFloat(fields[1], 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value
+		}
+	}
+	t.Fatalf("%s has no sample of %s", l.MetricsURL(), name)
+	return 0
+}
+
+func ownerAwaitSeries(t *testing.T, l *Listener, name string, want float64) {
+	t.Helper()
+	within(t, name+" to read "+strconv.FormatFloat(want, 'g', -1, 64), settleWithin, func() (float64, bool) {
+		value := ownerListenerSeries(t, l, name)
+		return value, value == want
+	})
 }
