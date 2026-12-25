@@ -3,17 +3,21 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,9 +28,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -168,26 +174,85 @@ func TestRoleGrantBeforeTheFirstPublishReachesThePaneLive(t *testing.T) {
 	p.drain(parked.DeliveryID, 1)
 }
 
+//nolint:paralleltest // fixtureenv.Live changes the process environment.
+func TestRoleGrantDroppedByAFullWakeReporterReachesThePaneAfterAnEarlyReadyLive(t *testing.T) {
+	p := newRoleGrantPane(t, roleGrantSaturatedWake)
+	p.fillWakeReporter()
+	p.deliver()
+	refusal := testwait.Receive(t, "setup: the real listener's held no-holder publish reply", p.publish.refused)
+	delivery := p.requireNoHolder(refusal)
+	stream := p.requireShim()
+
+	p.roles.unblockRole(p.token)
+	granted := p.awaitGrant()
+	p.requireGrantWakeDropped(granted)
+	p.awaitHeldReady()
+	p.releaseReady()
+	p.requireReadyAnsweredBeforeRefusal(delivery)
+	if elapsed := time.Since(refusal.started); elapsed >= 8*time.Second {
+		t.Fatalf("setup: held the no-holder reply for %s, too close to the daemon's publish timeout", elapsed)
+	}
+	reads, probes := p.publish.roleReads.Load(), p.probes.Load()
+	released := time.Now()
+	close(p.publish.release)
+	p.note("released the held no-holder reply after the daemon answered the second ready; the grant to %s at epoch %d reached no bus", granted.Holder, granted.HolderEpoch)
+
+	if !testwait.Holds(roleGrantReceiptWindow, 50*time.Millisecond, func() bool {
+		return p.receipts(delivery).cards != 0 || p.model.turns() != 0
+	}) {
+		if owed := p.owed(); owed.ID != delivery || owed.SendFailures == 0 || !owed.ConfirmedAt.IsZero() {
+			t.Fatalf("setup: the released refusal did not leave delivery %s owed and unconfirmed: %+v", delivery, owed)
+		}
+		if attempts := p.listener.tasksTo(p.token); len(attempts) != 1 {
+			t.Fatalf("setup: want only the refused publish of %s, the listener saw %+v", delivery, attempts)
+		}
+		if p.requireShim() != stream {
+			t.Fatal("setup: the shim reconnected after the refusal")
+		}
+		p.requireNoTurn()
+		if current := p.awaitGrant(); current.Holder != granted.Holder || current.HolderEpoch != granted.HolderEpoch {
+			t.Fatalf("setup: the grant changed while the task waited: before=%+v after=%+v", granted, current)
+		}
+		p.requireGrantNeverReported()
+		p.note("zero cards and model requests for %s during %s; after the release the daemon read the role %d times and made %d runtime probes; the pane made %d task asks",
+			delivery, roleGrantReceiptWindow, p.publish.roleReads.Load()-reads, p.probes.Load()-probes, p.traffic.tasks.Load())
+		t.Fatal("FAIL role-grant-saturated-wake: the listener's full wake reporter dropped the grant to the live pane, the second ready reached the daemon before the no-holder reply, and the owed task reached no card")
+	}
+	p.awaitReceipt(delivery, "FAIL role-grant-saturated-wake: the granted pane's first model input", roleGrantReceiptWindow)
+	probed, asked, reconnected := p.probes.Load()-probes, p.traffic.tasks.Load(), p.requireShim() != stream
+	p.drain(delivery, 2)
+	p.requireOneStoredRetry(delivery, released)
+	p.requireGrantNeverReported()
+	if probed != 0 || asked != 0 || reconnected {
+		t.Fatalf("control: delivery %s reached the pane after %d runtime probes, %d task asks and shim reconnected=%t; want none", delivery, probed, asked, reconnected)
+	}
+	p.note("delivery %s reached the same pane after %d role reads by the daemon and no wake, probe, ask or reconnect", delivery, p.publish.roleReads.Load()-reads)
+}
+
 type roleGrantOrder int
 
 const (
 	roleGrantDelayedReply roleGrantOrder = iota
 	roleGrantDuringRestart
 	roleGrantBeforePublish
+	roleGrantSaturatedWake
 )
 
 type roleGrantPane struct {
 	liveAgentProof
-	token     claim.Token
-	session   string
-	rpcLog    string
-	nonce     string
-	model     *paneStandin
-	roles     *rigFront
-	traffic   *roleGrantTraffic
-	publish   *roleGrantPublish
-	listener  *paneEnvoy
-	overrides overrides
+	token       claim.Token
+	session     string
+	rpcLog      string
+	nonce       string
+	model       *paneStandin
+	roles       *rigFront
+	traffic     *roleGrantTraffic
+	publish     *roleGrantPublish
+	listener    *paneEnvoy
+	listenerLog string
+	wakes       *roleGrantWakeRelay
+	probes      atomic.Int32
+	overrides   overrides
 }
 
 func newRoleGrantPane(t *testing.T, order roleGrantOrder) *roleGrantPane {
@@ -238,17 +303,22 @@ func newRoleGrantPane(t *testing.T, order roleGrantOrder) *roleGrantPane {
 	p.rt = newLocalRuntime(t, p.cfg.StateDir, p.legion, launcher, home, profile)
 	p.rt.overlays = func(claim.Token) []string { return []string{overlay} }
 	logs := filepath.Dir(p.rt.paneLogs)
-	if order == roleGrantDuringRestart {
+	switch order {
+	case roleGrantDuringRestart:
 		p.listener = startPaneEnvoy(t, logs, p.notices)
-	} else {
+	case roleGrantSaturatedWake:
+		p.wakes = newRoleGrantWakeRelay(t, natsURL)
+		p.listener = relayedPaneEnvoy(t, logs, natsURL, p.wakes.url, p.notices)
+	default:
 		p.listener = sharedPaneEnvoy(t, logs, natsURL, p.notices)
 	}
+	p.listenerLog = filepath.Join(logs, "listener.log")
 	p.roles = newRigFront(t, p.listener.listener)
 	p.roles.blockRole(p.token)
 	p.rt.envoyURL, p.rt.natsURLs = p.roles.url, []string{p.listener.natsURL}
 	p.traffic, p.rt.daemonURL = newRoleGrantTraffic(t, p.cfg.DaemonURL, p.token)
 	p.publish, p.cfg.EnvoyURL = newRoleGrantPublish(t, p.listener, p.token, p.nonce, order)
-	p.overrides = p.rt.daemonOverrides(roleGrantRuntime{localRuntime: p.rt, token: p.token})
+	p.overrides = p.rt.daemonOverrides(roleGrantRuntime{localRuntime: p.rt, token: p.token, probes: &p.probes})
 	p.overrides.workflowTokens = &workflowTokenRecorder{}
 	if order == roleGrantDuringRestart {
 		socket := takeHeldSocket(t, strings.TrimPrefix(p.cfg.DaemonURL, "http://"))
@@ -301,7 +371,8 @@ func (p *roleGrantPane) requireNoHolder(refusal roleGrantRefusal) string {
 
 type roleGrantRuntime struct {
 	*localRuntime
-	token claim.Token
+	token  claim.Token
+	probes *atomic.Int32
 }
 
 func (r roleGrantRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
@@ -324,6 +395,13 @@ func (r roleGrantRuntime) Observe(ctx context.Context) (<-chan runtime.Observati
 		}
 	}()
 	return out, nil
+}
+
+func (r roleGrantRuntime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	if loc.Claim == r.token && r.probes != nil {
+		r.probes.Add(1)
+	}
+	return r.localRuntime.Probe(ctx, loc)
 }
 
 func (p *roleGrantPane) requireShim() runtime.Conn {
@@ -634,6 +712,7 @@ type roleGrantPublish struct {
 	restarting          atomic.Bool
 	bootHolder          atomic.Pointer[listenerwire.RoleHolder]
 	publishedBeforeRead atomic.Bool
+	roleReads           atomic.Int32
 }
 
 func newRoleGrantPublish(t *testing.T, listener *paneEnvoy, token claim.Token, nonce string, order roleGrantOrder) (*roleGrantPublish, string) {
@@ -646,6 +725,9 @@ func newRoleGrantPublish(t *testing.T, listener *paneEnvoy, token claim.Token, n
 	}
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/v1/roles/"+string(token) {
+			p.roleReads.Add(1)
+		}
 		if p.restarting.Load() && req.Method == http.MethodGet && req.URL.Path == "/v1/roles/"+string(token) {
 			answer := httptest.NewRecorder()
 			proxy.ServeHTTP(answer, req)
@@ -711,4 +793,288 @@ func writeRoleGrantResponse(w http.ResponseWriter, answer *httptest.ResponseReco
 	}
 	w.WriteHeader(answer.Code)
 	_, _ = w.Write(answer.Body.Bytes())
+}
+
+const (
+	roleGrantWakeDropLine      = "legion wake report dropped: too many are already retrying"
+	roleGrantWakeFillerBound   = 256
+	roleGrantRoleTopicPrefix   = "notifications.role."
+	roleGrantSharedWakeSubject = "notifications.legion.wake"
+	roleGrantProjectWakePrefix = "notifications.legion."
+	roleGrantProjectWakeSuffix = ".wake"
+)
+
+func (p *roleGrantPane) fillWakeReporter() {
+	p.t.Helper()
+	p.wakes.arm()
+	prefix := "wake-filler-" + randomSuffix(p.t) + "-"
+	status, answer := 0, ""
+	for n := 1; n <= roleGrantWakeFillerBound; n++ {
+		role := prefix + strconv.Itoa(n)
+		status, answer = p.publishWakeFiller(role)
+		if len(p.wakeDrops(intake.ListenerWakeRole, role)) == 0 {
+			continue
+		}
+		held := 0
+		if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+			held = p.wakes.fillersHeld(prefix)
+			return held == n-1
+		}) {
+			p.t.Fatalf("setup: the listener's wake reporter dropped filler %d as full, but the relay holds the wake publishes of %d fillers; want the %d before it",
+				n, held, n-1)
+		}
+		p.note("the listener's wake reporter dropped filler %d as full; the %d fillers before it hold its slots, each retrying a wake publish the relay keeps from the bus", n, n-1)
+		return
+	}
+	p.t.Fatalf("setup: %d holderless role publishes raised no %q line; the relay holds the wake publishes of %d fillers; the last publish answered %d %s",
+		roleGrantWakeFillerBound, roleGrantWakeDropLine, p.wakes.fillersHeld(prefix), status, answer)
+}
+
+func (p *roleGrantPane) publishWakeFiller(role string) (int, string) {
+	p.t.Helper()
+	body, err := json.Marshal(map[string]string{"topic": roleGrantRoleTopicPrefix + role, "message": "a message for a role no session holds"})
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(p.t.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.listener.listener+"/v1/messages/publish", bytes.NewReader(body))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.listener.client.Do(req)
+	if err != nil {
+		p.t.Fatalf("setup: publish to the holderless role %s: %v", role, err)
+	}
+	defer resp.Body.Close()
+	answer, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(answer)
+}
+
+type roleGrantWakeDrop struct {
+	Msg     string `json:"msg"`
+	Kind    string `json:"kind"`
+	Role    string `json:"role"`
+	Session string `json:"session"`
+	Key     string `json:"dedupe_key"`
+}
+
+func (p *roleGrantPane) wakeDrops(kind, role string) []roleGrantWakeDrop {
+	p.t.Helper()
+	logged, err := os.ReadFile(p.listenerLog)
+	if err != nil {
+		p.t.Fatalf("setup: read the listener's log: %v", err)
+	}
+	var drops []roleGrantWakeDrop
+	for line := range bytes.SplitSeq(logged, []byte{'\n'}) {
+		var drop roleGrantWakeDrop
+		if json.Unmarshal(line, &drop) == nil && drop.Msg == roleGrantWakeDropLine && drop.Kind == kind && drop.Role == role {
+			drops = append(drops, drop)
+		}
+	}
+	return drops
+}
+
+func (p *roleGrantPane) requireGrantWakeDropped(granted listenerwire.RoleHolder) {
+	p.t.Helper()
+	var drops []roleGrantWakeDrop
+	if !testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool {
+		drops = p.wakeDrops(intake.ListenerWakeRoleGrant, string(p.token))
+		return len(drops) != 0
+	}) {
+		p.t.Fatalf("setup: the listener granted %s to %s at epoch %d and logged no drop of the grant's wake; the relay holds %d grant wake publishes for it",
+			p.token, granted.Holder, granted.HolderEpoch, len(p.wakes.held(intake.ListenerWakeRoleGrant, string(p.token))))
+	}
+	for _, drop := range drops {
+		if drop.Session != p.session {
+			p.t.Fatalf("setup: the dropped grant wake names session %s, want %s: %+v", drop.Session, p.session, drop)
+		}
+	}
+	p.requireGrantNeverReported()
+	p.note("the listener's full wake reporter dropped grant wake %s for session %s at epoch %d", drops[0].Key, p.session, granted.HolderEpoch)
+}
+
+func (p *roleGrantPane) requireGrantNeverReported() {
+	p.t.Helper()
+	if held := p.wakes.held(intake.ListenerWakeRoleGrant, string(p.token)); len(held) != 0 {
+		p.t.Fatalf("setup: a wake report took the grant of %s into a slot and tried the bus with it: %+v", p.token, held)
+	}
+}
+
+func (p *roleGrantPane) requireReadyAnsweredBeforeRefusal(delivery string) {
+	p.t.Helper()
+	owed, attempts := p.owed(), p.listener.tasksTo(p.token)
+	if owed.ID != delivery || owed.SendFailures != 0 || !owed.ConfirmedAt.IsZero() || len(attempts) != 1 {
+		p.t.Fatalf("setup: after the daemon answered the second ready, delivery %s is %+v with publishes %+v; want the first publish's reply still held and no other publish",
+			delivery, owed, attempts)
+	}
+	p.note("the daemon answered the second ready while the first publish's no-holder reply was held")
+}
+
+func (p *roleGrantPane) requireOneStoredRetry(delivery string, released time.Time) {
+	p.t.Helper()
+	attempts := p.listener.tasksTo(p.token)
+	if len(attempts) != 2 || attempts[0].Status != http.StatusNotFound || attempts[1].DeliveryID != delivery || attempts[1].Status != http.StatusOK ||
+		attempts[1].Holder != p.session || attempts[1].EventID == "" || !attempts[1].At.After(released) {
+		p.t.Fatalf("control: publishes of delivery %s: %+v; want the refused first publish, then one stored retry to session %s begun after the reply was released at %s",
+			delivery, attempts, p.session, released.UTC())
+	}
+	p.note("one stored retry of %s began %s after the release as event %s", delivery, attempts[1].At.Sub(released).Round(time.Millisecond), attempts[1].EventID)
+}
+
+func relayedPaneEnvoy(t *testing.T, logs, natsURL, relayed string, notices *noticeListener) *paneEnvoy {
+	t.Helper()
+	e := paneEnvoyOn(t, startSessionsListener(t, logs, relayed), natsURL, notices)
+	target, err := url.Parse(e.listener)
+	if err != nil {
+		t.Fatalf("read the listener's URL %q: %v", e.listener, err)
+	}
+	e.panes = httputil.NewSingleHostReverseProxy(target)
+	return e
+}
+
+type roleGrantWakeReport struct {
+	Kind    string `json:"kind"`
+	Role    string `json:"role"`
+	Session string `json:"session"`
+}
+
+type roleGrantWakeRelay struct {
+	url      string
+	upstream string
+	armed    atomic.Bool
+
+	mu    sync.Mutex
+	wakes []roleGrantWakeReport
+	conns []net.Conn
+}
+
+func newRoleGrantWakeRelay(t *testing.T, natsURL string) *roleGrantWakeRelay {
+	t.Helper()
+	first, _, _ := strings.Cut(natsURL, ",")
+	server, err := url.Parse(strings.TrimSpace(first))
+	if err != nil || server.Host == "" {
+		t.Fatalf("setup: read the NATS address %q for the wake relay: %v", natsURL, err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("setup: listen for the wake relay: %v", err)
+	}
+	relayed := *server
+	relayed.Host = listener.Addr().String()
+	r := &roleGrantWakeRelay{url: relayed.String(), upstream: server.Host}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go r.relay(client)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, conn := range r.conns {
+			_ = conn.Close()
+		}
+	})
+	return r
+}
+
+func (r *roleGrantWakeRelay) arm() { r.armed.Store(true) }
+
+func (r *roleGrantWakeRelay) relay(client net.Conn) {
+	defer client.Close()
+	server, err := net.Dial("tcp", r.upstream)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	r.mu.Lock()
+	r.conns = append(r.conns, client, server)
+	r.mu.Unlock()
+	go func() {
+		_, _ = io.Copy(client, server)
+		_ = client.Close()
+	}()
+	frames := bufio.NewReader(client)
+	for {
+		line, err := frames.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		fields := strings.Fields(string(line))
+		var payload []byte
+		if len(fields) >= 3 && (strings.EqualFold(fields[0], "PUB") || strings.EqualFold(fields[0], "HPUB")) {
+			size, err := strconv.Atoi(fields[len(fields)-1])
+			if err != nil || size < 0 {
+				return
+			}
+			payload = make([]byte, size+len("\r\n"))
+			if _, err := io.ReadFull(frames, payload); err != nil {
+				return
+			}
+			if r.armed.Load() && isRoleGrantWakeSubject(fields[1]) {
+				r.hold(fields, payload[:size])
+				continue
+			}
+		}
+		if _, err := server.Write(append(line, payload...)); err != nil {
+			return
+		}
+	}
+}
+
+func (r *roleGrantWakeRelay) hold(fields []string, data []byte) {
+	if strings.EqualFold(fields[0], "HPUB") {
+		if headers, err := strconv.Atoi(fields[len(fields)-2]); err == nil && headers >= 0 && headers <= len(data) {
+			data = data[headers:]
+		}
+	}
+	var envelope struct {
+		Payload string `json:"payload"`
+	}
+	var wake roleGrantWakeReport
+	if json.Unmarshal(data, &envelope) == nil {
+		_ = json.Unmarshal([]byte(envelope.Payload), &wake)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.wakes = append(r.wakes, wake)
+}
+
+func (r *roleGrantWakeRelay) held(kind, role string) []roleGrantWakeReport {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var held []roleGrantWakeReport
+	for _, wake := range r.wakes {
+		if wake.Kind == kind && wake.Role == role {
+			held = append(held, wake)
+		}
+	}
+	return held
+}
+
+func (r *roleGrantWakeRelay) fillersHeld(prefix string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fillers := map[string]bool{}
+	for _, wake := range r.wakes {
+		if wake.Kind == intake.ListenerWakeRole && strings.HasPrefix(wake.Role, prefix) {
+			fillers[wake.Role] = true
+		}
+	}
+	return len(fillers)
+}
+
+func isRoleGrantWakeSubject(subject string) bool {
+	if subject == roleGrantSharedWakeSubject {
+		return true
+	}
+	rest, legion := strings.CutPrefix(subject, roleGrantProjectWakePrefix)
+	token, wake := strings.CutSuffix(rest, roleGrantProjectWakeSuffix)
+	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
