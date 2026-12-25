@@ -1,1 +1,1 @@
-.
+^(TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite|TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock)$
