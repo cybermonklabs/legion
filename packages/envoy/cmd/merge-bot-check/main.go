@@ -252,6 +252,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintln(stderr, "--ref-prefix needs --since before --until, each RFC 3339")
 				return 2
 			}
+			if !strings.HasSuffix(o.refPrefix, "/") {
+				_, _ = fmt.Fprintln(stderr, "--ref-prefix must end in /, so it names no ref of another prefix")
+				return 2
+			}
 		}
 		if (command.name == "staging" && o.refPrefix == "" || command.name == "untouched") && o.run <= 0 {
 			_, _ = fmt.Fprintln(stderr, "--run is required")

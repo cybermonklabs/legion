@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ const (
 	windowS0  = "019b3f00-0000-7000-8000-000000000000"
 	windowS1  = "019b3f00-0000-7000-8000-000000000001"
 	windowS2  = "019b3f00-0000-7000-8000-000000000002"
+	windowS3  = "019b3f00-0000-7000-8000-000000000003"
 	windowSHA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 	otherSHA  = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
 )
@@ -110,8 +112,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			`run 9001 event is "workflow_dispatch", not push`},
 		{"run-actor-not-bot", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).Run.Actor = person }, 1,
 			"run 9001 actor is octocat (583231), not legion-implementer[bot] (343353655)"},
-		{"run-triggering-actor-not-bot", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).Run.TriggeringActor = person }, 1,
-			"run 9001 triggering_actor is octocat (583231), not legion-implementer[bot] (343353655)"},
+		{"run-triggering-actor-not-the-bot-is-not-judged", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).Run.TriggeringActor = person }, 0, "PASS: staging"},
 		{"run-of-other-workflow", func(t *testing.T, w *stagingWindowRecord) {
 			other := *windowRunOf(t, w, 9001)
 			other.Run.ID, other.Run.Path, other.BazelBEP = 9101, ".github/workflows/other.yaml", nil
@@ -138,7 +139,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"staging-in-flight-at-window-end", func(t *testing.T, w *stagingWindowRecord) {
 			s := windowStagingOf(t, w, windowS2)
 			s.Verdict, s.EndedAt = "", nil
-		}, 1, "staging " + windowS2 + " has not settled: it pushed in the window and its journal verdict is empty"},
+		}, 1, "staging " + windowS2 + " has not settled: its journal verdict is empty or it records no end"},
 		{"restart-after-window-end", func(t *testing.T, w *stagingWindowRecord) {
 			s := windowStagingOf(t, w, windowS2)
 			ended := time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)
@@ -151,6 +152,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"run-lists-second-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "main-cache", Status: "completed", Conclusion: "success"})
+			r.JobsTotal = new(2)
 		}, 1, "run 9001 lists the jobs [ci main-cache], not one job named ci"},
 		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
@@ -160,8 +162,59 @@ func TestStagingWindowFromFile(t *testing.T) {
 			delete(windowRunOf(t, w, 9001).BazelBEP.Invocations[0].Options, "remote_cache")
 		}, 1, "artifact bazel-bep of run 9001 invocation invocation-9001 has no remote cache"},
 		{"bazel-bep-without-native-writes", func(t *testing.T, w *stagingWindowRecord) {
-			windowRunOf(t, w, 9003).BazelBEP.Invocations[0].Options["remote_upload_local_results"] = "false"
+			windowRunOf(t, w, 9003).BazelBEP.Invocations[1].Options["remote_upload_local_results"] = "false"
 		}, 1, "artifact bazel-bep of run 9003 invocation invocation-9003 has no native writes"},
+
+		{"settled-after-the-window-end", func(t *testing.T, w *stagingWindowRecord) {
+			windowStagingOf(t, w, windowS2).EndedAt = new(time.Date(2026, 12, 20, 12, 1, 0, 0, time.UTC))
+		}, 1, "staging " + windowS2 + " settled at 2026-12-20T12:01:00Z, after the window's end 2026-12-20T12:00:00Z"},
+		{"started-in-the-window-with-its-first-push-pending", func(_ *testing.T, w *stagingWindowRecord) {
+			w.Journal = append(w.Journal, stagingRead{ID: windowS3, SHA: windowSHA, StartedAt: time.Date(2026, 12, 20, 11, 59, 0, 0, time.UTC), Pushes: []stagingPushRead{}})
+		}, 1, "staging " + windowS3 + " has not settled: its journal verdict is empty or it records no end"},
+		{"started-in-the-window-and-ended-before-any-push", func(_ *testing.T, w *stagingWindowRecord) {
+			w.Journal = append(w.Journal, stagingRead{ID: windowS3, SHA: windowSHA, StartedAt: time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC),
+				EndedAt: new(time.Date(2026, 12, 20, 11, 1, 0, 0, time.UTC)), Verdict: "conflict", Pushes: []stagingPushRead{}})
+		}, 0, "conflict 1"},
+		{"a-partial-job-list", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).JobsTotal = new(2) }, 3,
+			"run 9001's attempt-1 jobs list 1 of their total_count 2"},
+		{"a-job-list-with-no-total", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).JobsTotal = nil }, 3,
+			"run 9001's attempt-1 jobs record no total_count"},
+		{"a-run-with-no-status", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).Run.Status = "" }, 3,
+			`run 9001 is "" at the read, not completed`},
+		{"an-unfinished-run-with-no-journal-staging", func(t *testing.T, w *stagingWindowRecord) {
+			w.Journal = slices.DeleteFunc(w.Journal, func(s stagingRead) bool { return s.ID == windowS1 })
+			r := windowRunOf(t, w, 9001)
+			r.Run.Status, r.Run.Conclusion = "in_progress", ""
+		}, 3, `run 9001 is "in_progress" at the read, not completed, so it gives no result yet`},
+		{"a-lost-run-with-no-steps", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9002).Jobs[0].Steps = nil }, 3,
+			"run 9002 has no bazel-bep artifact, and its attempt-1 job record holds no steps"},
+		{"a-job-with-no-status", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).Jobs[0].Status = "" }, 3,
+			"run 9001's job ci records no status"},
+		{"a-later-attempt", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).Run.Attempt = 2 }, 3,
+			"run 9001's latest attempt is 2"},
+		{"the-journal-names-another-final-run", func(t *testing.T, w *stagingWindowRecord) {
+			windowStagingOf(t, w, windowS2).Pushes[1].Run = 9002
+		}, 1, "the bot's journal names run 9002 for the push of " + ref(windowS2, 2) + ", but GitHub's run of .github/workflows/ci.yaml at that push is run 9003"},
+		{"the-journal-names-no-final-run", func(t *testing.T, w *stagingWindowRecord) {
+			windowStagingOf(t, w, windowS2).Pushes[1].Run = 0
+		}, 1, "the bot's journal names no run for the push of " + ref(windowS2, 2) + ", which staging " + windowS2 + " ended on with verdict splits"},
+		{"the-activity-push-names-another-commit", func(_ *testing.T, w *stagingWindowRecord) { w.Pushes[2].After = otherSHA }, 1,
+			"the push of " + ref(windowS1, 1) + " moved it to " + otherSHA + ", not staging " + windowS1 + "'s commit " + windowSHA},
+		{"two-ci-runs-at-one-push", func(t *testing.T, w *stagingWindowRecord) {
+			second := *windowRunOf(t, w, 9001)
+			second.Run.ID, second.BazelBEP = 9005, nil
+			w.Pushes[2].Runs = append(w.Pushes[2].Runs, second)
+		}, 1, "push of " + ref(windowS1, 1) + " at 2026-12-20T01:01:05Z started 2 runs of .github/workflows/ci.yaml, not one"},
+		{"a-recorded-push-before-the-window", func(_ *testing.T, w *stagingWindowRecord) {
+			w.Pushes[2].Timestamp = time.Date(2026, 12, 19, 23, 59, 0, 0, time.UTC)
+		}, 1, "the record holds a push of refs/heads/" + ref(windowS1, 1) + " at 2026-12-19T23:59:00Z, outside its window"},
+		{"a-ref-prefix-that-matches-no-recorded-push", func(_ *testing.T, w *stagingWindowRecord) { w.RefPrefix = "automation/other/" }, 1,
+			"the record holds a push of refs/heads/" + ref(windowS2, 2) + " at 2026-12-20T02:10:05Z, outside its window of pushes under refs/heads/automation/other/"},
+		{"a-ref-prefix-without-its-slash", func(_ *testing.T, w *stagingWindowRecord) { w.RefPrefix = "automation/merge-bot" }, 1,
+			`the ref prefix "automation/merge-bot" does not end in /`},
+		{"a-build-invocation-without-shared-cache", func(t *testing.T, w *stagingWindowRecord) {
+			delete(windowRunOf(t, w, 9003).BazelBEP.Invocations[0].Options, "remote_cache")
+		}, 1, "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache"},
 
 		{"activity-unread", func(_ *testing.T, w *stagingWindowRecord) { w.Pushes = nil }, 3, "GitHub's repository activity was not read"},
 		{"activity-not-read-past-since", func(_ *testing.T, w *stagingWindowRecord) {
@@ -184,9 +237,14 @@ func TestStagingWindowFromFile(t *testing.T) {
 			}
 			code, text := runStagingWindow(t, w)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			if findings := strings.Count(text, "FAIL: ") + strings.Count(text, "UNKNOWN: "); tc.code != 0 && findings != 1 && !slices.Contains(severalFindings, tc.name) {
+				t.Errorf("%s gives %d findings, want its one fault alone: %s", tc.name, findings, text)
+			}
 		})
 	}
 }
+
+var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push"}
 
 func TestStagingWindowArguments(t *testing.T) {
 	t.Parallel()
@@ -202,6 +260,7 @@ func TestStagingWindowArguments(t *testing.T) {
 		{"since-equals-until", []string{"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T00:00:00Z"}, "--ref-prefix needs --since before --until, each RFC 3339"},
 		{"until-missing", []string{"--since", "2026-12-20T00:00:00Z"}, "--ref-prefix needs --since before --until, each RFC 3339"},
 		{"since-not-rfc3339", []string{"--since", "2026-12-20", "--until", "2026-12-20T12:00:00Z"}, "--ref-prefix needs --since before --until, each RFC 3339"},
+		{"prefix-without-its-slash", []string{"--ref-prefix", "automation/merge-bot", "--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, "--ref-prefix must end in /"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -214,15 +273,33 @@ func TestStagingWindowArguments(t *testing.T) {
 	}
 }
 
-func windowBEPArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache) {
+func windowBEPArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache, buildOff bool) {
 	t.Helper()
 	z := zip.NewWriter(w)
-	f, err := z.Create("bep.json")
+	invocations := evidence.Invocations
+	if len(invocations) > 1 {
+		build := invocations[0]
+		if buildOff {
+			build.Options = maps.Clone(build.Options)
+			delete(build.Options, "remote_cache")
+		}
+		writeWindowStream(t, z, "build.json", []cacheInvocation{build})
+		invocations = invocations[1:]
+	}
+	writeWindowStream(t, z, "bep.json", invocations)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeWindowStream(t *testing.T, z *zip.Writer, name string, invocations []cacheInvocation) {
+	t.Helper()
+	f, err := z.Create(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bep := json.NewEncoder(f)
-	for _, invocation := range evidence.Invocations {
+	for _, invocation := range invocations {
 		var list []map[string]any
 		for name, value := range invocation.Options {
 			list = append(list, map[string]any{"optionName": name, "optionValue": value})
@@ -234,9 +311,6 @@ func windowBEPArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache
 			t.Fatal(err)
 		}
 	}
-	if err := z.Close(); err != nil {
-		t.Fatal(err)
-	}
 }
 
 type windowStandIn struct {
@@ -244,6 +318,7 @@ type windowStandIn struct {
 	days      []string
 	runsReads []string
 	fail      string
+	buildOff  bool
 }
 
 func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.HandlerFunc {
@@ -321,7 +396,7 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "artifacts": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/artifacts/%d/zip", &id) && id > 100000 && id < 200000:
-			windowBEPArchive(t, w, *runs[id-100000].BazelBEP)
+			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff)
 		case r.URL.Path == "/api/v2/merge-bot/staging":
 			if query.Get("repo") != "acme/widgets" {
 				t.Errorf("journal read for another repository: %s", r.URL)
@@ -353,14 +428,16 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 	for _, tc := range []struct {
 		name, fail, fault string
 		code              int
+		buildOff          bool
 	}{
-		{"pass", "", "PASS: staging", 0},
-		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3},
-		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3},
-		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3},
+		{"pass", "", "PASS: staging", 0, false},
+		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true},
+		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false},
+		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false},
+		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			standIn := &windowStandIn{fail: tc.fail}
+			standIn := &windowStandIn{fail: tc.fail, buildOff: tc.buildOff}
 			server := httptest.NewServer(standIn.handler(t, fixture))
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)

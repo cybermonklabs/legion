@@ -1,10 +1,12 @@
 package main
 
 import (
+	"archive/zip"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -37,10 +39,13 @@ type windowPush struct {
 }
 
 type windowRun struct {
-	Run      workflowRun   `json:"run"`
-	Jobs     []job         `json:"jobs"`
-	BazelBEP *stagingCache `json:"bazel_bep"`
+	Run       workflowRun   `json:"run"`
+	Jobs      []job         `json:"jobs"`
+	JobsTotal *int          `json:"jobs_total_count"`
+	BazelBEP  *stagingCache `json:"bazel_bep"`
 }
+
+const windowBuildFile = "build.json"
 
 func (p windowPush) branch() string { return strings.TrimPrefix(p.Ref, "refs/heads/") }
 
@@ -135,7 +140,7 @@ func (c *apiClient) windowRuns(ctx context.Context, repo string, p windowPush) (
 	out := make([]windowRun, len(runs))
 	for i, run := range runs {
 		out[i].Run = run
-		if out[i].Jobs, err = c.jobs(ctx, repo, run.ID); err != nil {
+		if out[i].Jobs, out[i].JobsTotal, err = c.windowJobs(ctx, repo, run.ID); err != nil {
 			return nil, err
 		}
 		artifacts, err := c.artifacts(ctx, repo, run.ID)
@@ -149,7 +154,7 @@ func (c *apiClient) windowRuns(ctx context.Context, repo string, p windowPush) (
 			if out[i].BazelBEP != nil {
 				return nil, fmt.Errorf("run %d has multiple %s artifacts", run.ID, a.Name)
 			}
-			evidence, err := c.cacheEvidence(ctx, repo, a)
+			evidence, err := c.windowBEP(ctx, repo, a)
 			if err != nil {
 				return nil, err
 			}
@@ -157,6 +162,68 @@ func (c *apiClient) windowRuns(ctx context.Context, repo string, p windowPush) (
 		}
 	}
 	return out, nil
+}
+
+func (c *apiClient) windowJobs(ctx context.Context, repo string, run int64) ([]job, *int, error) {
+	jobs := []job{}
+	var total *int
+	for next := fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs?per_page=100", repo, run); next != ""; {
+		b, headers, err := c.request(ctx, http.MethodGet, next, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		var page struct {
+			Total *int  `json:"total_count"`
+			Jobs  []job `json:"jobs"`
+		}
+		if err := json.Unmarshal(b, &page); err != nil || page.Jobs == nil {
+			return nil, nil, fmt.Errorf("run %d's attempt-1 jobs: invalid page", run)
+		}
+		if total == nil {
+			total = page.Total
+		}
+		jobs = append(jobs, page.Jobs...)
+		if next, err = nextLink(headers.Get("Link"), c.github); err != nil {
+			return nil, nil, err
+		}
+	}
+	return jobs, total, nil
+}
+
+func (c *apiClient) windowBEP(ctx context.Context, repo string, a artifact) (stagingCache, error) {
+	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
+	err := c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {
+		files := map[string]*zip.File{}
+		for _, file := range archive.File {
+			if file.Name != runner.BazelBEPFile && file.Name != windowBuildFile {
+				continue
+			}
+			if files[file.Name] != nil {
+				return fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
+			}
+			files[file.Name] = file
+		}
+		if files[runner.BazelBEPFile] == nil {
+			return fmt.Errorf("artifact %s lacks %s", a.Name, runner.BazelBEPFile)
+		}
+		for _, name := range []string{windowBuildFile, runner.BazelBEPFile} {
+			if files[name] == nil {
+				continue
+			}
+			if err := readBEPEntry(a, files[name], runner.BazelBEPMaxBytes, func(r io.Reader) error {
+				invocation, err := decodeCacheInvocation(r)
+				if err != nil {
+					return fmt.Errorf("artifact %s %s: %w", a.Name, name, err)
+				}
+				evidence.Invocations = append(evidence.Invocations, invocation)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return evidence, err
 }
 
 func readWindowJournal(ctx context.Context, c *apiClient, w *stagingWindowRecord) error {
@@ -213,6 +280,15 @@ func checkStagingWindow(w *stagingWindowRecord) result {
 	if len(out.unknown) > 0 {
 		return out
 	}
+	prefix := "refs/heads/" + w.RefPrefix
+	if !strings.HasSuffix(w.RefPrefix, "/") {
+		out.fail("the ref prefix %q does not end in /, so it also names the refs of other prefixes", w.RefPrefix)
+	}
+	for _, p := range w.Pushes {
+		if !strings.HasPrefix(p.Ref, prefix) || p.Timestamp.Before(w.Since) || p.Timestamp.After(w.Until) {
+			out.fail("the record holds a push of %s at %s, outside its window of pushes under %s from %s to %s", p.Ref, stamp(p.Timestamp), prefix, stamp(w.Since), stamp(w.Until))
+		}
+	}
 	journal := map[string]windowJournalPush{}
 	listed := map[string]bool{}
 	for _, p := range w.Pushes {
@@ -228,6 +304,12 @@ func checkStagingWindow(w *stagingWindowRecord) result {
 	}
 	for i := range w.Journal {
 		s := &w.Journal[i]
+		if s.Tester != "" && s.Tester != "github" {
+			continue
+		}
+		if startedIn(s, w) {
+			add(s)
+		}
 		for _, p := range s.Pushes {
 			journal[p.Ref] = windowJournalPush{s, p}
 			if !strings.HasPrefix(p.Ref, w.RefPrefix) || p.SentAt == nil || p.SentAt.Before(w.Since) || p.SentAt.After(w.Until) {
@@ -279,8 +361,11 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush) int {
 		n++
 		checkWindowRun(out, p, r, at)
 	}
-	if n == 0 {
+	switch {
+	case n == 0:
 		out.fail("%s started no run of %s", subject, stagingWorkflow)
+	case n > 1:
+		out.fail("%s started %d runs of %s, not one", subject, n, stagingWorkflow)
 	}
 	return n
 }
@@ -304,7 +389,20 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		out.fail("run %d event is %q, not %s", id, r.Run.Event, stagingEvent)
 	}
 	checkBotActor(out, fmt.Sprintf("run %d actor", id), r.Run.Actor)
-	checkBotActor(out, fmt.Sprintf("run %d triggering_actor", id), r.Run.TriggeringActor)
+	if r.Run.Attempt != 1 {
+		out.unread("run %d's latest attempt is %d, and this check reads attempt 1's jobs, so its status and actor may be a later attempt's", id, r.Run.Attempt)
+	}
+	if s != nil {
+		if p.After != s.SHA {
+			out.fail("the push of %s moved it to %s, not staging %s's commit %s", p.branch(), p.After, s.ID, s.SHA)
+		}
+		switch {
+		case at.push.Run != 0 && at.push.Run != id:
+			out.fail("the bot's journal names run %d for the push of %s, but GitHub's run of %s at that push is run %d", at.push.Run, p.branch(), stagingWorkflow, id)
+		case at.push.Run == 0 && evidence:
+			out.fail("the bot's journal names no run for the push of %s, which staging %s ended on with verdict %s", p.branch(), s.ID, s.Verdict)
+		}
+	}
 	if r.Run.HeadSHA == "" {
 		out.unread("run %d head_sha is unreadable", id)
 	} else if r.Run.HeadSHA != expected {
@@ -314,6 +412,10 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 	switch {
 	case len(r.Jobs) == 0:
 		out.unread("run %d enumerated no attempt-1 jobs", id)
+	case r.JobsTotal == nil:
+		out.unread("run %d's attempt-1 jobs record no total_count, so the list may be partial", id)
+	case *r.JobsTotal != len(r.Jobs):
+		out.unread("run %d's attempt-1 jobs list %d of their total_count %d", id, len(r.Jobs), *r.JobsTotal)
 	case len(r.Jobs) != 1 || r.Jobs[0].Name != mergebot.CICheck:
 		names := make([]string, len(r.Jobs))
 		for i, j := range r.Jobs {
@@ -323,7 +425,15 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 	default:
 		ci = &r.Jobs[0]
 	}
+	for _, j := range r.Jobs {
+		if j.Status == "" {
+			out.unread("run %d's job %s records no status", id, j.Name)
+		}
+	}
 	ended := r.Run.Status == "completed"
+	if !ended {
+		out.unread("run %d is %q at the read, not completed, so it gives no result yet", id, r.Run.Status)
+	}
 	if ended && s == nil {
 		out.fail("run %d ended, and the bot's journal holds no staging that pushed %s", id, p.branch())
 	}
@@ -331,10 +441,13 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		checkNativeCache(fmt.Sprintf("%s of run %d", runner.BazelBEPArtifact, id), bep.Invocations, out)
 	} else {
 		build := windowStepConclusion(r.Jobs, runner.BazelBuildStep)
+		stepless := slices.ContainsFunc(r.Jobs, func(j job) bool { return j.Steps == nil })
 		switch {
 		case evidence:
 			out.fail("run %d is the run staging %s ended on with verdict %s, and it has no %s artifact of that run and commit", id, s.ID, s.Verdict, runner.BazelBEPArtifact)
 		case !ended:
+		case stepless:
+			out.unread("run %d has no %s artifact, and its attempt-1 job record holds no steps, so its %q step and its loss are unread", id, runner.BazelBEPArtifact, runner.BazelBuildStep)
 		case build == cievidence.ConclusionSuccess || build == cievidence.ConclusionFailure:
 			note := ""
 			if lost {
@@ -392,11 +505,20 @@ func windowLossShown(jobs []job) bool {
 	return false
 }
 
+func startedIn(s *stagingRead, w *stagingWindowRecord) bool {
+	if s.StartedAt.IsZero() || s.StartedAt.Before(w.Since) || s.StartedAt.After(w.Until) {
+		return false
+	}
+	return len(s.Pushes) == 0 || slices.ContainsFunc(s.Pushes, func(p stagingPushRead) bool { return strings.HasPrefix(p.Ref, w.RefPrefix) })
+}
+
 func checkWindowSettled(out *result, s *stagingRead, until time.Time) {
 	verdict := mergebot.StagingVerdict(s.Verdict)
 	switch {
-	case verdict == "":
-		out.fail("staging %s has not settled: it pushed in the window and its journal verdict is empty", s.ID)
+	case verdict == "" || s.EndedAt == nil:
+		out.fail("staging %s has not settled: its journal verdict is empty or it records no end", s.ID)
+	case s.EndedAt.After(until):
+		out.fail("staging %s settled at %s, after the window's end %s", s.ID, stamp(*s.EndedAt), stamp(until))
 	case !slices.Contains(windowRunVerdicts, verdict) && !slices.Contains(windowCauses, verdict):
 		out.unread("staging %s has verdict %q, which this check does not know", s.ID, s.Verdict)
 	}

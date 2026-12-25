@@ -10,7 +10,10 @@
       "ref": "refs/heads/automation/merge-bot/019b3f00-0000-7000-8000-000000000002/2",
       "after": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
       "activity_type": "branch_creation",
-      "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
+      "actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655
+      },
       "timestamp": "2026-12-20T02:10:05Z",
       "runs": [
         {
@@ -26,9 +29,17 @@
             "display_title": "merge bot staging",
             "created_at": "2026-12-20T02:10:07Z",
             "updated_at": "2026-12-20T02:40:00Z",
-            "head_repository": { "full_name": "cybermonklabs/legion" },
-            "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
-            "triggering_actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+            "head_repository": {
+              "full_name": "cybermonklabs/legion"
+            },
+            "actor": {
+              "login": "legion-implementer[bot]",
+              "id": 343353655
+            },
+            "triggering_actor": {
+              "login": "legion-implementer[bot]",
+              "id": 343353655
+            }
           },
           "jobs": [
             {
@@ -38,14 +49,26 @@
               "conclusion": "failure",
               "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/89003",
               "steps": [
-                { "name": "Set up job", "status": "completed", "conclusion": "success" },
-                { "name": "Run actions/checkout", "status": "completed", "conclusion": "success" },
+                {
+                  "name": "Set up job",
+                  "status": "completed",
+                  "conclusion": "success"
+                },
+                {
+                  "name": "Run actions/checkout",
+                  "status": "completed",
+                  "conclusion": "success"
+                },
                 {
                   "name": "Run ./.github/actions/setup-bazel",
                   "status": "completed",
                   "conclusion": "success"
                 },
-                { "name": "Build and test", "status": "completed", "conclusion": "failure" },
+                {
+                  "name": "Build and test",
+                  "status": "completed",
+                  "conclusion": "failure"
+                },
                 {
                   "name": "Collect failed test reports",
                   "status": "completed",
@@ -56,13 +79,29 @@
                   "status": "completed",
                   "conclusion": "success"
                 },
-                { "name": "Complete job", "status": "completed", "conclusion": "success" }
+                {
+                  "name": "Complete job",
+                  "status": "completed",
+                  "conclusion": "success"
+                }
               ]
             }
           ],
+          "jobs_total_count": 1,
           "bazel_bep": {
-            "identity": { "run_id": 9003, "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2" },
+            "identity": {
+              "run_id": 9003,
+              "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+            },
             "invocations": [
+              {
+                "id": "invocation-9003-build",
+                "command": "build",
+                "options": {
+                  "remote_cache": "grpc://cache.example.internal:9092",
+                  "remote_upload_local_results": "true"
+                }
+              },
               {
                 "id": "invocation-9003",
                 "command": "test",
@@ -80,7 +119,10 @@
       "ref": "refs/heads/automation/merge-bot/019b3f00-0000-7000-8000-000000000002/1",
       "after": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
       "activity_type": "branch_creation",
-      "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
+      "actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655
+      },
       "timestamp": "2026-12-20T02:01:05Z",
       "runs": [
         {
@@ -96,9 +138,17 @@
             "display_title": "merge bot staging",
             "created_at": "2026-12-20T02:01:07Z",
             "updated_at": "2026-12-20T02:03:00Z",
-            "head_repository": { "full_name": "cybermonklabs/legion" },
-            "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
-            "triggering_actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+            "head_repository": {
+              "full_name": "cybermonklabs/legion"
+            },
+            "actor": {
+              "login": "legion-implementer[bot]",
+              "id": 343353655
+            },
+            "triggering_actor": {
+              "login": "legion-implementer[bot]",
+              "id": 343353655
+            }
           },
           "jobs": [
             {
@@ -108,14 +158,26 @@
               "conclusion": "failure",
               "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/89002",
               "steps": [
-                { "name": "Set up job", "status": "completed", "conclusion": "success" },
-                { "name": "Run actions/checkout", "status": "completed", "conclusion": "failure" },
+                {
+                  "name": "Set up job",
+                  "status": "completed",
+                  "conclusion": "success"
+                },
+                {
+                  "name": "Run actions/checkout",
+                  "status": "completed",
+                  "conclusion": "failure"
+                },
                 {
                   "name": "Run ./.github/actions/setup-bazel",
                   "status": "completed",
                   "conclusion": "skipped"
                 },
-                { "name": "Build and test", "status": "completed", "conclusion": "skipped" },
+                {
+                  "name": "Build and test",
+                  "status": "completed",
+                  "conclusion": "skipped"
+                },
                 {
                   "name": "Collect failed test reports",
                   "status": "completed",
@@ -126,10 +188,15 @@
                   "status": "completed",
                   "conclusion": "success"
                 },
-                { "name": "Complete job", "status": "completed", "conclusion": "success" }
+                {
+                  "name": "Complete job",
+                  "status": "completed",
+                  "conclusion": "success"
+                }
               ]
             }
           ],
+          "jobs_total_count": 1,
           "bazel_bep": null
         }
       ]
@@ -138,7 +205,10 @@
       "ref": "refs/heads/automation/merge-bot/019b3f00-0000-7000-8000-000000000001/1",
       "after": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
       "activity_type": "branch_creation",
-      "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
+      "actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655
+      },
       "timestamp": "2026-12-20T01:01:05Z",
       "runs": [
         {
@@ -154,9 +224,17 @@
             "display_title": "merge bot staging",
             "created_at": "2026-12-20T01:01:07Z",
             "updated_at": "2026-12-20T01:35:00Z",
-            "head_repository": { "full_name": "cybermonklabs/legion" },
-            "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
-            "triggering_actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+            "head_repository": {
+              "full_name": "cybermonklabs/legion"
+            },
+            "actor": {
+              "login": "legion-implementer[bot]",
+              "id": 343353655
+            },
+            "triggering_actor": {
+              "login": "legion-implementer[bot]",
+              "id": 343353655
+            }
           },
           "jobs": [
             {
@@ -166,14 +244,26 @@
               "conclusion": "success",
               "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/89001",
               "steps": [
-                { "name": "Set up job", "status": "completed", "conclusion": "success" },
-                { "name": "Run actions/checkout", "status": "completed", "conclusion": "success" },
+                {
+                  "name": "Set up job",
+                  "status": "completed",
+                  "conclusion": "success"
+                },
+                {
+                  "name": "Run actions/checkout",
+                  "status": "completed",
+                  "conclusion": "success"
+                },
                 {
                   "name": "Run ./.github/actions/setup-bazel",
                   "status": "completed",
                   "conclusion": "success"
                 },
-                { "name": "Build and test", "status": "completed", "conclusion": "success" },
+                {
+                  "name": "Build and test",
+                  "status": "completed",
+                  "conclusion": "success"
+                },
                 {
                   "name": "Collect failed test reports",
                   "status": "completed",
@@ -184,12 +274,20 @@
                   "status": "completed",
                   "conclusion": "success"
                 },
-                { "name": "Complete job", "status": "completed", "conclusion": "success" }
+                {
+                  "name": "Complete job",
+                  "status": "completed",
+                  "conclusion": "success"
+                }
               ]
             }
           ],
+          "jobs_total_count": 1,
           "bazel_bep": {
-            "identity": { "run_id": 9001, "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" },
+            "identity": {
+              "run_id": 9001,
+              "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            },
             "invocations": [
               {
                 "id": "invocation-9001",
@@ -214,7 +312,12 @@
       "started_at": "2026-12-19T22:00:00Z",
       "ended_at": "2026-12-19T22:40:00Z",
       "verdict": "passed",
-      "members": [{ "number": 100, "head": "d100d100d100d100d100d100d100d100d100d100" }],
+      "members": [
+        {
+          "number": 100,
+          "head": "d100d100d100d100d100d100d100d100d100d100"
+        }
+      ],
       "pushes": [
         {
           "n": 1,
@@ -234,7 +337,12 @@
       "started_at": "2026-12-20T01:00:00Z",
       "ended_at": "2026-12-20T01:40:00Z",
       "verdict": "passed",
-      "members": [{ "number": 101, "head": "d101d101d101d101d101d101d101d101d101d101" }],
+      "members": [
+        {
+          "number": 101,
+          "head": "d101d101d101d101d101d101d101d101d101d101"
+        }
+      ],
       "pushes": [
         {
           "n": 1,
@@ -255,8 +363,14 @@
       "ended_at": "2026-12-20T02:50:00Z",
       "verdict": "splits",
       "members": [
-        { "number": 102, "head": "d102d102d102d102d102d102d102d102d102d102" },
-        { "number": 103, "head": "d103d103d103d103d103d103d103d103d103d103" }
+        {
+          "number": 102,
+          "head": "d102d102d102d102d102d102d102d102d102d102"
+        },
+        {
+          "number": 103,
+          "head": "d103d103d103d103d103d103d103d103d103d103"
+        }
       ],
       "pushes": [
         {
