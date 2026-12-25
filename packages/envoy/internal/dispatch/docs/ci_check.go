@@ -41,13 +41,28 @@ func StagingTargetSelector(value string) (label, test string, ok bool) {
 	local, test, hasCase := strings.Cut(selector, "#")
 	pkg, target, named := strings.Cut(local, ":")
 	if !named || target == "." || !fs.ValidPath(target) || strings.Contains(target, ":") ||
-		pkg != "" && (pkg == "." || !fs.ValidPath(pkg)) || strings.ContainsAny(local, " \t\r\n\\") {
+		!validStagingBazelPackage(pkg) || strings.IndexFunc(local, func(r rune) bool { return r <= ' ' || r == '\x7f' || r == '\\' }) >= 0 {
 		return "", "", false
 	}
 	if hasCase && (test == "" || strings.TrimSpace(test) != test || strings.ContainsAny(test, "#\r\n")) {
 		return "", "", false
 	}
 	return "//" + local, test, true
+}
+
+func validStagingBazelPackage(pkg string) bool {
+	if pkg == "" {
+		return true
+	}
+	if !fs.ValidPath(pkg) || strings.IndexFunc(pkg, func(r rune) bool { return r > '~' }) >= 0 {
+		return false
+	}
+	for segment := range strings.SplitSeq(pkg, "/") {
+		if strings.Trim(segment, ".") == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func introducesCIOK(check CheckAttributes, held string) bool {

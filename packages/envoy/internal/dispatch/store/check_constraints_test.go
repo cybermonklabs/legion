@@ -190,7 +190,11 @@ var checkKinds = map[string]checkClass{
 
 	"merge_bot_pull_request_claims.merge_bot_pull_request_claims_body_issue_key_check": testedIn("delivery.dispatchClaimKey: the stored key is its answer for a body's standalone Dispatch line, or \"\" for none", "delivery.TestTheCheckRowsAgreeWithDispatchClaimKey"),
 
-	"merge_bot_run_causes.merge_bot_run_causes_check": testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
+	"merge_bot_run_causes.merge_bot_run_causes_check":                                 testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
+	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_check":             testedIn("cievents.applyBuildTargetReportChunk requires an index within the declared chunk count", "cievents.TestBuildTargetReportChunkChecksMatchIntake"),
+	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_chunk_count_check": testedIn("cievents.applyBuildTargetReportChunk limits the number of chunks", "cievents.TestBuildTargetReportChunkChecksMatchIntake"),
+	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_data_check":        testedIn("cievents.applyBuildTargetReportChunk requires a nonempty chunk within the byte limit", "cievents.TestBuildTargetReportChunkChecksMatchIntake"),
+	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_push_check":        testedIn("cievents.applyBuildTargetReportChunk requires a positive push number", "cievents.TestBuildTargetReportChunkChecksMatchIntake"),
 	"message_deliveries.message_deliveries_command_outcome_check": {
 		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, as used by api.answerMessageDelivery",
 		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",
@@ -342,10 +346,6 @@ var checkKinds = map[string]checkClass{
 	"merge_bot_runner_event_positions.merge_bot_runner_event_positions_sequence":      numericInvariant,
 	"merge_bot_runner_events_parked.merge_bot_runner_events_parked_deliveries":        numericInvariant,
 	"merge_bot_runner_events_parked.merge_bot_runner_events_parked_sequence":          numericInvariant,
-	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_check":             rowInvariant,
-	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_chunk_count_check": numericInvariant,
-	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_data_check":        numericInvariant,
-	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_push_check":        numericInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check":                         rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check1":                        rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check2":                        rowInvariant,

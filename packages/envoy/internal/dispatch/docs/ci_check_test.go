@@ -33,6 +33,10 @@ func TestCICheckPreservesBazelJobNames(t *testing.T) {
 		{name: "bazel://pkg:test#TestCase", valid: true},
 		{name: "bazel:///pkg:test", valid: false},
 		{name: "bazel://pkg/../other:test", valid: false},
+		{name: "bazel://café:test", valid: false},
+		{name: "bazel://pkg/...:test", valid: false},
+		{name: "bazel://pkg:test\u0001name", valid: false},
+		{name: "bazel://pkg/name.with-dots:foo/sub_test#pkg.TestCase", valid: true},
 		{name: "bazel://:root_test", valid: true},
 		{name: "bazel://pkg", valid: false},
 	} {
