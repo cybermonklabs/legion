@@ -250,7 +250,7 @@ def main():
     summary = {"source_commit": start, "previous_commit": PIN, "previous_tag": TAG,
                "status": "preparing", "cases": []}
     write_json(out / "summary.json", summary)
-    scratch = Path(tempfile.mkdtemp(prefix="twobuild-fixtures-", dir="/work"))
+    scratch = Path(tempfile.mkdtemp(prefix="twobuild-fixtures-", dir="/work/tmp"))
     created = []
     bazel = [options.bazel.resolve(), f"--output_user_root={scratch / 'bazel'}", "--host_jvm_args=-Xmx3072m"]
     try:
