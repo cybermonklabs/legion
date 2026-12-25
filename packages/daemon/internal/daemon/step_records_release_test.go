@@ -296,6 +296,7 @@ github_apps:
 	if !testwait.Holds(previousReleaseStretch, time.Second, func() bool { return serving() && delivered() }) {
 		t.Fatalf("within %s %s started no turn of the tester's entry %d on a process of its own plugin:\n%s", previousReleaseStretch, previousReleaseVersion, entry, logs.String())
 	}
+	r.oneSendThroughTheReleasesOwnSweep(base, tester, entry, serving, logs)
 	stop()
 	killTmux()
 	t.Logf("%s ran over the store for %s and started the tester's entry %d on its own process", previousReleaseVersion, time.Since(from).Round(time.Second), entry)
@@ -366,4 +367,75 @@ func (r *stepRecordsRig) workerOverItsSession(role claim.Role) *stepClaimant {
 	c.ready(launch.Generation)
 	r.claims[token] = c
 	return c
+}
+
+func (r *stepRecordsRig) sentToTheTester(tester claim.Token) (string, int) {
+	r.t.Helper()
+	var pending string
+	if err := r.st.Pool().QueryRow(context.Background(),
+		`select coalesce(string_agg(delivery_id, ' ' order by delivery_id), '') from pending_task_deliveries where claim_token = $1`,
+		string(tester)).Scan(&pending); err != nil {
+		r.t.Fatalf("read the task the claim %s holds: %v", tester, err)
+	}
+	return pending, r.testerStartsQueued() + r.testingStarts()
+}
+
+func (r *stepRecordsRig) oneSendThroughTheReleasesOwnSweep(base string, tester claim.Token, entry int64,
+	serving func() bool, logs *syncBuffer,
+) {
+	t := r.t
+	t.Helper()
+	held, rows := r.sentToTheTester(tester)
+	steady := func() (string, bool) {
+		got, count := r.sentToTheTester(tester)
+		switch {
+		case got != held:
+			return fmt.Sprintf("the claim holds the task %s, want the one it took, %s", got, held), false
+		case count != rows:
+			return fmt.Sprintf("its start rows and queued starts count %d, want the %d it took", count, rows), false
+		case r.givenEntry(tester) != entry:
+			return fmt.Sprintf("it was given entry %d, want %d", r.givenEntry(tester), entry), false
+		}
+		return "", true
+	}
+	for over := time.Now().Add(previousReleaseSweep + liveSettle); time.Now().Before(over); time.Sleep(time.Second) {
+		if !serving() {
+			break
+		}
+		if why, ok := steady(); !ok {
+			t.Fatalf("%s sent the tester its entry %d again over its own sweep: %s\n%s", previousReleaseVersion, entry, why, logs.String())
+		}
+	}
+	t.Logf("%s sent the tester nothing more over %s, its own sweep among it", previousReleaseVersion, previousReleaseSweep+liveSettle)
+
+	again := api.DeliverRequest{Task: "Test the change again, under the release before."}
+	body, err := json.Marshal(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := os.ReadFile(r.cfg.OperatorTokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/legion/v1/operator/claims/"+string(tester)+"/deliver", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	resp, err := pollClient.Do(req)
+	if err != nil {
+		t.Fatalf("plant a second delivery under %s: %v", previousReleaseVersion, err)
+	}
+	planted, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("the second delivery to %s under %s = %d %s, want 200 or 202", tester, previousReleaseVersion, resp.StatusCode, planted)
+	}
+	caught := func() bool { _, ok := steady(); return !ok }
+	if !testwait.Holds(liveSettle, 200*time.Millisecond, caught) {
+		t.Fatalf("the count over %s's own window read the planted second delivery as no send at all; it can see none:\n%s",
+			previousReleaseVersion, logs.String())
+	}
+	t.Logf("the planted second delivery under %s was read as a send, so the count above can fail", previousReleaseVersion)
 }
