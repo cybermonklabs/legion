@@ -6,6 +6,8 @@
 -- of the fewest issues among those of at least 10, and the largest project's default assignee as the
 -- reader. It prints one JSON object, which the Go measurement reads (presentIndexSubjects).
 \set ON_ERROR_STOP on
+-- ts_stat reads every row of search_items, which on the full seed takes longer than the role's 30 s.
+set statement_timeout = 0;
 create temp table word_items as select word, ndoc from ts_stat('select search from search_items');
 create temp table word_candidates as
   select word, ndoc from word_items
