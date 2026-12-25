@@ -211,7 +211,7 @@ The daemon is one pipeline, and each stage has one home:
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
   the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
-  A launch that names a task's place starts its process in that task's own working copy, which the runtime finds, or makes at the launch's revision, and `LEGION_WORKSPACE` still names the issue's.
+  A launch that places its task in a working copy or a pod of the task's own starts its process in that task's own working copy, which the runtime finds, or makes at the launch's revision, and `LEGION_WORKSPACE` still names the issue's.
   The daemon's delivery of a task changes no working copy.
   The daemon queues no standalone issue-branch creation or reset.
   The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.

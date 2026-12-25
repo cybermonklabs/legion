@@ -52,12 +52,13 @@ The driver checks the process with the runtime's probe and takes a separate inve
 
 | Launch | Expected pod | Expected process directory |
 | --- | --- | --- |
-| `issue` | Issue's pod | `/legion/workspaces/tmux/tmux/place-1` |
-| `worktree` | Issue's pod | `/legion/workspaces/tmux/tmux/place-1.b` |
-| `pod` | Task's keyed pod | `/legion/workspaces/tmux/tmux/place-1.d` |
+| `issue` | The issue's pod: the pod its agent reports | `/legion/workspaces/tmux/tmux/place-1` |
+| `worktree` | The issue's pod | `/legion/workspaces/tmux/tmux/place-1.b` |
+| `pod` | A pod whose Sandbox owner is not the issue pod's | `/legion/workspaces/tmux/tmux/place-1.d` |
 
 `LEGION_WORKSPACE` must name the issue copy for each agent.
-The positive arm must have exactly the issue Sandbox and the task Sandbox.
+The judge reads each pod's Sandbox from the pod's owner, and computes no Sandbox name.
+The positive arm must list exactly the issue pod and the task pod, and exactly their two owners as the issue's Sandboxes.
 The issue pod must hold only the issue and worktree copies; the task pod must hold only its issue-path copy and its task copy.
 
 The control arms run first, in separate clusters.

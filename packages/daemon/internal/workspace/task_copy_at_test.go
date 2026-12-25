@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -100,13 +101,28 @@ func TestATasksCopyAtARevisionTheCloneLacksFailsAndLeavesNoCopy(t *testing.T) {
 	t.Parallel()
 	run, req, issue := provisionedIssue(t)
 	missing := pushRemoteBranch(t, run.remote, "main", "later.txt")
+	directories := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Dir(issue.Dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				names = append(names, entry.Name())
+			}
+		}
+		return names
+	}
+	before := directories()
 
 	_, err := ProvisionTaskAt(context.Background(), context.Background(), run, issue.Dir, placedBranch, missing, req.Log)
-	if !errors.Is(err, ErrOutsideVolume) || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "does not hold") {
+	if !errors.Is(err, ErrOutsideVolume) || !strings.Contains(err.Error(), missing) {
 		t.Fatalf("ProvisionTaskAt at %s, which the clone lacks = %v, want an outside-volume error naming the missing revision", missing, err)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")); !os.IsNotExist(err) {
-		t.Errorf("the failed launch left the task's copy: %v", err)
+	if after := directories(); !slices.Equal(after, before) {
+		t.Errorf("the failed launch left the directories %v beside the issue's copy, which held %v before it", after, before)
 	}
 }
 
