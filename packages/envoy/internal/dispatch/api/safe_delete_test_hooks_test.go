@@ -191,7 +191,14 @@ func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 		t.Fatalf("refused calls left %d stored updates, want the original %d", got, before)
 	}
 
-	writer := mintPersonalToken(t, handler, "alice", "compaction writer", []string{model.ScopePerson})
+	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		"name": "compaction writer", "scopes": []string{model.ScopePerson}, "projects": []string{"TEST"},
+	}, "alice")
+	requireTaken(t, "mint the project-scoped writer", minted, http.StatusCreated)
+	writer := decodeBody[agentTokenResponse](t, minted)
+	requireTaken(t, "the writer can see the private document",
+		agentRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, writer.Token),
+		http.StatusOK)
 	requireTaken(t, "compact the document as its owner using a personal bearer",
 		agentRequest(t, handler, http.MethodPost, path, nil, writer.Token), http.StatusNoContent)
 	if got := documentAppendCount(t, database, document.ID); got != 1 {

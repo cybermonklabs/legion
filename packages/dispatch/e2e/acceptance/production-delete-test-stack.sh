@@ -103,6 +103,9 @@ for file in "$scenario" "$final"; do
   fi
   printf '%s %s\n' "${file##*/}" "$record"
 done
+for file in "$DISPATCH_CHECK_DIR/doc-updates-read.sql" "$DISPATCH_CHECK_DIR/$slug.stdout"; do
+  printf '%s base64 %s\n' "${file##*/}" "$(jq -Rrs @base64 "$file")"
+done
 
 assert_documents() {
   jq -e --argjson ids "$(jq -c '[.documents[].artifactId] | sort' "$scenario")" \
