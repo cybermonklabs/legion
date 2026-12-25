@@ -262,7 +262,6 @@ go_test(
         "predecessors_live_test.go",
         "queue_live_test.go",
         "read_admission_test.go",
-        "read_bound_prod_test.go",
         "read_live_test.go",
         "read_misses_live_test.go",
         "read_subscriptions_export_test.go",
@@ -428,15 +427,18 @@ go_tagged_test(
         "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
     },
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    shards = 673,
+    shards = 654,
     tag = "natslive",
-    tags = ["requires-docker"],
+    tags = [
+        "requires-docker",
+        "resources:cpu:0.34",
+    ],
 )
 
 # keep
 test_suite(
     name = "catchup_natslive_test",
-    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 674)],
+    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 655)],
 )
 
 # keep
