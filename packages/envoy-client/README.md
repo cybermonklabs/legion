@@ -2667,7 +2667,7 @@ and reads as it stood then.
 The CLI refuses edits to retired issue or project documents after identifying them.
 The exported `readDocumentBlocks` helper reports a retired document or a partial match as a refusal, not `not-found`.
 `artifact-rename` can still change a retired project document's title without changing its text or slug.
-Canonical item links still identify an existing comment or ask on a retired project document without allowing edits to its text.
+You can reply to an existing comment or ask on a retired project document without changing the document. The command checks that the thread belongs to that document before it sends the reply. Replies with quote anchors are still refused. You can also resolve an existing comment or answer an existing ask by its canonical item link.
 The upload command refuses a retired document it can identify. If Dispatch hides a retired document from a title lookup, its upload route still refuses the replacement.
 
 ### `dispatch proxy`

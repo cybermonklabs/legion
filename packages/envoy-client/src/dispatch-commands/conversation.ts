@@ -12,6 +12,7 @@ import {
   dispatchChildRef,
   dispatchIssueRef,
   issueTopic,
+  type ParsedDispatchRef,
   parseDispatchRef,
 } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
@@ -428,10 +429,17 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
   const replyTo = itemReplyTo(args, "reply_to");
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
+  const reply = replyTo ?? replyToAskTarget;
+  const kind = replyTo === undefined ? "ask" : "comment";
+  const replyLink: ParsedDispatchRef | undefined =
+    reply?.ref ??
+    (reply !== undefined && resolved?.retired === true
+      ? { owner: resolved.owner, artifact: resolved.artifact.slug, kind, id: reply.id }
+      : undefined);
   const commentID =
-    replyTo?.ref === undefined
+    replyTo === undefined || replyLink === undefined
       ? replyTo?.id
-      : await resolveIdPrefix(input.tool, "comment", replyTo.id, refOwnerName(replyTo.ref), () =>
+      : await resolveIdPrefix(input.tool, "comment", replyTo.id, refOwnerName(replyLink), () =>
           resolved?.owner.kind === "project"
             ? client.getArtifactComments(resolved.artifact.id)
             : client.getComments(issue())
@@ -440,7 +448,6 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     replyToAskTarget === undefined
       ? undefined
       : await resolveReplyToAsk(input.tool, client, owner, resolved, replyToAskTarget.id);
-  const replyLink = replyTo?.ref ?? replyToAskTarget?.ref;
   if (replyLink !== undefined && commentID !== undefined) {
     const { comment } = await client.getComment(commentID);
     await refuseItemOffRef(

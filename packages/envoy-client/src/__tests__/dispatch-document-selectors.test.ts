@@ -101,9 +101,7 @@ function fixture(
         201
       );
     }
-    const absolute = /^\/api\/v1\/artifacts\/([^/]+)(?:\/(text|versions\/1|asks|comments))?$/.exec(
-      path
-    );
+    const absolute = /^\/api\/v[12]\/artifacts\/([^/]+)(?:\/(.+))?$/.exec(path);
     const [, itemId, itemPart] = absolute ?? [];
     if (path === `/api/v1/comments/${third}`) {
       payloads.push(path);
@@ -138,13 +136,20 @@ function fixture(
       /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)
     )
       return json([]);
-    if (itemPart === "text" || itemPart === "versions/1") {
+    if (
+      /^\/api\/v[12]\/(?:(?:issues|projects|agents)\/[^/]+\/)?artifacts\/[^/]+\/(?:text|blocks|versions)(?:\/|$)/.test(
+        path
+      ) ||
+      uri.pathname.startsWith("/ws/doc/")
+    ) {
       payloads.push(`${path}${uri.search}`);
       const row = rows.find((item) => item.id === itemId);
       if (row === undefined) return notFound();
       if (row.state === "marked") return deleted(row);
+      if (itemPart === "blocks") return json([block]);
       const markdown = `${quote}\n\n${row.id}\n`;
-      return json({ markdown, content: markdown, version: 1, token: "t", blocks: [block] });
+      const version = Number(itemPart?.match(/^versions\/(\d+)/)?.[1] ?? 1);
+      return json({ markdown, content: markdown, version, token: "t", blocks: [block] });
     }
     if (path === "/api/v1/references") {
       payloads.push(`${path}${uri.search}`);
@@ -349,6 +354,93 @@ for (const owner of ["DSP-1", "DSP"]) {
     }
   });
 }
+
+test.each([
+  [
+    "version 2",
+    `/api/v1/artifacts/${id}/versions/2`,
+    (client: DispatchClient) => client.docRead(id, 2),
+  ],
+  [
+    "blocks",
+    `/api/v1/artifacts/${id}/blocks`,
+    (client: DispatchClient) => client.artifactBlocks(id),
+  ],
+  [
+    "the document socket",
+    `/ws/doc/${id}`,
+    (_client: DispatchClient, subject: ReturnType<typeof fixture>) =>
+      subject.fetchImpl(`${url}/ws/doc/${id}`, { headers: { Upgrade: "websocket" } }),
+  ],
+] as const)("the marked matrix detects an injected %s read", async (_name, route, read) => {
+  const subject = fixture([
+    { owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "marked" },
+  ]);
+  const client = new DispatchClient(url, credential, subject.fetchImpl);
+  await read(client, subject).catch(() => undefined);
+  await expect(reach("ref", subject, "DSP-1", id, "brief-md")).rejects.toThrow(
+    "Brief.md is marked deleted"
+  );
+  expect(() => expectNoPayload(subject)).toThrow();
+  expect(subject.payloads).toEqual([route]);
+});
+
+test.each([
+  ["reply_to", "comment", "reply_to", "live"],
+  ["reply_to", "comment", "reply_to", "retired"],
+  ["reply_to_ask", "ask", "ask_id", "live"],
+  ["reply_to_ask", "ask", "ask_id", "retired"],
+] as const)(
+  "%s (%s, %s) sends a reply on a %s project document",
+  async (field, kind, sentField, state) => {
+    const rows: readonly Row[] = [
+      { owner: "DSP", id, slug: "notes-md", name: "Notes.md", state },
+      { owner: "DSP", id: alias, slug: "other-md", name: "Other.md", state: "live" },
+    ];
+    const named = `${ref("DSP", "notes-md")}/${kind}/${third}`;
+    for (const target of [named, third]) {
+      const args = {
+        project: "DSP",
+        artifact: id,
+        [field]: target,
+        body: "Follow up on this thread.",
+      };
+      const matching = fixture(rows, undefined, id);
+      const result = await run(matching, "dispatch_comment", args).then(
+        () => undefined,
+        (error: Error) => error.message
+      );
+      expect(matching.writes, result).toEqual([
+        { path: `/api/v1/artifacts/${id}/comments`, document: undefined },
+      ]);
+      expect(matching.replies).toEqual([expect.objectContaining({ [sentField]: third })]);
+      if (target === named || state === "retired") {
+        expect(matching.payloads).toContain(`/api/v1/${kind}s/${third}`);
+        const wrongParent = fixture(rows, undefined, alias);
+        await expect(run(wrongParent, "dispatch_comment", args)).rejects.toThrow(
+          "another document"
+        );
+        expect(wrongParent.writes).toEqual([]);
+      }
+    }
+  }
+);
+
+test("a quoted reply cannot edit a retired project's saved text", async () => {
+  const subject = fixture([
+    { owner: "DSP", id, slug: "notes-md", name: "Notes.md", state: "retired" },
+  ]);
+  await expect(
+    run(subject, "dispatch_comment", {
+      project: "DSP",
+      artifact: id,
+      reply_to: third,
+      body: "Do not mark this passage.",
+      quote,
+    })
+  ).rejects.toThrow(`Dispatch retired Notes.md (${id})`);
+  expectNoPayload(subject);
+});
 
 describe("mixed selectors", () => {
   test("a marked issue slug must not turn into a live UUID when posting a comment", async () => {

@@ -433,7 +433,10 @@ filegroup(
 
 filegroup(
     name = "document_selection_sources",
-    srcs = glob(
+    srcs = [
+        "scripts/skill-scenarios/fetch-spec-sources.ts",
+        "scripts/skill-scenarios/production-dispatch.ts",
+    ] + glob(
         ["extensions/**/*.ts", "src/**/*.ts"],
         exclude = ["**/*.test.ts"],
     ),

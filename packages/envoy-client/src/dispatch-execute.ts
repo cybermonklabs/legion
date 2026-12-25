@@ -42,6 +42,7 @@ export {
   readDocumentBlocks,
   resolveIssueDocument,
   resolveIssueDocumentId,
+  resolveProjectDocument,
 } from "./dispatch-commands/document-targets";
 export { dispatchRefFromUrl, linkBaseOf } from "./dispatch-commands/links";
 export { normalizeUUID } from "./dispatch-commands/refs";

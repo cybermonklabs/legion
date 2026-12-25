@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { Artifact } from "@legion/contracts";
 import ts from "typescript";
+import { bearerCredential } from "../bearer";
+import { dispatchClientFor } from "../dispatch-commands/context";
+import { liveBlocks, resolveArtifact } from "../dispatch-commands/document-targets";
+import { type ExecuteDispatchToolInput, executeDispatchTool } from "../dispatch-execute";
+import { type DispatchClient, DispatchUnreachableError } from "../dispatch-http";
+import { artifactBody } from "./dispatch-command-surface-responses";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const packages = resolve(import.meta.dir, "../../..");
 const transportPath = "envoy-client/src/dispatch-http.ts";
@@ -12,6 +20,8 @@ const deleteCommand = command("document-delete");
 const pictureTools = "envoy-client/src/dispatch-picture-tools.ts";
 const piTools = "pi-legion/src/tools.ts";
 const piExtension = "pi-legion/extensions/legion.ts";
+const sourceExporter = "pi-legion/scripts/skill-scenarios/fetch-spec-sources.ts";
+const sourceAdapter = "pi-legion/scripts/skill-scenarios/production-dispatch.ts";
 const deletedInventory = "listWithDeleted";
 const verifiedId = "VerifiedDocumentId";
 const verifiedIdTypes = [verifiedId, "ResolvedIssueDocument"];
@@ -79,6 +89,13 @@ const continuations: Readonly<Record<string, readonly Allowance[]>> = {
   [command("reviews")]: [["reviewCommand", "client.reviewArtifact", "artifact.id"]],
   [command("spec-form")]: [
     ["specFormCommand", "client.specForm", "resolved.artifact.id", "version"],
+  ],
+  [sourceExporter]: [
+    ["fetchIssue", "dispatch.artifactText", "issue.primary_artifact_id"],
+    ["fetchDocument", "dispatch.artifactText", "artifact.id"],
+  ],
+  [sourceAdapter]: [
+    ["ProductionDispatch.artifactText", "this.#get", '["api", "v1", "artifacts", id, "text"]'],
   ],
 };
 
@@ -240,6 +257,11 @@ function callScope(node: ts.Node): string {
       ts.isIdentifier(parent.parent.name)
     )
       names.push(parent.parent.name.text);
+    if (ts.isMethodDeclaration(parent) && ts.isClassDeclaration(parent.parent)) {
+      const name = staticName(parent.name);
+      if (name !== undefined) names.push(name);
+      if (parent.parent.name !== undefined) names.push(parent.parent.name.text);
+    }
   }
   return names.reverse().join(".");
 }
@@ -367,14 +389,14 @@ function selectorBypasses(
         `${path}:${line + 1}: DocumentRegistrationClient: use the verified registration client`
       );
     }
-    if (isArtifactRoute(node)) report(node, "artifact route");
     if (
       (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) &&
       referencesVerifiedId(node.type, verifiedNames)
     )
       report(node, verifiedId);
 
-    let name = memberName(node);
+    const route = isArtifactRoute(node);
+    let name = route ? "artifact route" : memberName(node);
     if (path.startsWith("pi-legion/") && (name === "gateRegister" || name === "planRegister")) {
       if (path !== piTools || !usesVerifiedRegistration(node, name)) {
         const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
@@ -396,13 +418,20 @@ function selectorBypasses(
       }
       name = node.text;
     }
+    if (name === undefined) return;
     if (
-      name === undefined ||
-      !(routes.has(name) || name === "artifacts" || name === deletedInventory)
+      !route &&
+      !routes.has(name) &&
+      name !== "artifacts" &&
+      name !== "artifactText" &&
+      name !== deletedInventory
     )
       return;
     const call =
-      ts.isCallExpression(node.parent) && node.parent.expression === node ? node.parent : undefined;
+      ts.isCallExpression(node.parent) &&
+      (route ? node.parent.arguments[0] === node : node.parent.expression === node)
+        ? node.parent
+        : undefined;
     // Artifact metadata is data, but a reference to the client's upload method is not.
     if (name === "artifact" && call === undefined) {
       const receiver =
@@ -419,7 +448,7 @@ function selectorBypasses(
         return;
     }
     const scope = callScope(node);
-    let spelling = node.getText(source);
+    let spelling = (route ? (call?.expression ?? node) : node).getText(source);
     if (ts.isBindingElement(node) && ts.isVariableDeclaration(node.parent.parent)) {
       const receiver = node.parent.parent.initializer;
       if (receiver !== undefined) spelling += ` from ${receiver.getText(source)}`;
@@ -450,6 +479,7 @@ function* sourceFiles() {
     ["envoy-client/src", "dispatch-{execute,picture-tools}.ts"],
     ["pi-legion/src", "**/*.ts"],
     ["pi-legion/extensions", "**/*.ts"],
+    ["pi-legion/scripts/skill-scenarios", "{fetch-spec-sources,production-dispatch}.ts"],
   ] as const;
   for (const [folder, pattern] of locations) {
     for (const path of new Bun.Glob(pattern).scanSync(join(packages, folder))) {
@@ -469,11 +499,39 @@ test("command modules resolve document selectors only through document-targets",
       "envoy-client/src/dispatch-execute.ts",
       piTools,
       piExtension,
+      sourceExporter,
+      sourceAdapter,
       pictureTools,
       ...allowances.flatMap(Object.keys),
     ])
   );
   expect(paths.flatMap((path) => selectorBypasses(path, contents(path)))).toEqual([]);
+});
+
+test("the source exporter cannot pass a raw selector to the text adapter", () => {
+  const original = contents(sourceExporter);
+  const changed = original.replace(
+    "dispatch.artifactText(artifact.id)",
+    "dispatch.artifactText(slug)"
+  );
+  expect(changed).not.toBe(original);
+  expect(selectorBypasses(sourceExporter, changed)).toEqual([
+    expect.stringContaining(": artifactText: use the shared document resolver"),
+    expect.stringContaining("fetchDocument: stale continuation for dispatch.artifactText"),
+  ]);
+});
+
+test("the source adapter cannot replace the ID in its exact text route", () => {
+  const original = contents(sourceAdapter);
+  const changed = original.replace(
+    '["api", "v1", "artifacts", id, "text"]',
+    '["api", "v1", "artifacts", "raw", "text"]'
+  );
+  expect(changed).not.toBe(original);
+  expect(selectorBypasses(sourceAdapter, changed)).toEqual([
+    expect.stringContaining(": artifact route: use the shared document resolver"),
+    expect.stringContaining("ProductionDispatch.artifactText: stale continuation for this.#get"),
+  ]);
 });
 
 test.each([
@@ -623,5 +681,250 @@ function bypass(client: DispatchClient, board: DispatchClient, resolved: Resolve
 }`;
   expect(selectorBypasses(readCommand, injected)).toEqual([
     expect.stringMatching(/read\.ts:\d+: artifact: use the shared document resolver$/),
+  ]);
+});
+
+const raw = "45679a5e-8008-4fd4-b47a-3c4068255d29";
+const otherId = "ca24f538-8c7e-4185-9936-a92b52c92959";
+const metadata = `/api/v1/artifacts/${raw}`;
+const body = `${metadata}/text`;
+const owner = { kind: "project", project: "DSP" } as const;
+const document = { ...artifactBody(), id: raw, issue_key: null, ref_key: "DSP/design-md" };
+const markdown = "# Document body";
+const deleted = { status: 410, code: "ARTIFACT_DELETED", fromDispatch: true };
+
+function markedDeleted() {
+  return Response.json(
+    { code: deleted.code, error: "This document is marked deleted." },
+    { status: deleted.status }
+  );
+}
+
+function recordedCommand(
+  tool: "dispatch_read" | "dispatch_doc_read",
+  options: {
+    readonly args?: ExecuteDispatchToolInput["args"];
+    readonly reply?: (path: string) => Response | undefined;
+    readonly beforeResolve?: (client: DispatchClient) => Promise<void>;
+  } = {}
+) {
+  const probed = new Set<string>();
+  const resolved = new Set<string>();
+  const events: [kind: "probe" | "resolved", id: string][] = [];
+  const served: string[] = [];
+  const refused: string[] = [];
+  const fetchImpl = Object.assign(
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+      const request = new Request(input, init);
+      const { pathname, search } = new URL(request.url);
+      const wire = `${request.method} ${pathname}${search}`;
+      const match = /^\/api\/v[12]\/artifacts\/([^/]+)(.*)$/.exec(pathname);
+      if (match?.[1] !== undefined) {
+        const id = match[1];
+        const identityProbe = request.method === "GET" && match[2] === "" && probed.delete(id);
+        if (!identityProbe && !resolved.has(id)) {
+          refused.push(wire);
+          throw new TypeError(`Unresolved document request: ${wire}`);
+        }
+        served.push(wire);
+      }
+      const answer = options.reply?.(pathname);
+      if (answer !== undefined) return answer;
+      switch (pathname) {
+        case "/api/v1/whoami":
+          return Response.json(WHOAMI_NO_CUT);
+        case "/api/v1/references":
+          return Response.json({ node: {}, edges: [] });
+        case metadata:
+          return Response.json(document);
+        case body:
+        case `${metadata}/versions/1`:
+          return Response.json({ markdown, version: 1, token: "t", blocks: [] });
+        case `${metadata}/asks`:
+        case `${metadata}/comments`:
+          return Response.json([]);
+        default:
+          throw new Error(`Unexpected fixture request: ${wire}`);
+      }
+    },
+    { preconnect: fetch.preconnect }
+  );
+  const input: ExecuteDispatchToolInput = {
+    tool,
+    args: { project: owner.project, artifact: raw, ...options.args },
+    cwd: "/",
+    host: "omp",
+    env: {},
+    config: { url: "https://dispatch.test", credential: bearerCredential("secret") },
+    fetchImpl,
+    onDocumentSelection: (kind, id) => {
+      events.push([kind, id]);
+      (kind === "probe" ? probed : resolved).add(encodeURIComponent(id));
+    },
+  };
+  const result = (async () => {
+    if (options.beforeResolve !== undefined) await options.beforeResolve(dispatchClientFor(input));
+    return executeDispatchTool(input);
+  })().finally(() => {
+    // A command can translate or swallow a fetch error. The request still violated the boundary.
+    if (refused.length > 0) {
+      throw new Error(`Document selection wire guard refused: ${refused.join(", ")}`);
+    }
+  });
+  return { result, served, events, refused };
+}
+
+test("dispatch read probes the exact ID before returning the owned document summary", async () => {
+  const { result, served, events } = recordedCommand("dispatch_read");
+  expect((await result).text).toContain("Document: DSP / design.md");
+  expect(served).toEqual([`GET ${metadata}`]);
+  expect(events).toEqual([
+    ["probe", raw],
+    ["resolved", raw],
+  ]);
+});
+
+test.each([
+  ["live text", {}, body],
+  ["a pinned version", { version: 1 }, `${metadata}/versions/1`],
+] as const)("dispatch doc-read fetches %s after resolving the exact ID", async (_, args, path) => {
+  const { result, served, events } = recordedCommand("dispatch_doc_read", { args });
+  expect((await result).text).toContain(markdown);
+  expect([...served].sort()).toEqual(
+    [`GET ${metadata}`, `GET ${path}`, `GET ${metadata}/asks`, `GET ${metadata}/comments`].sort()
+  );
+  expect(events).toEqual([
+    ["probe", raw],
+    ["resolved", raw],
+  ]);
+});
+
+test.each([
+  [
+    "an unknown ID",
+    () => Response.json({ code: "ARTIFACT_NOT_FOUND", error: "Missing." }, { status: 404 }),
+  ],
+  ["a different returned ID", () => Response.json({ ...document, id: otherId })],
+  ["the right ID on a different owner", () => Response.json({ ...document, project: "OTHER" })],
+] as const)("dispatch doc-read cannot use %s", async (_, answer) => {
+  const { result, served, events } = recordedCommand("dispatch_doc_read", {
+    reply: (path) => (path === metadata ? answer() : undefined),
+  });
+  await expect(result).rejects.toThrow(`document with ID "${raw}" not found on this project`);
+  expect(served).toEqual([`GET ${metadata}`]);
+  expect(events).toEqual([["probe", raw]]);
+});
+
+test("dispatch doc-read does not resolve an ID before its selectors agree", async () => {
+  const { result, served, events } = recordedCommand("dispatch_doc_read", {
+    args: { ref: "dispatch://DSP/artifact/other" },
+    reply: (path) =>
+      path === "/api/v1/projects/DSP/artifacts/other"
+        ? Response.json({ ...document, id: otherId, slug: "other", name: "other.md" })
+        : undefined,
+  });
+  await expect(result).rejects.toThrow("Use only one selector.");
+  expect(served).toEqual([`GET ${metadata}`]);
+  expect(events).toEqual([["probe", raw]]);
+});
+
+test("a typed 410 on the exact-ID probe does not release the document body", async () => {
+  const { result, served, events } = recordedCommand("dispatch_doc_read", {
+    reply: (path) => {
+      if (path === metadata) return markedDeleted();
+      if (path === "/api/v1/projects/DSP/artifacts") {
+        return Response.json([
+          { ...document, deleted_at: document.created_at, deleted_by: document.created_by },
+        ]);
+      }
+      return undefined;
+    },
+  });
+  await expect(result).rejects.toMatchObject(deleted);
+  expect(served).toEqual([`GET ${metadata}`]);
+  expect(events).toEqual([["probe", raw]]);
+});
+
+test("a typed 410 on the body is a refusal after successful selection", async () => {
+  const { result, served, events } = recordedCommand("dispatch_doc_read", {
+    reply: (path) => (path === body ? markedDeleted() : undefined),
+  });
+  await expect(result).rejects.toMatchObject(deleted);
+  expect(served).toContain(`GET ${body}`);
+  expect(events).toEqual([
+    ["probe", raw],
+    ["resolved", raw],
+  ]);
+});
+
+test.each([
+  [
+    "generic route",
+    body,
+    {},
+    (client: DispatchClient) => client.readRoute(`/api/v1/artifacts/${raw}/text`),
+  ],
+  [
+    "live blocks",
+    `${body}?blocks=true`,
+    { blocks: true },
+    (client: DispatchClient) => liveBlocks(client, { id: raw, name: raw } as Artifact),
+  ],
+] as const)("the wire guard catches a %s send before resolution", async (_, path, args, send) => {
+  let commandError: unknown;
+  const { result, served, events, refused } = recordedCommand("dispatch_doc_read", {
+    args,
+    beforeResolve: async (client) => {
+      await send(client).catch((error: unknown) => {
+        commandError = error;
+      });
+    },
+  });
+  await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${path}`);
+  expect(refused).toEqual([`GET ${path}`]);
+  expect(commandError).toBeInstanceOf(DispatchUnreachableError);
+  expect(served).toContain(`GET ${path}`);
+  expect(events).toEqual([
+    ["probe", raw],
+    ["resolved", raw],
+  ]);
+});
+
+test("resolving one ID does not authorize a v2 version request for another ID", async () => {
+  const path = `/api/v2/artifacts/${otherId}/versions/1`;
+  const { result, refused, served } = recordedCommand("dispatch_doc_read", {
+    beforeResolve: async (client) => {
+      await resolveArtifact(client, owner, raw);
+      await client.readRoute(path).catch(() => undefined);
+    },
+  });
+  await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${path}`);
+  expect(refused).toEqual([`GET ${path}`]);
+  expect(served).toContain(`GET ${body}`);
+});
+
+test("an exact-ID probe does not authorize a body read or a write", async () => {
+  const { result, served, events, refused } = recordedCommand("dispatch_doc_read", {
+    reply: (path) => {
+      if (path === metadata) return markedDeleted();
+      if (path === "/api/v1/projects/DSP/artifacts") return Response.json([]);
+      return undefined;
+    },
+    beforeResolve: async (client) => {
+      await expect(resolveArtifact(client, owner, raw)).rejects.toThrow(
+        "not found on this project"
+      );
+      await client.readRoute(body).catch(() => undefined);
+      await client.sendRoute("DELETE", metadata).catch(() => undefined);
+    },
+  });
+  await expect(result).rejects.toThrow(
+    `Document selection wire guard refused: GET ${body}, DELETE ${metadata}`
+  );
+  expect(refused).toEqual([`GET ${body}`, `DELETE ${metadata}`]);
+  expect(served).toEqual([`GET ${metadata}`, `GET ${metadata}`]);
+  expect(events).toEqual([
+    ["probe", raw],
+    ["probe", raw],
   ]);
 });

@@ -8,3 +8,4 @@ body: |-
   Reply links must agree with other document selectors and the item's actual parent. An ask that selects an issue document needs an exact quote or an existing ask mark; a separate issue keeps the link as a citation.
   Force-upload replacements use the same ID and ambiguity rules as document reads. A retired slug and a live filename are ambiguous even when the retired document is absent from the list.
   The block reader refuses partial matches and retired documents instead of reporting them as missing.
+  You can reply to an existing comment or ask on a retired project document after Dispatch confirms the thread belongs to that document.

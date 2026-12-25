@@ -64,6 +64,7 @@ export interface ExecuteDispatchToolInput {
   readonly sleep?: Sleep;
   readonly userAgent?: string;
   readonly onRunWait?: (wait: DispatchRunWait) => void;
+  readonly onDocumentSelection?: DispatchClientOptions["onDocumentSelection"];
   readonly exec?: ExecFn;
   readonly subscriptions?: () => Promise<readonly string[] | null>;
   readonly dryRun?: boolean;
@@ -261,7 +262,14 @@ export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolR
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
+    | "config"
+    | "fetchImpl"
+    | "signal"
+    | "writeRetry"
+    | "sleep"
+    | "userAgent"
+    | "onRunWait"
+    | "onDocumentSelection"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -271,6 +279,7 @@ export function dispatchClientFor(
     sleep: input.sleep,
     userAgent: input.userAgent,
     onRunWait: input.onRunWait,
+    onDocumentSelection: input.onDocumentSelection,
     ...options,
   });
 }

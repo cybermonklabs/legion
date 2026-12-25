@@ -1313,6 +1313,7 @@ export interface DispatchClientOptions {
   readonly retryNoRoute?: boolean | undefined;
   readonly userAgent?: string | undefined;
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
+  readonly onDocumentSelection?: ((kind: "probe" | "resolved", id: string) => void) | undefined;
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
@@ -1330,6 +1331,7 @@ export class DispatchClient {
   readonly #retryNoRoute: boolean;
   readonly #userAgent: string;
   readonly writeRetry: DispatchWriteRetry;
+  readonly noteDocumentSelection: DispatchClientOptions["onDocumentSelection"];
   readonly #madeAt: number;
   #deadlineAt: number;
   readonly #fetch: typeof fetch;
@@ -1368,6 +1370,7 @@ export class DispatchClient {
     this.#extendable = options.deadlineMs === undefined;
     this.#stop = options.signal;
     this.#onRunWait = options.onRunWait;
+    this.noteDocumentSelection = options.onDocumentSelection;
     this.#deadlineAt = performance.now() + deadlineMs;
     this.writeRetry = options.writeRetry ?? DISPATCH_WRITE_RETRY;
     this.#sleep = options.sleep ?? sleep;

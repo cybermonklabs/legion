@@ -89,6 +89,7 @@ async function documentByWholeId(
   read: AsOfRead,
   owns: (artifact: Artifact) => boolean
 ): Promise<FoundDocument | undefined> {
+  client.noteDocumentSelection?.("probe", id);
   const found = await readOneDocument((opts) => client.getArtifact(id, opts), read);
   return found?.artifact.id === id && owns(found.artifact) ? found : undefined;
 }
@@ -119,16 +120,18 @@ export async function issueDocumentById(
   if (typeof issue !== "string" || issue === "") return null;
   const owner: IssueOwner = { kind: "issue", issue };
   verifyIssueDocument(owner, found);
-  return found.retired || found.artifact.deleted_at !== undefined
-    ? { owner }
-    : { owner, liveId: found.artifact.id };
+  if (found.retired || found.artifact.deleted_at !== undefined) return { owner };
+  client.noteDocumentSelection?.("resolved", found.artifact.id);
+  return { owner, liveId: found.artifact.id };
 }
 
 function resolvedDocument(
+  client: DispatchClient,
   owner: Owner,
   found: FoundDocument,
   issue?: ResolvedArtifact["issue"]
 ): ResolvedArtifact {
+  client.noteDocumentSelection?.("resolved", found.artifact.id);
   return {
     owner,
     ...(issue === undefined ? {} : { issue }),
@@ -339,16 +342,17 @@ async function resolveDocumentSelection(
   if (!deleted && artifact.deleted_at !== undefined) {
     if (target.deletion !== undefined) throw target.deletion;
     // A restore could have raced the inventory read; ask Dispatch again by exact ID.
+    client.noteDocumentSelection?.("probe", artifact.id);
     const live = await client.getArtifact(artifact.id, read);
     if (live.id !== artifact.id) throw documentIdNotFound(artifact.id, owner);
-    return resolvedDocument(owner, listedDocument(live), issue);
+    return resolvedDocument(client, owner, listedDocument(live), issue);
   }
   if (!retired && target.found.retired) {
     throw new Error(
       `Dispatch retired ${artifact.name} (${artifact.id}) on ${ownerName(owner)}. It takes no new writes.`
     );
   }
-  return resolvedDocument(owner, target.found, issue);
+  return resolvedDocument(client, owner, target.found, issue);
 }
 
 function bareDocumentId({ kind, reference }: DocumentSelector): string | undefined {
@@ -441,6 +445,17 @@ export function resolveArtifact(
   );
 }
 
+export function resolveProjectDocument(
+  client: DispatchClient,
+  project: string,
+  slug: string
+): Promise<ResolvedArtifact> {
+  return resolveArtifact(client, { kind: "project", project }, slug, {
+    canonical: true,
+    retired: true,
+  });
+}
+
 export interface DocumentTargets {
   readonly owner: Owner | null;
   documentOwner(): Owner;
@@ -494,10 +509,19 @@ export async function documentTargets(
       if (selected !== undefined) selectors.push(selected);
     }
   }
+  // An unanchored reply writes a discussion post, not a retired document version.
+  const retainedReply =
+    owner?.kind === "project" &&
+    tool === "dispatch_comment" &&
+    optionalString(args, "quote") === undefined &&
+    (optionalString(args, "reply_to") !== undefined ||
+      optionalString(args, "reply_to_ask") !== undefined);
   const policy: SelectionPolicy = {
     read,
     retired:
-      reading !== undefined || (tool === "dispatch_artifact_rename" && owner?.kind === "project"),
+      reading !== undefined ||
+      retainedReply ||
+      (tool === "dispatch_artifact_rename" && owner?.kind === "project"),
     deleted:
       tool === "dispatch_artifact_delete" ||
       tool === "dispatch_artifact_restore" ||
