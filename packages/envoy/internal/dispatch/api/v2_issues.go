@@ -147,8 +147,6 @@ const (
 	reasonNoRepository  = "no_repository"
 )
 
-var issueListShape = routeShape{Status: http.StatusOK, Response: issueListPageV2{}, Also: []routeAnswer{{Status: http.StatusForbidden}}}
-
 var issueListText = fmt.Sprintf("Only issues of projects the reader may see are listed or counted, and no row names or "+
 	"counts an issue the reader may not see. ancestor=<key> keeps every issue below the named issue on its parent "+
 	"chain that the reader reaches through issues it may see, up to %d links across projects, excluding the named "+
