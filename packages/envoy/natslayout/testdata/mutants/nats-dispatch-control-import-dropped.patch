@@ -1,0 +1,16 @@
+# nats-dispatch-control-import-dropped: the containment cut crosses only the control store's info into CLIENTS, so Dispatch's leader read of a stored message gets no responder.
+# package: ./natslayout/
+# must fail: TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone
+# package: ./infra/core/
+# must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -264,7 +264,7 @@
+ 			}
+ 		}
+ 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
+-		for _, read := range natsgrant.DispatchControlReads() {
++		for _, read := range natsgrant.DispatchControlReads()[:1] {
+ 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+ 		}
+ 	}

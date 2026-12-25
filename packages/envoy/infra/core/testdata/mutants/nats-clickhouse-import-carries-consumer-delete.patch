@@ -1,0 +1,16 @@
+# nats-clickhouse-import-carries-consumer-delete: CLICKHOUSE also imports the delete of any consumer of each stream its two durables read, an operation no reviewed occupant of CLICKHOUSE sends.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/clickhouse/beyond/ENVOY_NOTIFICATIONS/consumer-delete
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/clickhouse/beyond/ENVOY_CI_EVENTS/consumer-delete
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/beyond/ENVOY_NOTIFICATIONS/consumer-delete
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/beyond/ENVOY_CI_EVENTS/consumer-delete
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -328,6 +328,7 @@
+ 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
+ 		consumer := durable.stream + "." + durable.name
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
++		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.DELETE."+durable.stream+".*", Response{})
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
+ 	}

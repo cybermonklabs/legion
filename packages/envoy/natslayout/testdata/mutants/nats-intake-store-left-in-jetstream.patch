@@ -1,0 +1,15 @@
+# nats-intake-store-left-in-jetstream: the containment cut leaves the intake receiver's two stores in JETSTREAM in place of STORE.
+# package: ./natslayout/
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -95,7 +95,7 @@
+ 	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
+ 	bucket(native.PositionsBucket, StoreAccount, false)
+ 	bucket(native.ContextRecordsBucket, StoreAccount, false)
+-	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
++	rows = append(rows, store{deliveries, JetStreamAccount, false}, store{bodies, JetStreamAccount, false})
+ 	for _, stream := range catchupStores() {
+ 		rows = append(rows, store{stream, StoreAccount, false})
+ 	}

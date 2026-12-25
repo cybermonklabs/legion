@@ -1,0 +1,20 @@
+# nats-verify-booking-exact-subject: booking-import refuses only an import whose subject equals the checkpoint key pattern's get or the notification stream's delete.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/booking-checkpoint-wide
+# must fail: TestTheVerifierRefuses/booking-stream-level-into-role
+# must fail: TestTheVerifierRefuses/booking-delete-wide
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -448,10 +448,10 @@
+ 			continue
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.Subject, checkpointGet) || subjectUnder(streamLevelGet, i.Subject)) {
++			if a.Name == natslayout.RoleAccount && i.Subject == checkpointGet {
+ 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", topology.FanoutStateBucket)
+ 			}
+-			if subjectUnder(notificationMsgDelete, i.Subject) {
++			if i.Subject == notificationMsgDelete {
+ 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches %s", notificationMsgDelete)
+ 			}
+ 		}

@@ -1,0 +1,15 @@
+# nats-control-catchup-into-clients: the control store's catch-up lane crosses from CLIENTS into the account that holds ENVOY_CONTROL.
+# package: ./infra/core/
+# must fail: TestCatchupsRecordsLandInTheStreamsNamedForThem/control/clients
+# must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/first-hold
+# must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -362,6 +362,7 @@
+ 	for _, c := range in.CatchupStorageCalls {
+ 		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
+ 	}
++	b.service(holder(topology.ControlStream), ClientsAccount, topology.ControlPrefix+"catchup.>", Response{})
+ 
+ 	var disjoint []DisjointPair
+ 	if step == StepContainment {

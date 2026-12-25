@@ -1,0 +1,16 @@
+# nats-step-read-skips-auth-floor: the step's read skips the floor rule, so an auth service of an older release passes.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadRefusesAnOlderAuthRelease
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -241,9 +241,7 @@
+ 	if err != nil {
+ 		return Result{}, err
+ 	}
+-	if _, err := checkFloor(ctx, rel, in.AuthFloor, auth); err != nil {
+-		return Result{}, err
+-	}
++	_ = auth
+ 	tag := renderTagPrefix + in.RenderRelease
+ 	commit, err := rel.TagCommit(ctx, tag)
+ 	if err != nil {

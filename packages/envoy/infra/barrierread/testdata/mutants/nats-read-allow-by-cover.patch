@@ -1,0 +1,14 @@
+# nats-read-allow-by-cover: condition 1 counts a subject as allowed only when an allow covers it whole, so an allow of one consumer's flow-control subjects passes.
+# package: ./infra/barrierread/
+# must fail: TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails/one-consumer
+--- a/packages/envoy/infra/core/protected.go
++++ b/packages/envoy/infra/core/protected.go
+@@ -43,7 +43,7 @@
+ 	if publish == nil {
+ 		return true
+ 	}
+-	if len(publish.Allow) > 0 && !slices.ContainsFunc(publish.Allow, func(allow string) bool { return natsgrant.SubjectsOverlap(allow, subject) }) {
++	if len(publish.Allow) > 0 && !slices.ContainsFunc(publish.Allow, func(allow string) bool { return server.SubjectMatchesFilter(subject, allow) }) {
+ 		return false
+ 	}
+ 	return !slices.ContainsFunc(publish.Deny, func(deny string) bool { return server.SubjectMatchesFilter(subject, deny) })
