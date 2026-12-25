@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/streamfloor"
 )
 
 // storedRead is a stored-message request of the notification stream as the server received it:
@@ -120,10 +119,9 @@ func TestTheNoticeReadsStartAtTheReadFloorAndTellTheHoldersWhatTheyPassed(t *tes
 			time.Sleep(2 * time.Second)
 			above := storeOn(t, rig, givenUpFiller, "{}")
 			const floorAge, floorBytes = time.Second, uint64(1) << 40
-			read, err := rig.client.ReadFloorNow(ctx, streamfloor.Bounds{Window: floorAge, Bytes: floorBytes})
-			floor := read.Seq
-			if err != nil || floor <= below || floor > above {
-				t.Fatalf("setup: the read floor is %+v (%v), want past the notice at %d and at or below the message at %d", read, err, below, above)
+			floor, _, found, err := rig.client.ReadFloor(ctx, floorAge, floorBytes)
+			if err != nil || !found || floor <= below || floor > above {
+				t.Fatalf("setup: the read floor is %d (found %v, %v), want past the notice at %d and at or below the message at %d", floor, found, err, below, above)
 			}
 
 			deps := rig.withIssueMessages(t, rig.deps())

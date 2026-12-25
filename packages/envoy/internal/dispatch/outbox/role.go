@@ -1149,6 +1149,7 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // API and the identity with a stream info, both of which the outbox's own grant covers
 // (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
+	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
 	// StoredMessageAt is the message the stream holds at seq, nats.ErrMsgNotFound when it holds
 	// none there, read by that sequence alone (bus.Client.StoredMessageAt).
 	StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
@@ -1168,8 +1169,9 @@ type KeptLaneReader interface {
 	// or restored since it was written, and how far a read that found no notice read
 	// (keptNoticeReader.start, readKeptNotices).
 	StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error)
-	// ReadFloorNow is the stream's read floor within bounds, read now (bus.Client.ReadFloorNow).
-	ReadFloorNow(ctx context.Context, bounds streamfloor.Bounds) (streamfloor.Floor, error)
+	// ReadFloor is the lowest sequence a read by subject may start at, and its store time, for the
+	// stream's newest window and maxBytes (bus.Client.ReadFloor).
+	ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error)
 	// StoredSubjects lists the subjects under filter the stream named stream holds through
 	// through, from its per-subject index (bus.Client.StoredSubjects): the roles a read that
 	// passes a stretch unread tells (passUnread).
@@ -1189,6 +1191,12 @@ type KeptLaneReader interface {
 type boundedKeptLanes struct {
 	reader KeptLaneReader
 	clock  *timerClock
+}
+
+func (b boundedKeptLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.NextStoredMessage(ctx, subject, seq)
 }
 
 func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error) {
@@ -1221,10 +1229,10 @@ func (b boundedKeptLanes) StreamEnd(ctx context.Context) (string, uint64, uint64
 	return b.reader.StreamEnd(ctx)
 }
 
-func (b boundedKeptLanes) ReadFloorNow(ctx context.Context, bounds streamfloor.Bounds) (streamfloor.Floor, error) {
+func (b boundedKeptLanes) ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
-	return b.reader.ReadFloorNow(ctx, bounds)
+	return b.reader.ReadFloor(ctx, window, maxBytes)
 }
 
 func (b boundedKeptLanes) StoredSubjects(ctx context.Context, stream string, through uint64, filter string) ([]string, error) {
