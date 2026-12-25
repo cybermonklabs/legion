@@ -21,6 +21,7 @@ refuse() {
   exit 2
 }
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 for tool in docker go psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
@@ -29,6 +30,11 @@ docker compose version >/dev/null 2>&1 || refuse "docker compose cannot run"
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 # shellcheck source=packages/envoy/deploy/scripts/compose-refusal.sh
 source "$root/packages/envoy/deploy/scripts/compose-refusal.sh"
+# shellcheck source=scripts/e2e/lib/loopback-dsn.sh
+source "$root/scripts/e2e/lib/loopback-dsn.sh"
+db_host=''
+require_loopback_env db_host pg_dsn "this run creates and drops databases there, its own and dev-stack.sh's" ||
+  refuse "LEGION_TEST_PG_DSN or DATABASE_URL: ${db_host#pg_dsn }"
 
 [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-compose-credential-evidence.XXXXXX")
 mkdir -p "$evidence"
@@ -55,7 +61,7 @@ teardown() {
     compose down -v --remove-orphans >"$evidence/compose-down.log" 2>&1
   fi
   [ "$image_built" = false ] || docker image rm "ghcr.io/cybermonklabs/legion/envoy:$image_tag" >/dev/null 2>&1
-  [ "$database_made" = false ] || psql "$pg_dsn" -Xq -c "drop database if exists $database with (force)" >/dev/null 2>&1
+  [ "$database_made" = false ] || psql_env pg_dsn -Xq -c "drop database if exists $database with (force)" >/dev/null 2>&1
   if [ -n "$stack_pid" ] && kill -0 "$stack_pid" 2>/dev/null; then
     kill -TERM "$stack_pid"
     wait "$stack_pid" 2>/dev/null
@@ -127,13 +133,12 @@ cp "$DEV_STACK_DIR/dispatch-listener-token" "$closed/listener-token"
 chmod 0644 "$closed/listener-token"
 stamp "copied dev-stack's token for Dispatch as token, mode 0644, into a new 0755 directory under a 0700 one"
 
-psql "$pg_dsn" -Xq -v ON_ERROR_STOP=1 -c "create database $database" >/dev/null || refuse "could not create the database $database"
+psql_env pg_dsn -Xq -v ON_ERROR_STOP=1 -c "create database $database" >/dev/null || refuse "could not create the database $database"
 database_made=true
-database_url=$(python3 -c '
-import sys, urllib.parse
-u = urllib.parse.urlsplit(sys.argv[1])
-print(urllib.parse.urlunsplit(u._replace(path="/" + sys.argv[2])))
-' "$pg_dsn" "$database")
+database_url=''
+run_database_url_env database_url pg_dsn "$database" "this run gives its compose Dispatch that database" ||
+  refuse "LEGION_TEST_PG_DSN or DATABASE_URL: ${database_url#pg_dsn }"
+export DATABASE_URL=$database_url
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
 ran=0 passed=0
@@ -174,7 +179,7 @@ render_holds unset "" "" /dev/null
 dispatch_up() {
   local name=$1 directory=$2
   {
-    printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" "DATABASE_URL=$database_url" \
+    printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" \
       "DISPATCH_AGENT_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" "DISPATCH_LISTEN_HOST=127.0.0.1" \
       "DISPATCH_PORT=$port" "DISPATCH_SERVER_URL=http://127.0.0.1:$port" "NATS_URLS=$NATS_URLS" "ENVOY_URL=$ENVOY_URL" \
       "ENVOY_TOKEN=$ENVOY_TOKEN" "ENVOY_ACCOUNT_TOKEN_FILE=$closed/listener-token"

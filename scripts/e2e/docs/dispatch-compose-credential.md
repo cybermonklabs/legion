@@ -11,8 +11,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   bash scripts/e2e/dispatch-compose-credential.sh     # → "dispatch-compose-credential: 4 of 4 checks passed", exit 0
 ```
 
-The PostgreSQL server needs the extensions Dispatch migrates with: `vector`, `pg_textsearch` and `btree_gin`.
-The run creates one database of its own on it for the compose Dispatch, and `dev-stack.sh` two more, and drops all three.
+The PostgreSQL server needs the extensions Dispatch migrates with, `vector`, `pg_textsearch` and `btree_gin`, and preloads `pg_textsearch` (`shared_preload_libraries`) with `pg_textsearch.compress_segments=off`; `packages/envoy/scripts/dev-postgres.sh` starts such a server and prints its URL.
+The run creates one database of its own on it for the compose Dispatch, and `dev-stack.sh` two more, and drops all three, so the DSN must name a server on this host's loopback: before it starts anything, the run clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and refuses any other DSN with [`lib/loopback-dsn.sh`](lib/loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_env`.
+It gives `psql` the DSN through `lib/loopback-dsn.sh`'s `psql_env`, which passes its password in the environment, and gives Dispatch its connection string in the environment of each `docker compose` call, so no password reaches a process's arguments.
 `DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR` names the directory it writes its evidence to; unset, it makes one and prints its path.
 
 ## What it runs
