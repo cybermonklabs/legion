@@ -4,10 +4,13 @@
 -- 5 minutes before the day to 5 minutes after it; registry, the repeated registry read (schemas.md).
 -- A session is seen by an accepted registration or a relay-socket record in the preceding
 -- 72 hours. It is present with a registration at most 300 seconds old or an unclosed socket
--- whose lifetime has a kept process or stopping record at or after the minute.
+-- whose lifetime has a kept record of any kind at or after the minute, the socket's own closed
+-- record included.
 -- The registry's updated_at substitutes for an accepted registration only in a span left
 -- unproven by record_gaps_tails.sql's reading, for seen and present alike. That timestamp can
 -- also move on a role claim or a refused edge heartbeat, so those can imply presence there.
+-- spans holds a copy of that reading, from 72 hours before the window to its end, so a change to
+-- the reading is made in record_gaps_tails.sql too.
 
 SET TimeZone = 'UTC';
 
@@ -148,10 +151,25 @@ minutes AS (
         generate_series(window_start, window_end - INTERVAL 1 MINUTE, INTERVAL 1 MINUTE) AS m(minute)
 ),
 
+seen_periods AS (
+    SELECT session_id, min(seen_from) AS seen_from, max(seen_to) AS seen_to
+    FROM (
+        SELECT *, count(*) FILTER (WHERE starts) OVER (PARTITION BY session_id ORDER BY seen_from) AS period
+        FROM (
+            SELECT *, coalesce(lag(seen_to) OVER (PARTITION BY session_id ORDER BY seen_from) < seen_from, true) AS starts
+            FROM (
+                SELECT session_id, written_at AS seen_from, written_at + INTERVAL 72 HOUR AS seen_to
+                FROM observed
+            )
+        )
+    )
+    GROUP BY session_id, period
+),
+
 seen AS (
-    SELECT DISTINCT m.minute, r.session_id
+    SELECT m.minute, p.session_id
     FROM minutes m
-    JOIN observed r ON r.written_at <= m.minute AND r.written_at >= m.minute - INTERVAL 72 HOUR
+    JOIN seen_periods p ON m.minute >= p.seen_from AND m.minute <= p.seen_to
 ),
 
 live_registrations AS (
@@ -167,7 +185,7 @@ live_sockets AS (
     JOIN records o ON o.kind = 'relay_socket_opened' AND o.written_at <= m.minute
     WHERE EXISTS (
         SELECT 1 FROM records p
-        WHERE p.lifetime_id = o.lifetime_id AND p.kind IN ('process', 'stopping') AND p.written_at >= m.minute
+        WHERE p.lifetime_id = o.lifetime_id AND p.written_at >= m.minute
     ) AND NOT EXISTS (
         SELECT 1 FROM records c
         WHERE c.kind = 'relay_socket_closed' AND c.lifetime_id = o.lifetime_id

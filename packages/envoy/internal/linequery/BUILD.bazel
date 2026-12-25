@@ -36,7 +36,6 @@ go_test(
         "fanout_native_live_test.go",
         "fanout_native_test.go",
         "fanout_native_timing_test.go",
-        "fanout_numbers_test.go",
         "fanout_recipients_test.go",
         "gaps_test.go",
         "queries_helpers_test.go",

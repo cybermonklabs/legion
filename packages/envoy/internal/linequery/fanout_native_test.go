@@ -11,6 +11,16 @@ import (
 
 const nativeStream = "KV_envoy_context_records"
 
+var nativeReaderAccounts = map[string]string{"JETSTREAM": "READER_JETSTREAM", "Store": "READER_STORE"}
+
+func nativeReaders(stores ...string) map[string]string {
+	readers := make(map[string]string, len(stores))
+	for _, store := range stores {
+		readers[store] = nativeReaderAccounts[store]
+	}
+	return readers
+}
+
 func nativeTime(s string) time.Time {
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
@@ -28,19 +38,10 @@ func nativeAnswer(leader string, heads bool) json.RawMessage {
 }
 
 func nativeRow(id, at string, response json.RawMessage) linequery.NativeRead {
-	var body struct {
-		State struct {
-			Subjects map[string]uint64 `json:"subjects"`
-		} `json:"state"`
-	}
-	if err := json.Unmarshal(response, &body); err != nil {
-		panic(err)
-	}
-	n := len(body.State.Subjects)
 	return linequery.NativeRead{
 		ReadID: id, Kind: "ordinary", StartedAt: nativeTime(at), CompletedAt: nativeTime(at),
 		Mode: "static", Account: "$G", StoreAccount: "$G", StoreAccounts: []string{"$G"},
-		ReaderAccounts: map[string]string{}, Result: "response", MatchedHeads: &n, Response: response,
+		ReaderAccounts: map[string]string{}, Result: "response", Response: response,
 	}
 }
 
@@ -104,41 +105,46 @@ func nativeAcrossGap(answer []linequery.NativeRead) linequery.Input {
 	return nativeOneDay(append(rows, nativeCleanTerminal()...))
 }
 
+func nativeWant(flagged bool) []string {
+	if flagged {
+		return nativeFlagged
+	}
+	return nativeClear
+}
+
 func nativeCheck(t *testing.T, name string, rows []linequery.NativeRead, unaccepted, head bool, controls []control) {
 	t.Helper()
-	want := func(flagged bool) []string {
-		if flagged {
-			return nativeFlagged
-		}
-		return nativeClear
-	}
 	runCases(t, "native_day_flags.sql", []queryCase{
-		{name: name + "/terminal", in: nativeAsTerminal(rows), want: want(unaccepted), controls: controls},
-		{name: name + "/ordinary", in: nativeBetweenReads(rows), want: want(head)},
-		{name: name + "/ordinary alone across a gap", in: nativeAcrossGap(rows), want: want(unaccepted), controls: controls},
+		{name: name + "/terminal", in: nativeAsTerminal(rows), want: nativeWant(unaccepted), controls: controls},
+		{name: name + "/ordinary", in: nativeBetweenReads(rows), want: nativeWant(head)},
+		{name: name + "/ordinary alone across a gap", in: nativeAcrossGap(rows), want: nativeWant(unaccepted), controls: controls},
 	})
 }
 
 var (
-	nativeClear            = []string{`{"day":"2026-12-04","native":false}`}
-	nativeFlagged          = []string{`{"day":"2026-12-04","native":true}`}
-	nativeUnreadAsEmpty    = control{"treat unread requests as no head", []edit{{"result = 'response' AND response->>'$.config.name' = 'KV_envoy_context_records'", "(result <> 'response' OR response->>'$.config.name' = 'KV_envoy_context_records')"}, {"json_type(response, '$.cluster.leader') = 'VARCHAR' AND response->>'$.cluster.leader' <> ''", "true"}, {"(response->'$.error') IS NULL", "(result <> 'response' OR (response->'$.error') IS NULL)"}, {"json_type(response, '$.state') = 'OBJECT'", "(result <> 'response' OR json_type(response, '$.state') = 'OBJECT')"}}}
-	nativeEitherSuccess    = control{"accept either success as unique placement", []edit{{"successes = 1 AND not_found = 1", "successes >= 1"}}}
-	nativeStaticPair       = control{"treat static absence as an incomplete pair", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"NOT paired AND candidates = 1", "NOT paired AND mode <> 'static' AND candidates = 1"}}}
-	nativeLeaderlessEmpty  = control{"accept leaderless success as empty", []edit{{"response->>'$.cluster.leader' <> ''", "true"}}}
-	native404Leader        = control{"require a leader on stream-not-found", []edit{{"try_cast(response->>'$.error.err_code' AS INTEGER) = 10059", "try_cast(response->>'$.error.err_code' AS INTEGER) = 10059 AND coalesce(response->>'$.cluster.leader', '') <> ''"}}}
-	nativeAnyStore404      = control{"accept single-connection absence in any store", []edit{{"single_store_reached OR bucket_store = store_account", "true"}}}
-	nativeNonStatic404     = control{"flag every non-static single-connection absence", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"single_store_reached OR bucket_store = store_account", "mode = 'static' AND (single_store_reached OR bucket_store = store_account)"}}}
-	nativeRequirePlacement = control{"require declared placement for single-connection absence", []edit{{"single_store_reached OR bucket_store = store_account", "bucket_store = store_account"}}}
-	nativeSoleStore404     = control{"accept single-connection absence only from a sole store", []edit{{"single_store_reached OR bucket_store = store_account", "single_store_reached"}}}
-	nativeFirstReaderPair  = control{"start paired mode when the first reader exists", []edit{{"coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)\n            AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'Store')", "coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL, false)"}}}
-	nativeUntypedLeader    = control{"read a success whose cluster.leader is no string", []edit{{"json_type(response, '$.cluster.leader') = 'VARCHAR' AND ", ""}}}
-	nativeUntypedState     = control{"read a success whose state is no object", []edit{{"\n            AND json_type(response, '$.state') = 'OBJECT'", ""}}}
-	nativeUntypedSubjects  = control{"read a success whose state.subjects is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'", ""}}}
-	nativeUntypedErrCode   = control{"read an err_code that is no number", []edit{{"json_type(response, '$.error.err_code') = 'UBIGINT'\n            AND ", ""}}}
+	nativeClear             = []string{`{"day":"2026-12-04","native":false}`}
+	nativeFlagged           = []string{`{"day":"2026-12-04","native":true}`}
+	nativeUnreadAsEmpty     = control{"treat unread requests as no head", []edit{{"coalesce(well_formed AND response->>'$.config.name'", "coalesce(result <> 'response' OR well_formed AND response->>'$.config.name'"}}}
+	nativeEitherSuccess     = control{"accept either success as unique placement", []edit{{"successes = 1 AND not_found = 1", "successes >= 1"}}}
+	nativeStaticPair        = control{"treat static absence as an incomplete pair", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"not_found = 1 AND (single_store_reached OR bucket_store = store_account)", "not_found = 1 AND mode <> 'static' AND (single_store_reached OR bucket_store = store_account)"}}}
+	nativeLeaderlessEmpty   = control{"accept leaderless success as empty", []edit{{"response->>'$.cluster.leader' <> ''", "true"}}}
+	native404Leader         = control{"require a leader on stream-not-found", []edit{{"try_cast(response->>'$.error.err_code' AS DOUBLE) = 10059", "try_cast(response->>'$.error.err_code' AS DOUBLE) = 10059 AND coalesce(response->>'$.cluster.leader', '') <> ''"}}}
+	nativeAnyStore404       = control{"accept single-connection absence in any store", []edit{{"single_store_reached OR bucket_store = store_account", "true"}}}
+	nativeNonStatic404      = control{"flag every non-static single-connection absence", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"single_store_reached OR bucket_store = store_account", "mode = 'static' AND (single_store_reached OR bucket_store = store_account)"}}}
+	nativeRequirePlacement  = control{"require declared placement for single-connection absence", []edit{{"single_store_reached OR bucket_store = store_account", "bucket_store = store_account"}}}
+	nativeSoleStore404      = control{"accept single-connection absence only from a sole store", []edit{{"single_store_reached OR bucket_store = store_account", "single_store_reached"}}}
+	nativeFirstReaderPair   = control{"start paired mode when the first reader exists", []edit{{"coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)\n            AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'Store')", "coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL, false)"}}}
+	nativeLastOrdinary      = control{"use the last ordinary read instead of the terminal head", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND kind = 'ordinary') AS has_head"}}}
+	nativeUncheckedNotFound = control{"read stream-not-found without the type check of each field", []edit{{"coalesce(well_formed AND try_cast(", "coalesce(result = 'response' AND try_cast("}}}
+	nativeUntypedName       = control{"read an answer whose config.name is no string", []edit{{"\n            AND coalesce(json_type(response, '$.config.name'), 'VARCHAR') = 'VARCHAR'", ""}}}
+	nativeUntypedLeader     = control{"read an answer whose cluster.leader is no string", []edit{{"\n            AND coalesce(json_type(response, '$.cluster.leader'), 'VARCHAR') = 'VARCHAR'", ""}}}
+	nativeUntypedState      = control{"read an answer whose state is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state'), 'OBJECT') = 'OBJECT'", ""}}}
+	nativeStatelessSuccess  = control{"read a success with no state", []edit{{"\n            AND json_type(response, '$.state') IS NOT NULL", ""}}}
+	nativeUntypedSubjects   = control{"read an answer whose state.subjects is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'", ""}}}
+	nativeUntypedErrCode    = control{"read an err_code that is no number", []edit{{"\n            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT', 'DOUBLE')", ""}}}
 )
 
-func fanOutNativeAnswers(t *testing.T) {
+func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 	missing := json.RawMessage(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`)
 	static := nativeRow("answer", "2026-12-03T12:00:00Z", missing)
 	single := static
@@ -147,8 +153,8 @@ func fanOutNativeAnswers(t *testing.T) {
 	noPlacement := single
 	noPlacement.BucketStore = ""
 	onlyReader := noPlacement
-	onlyReader.Account = "READER_JETSTREAM"
-	onlyReader.ReaderAccounts = map[string]string{"JETSTREAM": "READER_JETSTREAM"}
+	onlyReader.ReaderAccounts = nativeReaders("JETSTREAM")
+	onlyReader.Account = onlyReader.ReaderAccounts["JETSTREAM"]
 	wrongStore := single
 	wrongStore.StoreAccounts, wrongStore.BucketStore = []string{"JETSTREAM", "Store"}, "Store"
 	twoStoresNoPlacement := wrongStore
@@ -158,22 +164,23 @@ func fanOutNativeAnswers(t *testing.T) {
 	leaderless := nativeRow("answer", "2026-12-03T12:00:00Z", nativeAnswer("", false))
 	omitted := nativeRow("answer", "2026-12-03T12:00:00Z", json.RawMessage(`{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{}}`))
 	unread := static
-	unread.Result, unread.Response, unread.MatchedHeads = "no_responders", nil, nil
+	unread.Result, unread.Response = "no_responders", nil
 	malformed := func(row linequery.NativeRead, response string) []linequery.NativeRead {
-		row.Response, row.MatchedHeads = json.RawMessage(response), nil
+		row.Response = json.RawMessage(response)
 		return []linequery.NativeRead{row}
 	}
 	pairMissing := static
-	pairMissing.Mode, pairMissing.Account, pairMissing.StoreAccount = "paired", "READER_JETSTREAM", "JETSTREAM"
-	pairMissing.StoreAccounts = []string{"JETSTREAM", "Store"}
-	pairMissing.ReaderAccounts = map[string]string{"JETSTREAM": "READER_JETSTREAM", "Store": "READER_STORE"}
+	pairMissing.Mode, pairMissing.StoreAccount = "paired", "JETSTREAM"
+	pairMissing.StoreAccounts, pairMissing.ReaderAccounts = []string{"JETSTREAM", "Store"}, nativeReaders("JETSTREAM", "Store")
+	pairMissing.Account = pairMissing.ReaderAccounts["JETSTREAM"]
 	pairedAPIError := pairMissing
 	pairedAPIError.Response = json.RawMessage(`{"error":{"code":503,"err_code":10008,"description":"temporarily unavailable"}}`)
 	pairedOther := pairMissing
-	pairedOther.Account, pairedOther.StoreAccount = "READER_STORE", "Store"
+	pairedOther.Account, pairedOther.StoreAccount = pairMissing.ReaderAccounts["Store"], "Store"
 	alternateReader := pairedOther
 	alternateReader.Account = "STORE_DIAGNOSTICS"
-	alternateReader.ReaderAccounts = map[string]string{"JETSTREAM": "READER_JETSTREAM", "Store": "STORE_DIAGNOSTICS"}
+	alternateReader.ReaderAccounts = nativeReaders("JETSTREAM")
+	alternateReader.ReaderAccounts["Store"] = alternateReader.Account
 	alternateFirst := pairMissing
 	alternateFirst.ReaderAccounts = alternateReader.ReaderAccounts
 	type answerClass struct {
@@ -201,10 +208,12 @@ func fanOutNativeAnswers(t *testing.T) {
 		{"declared Store reader name", []linequery.NativeRead{alternateFirst, alternateReader}, false, false, nil},
 		{"decoded success with a number cluster.leader", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":5},"state":{"subjects":{}}}`), true, false, []control{nativeUntypedLeader}},
 		{"decoded success with state null", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":null}`), true, false, []control{nativeUntypedState}},
-		{"decoded success with no state", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"}}`), true, false, []control{nativeUntypedState}},
+		{"decoded success with no state", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"}}`), true, false, []control{nativeStatelessSuccess}},
 		{"decoded success with a string state.subjects", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":"$KV.envoy_context_records.h.session.context"}}`), true, false, []control{nativeUntypedSubjects}},
 		{"decoded success with an array state.subjects holding a head", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":["$KV.envoy_context_records.h.session.context"]}}`), true, false, []control{nativeUntypedSubjects}},
 		{"decoded 10059 with a string err_code", malformed(static, `{"error":{"code":404,"err_code":"10059","description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
+		{"decoded 10059 with a number config.name", malformed(static, `{"config":{"name":5},"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), true, false, []control{nativeUntypedName}},
+		{"decoded 10059 with a string state", malformed(static, `{"error":{"code":404,"err_code":10059,"description":"stream not found"},"state":"malformed"}`), true, false, []control{nativeUncheckedNotFound, nativeUntypedState}},
 	}
 	for _, result := range []string{"timeout", "refused", "malformed"} {
 		r := unread

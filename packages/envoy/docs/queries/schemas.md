@@ -86,7 +86,7 @@ A role claim or a refused edge heartbeat also moves `updated_at`, so a session w
 A registry entry supplies both seen and present evidence, never presence alone.
 
 A session is seen by an accepted registration or a relay-socket record within the 72 hours before a minute.
-It is present with a registration at most 300 seconds old, or an open relay socket whose lifetime has a kept process or stopping record at or after the minute.
+It is present with a registration at most 300 seconds old, or an open relay socket whose lifetime has a kept record of any kind at or after the minute, the socket's own closed record included.
 The query pairs socket records by `lifetime_id` and `pairing`, not by a registration.
 It answers one row per minute of the measured day, `minute` and `absent`, including zero counts.
 A is the largest `absent` count of the day.
@@ -163,7 +163,6 @@ Read ids are unique across observations.
 | `reader_accounts` | object of strings | The declaration's store-to-reader mapping, for example `{"JETSTREAM":"READER_JETSTREAM","Store":"READER_STORE"}`; `{}` before readers exist. |
 | `bucket_store` | string | The declaration's placement of `KV_envoy_context_records`, or empty where it declares none. |
 | `result` | string | `response` when raw API JSON arrived; otherwise `no_responders`, `timeout`, `refused` or `malformed`. |
-| `matched_heads` | number or null | The number of entries in the returned `state.subjects` map, zero for an omitted or empty map or a 10059 response, and null without a decoded response. |
 | `response` | object or null | The original API response object, unmodified; null without a decoded response. |
 
 The recorded times carry microseconds, rounded so that the query never reads a request as shorter than it was, or a late terminal observation as on time.

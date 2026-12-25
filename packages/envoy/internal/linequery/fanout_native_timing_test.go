@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/linequery"
 )
 
-func fanOutNativeBoundaries(t *testing.T) {
+func TestTheFanOutNumbersOfNativeDaySevenCandidateDays(t *testing.T) {
 	clean := make([]linequery.NativeRead, 0, 18)
 	for i := range 11 {
 		at := nativeTime("2026-12-01T00:00:00Z").Add(time.Duration(i) * 24 * time.Hour)
@@ -86,9 +86,9 @@ func fanOutNativeBoundaries(t *testing.T) {
 	}
 }
 
-func fanOutNativeTiming(t *testing.T) {
+func TestTheFanOutNumbersOfNativeDayTerminalAndGapRules(t *testing.T) {
 	clean := nativeCleanRows()
-	terminal := nativeTerminal([]linequery.NativeRead{nativeRow("", "2026-12-05T00:00:00Z", nativeAnswer("fixture", false))})[0]
+	terminal := nativeCleanTerminal()[0]
 	terminal.CompletedAt = terminal.StartedAt
 	row := func(id, at string) linequery.NativeRead { return nativeRow(id, at, nativeAnswer("fixture", false)) }
 	withTerminal := func(rows ...linequery.NativeRead) []linequery.NativeRead { return append(rows, terminal) }
@@ -103,20 +103,13 @@ func fanOutNativeTiming(t *testing.T) {
 	early.StartedAt = nativeTime("2026-12-04T23:59:59.999999Z")
 	early.CompletedAt = nativeTime("2026-12-05T00:00:01Z")
 	unread := row("unread", "2026-12-03T12:00:00Z")
-	unread.Result, unread.Response, unread.MatchedHeads = "timeout", nil, nil
+	unread.Result, unread.Response = "timeout", nil
 	headTerminal := terminal
 	headTerminal.Response = nativeAnswer("fixture", true)
-	n := 1
-	headTerminal.MatchedHeads = &n
 	rowsHidden := []linequery.NativeRead{row("before hidden head", "2026-12-01T00:00:00Z")}
 	for i := 1; i <= 72; i++ {
-		r := unread
-		r.Result, r.Response = "response", nativeAnswer("", true)
-		r.MatchedHeads = &n
-		r.ReadID = fmt.Sprintf("unread hour %d", i)
-		r.StartedAt = nativeTime("2026-12-01T00:00:00Z").Add(time.Duration(i) * time.Hour)
-		r.CompletedAt = r.StartedAt
-		rowsHidden = append(rowsHidden, r)
+		at := nativeTime("2026-12-01T00:00:00Z").Add(time.Duration(i) * time.Hour)
+		rowsHidden = append(rowsHidden, nativeRow(fmt.Sprintf("unread hour %d", i), at.Format(time.RFC3339Nano), nativeAnswer("", true)))
 	}
 	rowsHidden = append(rowsHidden, row("after hidden head", "2026-12-04T00:00:00.000001Z"), terminal)
 	firstSlow := row("first slow read", "2026-12-03T23:59:59Z")
@@ -135,7 +128,7 @@ func fanOutNativeTiming(t *testing.T) {
 		{"no terminal observation", clean, true, []control{{"allow no terminal observation", []edit{{"coalesce(s.terminal_reads, 0) <> 1", "false"}}}}},
 		{"only final ordinary read before midnight", []linequery.NativeRead{row("lookback", "2026-12-01T00:00:00Z"), row("middle", "2026-12-03T00:00:00Z"), row("last only", "2026-12-04T23:59:59.999999Z")}, true,
 			[]control{{"take a last ordinary read before midnight for the terminal observation", []edit{{"count(*) FILTER (WHERE kind = 'terminal' AND accepted) AS terminal_reads", "count(*) FILTER (WHERE (kind = 'terminal' OR started_at >= day_start + INTERVAL '23 hours 59 minutes') AND accepted) AS terminal_reads"}}}}},
-		{"head created after final ordinary read", withClean(headTerminal), true, []control{{"use last ordinary instead of terminal head", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND kind = 'ordinary') AS has_head"}}}}},
+		{"head created after final ordinary read", withClean(headTerminal), true, []control{nativeLastOrdinary}},
 		{"terminal exactly midnight through sixty seconds", withClean(onTime), false, nil},
 		{"terminal completes microsecond late", withClean(late), true, []control{{"ignore terminal completion", []edit{{"completed_at <= day_start + INTERVAL '24 hours 60 seconds'", "true"}}}}},
 		{"terminal starts microsecond before midnight", withClean(early), true, []control{{"allow terminal before midnight", []edit{{"started_at >= day_start + INTERVAL '24 hours'", "true"}}}}},
@@ -151,10 +144,6 @@ func fanOutNativeTiming(t *testing.T) {
 		{"between gap starts at earlier request start", withTerminal(earlierSlow, row("later", "2026-12-04T00:00:00Z")), true, []control{{"measure gap from earlier completion", []edit{{"lag(started_at) OVER", "lag(completed_at) OVER"}}}}},
 	}
 	for _, c := range cases {
-		want := nativeClear
-		if c.flagged {
-			want = nativeFlagged
-		}
-		runCases(t, "native_day_flags.sql", []queryCase{{name: c.name, in: nativeOneDay(c.rows), want: want, controls: c.controls}})
+		runCases(t, "native_day_flags.sql", []queryCase{{name: c.name, in: nativeOneDay(c.rows), want: nativeWant(c.flagged), controls: c.controls}})
 	}
 }

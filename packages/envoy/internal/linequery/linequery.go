@@ -68,8 +68,8 @@ type RegistryEntry struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// NativeRead is one candidate request of one native-context head read. A nil MatchedHeads or
-// Response is written as null, a read with no decoded response.
+// NativeRead is one candidate request of one native-context head read. A nil Response is written
+// as null, a read with no decoded response.
 type NativeRead struct {
 	ReadID         string            `json:"read_id"`
 	Kind           string            `json:"kind"`
@@ -83,7 +83,6 @@ type NativeRead struct {
 	ReaderAccounts map[string]string `json:"reader_accounts"`
 	BucketStore    string            `json:"bucket_store"`
 	Result         string            `json:"result"`
-	MatchedHeads   *int              `json:"matched_heads"`
 	Response       json.RawMessage   `json:"response"`
 }
 
@@ -101,12 +100,13 @@ type Input struct {
 	NativeReads    []NativeRead
 }
 
-// Query is the text of the query file name, as the docs hold it.
+// Query is the text of the file name of packages/envoy/docs/queries, a query file or the
+// native-context head read's request native_context_head_request.json, as the docs hold it.
 func Query(t testing.TB, name string) string {
 	t.Helper()
 	text, err := queries.Files.ReadFile(name)
 	if err != nil {
-		t.Fatalf("packages/envoy/docs/queries holds no query file %s: %v", name, err)
+		t.Fatalf("packages/envoy/docs/queries holds no file %s: %v", name, err)
 	}
 	return string(text)
 }

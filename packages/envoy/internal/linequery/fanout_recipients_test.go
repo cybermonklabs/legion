@@ -13,10 +13,53 @@ func histogramRow(family string, recipients, messages int) string {
 		family, messages, recipients)
 }
 
-func fanOutRecipients(t *testing.T) {
+type delivery struct {
+	seq uint64
+	at  time.Time
+}
+
+type consumerLife struct {
+	name       string
+	created    time.Time
+	filters    []string
+	deliveries []delivery
+}
+
+func consumerReads(from, to time.Time, lives ...consumerLife) []linequery.Consumer {
+	var rows []linequery.Consumer
+	for minute := from; minute.Before(to); minute = minute.Add(time.Minute) {
+		read := minute.Add(30 * time.Second)
+		for _, l := range lives {
+			if read.Before(l.created) {
+				continue
+			}
+			c := linequery.Consumer{ReadTime: read, Name: l.name, Created: l.created, Filters: l.filters}
+			for _, d := range l.deliveries {
+				if !d.at.After(read) {
+					c.DeliveredStreamSeq = d.seq
+				}
+			}
+			rows = append(rows, c)
+		}
+	}
+	return rows
+}
+
+// The TestTheFanOutNumbers tests run the fan-out files over a measured day and the 72 hours before
+// it: recipients.sql's histogram and fanout_bytes.sql with the notices to a sender,
+// absent_population.sql, and native_day_flags.sql, which the TestTheQueryFiles tests do not run,
+// over recorded answer classes and live head reads. Each case's controls run copies as the
+// TestTheQueryFiles tests' do. The cases are split between seven tests so that each Bazel part of
+// them stays short.
+func TestTheFanOutNumbersOfHistogramAndNotices(t *testing.T) {
+	start := at("00:00:00")
+	end := start.Add(24 * time.Hour)
+	reads := func(lives ...consumerLife) []linequery.Consumer {
+		return consumerReads(start.Add(-72*time.Hour), end.Add(2*time.Minute), lives...)
+	}
 	in := linequery.Input{
-		WindowStart: at("00:00:00"),
-		WindowEnd:   at("00:00:00").Add(24 * time.Hour),
+		WindowStart: start,
+		WindowEnd:   end,
 		Stream: []linequery.StoredMessage{
 			stored(1, "10:10:00", "notifications.github.o.repo.pr.1", "github", 10),
 			stored(2, "10:10:01", "notifications.github.o.repo.pr.2", "github", 20),
@@ -39,20 +82,20 @@ func fanOutRecipients(t *testing.T) {
 			listenerA.delivery(7, "10:10:09", 8, "agent", "session", "direct", "received"),
 			listenerA.delivery(8, "10:10:10", 9, "agent", "session", "wake", "received"),
 		},
+		Consumers: reads(
+			consumerLife{"s-github-b", start.Add(-50 * time.Hour), []string{"notifications.github.o.repo.pr.2"}, []delivery{{2, at("10:10:01")}}},
+			consumerLife{"s-holder", start.Add(-time.Hour), []string{"notifications.agent.holder"}, []delivery{{5, at("10:10:04")}}},
+			consumerLife{"s-observer", start.Add(-time.Hour), []string{"notifications.agent.holder"}, []delivery{{5, at("10:10:04")}}},
+			consumerLife{"keep-to-max-age-g1", start.Add(-80 * time.Hour), nil, nil},
+		),
 	}
 	in.Stream[5].SenderNotice = "dead_letter"
 	in.Stream[6].SenderNotice = "receipt"
-	for minute := in.WindowStart; minute.Before(in.WindowEnd); minute = minute.Add(time.Minute) {
-		for _, c := range []linequery.Consumer{
-			consumer("10:10:30", "s-github-b", 2, []string{"notifications.github.o.repo.pr.2"}, nil),
-			consumer("10:10:30", "s-holder", 5, []string{"notifications.agent.holder"}, nil),
-			consumer("10:10:30", "s-observer", 5, []string{"notifications.agent.holder"}, nil),
-			consumer("10:10:30", "keep-to-max-age-g1", 0, nil, nil),
-		} {
-			c.ReadTime = minute.Add(30 * time.Second)
-			c.Created = in.WindowStart.Add(-time.Hour)
-			in.Consumers = append(in.Consumers, c)
-		}
+	late := linequery.Input{
+		WindowStart: start,
+		WindowEnd:   end,
+		Stream:      []linequery.StoredMessage{stored(1, "23:59:50", "notifications.github.o.repo.pr.3", "github", 10)},
+		Consumers:   reads(consumerLife{"clickhouse-notifications", start.Add(-80 * time.Hour), nil, []delivery{{1, end.Add(5 * time.Second)}}}),
 	}
 
 	notDeadLetter := "coalesce(s.sender_notice, '') <> 'dead_letter'"
@@ -99,6 +142,14 @@ func fanOutRecipients(t *testing.T) {
 				dropEnvoyAgent,
 				dropReceipt,
 			},
+		}, {
+			name: "a durable whose delivery of a message stored late in the day shows only in a read after the day is its recipient",
+			in:   late,
+			want: []string{histogramRow("github", 0, 1), recipientsRow("github", "durable", 1, 1)},
+			controls: []control{{"take each durable's furthest delivery from the day's reads alone", []edit{{
+				"FROM consumers\n    GROUP BY name",
+				"FROM consumers, window_bounds\n    WHERE read_time < window_end\n    GROUP BY name",
+			}}}},
 		}})
 	})
 	t.Run("fanout_bytes.sql", func(t *testing.T) {

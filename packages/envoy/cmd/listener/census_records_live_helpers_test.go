@@ -678,6 +678,9 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 		at := recordTime(t, keys, "time").Truncate(time.Microsecond)
 		lifetime, session := fmt.Sprint(keys["lifetime_id"]), fmt.Sprint(keys["session_id"])
 		pair := fmt.Sprintf("%s/%v", lifetime, keys["pairing"])
+		if at.After(runsUntil[lifetime]) {
+			runsUntil[lifetime] = at
+		}
 		seen := true
 		switch kind := keys["kind"]; {
 		case isAcceptedRecord(keys):
@@ -690,9 +693,6 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 			}
 		default:
 			seen = false
-			if (kind == censusRecordProcess || kind == censusRecordStopping) && at.After(runsUntil[lifetime]) {
-				runsUntil[lifetime] = at
-			}
 		}
 		if first, ok := firstSeen[session]; seen && (!ok || at.Before(first)) {
 			firstSeen[session] = at
@@ -704,26 +704,37 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 			return s.session == session && !s.opened.After(minute) && (!ok || c.After(minute)) && !runsUntil[s.lifetime].Before(minute)
 		})
 	}
+	latestRegistration := func(session string, minute time.Time) time.Time {
+		var latest time.Time
+		for _, at := range registered[session] {
+			if !at.After(minute) && at.After(latest) {
+				latest = at
+			}
+		}
+		return latest
+	}
 
 	start, end := in.WindowStart.Truncate(time.Microsecond), in.WindowEnd.Truncate(time.Microsecond)
+	var minutes []time.Time
+	for minute := start; !minute.Add(time.Minute).After(end); minute = minute.Add(time.Minute) {
+		minutes = append(minutes, minute)
+	}
+	for _, minute := range minutes {
+		for _, session := range slices.Sorted(maps.Keys(registered)) {
+			if latest := latestRegistration(session, minute); !latest.IsZero() {
+				in.Registry = append(in.Registry, linequery.RegistryEntry{ReadTime: minute, SessionID: session, UpdatedAt: latest})
+			}
+		}
+	}
 	var want []string
 	socketsAlone := false
-	for minute := start; !minute.Add(time.Minute).After(end); minute = minute.Add(time.Minute) {
+	for _, minute := range minutes {
 		absent := 0
 		for session, first := range firstSeen {
 			if first.After(minute) {
 				continue
 			}
-			var latest time.Time
-			for _, at := range registered[session] {
-				if !at.After(minute) && at.After(latest) {
-					latest = at
-				}
-			}
-			if !latest.IsZero() {
-				in.Registry = append(in.Registry, linequery.RegistryEntry{ReadTime: minute, SessionID: session, UpdatedAt: latest})
-			}
-			switch {
+			switch latest := latestRegistration(session, minute); {
 			case !latest.IsZero() && !latest.Before(minute.Add(-contracts.SessionLiveWindow)):
 				socketsAlone = socketsAlone || !socketOpen(session, minute)
 			case !socketOpen(session, minute):

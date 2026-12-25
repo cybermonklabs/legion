@@ -1731,8 +1731,8 @@ The whole count, exact or an upper bound, has these limits, which the report sta
 
 - A is the largest absent-session count at any minute of the measured day: `absent_population.sql` answers `minute` and `absent` for every minute.
   A session is seen by an accepted registration or relay-socket record within the preceding 72 hours.
-  A session is present with an accepted registration at most 300 seconds old, or an open socket in a lifetime whose process or stopping records still run at the minute.
-  A kept process or stopping record at or after the minute proves that lifetime still runs.
+  A session is present with an accepted registration at most 300 seconds old, or an open socket in a lifetime whose records still run at the minute.
+  Any kept record of that lifetime at or after the minute proves that it still runs, the socket's own closed record included.
   Socket records pair by lifetime and pairing number, not by a registration.
   Where `record_gaps_tails.sql`'s reading leaves a span unproven, the repeated registry read's `updated_at` substitutes for an accepted registration at that time.
   It supplies seen and present evidence alike.

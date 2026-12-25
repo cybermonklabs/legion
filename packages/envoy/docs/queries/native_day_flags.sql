@@ -3,8 +3,8 @@
 --
 -- Parameters: window_start and window_end bound candidate UTC days; native_reads is schemas.md's
 -- recorded request/response rows, including the declaration's account mapping, not a live census.
--- A response is read only in the form schemas.md fixes, so a malformed one is unread, never an
--- answer with no head.
+-- A response is read only where each field it holds has the type schemas.md fixes, so a malformed
+-- success or stream-not-found answer is unread, never an answer with no head.
 -- A gap can hide a context that registered and retired between reads: a head remains at least
 -- 72 hours after retirement, so a gap of that length cannot prove a candidate day non-native.
 -- The terminal read closes the interval after midnight; a last ordinary read cannot replace it.
@@ -32,25 +32,33 @@ raw_reads AS (
             started_at: 'TIMESTAMPTZ', completed_at: 'TIMESTAMPTZ',
             mode: 'VARCHAR', account: 'VARCHAR', store_account: 'VARCHAR',
             store_accounts: 'VARCHAR[]', reader_accounts: 'JSON', bucket_store: 'VARCHAR',
-            result: 'VARCHAR', matched_heads: 'UBIGINT', response: 'JSON'
+            result: 'VARCHAR', response: 'JSON'
         }
     )
 ),
+checked_reads AS (
+    SELECT *,
+        coalesce(result = 'response'
+            AND coalesce(json_type(response, '$.config.name'), 'VARCHAR') = 'VARCHAR'
+            AND coalesce(json_type(response, '$.cluster.leader'), 'VARCHAR') = 'VARCHAR'
+            AND coalesce(json_type(response, '$.state'), 'OBJECT') = 'OBJECT'
+            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'
+            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT', 'DOUBLE'), false) AS well_formed
+    FROM raw_reads
+),
 answers AS (
     SELECT *,
-        coalesce(result = 'response' AND response->>'$.config.name' = 'KV_envoy_context_records'
-            AND json_type(response, '$.cluster.leader') = 'VARCHAR' AND response->>'$.cluster.leader' <> ''
+        coalesce(well_formed AND response->>'$.config.name' = 'KV_envoy_context_records'
+            AND response->>'$.cluster.leader' <> ''
             AND (response->'$.error') IS NULL
-            AND json_type(response, '$.state') = 'OBJECT'
-            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT', false) AS success,
-        coalesce(result = 'response' AND json_type(response, '$.error.err_code') = 'UBIGINT'
-            AND try_cast(response->>'$.error.err_code' AS INTEGER) = 10059
+            AND json_type(response, '$.state') IS NOT NULL, false) AS success,
+        coalesce(well_formed AND try_cast(response->>'$.error.err_code' AS DOUBLE) = 10059
             AND (response->'$.cluster') IS NULL, false) AS missing,
         coalesce(array_length(json_keys(response, '$.state.subjects')), 0) AS heads,
         coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)
             AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'Store') AS paired,
         array_length(store_accounts) = 1 AND list_contains(store_accounts, store_account) AS single_store_reached
-    FROM raw_reads
+    FROM checked_reads
 ),
 observations AS (
     SELECT read_id, kind, day,
