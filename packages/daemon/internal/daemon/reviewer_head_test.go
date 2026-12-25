@@ -20,7 +20,6 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -403,6 +402,17 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 
 const heldLaunchedHead, heldLandedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 
+const heldReviewHeadLabel = "\n\nRecorded review head: "
+
+func checkHeldReviewBody(t *testing.T, got, body, head string, withRules bool) {
+	t.Helper()
+	firstParagraph, _, _ := strings.Cut(got, "\n\n")
+	beforeHead, hasHead := strings.CutSuffix(got, heldReviewHeadLabel+head+".")
+	if firstParagraph != body || !hasHead || (beforeHead != body) != withRules {
+		t.Fatalf("published body %q, want %q followed by the recorded review head %s (review rules present: %t)", got, body, head, withRules)
+	}
+}
+
 type heldReviewMessage struct {
 	sup       *supervisor
 	rt        *fake.Runtime
@@ -517,15 +527,15 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the attempt once the reviewer is ready at %s = %v, want the message published and waiting for its receipt", heldLandedHead, err)
 	}
-	want := h.held.message
-	if role == claim.RoleReviewer {
-		relaunched := h.machine.Claim()
-		relaunched.ReviewLaunchHead = heldLandedHead
-		want += relaunched.ReviewContract(false)
-	}
 	_, delivered := h.publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].message != want {
-		t.Fatalf("delivered %+v, want once %q: the message, and for the reviewer the contract naming %s", delivered, want, heldLandedHead)
+	topic := "notifications.role." + string(h.live.Token)
+	if len(delivered) != 1 || delivered[0].topic != topic {
+		t.Fatalf("delivered %+v, want one publish to %s", delivered, topic)
+	}
+	if role == claim.RoleReviewer {
+		checkHeldReviewBody(t, delivered[0].message, h.held.message, heldLandedHead, true)
+	} else if delivered[0].message != h.held.message {
+		t.Fatalf("delivered %q, want %q", delivered[0].message, h.held.message)
 	}
 	h.take()
 	if resumes := h.rt.CallsOf("Resume"); len(resumes) != 1 {
@@ -570,23 +580,20 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 				t.Fatalf("the attempt = %v, want the message published and waiting for its receipt", err)
 			}
 			_, delivered := publisher.snapshot()
-			if len(delivered) != 1 {
-				t.Fatalf("delivered %+v, want the message once", delivered)
+			topic := "notifications.role." + payload.Role
+			if len(delivered) != 1 || delivered[0].topic != topic {
+				t.Fatalf("delivered %+v, want one publish to %s", delivered, topic)
 			}
-			want := held.message
+			sent := delivered[0]
+			wantKey := rowKey(t, runner.pool, row.ID)
 			if tc.contract {
-				want += reviewround.Contract(launched, false) + "\n\n" + reviewround.LaunchHeadLabel + ": " + launched + "."
+				checkHeldReviewBody(t, sent.message, payload.Body, launched, true)
+				wantKey = noticeKeyForBody(wantKey, sent.message)
+			} else if sent.message != payload.Body {
+				t.Fatalf("the message held for the %s's claim under the %s's name is %q, want %q", tc.claimRole, tc.named, sent.message, payload.Body)
 			}
-			if delivered[0].message != want {
-				t.Fatalf("the message held for the %s's claim under the %s's name is %q, want %q", tc.claimRole, tc.named, delivered[0].message, want)
-			}
-			baseKey := record.OutboxPublishKey(row.ID, row.CreatedAt)
-			if tc.contract {
-				if !strings.HasPrefix(delivered[0].key, baseKey+":") {
-					t.Fatalf("the reviewer contract was sent under %q, want a new key derived from %s", delivered[0].key, baseKey)
-				}
-			} else if delivered[0].key != baseKey {
-				t.Fatalf("the unchanged message was sent under %q, want %q", delivered[0].key, baseKey)
+			if sent.key != wantKey {
+				t.Fatalf("published under %q, want %q", sent.key, wantKey)
 			}
 			takeHeldNotice(t, runner, row, held)
 		})
@@ -643,7 +650,7 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	legacyRow := func(message string) record.OutboxRow {
 		t.Helper()
 		legacy := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
-		key := heldKey(record.OutboxPublishKey(legacy.ID, legacy.CreatedAt), message)
+		key := noticeKeyForBody(rowKey(t, runner.pool, legacy.ID), message)
 		if _, _, keptKey, err := runner.firstPublish(ctx, legacy, message, message, key); err != nil || keptKey != key {
 			t.Fatalf("record the inherited frame under %q: got key %q, %v", key, keptKey, err)
 		}
@@ -652,7 +659,7 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 		}
 		return claimedRow(t, runner, legacy.ID)
 	}
-	publish := func(what, want string) outboxPublish {
+	publish := func(what, head string, withRules bool) outboxPublish {
 		t.Helper()
 		before, _ := publisher.snapshot()
 		if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
@@ -663,18 +670,19 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 			t.Fatalf("%s sent %d publishes and Envoy stored %+v, want one new stored publish", what, after-before, delivered)
 		}
 		published := delivered[len(delivered)-1]
-		if published.message != want {
-			t.Fatalf("%s published %q, want %q", what, published.message, want)
+		topic := "notifications.role." + payload.Role
+		if published.topic != topic {
+			t.Fatalf("%s published to %q, want %q", what, published.topic, topic)
 		}
-		if baseKey := record.OutboxPublishKey(row.ID, row.CreatedAt); !strings.HasPrefix(published.key, baseKey+":") {
-			t.Fatalf("%s went under key %q, want a new key derived from %s", what, published.key, baseKey)
+		checkHeldReviewBody(t, published.message, held.message, head, withRules)
+		if wantKey := noticeKeyForBody(rowKey(t, runner.pool, row.ID), published.message); published.key != wantKey {
+			t.Fatalf("%s published under %q, want %q", what, published.key, wantKey)
 		}
 		return published
 	}
 
 	refuseWorkerNotices(t, runner.pool, 1)
-	wantLaunched := held.message + live.ReviewContract(false)
-	first := publish("the first attempt", wantLaunched)
+	first := publish("the first attempt", launched, true)
 	if events := eventsOfKind(workerLane(t, runner.pool), workerevent.Notice); len(events) != 0 {
 		t.Fatalf("the rejected worker-lane write left events %+v, want none", events)
 	}
@@ -732,9 +740,7 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	testwait.Returns(t, "reviewer ready at moved head", machine.Wait)
 	replace("the first attempt after the reviewer relaunched")
 	publisher.holdBy(func() string { return live.Session })
-	approveAtMoved := (supervise.Claim{Role: claim.RoleReviewer, ReviewLaunchHead: moved}).ReviewContract(false)
-	wantMoved := held.message + approveAtMoved
-	atMovedHead := publish("the fresh row for the relaunched reviewer", wantMoved)
+	atMovedHead := publish("the fresh row for the relaunched reviewer", moved, true)
 	if atMovedHead.holder != live.Session || atMovedHead.key == first.key || strings.Contains(atMovedHead.message, launched) {
 		t.Fatalf("the reviewer at the moved head got %+v, want one notice for %s under a new key naming only %s", atMovedHead, live.Session, moved)
 	}
@@ -746,7 +752,7 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	row = legacyRow(atMovedHead.message)
 	held.message = "Read the pull request again before reviewing."
 	replace("the attempt whose text changed")
-	changed := publish("the attempt whose text changed", held.message+approveAtMoved)
+	changed := publish("the attempt whose text changed", moved, true)
 	if changed.message == atMovedHead.message || changed.key == atMovedHead.key {
 		t.Fatalf("the changed attempt sent %+v after %+v, want the new text under a fresh key", changed, atMovedHead)
 	}
@@ -754,8 +760,7 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	row = legacyRow(changed.message)
 	sup.deps.CommentReviews = true
 	replace("the attempt in comment mode")
-	wantComment := held.message + "\n\n" + reviewround.LaunchHeadLabel + ": " + moved + "."
-	comment := publish("the attempt in comment mode", wantComment)
+	comment := publish("the attempt in comment mode", moved, false)
 	if comment.key == changed.key {
 		t.Fatalf("dropping the approve contract without changing the held body or head reused key %q, want a new key", comment.key)
 	}

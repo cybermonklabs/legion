@@ -1473,10 +1473,13 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					t.Fatalf("UNKNOWN: the outbox holds %v, row %d of kind %q among them: %t; want a %s row", queuedRows(t, runner.pool), id, queued.Kind, ok, kind.kind)
 				}
 				var origin int64
-				if err := runner.pool.QueryRow(ctx, `select coalesce((payload->>'resend_of')::bigint, id) from outbox where id = $1`, id).Scan(&origin); err != nil {
-					t.Fatalf("read the original outbox row for %d: %v", id, err)
+				var createdAt time.Time
+				var token string
+				if err := runner.pool.QueryRow(ctx, `select coalesce((payload->>'resend_of')::bigint, id), created_at,
+					coalesce(payload->>'claim', '') from outbox where id = $1`, id).Scan(&origin, &createdAt, &token); err != nil {
+					t.Fatalf("read the original row ID, creation time and claim for %d: %v", id, err)
 				}
-				before, keyOf := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
+				before := queuedRows(t, runner.pool)
 				var read store.NoReaderObservation
 				if kind.recipient != "" {
 					read = noReaderObservation(t, runner.pool)
@@ -1503,8 +1506,25 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					t.Fatalf("run row %d: %v", id, err)
 				}
 
-				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != keyOf(published[0].Message) {
-					t.Fatalf("publishes = %+v, want the row's one publish to %s under its key for its text", published, topic)
+				published := listener.publishes()
+				if len(published) != 1 || published[0].Topic != topic {
+					t.Fatalf("publishes = %+v, want the row's one publish to %s", published, topic)
+				}
+				sent := published[0]
+				wantKey := fmt.Sprintf("legion-outbox:%d:%d", id, createdAt.UnixMicro())
+				switch {
+				case kind.kind == record.OutboxKindNotice && origin != id:
+					wantKey = fmt.Sprintf("legion-outbox:%d", origin)
+				case kind.kind == record.OutboxKindUpdateAsk:
+					if token == "" {
+						t.Fatalf("the update ask of outbox row %d names no claim", id)
+					}
+					wantKey = fmt.Sprintf("legion-update-ask:%s:%d:%d", token, id, createdAt.UnixMicro())
+				case kind.kind == record.OutboxKindMergeQueueRemoval:
+					wantKey = noticeKeyForBody(wantKey, sent.Message)
+				}
+				if sent.DedupeKey != wantKey {
+					t.Fatalf("published to %s under %q, want %q", topic, sent.DedupeKey, wantKey)
 				}
 				if answer.refusal == "" {
 					retried, kept := outboxRowOf(t, runner.pool, id)
@@ -1645,38 +1665,6 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 		t.Fatalf("read outbox row %d: %v", id, err)
 	}
 	return row, true
-}
-
-func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) string {
-	t.Helper()
-	var keyed int64
-	var kind record.OutboxKind
-	var payload []byte
-	var createdAt time.Time
-	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id), created_at
-		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed, &createdAt); err != nil {
-		t.Fatalf("read the key of outbox row %d: %v", id, err)
-	}
-	key := record.OutboxPublishKey(keyed, createdAt)
-	switch kind {
-	case record.OutboxKindNotice:
-		if keyed != id {
-			return func(string) string { return record.OutboxKey(keyed) }
-		}
-	case record.OutboxKindUpdateAsk:
-		var ask record.UpdateAsk
-		if err := json.Unmarshal(payload, &ask); err != nil {
-			t.Fatalf("read the update ask of outbox row %d: %v", id, err)
-		}
-		if ask.Claim == "" {
-			t.Fatalf("the update ask of outbox row %d names no claim", id)
-		}
-		key := record.UpdateAskKey(ask.Claim, id, createdAt)
-		return func(string) string { return key }
-	case record.OutboxKindMergeQueueRemoval:
-		return func(message string) string { return heldKey(key, message) }
-	}
-	return func(string) string { return key }
 }
 
 func queuedRows(t *testing.T, pool *store.Pool) []string {

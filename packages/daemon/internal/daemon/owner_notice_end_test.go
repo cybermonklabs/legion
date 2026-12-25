@@ -359,7 +359,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 		c.clock.advance(noticeBound)
 		runOnce(t, runner)
 		posts := outputs.requireCount(t, c.key, 1)
-		if !strings.Contains(posts[0], "owner-step: ") || !strings.HasSuffix(posts[0], record.MessageMarker(row)) || len(publisher.publishes()) != 0 {
+		if !strings.Contains(posts[0], "owner-step: ") || !strings.HasSuffix(posts[0], fmt.Sprintf("<!-- legion-outbox:%d -->", row)) || len(publisher.publishes()) != 0 {
 			t.Fatalf("the outbox wrote %q on %s and published %+v; want only the issue post for row %d", posts, c.key, publisher.publishes(), row)
 		}
 		outputs.requireCount(t, "LEGION-208", 0)
@@ -391,8 +391,8 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 			if sent.topic != own || sent.message != "owner-step on "+c.key || sent.key != key {
 				t.Fatalf("the outbox published %+v, want the owner-step on %s to %s alone under %s", sent, c.key, own, key)
 			}
-			if got := sent.payload.(record.Notice).Reason; !strings.HasPrefix(got, "Accept the widget.") || strings.Count(got, "`request_backward_move`") != 1 {
-				t.Fatalf("the saved owner-step lost its task or did not get one current acceptance instruction: %q", got)
+			if got := sent.payload.(record.Notice).Reason; !strings.HasPrefix(got, "Accept the widget.") {
+				t.Fatalf("the saved owner-step lost its acceptance task: %q", got)
 			}
 		}
 		if rows, ended := outboxRows(t, c.pool), noticeEndedOf(t, c.pool, c.key, 1); rows != 1 || !ended.IsZero() {

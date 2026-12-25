@@ -91,7 +91,6 @@
 ["TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords"]	300
 ["TestAPhaseRowCarriesItsStep"]	300
 ["TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration"]	300
-["TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim"]	300
 ["TestAPlanOfOneTaskNamesEachRoleOnce"]	300
 ["TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox"]	300
 ["TestAPlanRecordWithoutItsIDIsRefusedWhereItIsQueued"]	300

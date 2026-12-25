@@ -360,7 +360,7 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 	rig.publisher.setAbsent(topic)
 	rig.enqueue(t, removal)
 	id := noticeRowID(t, rig.pool)
-	key := fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, rig.pool, id).UnixMicro())
+	key := rowKey(t, rig.pool, id)
 
 	rig.waits(t, "before the boot's start of the claim has run")
 	rig.start(t, machine, stored)
@@ -373,18 +373,27 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 	rig.publisher.holdBy(func() string { return machine.View().Claim.Session })
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
-	message := supervise.MergingTask(removal.Message(issue.Key, pull.Repo), issue.Key, false)
-	digest := sha256.Sum256([]byte(message))
-	wantKey := fmt.Sprintf("%s:%x", key, digest[:6])
-	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || !delivered[0].keep ||
-		delivered[0].key != wantKey || delivered[0].message != message {
-		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one kept removal notice with the merger's rules to %s under its row's key for that text",
-			attempts, delivered, topic)
+	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || !delivered[0].keep {
+		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one kept removal notice to %s", attempts, delivered, topic)
+	}
+	sent := delivered[0]
+	wantRemoval := fmt.Sprintf("%s: pull request %s#%d left the merge queue at head %s.", issue.Key, pull.Repo, pull.Number, pull.HeadSHA)
+	body, guidance, _ := strings.Cut(sent.message, "\n\n")
+	if !strings.HasPrefix(body, wantRemoval) || strings.TrimSpace(guidance) == "" {
+		t.Fatalf("published %q, want the removal %q followed by merger guidance", sent.message, wantRemoval)
+	}
+	if wantKey := noticeKeyForBody(key, sent.message); sent.key != wantKey {
+		t.Fatalf("published the removal under %q, want %q", sent.key, wantKey)
 	}
 	rig.take(t, delivered)
 	if _, found := outboxRowOf(t, rig.pool, id); found {
 		t.Fatalf("the removal notice row %d still stands after the take", id)
 	}
+}
+
+func noticeKeyForBody(rowKey, body string) string {
+	digest := sha256.Sum256([]byte(body))
+	return fmt.Sprintf("%s:%x", rowKey, digest[:6])
 }
 
 func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testing.T) {

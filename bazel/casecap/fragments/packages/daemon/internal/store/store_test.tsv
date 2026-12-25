@@ -239,7 +239,6 @@
 ["TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot"]	300
 ["TestAReleaseWhoseClaimWriteIsRefusedFreesNoName"]	300
 ["TestAReleasesMarkRecordsTheClaimsItsStopsSuspended"]	300
-["TestAReopenClearsTheArchitectsEndOfTheRecordAlone"]	300
 ["TestAReplacementsRecordReadsEveryStopThatCommittedBeforeIt"]	300
 ["TestAReservationThatCommitsFirstRefusesAWaitingStart"]	300
 ["TestAResumeEndsThePauseAndWhatItStillWaitedOn"]	300

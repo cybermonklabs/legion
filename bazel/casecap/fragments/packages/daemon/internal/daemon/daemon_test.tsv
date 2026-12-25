@@ -79,7 +79,6 @@
 ["TestACancelledReleaseResumesEachClaimByItsToken"]	120
 ["TestACancelledReleaseResumesTheRetrosAgentWhetherOrNotItDroppedAWakeOfIt"]	120
 ["TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted"]	120
-["TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished"]	120
 ["TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds"]	120
 ["TestACatchUpLeavesOutWhatAQueuedStartClaims"]	120
 ["TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven"]	120
@@ -202,7 +201,6 @@
 ["TestAFailedChunkKeepsTheChunksReadBeforeIt"]	120
 ["TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait"]	120
 ["TestAFailedFallbackApplyRemainsOwed"]	120
-["TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery"]	120
 ["TestAFailedMintStopsTheRead"]	120
 ["TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable"]	120
 ["TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline"]	120
@@ -273,9 +271,7 @@
 ["TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow"]	120
 ["TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries"]	120
 ["TestAHookPromptReachesTheClaimItNames"]	120
-["TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"]	120
-["TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt"]	120
 ["TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded"]	120
 ["TestAKeptDecisionToldInALateTurnIsToldOnce"]	120
 ["TestAKeptFactAndARecorderSerializeOnThePullRequest"]	120
@@ -390,13 +386,11 @@
 ["TestAMergersReportRecoversADroppedMergeDelivery"]	120
 ["TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead"]	120
 ["TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead"]	120
-["TestAMessageRowAPostTriedIsNoOpenWindow"]	120
 ["TestAMissingPullRequestIsOfTheCompletingTask"]	120
 ["TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer"]	120
 ["TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows"]	120
 ["TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplaced"]	120
 ["TestANameGivenToANewSessionStartsAsAFreshAgent"]	120
-["TestANewFormReportOnAnotherProjectsLaneChangesNothing"]	120
 ["TestANewerPhaseEntryIsDeliveredAfterACompletedTask"]	120
 ["TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep"]	120
 ["TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotRun"]	120
@@ -415,19 +409,13 @@
 ["TestANoReaderReadOfAPodAStopCoversSaysNoConfirmationLetsItGo"]	120
 ["TestANotInstalledRepositoryIsReadAgainAtTheNextPreparation"]	120
 ["TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug"]	120
-["TestANoticeItsArchitectsSessionDidNotConfirmIsQueuedAgainOnTheReholdSchedule"]	120
 ["TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree"]	120
 ["TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone"]	120
 ["TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad"]	120
 ["TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered"]	120
 ["TestANoticeOfAnotherKindPublishesWithNoIssueRead"]	120
-["TestANoticeTheListenerCouldNotForwardIsQueuedAgain"]	120
 ["TestANoticeThePauseHeldWakesItsArchitectWithThatPause"]	120
-["TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule"]	120
-["TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued"]	120
-["TestANoticeWaitsForAnArchitectWhoseStartIsQueued"]	120
 ["TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads"]	120
-["TestANoticeWrittenAfterTheRelaunchIsNotHeldBehindAWaitingCopy"]	120
 ["TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted"]	120
 ["TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks"]	120
 ["TestANumberedStepStartsOnItsOwnClaimAndSession"]	120
@@ -548,9 +536,6 @@
 ["TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAgain"]	120
 ["TestAReadmissionsStartAttemptedThreeTimesLaunchesItsClaimOnce"]	120
 ["TestAReadmittedArchitectIsNotSentTheUnconfirmedTaskOfTheRunBefore"]	120
-["TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt"]	120
-["TestAReadyArchitectReleasesOnlyItsOwnNotices"]	120
-["TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute"]	120
 ["TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored"]	120
 ["TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound"]	120
 ["TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure"]	120
@@ -588,7 +573,6 @@
 ["TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart"]	120
 ["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
-["TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded"]	120
 ["TestARejectedCheckerWakeClosesOnlyItsOwnUnfinishedResume"]	120
 ["TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt"]	120
 ["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
@@ -615,12 +599,6 @@
 ["TestAReplayOfAMoveALevelReadPassedStopsNothing"]	120
 ["TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing"]	120
 ["TestAReplayWaitsForTheReleaseOfAHeldRow"]	120
-["TestAReportOfAPublishMadeBeforeARestartIsHeldAgain"]	120
-["TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError"]	120
-["TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention"]	120
-["TestAReportOfTheExecutorsOwnPublishIsQueuedAgain"]	120
-["TestAReportOnTheLaneOfARoleNamedLikeAnArchitectChangesNothing"]	120
-["TestAReportThatIsNotAFailedNoticeForwardChangesNothing"]	120
 ["TestARepositoryCorrectionMovesEachTasksPullRequest"]	120
 ["TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswers"]	120
 ["TestARepositoryRecoveryLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead"]	120
@@ -651,7 +629,6 @@
 ["TestARetiredClaimsVisibilityReadIsRefusedHeldOrEvicted"]	120
 ["TestARetriedAgentCarriesItsNews"]	120
 ["TestARetriedReviewerOfANextChangeFailsAsOnMain"]	120
-["TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry"]	120
 ["TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid"]	120
 ["TestARetroAfterTheLingerReopensAndClosesTheTree"]	120
 ["TestARetroStartReachesTheImplementerWhileTheIssueVerifies"]	120
@@ -718,7 +695,6 @@
 ["TestARoundsReadOfTheToldWorkAfterALaunchsSilentFailedReadIsSilent"]	120
 ["TestARoundsRecordOfAReplacementByIssueReadsAStopThatCommittedAfterItsLastReading"]	120
 ["TestARouteWritesEventTakesItsAskerAgainstScratchDispatch"]	120
-["TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused"]	120
 ["TestARowOfATesterStepReachesItsAgent"]	120
 ["TestARowTheProjectReleaseHoldsSpendsNoAttempt"]	120
 ["TestARowTheWorkflowNoLongerOwesEndsItsOwnHold"]	120
@@ -743,7 +719,6 @@
 ["TestASettlementOfANewerHeadMovesTheRecord"]	120
 ["TestASlotWaitOutdatesAStandingDecline"]	120
 ["TestASlowLogReadDoesNotStarveTheReconcile"]	120
-["TestASpecDecisionNobodyInItsTreeHearsGoesToTheController"]	120
 ["TestASpecDecisionThatNamesNoPersonIsNotRelayed"]	120
 ["TestAStaleHandOverRowLeavesANewerLingersFence"]	120
 ["TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain"]	120
@@ -799,7 +774,6 @@
 ["TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree"]	120
 ["TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce"]	120
 ["TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan"]	120
-["TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce"]	120
 ["TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole"]	120
 ["TestASubArchitectsCatchUpGoesToItAlone"]	120
 ["TestASubArchitectsStartIsQueuedForItsAcceptingChild"]	120
@@ -1142,7 +1116,6 @@
 ["TestOutboxLeaseLetsOnlyOneRunnerExecuteDueRow"]	120
 ["TestOutboxLingerAppliesExpirationAndReturnsHandlerFailure"]	120
 ["TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch"]	120
-["TestOutboxNoticeReturnsPublisherFailure"]	120
 ["TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake"]	120
 ["TestOutboxRoleMessageToAReleasedRoleReadsItsResumeFirst"]	120
 ["TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession"]	120
@@ -1174,7 +1147,6 @@
 ["TestPodUpdateAskForARoundTheClaimLeftPublishesNothing"]	120
 ["TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure"]	120
 ["TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound"]	120
-["TestPodUpdateAskNobodyHoldsFinishesTheRow"]	120
 ["TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce"]	120
 ["TestPodUpdateAskWakesNoReleasedPod"]	120
 ["TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued"]	120
@@ -1509,7 +1481,6 @@
 ["TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun"]	120
 ["TestTheGitOriginsBundleIsABundleOfCertificates"]	120
 ["TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsNarrowed"]	120
-["TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage"]	120
 ["TestTheIdlePassReadsThePauseOncePerIssue"]	120
 ["TestTheIdleReleaseCheckSendsTheMergedHeadsTheRecordNames"]	120
 ["TestTheIdleReleaseLetsAPodAPauseStoppedARoleInOnTheSquashMergedHeadGo"]	120
@@ -1617,7 +1588,6 @@
 ["TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns"]	120
 ["TestTheRoundReplacesThePodThroughAClaimWhoseLaunchWaitsOnIt"]	120
 ["TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute"]	120
-["TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment"]	120
 ["TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause"]	120
 ["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]	120
 ["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120
@@ -1694,7 +1664,6 @@
 ["TestUnderOneAppForBothRolesOnlyAPersonsWriteAccessDecides"]	120
 ["TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact"]	120
 ["TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim"]	120
-["TestWhenACopyIsDueAtOnce"]	120
 ["TestWithNoPacingTheBootWaveGoesOutInOneTick"]	120
 ["TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick"]	120
 ["TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft"]	120

@@ -13,6 +13,8 @@ go_library(
 
 go_test(
     name = "notice_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "carrier_test.go",
         "controller_holder_test.go",
