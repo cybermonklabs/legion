@@ -534,24 +534,51 @@ func TestAStatementACancelRequestEndsIsHandedBack(t *testing.T) {
 	}
 }
 
-// A tree that holds a lock conflict beside a data or an integrity error is poison, not a conflict:
-// Postgres refuses that write on every delivery, so the message applied alone is parked, although
-// a deadlock of the same apply stands in front of the refusal. Mutant: a conflict anywhere in the
-// tree read as a lock conflict, whatever else it holds (the message is handed back; fails).
-func TestAnIntegrityErrorBesideALockConflictIsParkedPoison(t *testing.T) {
+// The error that ended an apply decides it, not another the tree holds from an earlier statement
+// the handler recovered from. A current integrity error (23505) with a recovered deadlock kept as
+// context is poison: Postgres refuses that write on every delivery, so the message applied alone is
+// parked, although the tree also holds a conflict. Mutant: a conflict anywhere in the tree read as
+// a lock conflict, whatever ended the apply (the message is handed back; fails).
+func TestACurrentIntegrityErrorBesideARecoveredConflictIsParkedPoison(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	deadlock := &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "deadlock detected"}
+	recovered := &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "an earlier deadlock the handler recovered from"}
 	registry := NewRegistry(failingFirst("ci_fake_integrity", &handlerCalls{}, func(ctx context.Context, tx pgx.Tx) error {
-		return errors.Join(deadlock, raising("23505")(ctx, tx))
+		return errors.Join(raising("23505")(ctx, tx), fmt.Errorf("recovered earlier: %w", recovered))
 	}))
 	result, err := applyAlone(t, pool, registry, deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-integrity", `{}`))
 	if err != nil || result.Parked != ParkedPoison || result.Outcome != Acknowledge {
-		t.Errorf("the apply alone whose handler joined a deadlock in front of a 23505 = %+v, %v; want it parked poison and acknowledged",
+		t.Errorf("the apply alone whose current error is a 23505, with a recovered deadlock = %+v, %v; want it parked poison and acknowledged",
 			result, err)
 	}
 	if row, ok := readParked(t, pool, applyEpoch, 1); !ok || row.reason != ParkedPoison || !strings.Contains(row.errText, "23505") {
 		t.Errorf("the parked row = %+v (held %t), want poison with the 23505 in its error", row, ok)
+	}
+}
+
+// The mirror: a current deadlock with a recovered integrity error kept as context is handed back,
+// since the error that ended the apply is the conflict and the 23505 says nothing about this
+// delivery. Mutant: an integrity error anywhere in the tree parks it, whatever ended the apply (the
+// message is parked poison; fails).
+func TestACurrentConflictBesideARecoveredIntegrityErrorIsHandedBack(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	recovered := &pgconn.PgError{Severity: "ERROR", Code: "23505", Message: "an earlier unique violation the handler recovered from"}
+	registry := NewRegistry(failingFirst("ci_fake_current_conflict", &handlerCalls{}, func(ctx context.Context, tx pgx.Tx) error {
+		return errors.Join(raising("40P01")(ctx, tx), fmt.Errorf("recovered earlier: %w", recovered))
+	}))
+	raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-current-conflict", `{}`)
+	result, err := applyAlone(t, pool, registry, raw)
+	if !store.ReadSQLState(err).Is("40P01") || result.Parked != "" {
+		t.Errorf("the apply alone whose current error is a deadlock, with a recovered 23505 = %+v, %v; want SQLSTATE 40P01 returned and nothing parked",
+			result, err)
+	}
+	if row, ok := readParked(t, pool, applyEpoch, 1); ok {
+		t.Errorf("the message whose current error is a deadlock is parked: %+v", row)
+	}
+	result, err = applyAlone(t, pool, registry, raw)
+	if err != nil || result.Parked != "" || result.Outcome != Acknowledge || len(result.Applied) != 1 {
+		t.Errorf("the message delivered again and applied alone = %+v, %v; want it applied and acknowledged", result, err)
 	}
 }
 
