@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -270,12 +271,28 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 
 func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T) {
 	t.Parallel()
+	t.Run("its input passes after the upgrade", func(t *testing.T) {
+		t.Parallel()
+		begunTaskStops(t, false)
+	})
+	t.Run("its input passed before the upgrade", func(t *testing.T) {
+		t.Parallel()
+		begunTaskStops(t, true)
+	})
+}
+
+func begunTaskStops(t *testing.T, inputPassed bool) {
 	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	dsn := testdb.Database(t, "legion_v34_stopped_join")
+	name := "legion_v34_stopped_join"
+	inputState := record.TaskRunning
+	if inputPassed {
+		name, inputState = name+"_passed", record.TaskDone
+	}
+	dsn := testdb.Database(t, name)
 	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
@@ -319,7 +336,7 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-doc", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: time.Now().UTC()}
 		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Port one part.", State: record.TaskRunning,
+			{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Port one part.", State: inputState,
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 			{Issue: key, Generation: 1, PlanVersion: 1, Task: "d", BlockText: "Review the port.", Needs: []string{"a"}, State: record.TaskRunning,
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
@@ -375,6 +392,38 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 	t.Logf("task d after boot 1: %q; its starts written: %q", dRow(), textRows(t, pool,
 		`select payload::text from outbox_written where issue = $1 and kind = 'supervise' and payload->>'planTask' = 'd' order by id`, key))
 
+	if !inputPassed {
+		passInput(t, ctx, pool, records, cfg, key)
+	}
+	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
+		t.Fatalf("task d stands %q once its input a passed, want stopped: nobody joined a into its branch, and no step of it before step 1 does", got)
+	}
+	if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
+		t.Fatalf("the task-stopped notices queued once a passed = %d, want one", len(stopped))
+	}
+	for boot := 2; boot <= 3; boot++ {
+		d := startDaemon(t, cfg, o)
+		booted(boot)
+		testwait.Eventually(t, "the architect to receive the stop of task d", func() bool { return received() > 0 })
+		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+"'s outbox to hold no notice of "+key, func() bool {
+			return len(textRows(t, pool, `select id::text from outbox where issue = $1 and kind = 'notice'`, key)) == 0
+		})
+		d.stop()
+		rebindHeldPorts(t, &cfg)
+		if n := received(); n != 1 {
+			t.Fatalf("the architect received the stop of task d %d times after boot %d, want once", n, boot)
+		}
+		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
+			t.Fatalf("the task-stopped notices queued after boot %d = %d, want still one", boot, len(stopped))
+		}
+		if launched := launchesOf(rt, reviewer); len(launched) != 0 {
+			t.Fatalf("boot %d launched d's reviewer %d times, want none", boot, len(launched))
+		}
+	}
+}
+
+func passInput(t *testing.T, ctx context.Context, pool *store.Pool, records *record.Postgres, cfg config.Config, key string) {
+	t.Helper()
 	const head = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
 	var inspector claim.Token
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -412,31 +461,8 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 	engine := workflow.New(records, engineCfg, quietLogger(), workflowtest.Core)
 	applyFact(t, pool, "github", "review:"+key+":a", intake.PullRequestReview{Repo: startedAgainRepo, Number: 46, State: "approved",
 		CommitID: head, HeadSHA: head, Author: reviewApp, Body: "Approved.", Submitted: &record.SubmittedReview{Claim: inspector, Head: head}}, engine)
-	t.Logf("after a's approval: a %q, d %q", textRows(t, pool, `select row(state, running_kind, position, passed_head)::text
-		from plan_tasks where issue = $1 and generation = 1 and task = 'a'`, key), dRow())
-	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
-		t.Fatalf("task d stands %q once its input a passed, want stopped: nobody joined a into its branch, and no step of it before step 1 does", got)
-	}
-	if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
-		t.Fatalf("the task-stopped notices queued once a passed = %d, want one", len(stopped))
-	}
-	for boot := 2; boot <= 3; boot++ {
-		d := startDaemon(t, cfg, o)
-		booted(boot)
-		testwait.Eventually(t, "the architect to receive the stop of task d", func() bool { return received() > 0 })
-		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+"'s outbox to hold no notice of "+key, func() bool {
-			return len(textRows(t, pool, `select id::text from outbox where issue = $1 and kind = 'notice'`, key)) == 0
-		})
-		d.stop()
-		rebindHeldPorts(t, &cfg)
-		if n := received(); n != 1 {
-			t.Fatalf("the architect received the stop of task d %d times after boot %d, want once", n, boot)
-		}
-		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
-			t.Fatalf("the task-stopped notices queued after boot %d = %d, want still one", boot, len(stopped))
-		}
-		if launched := launchesOf(rt, reviewer); len(launched) != 0 {
-			t.Fatalf("boot %d launched d's reviewer %d times, want none", boot, len(launched))
-		}
+	if got := textRows(t, pool, `select row(state, running_kind, position, passed_head)::text from plan_tasks
+		where issue = $1 and generation = 1 and task = 'a'`, key); len(got) != 1 || strings.HasPrefix(got[0], "(running,") {
+		t.Fatalf("task a stands %q after its approval, want its last step passed", got)
 	}
 }
