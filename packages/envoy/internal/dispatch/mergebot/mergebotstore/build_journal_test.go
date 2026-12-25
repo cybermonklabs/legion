@@ -102,3 +102,33 @@ func TestBuildJournalKeepsEachEventInOrder(t *testing.T) {
 		t.Fatal("the journal let a row be deleted")
 	}
 }
+
+func TestBuildJournalWritesAWatchVersionOncePerStream(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	event := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildWorkerWatch,
+		Job: "mbb-1-plan", Worker: "west", WatchResource: mergebot.BuildWatchPods,
+		Watch: &mergebot.BuildWatchBatch{Version: "version-7"}}
+	other := event
+	other.Worker = "central"
+	next := event
+	next.Watch = &mergebot.BuildWatchBatch{Version: "version-8"}
+	snapshot := event
+	snapshot.Watch = &mergebot.BuildWatchBatch{Version: "version-7", Snapshot: true}
+	pod := event
+	pod.UID = "pod-1"
+	for _, row := range []mergebot.BuildEvent{event, event, other, next, snapshot, snapshot, pod, pod} {
+		if err := s.AppendBuildEvent(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.BuildEvents(ctx, event.Repo, event.Staging, event.Push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 || got[0].Worker != "west" || got[1].Worker != "central" || got[2].Watch.Version != "version-8" ||
+		!got[3].Watch.Snapshot || got[4].UID != "pod-1" {
+		t.Fatalf("watch journal has %+v, want one observation for each worker and cursor", got)
+	}
+}

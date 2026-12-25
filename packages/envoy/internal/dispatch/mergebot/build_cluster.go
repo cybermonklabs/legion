@@ -96,8 +96,9 @@ type BuildWatchObject struct {
 // BuildWatchBatch couples a cursor with the objects that must be recorded before it advances.
 // A list returns a snapshot. A watch returns a single object or a bookmark.
 type BuildWatchBatch struct {
-	Version string             `json:"version"`
-	Objects []BuildWatchObject `json:"objects,omitempty"`
+	Version  string             `json:"version"`
+	Snapshot bool               `json:"snapshot,omitempty"`
+	Objects  []BuildWatchObject `json:"objects,omitempty"`
 }
 
 // BuildWatchSource opens token-filtered worker API streams.

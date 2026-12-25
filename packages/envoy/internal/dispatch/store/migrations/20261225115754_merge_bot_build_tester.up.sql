@@ -24,6 +24,12 @@ create table merge_bot_build_journal (
 
 create index merge_bot_build_journal_run on merge_bot_build_journal (repo, staging, push, id);
 create index merge_bot_build_journal_job on merge_bot_build_journal (repo, job, id);
+-- A replay may repeat an insert whose commit reached PostgreSQL before its reply was lost.
+-- A list and a streamed event can share a resourceVersion and carry different observations.
+create unique index merge_bot_build_journal_watch_cursor on merge_bot_build_journal (
+    repo, staging, push, job, (payload->>'Worker'), (payload->>'WatchResource'),
+    (payload#>>'{Watch,version}'), (coalesce(payload#>>'{Watch,snapshot}', 'false')), (coalesce(payload->>'UID', ''))
+) where kind = 'worker_watch';
 
 -- Each row is written once: an update or a delete of a journal row is refused.
 create function merge_bot_build_journal_append_only() returns trigger language plpgsql as $$

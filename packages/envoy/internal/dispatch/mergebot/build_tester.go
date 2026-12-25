@@ -127,11 +127,11 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	run := foldBuildEvents(events)
 	if run.lost != "" {
-		return BuildRead{State: BuildNoResult, Reason: run.lost}, nil
+		return t.abandon(ctx, s, push.N, append([]*buildJobState{run.plan()}, run.parts()...), run.lost)
 	}
 	plan := run.plan()
 	if plan == nil {
-		if err := t.launch(ctx, s, push.N, buildJobRequest{Role: BuildRolePlan, Arch: "amd64"}, now); err != nil {
+		if _, err := t.launch(ctx, s, push.N, buildJobRequest{Role: BuildRolePlan, Arch: "amd64"}, now); err != nil {
 			return BuildRead{}, err
 		}
 		return BuildRead{Moved: true}, nil
@@ -200,8 +200,12 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		for _, part := range p.Parts {
 			req := buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: plan.name,
 				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
-			if err := t.launch(ctx, s, push.N, req, now); err != nil {
+			proceed, err := t.launch(ctx, s, push.N, req, now)
+			if err != nil {
 				return BuildRead{}, err
+			}
+			if !proceed {
+				break
 			}
 		}
 		return BuildRead{Moved: true}, nil
@@ -259,25 +263,25 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	return BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded}, nil
 }
 
-func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req buildJobRequest, now time.Time) error {
+func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req buildJobRequest, now time.Time) (bool, error) {
 	var stem string
 	var err error
 	switch {
 	case req.Role == BuildRolePlan:
 		if stem, err = buildJobStem(buildRunKeyPrefix(req.Arch), s, push); err != nil {
-			return err
+			return false, err
 		}
 		req.Name = stem + "-plan"
 	case req.Arch == BuildArchKata:
 		if stem, err = buildJobStem(buildRunKeyPrefix(req.Arch), s, push); err != nil {
-			return err
+			return false, err
 		}
 		req.Name = stem + fmt.Sprintf("-p%d", req.Part)
 	default:
 		req.Name = strings.TrimSuffix(req.PlanJob, "-plan") + fmt.Sprintf("-p%d", req.Part)
 	}
 	if req.Token, err = newBuildToken(); err != nil {
-		return err
+		return false, err
 	}
 	req.Commit, req.Base = s.SHA, s.BaseSHA
 	if req.Parts == 0 {
@@ -285,31 +289,37 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req build
 	}
 	job, err := t.Settings.renderJob(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}); err != nil {
-		return err
+		return false, err
 	}
 	if t.Watcher != nil {
 		attempt := t.startWorkerWatches(ctx, s, push, &buildJobState{name: req.Name, token: req.Token}, now)
 		select {
 		case <-attempt.ready:
+			if attempt.initialErr != nil {
+				attempt.cancel()
+				return false, t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: req.Name,
+					Reason: "cannot submit without a durable worker watch baseline: " + attempt.initialErr.Error(), At: now})
+			}
 		case <-ctx.Done():
-			return ctx.Err()
+			attempt.cancel()
+			return false, ctx.Err()
 		}
 	}
 	name, uid, err := t.Manager.CreateJob(ctx, job)
 	switch {
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
-		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
+		return true, t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
 	case err == nil || errors.Is(err, ErrBuildNoAnswer):
 		reason := "the create got no answer"
 		if err == nil {
 			reason = fmt.Sprintf("the create's answer gave name %q and UID %q, not a name of prefix %s- and a UID", name, uid, req.Name)
 		}
-		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobUnknown, Job: req.Name, Reason: reason, At: now})
+		return false, t.append(ctx, s, push, BuildEvent{Kind: BuildJobUnknown, Job: req.Name, Reason: reason, At: now})
 	default:
-		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: req.Name, Reason: "the manager refused the create: " + err.Error(), At: now})
+		return false, t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: req.Name, Reason: "the manager refused the create: " + err.Error(), At: now})
 	}
 }
 
@@ -357,11 +367,15 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 	}
 	seen[j.name] = job
 	moved := false
-	if !j.admitted {
-		w, found, err := t.Manager.Workload(ctx, j.uid)
-		if err != nil {
-			return false, err
+	w, found, err := t.Manager.Workload(ctx, j.uid)
+	if err != nil {
+		return false, err
+	}
+	if j.admitted {
+		if !found || !w.Admitted || w.Cluster != j.worker || !w.AdmittedAt.Equal(j.admittedAt) {
+			return lose("the manager Workload's admission changed")
 		}
+	} else {
 		if !found || !w.Admitted {
 			if now.Sub(j.createdAt) > t.Settings.AdmitLimit {
 				if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
@@ -373,7 +387,7 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		}
 		at := w.AdmittedAt
 		if at.IsZero() {
-			at = now
+			return lose("the manager Workload gives no admission timestamp")
 		}
 		if at.Sub(j.createdAt) > t.Settings.AdmitLimit {
 			if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
@@ -517,7 +531,7 @@ func (t *BuildTester) lose(ctx context.Context, s Staging, push int, jobs []*bui
 
 func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*buildJobState, reason string) (BuildRead, error) {
 	for _, j := range jobs {
-		if !j.created || j.unknown || j.deleted {
+		if j == nil || !j.created || j.unknown || j.deleted {
 			continue
 		}
 		job, found, err := t.Manager.GetJob(ctx, j.jobName)

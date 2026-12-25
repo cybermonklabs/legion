@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -65,9 +66,10 @@ type buildWatchRun struct {
 }
 
 type buildWatchAttempt struct {
-	cancel  context.CancelFunc
-	ready   chan struct{}
-	started time.Time
+	cancel     context.CancelFunc
+	ready      chan struct{}
+	initialErr error
+	started    time.Time
 }
 
 func (t *BuildTester) startWorkerWatches(ctx context.Context, s Staging, push int, job *buildJobState, now time.Time) *buildWatchAttempt {
@@ -95,7 +97,11 @@ func (t *BuildTester) startWorkerWatches(ctx context.Context, s Staging, push in
 	if job.admitted {
 		clusters = []string{job.worker}
 	}
+	if len(clusters) == 0 {
+		attempt.initialErr = errors.New("no worker endpoints are configured")
+	}
 	var initial, streams sync.WaitGroup
+	var firstInitialError sync.Once
 	for _, cluster := range clusters {
 		for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
 			query := BuildWatchQuery{Cluster: cluster, Resource: resource, Label: t.Settings.TokenLabel, Token: job.token}
@@ -104,7 +110,17 @@ func (t *BuildTester) startWorkerWatches(ctx context.Context, s Staging, push in
 			streams.Add(1)
 			go func() {
 				defer streams.Done()
-				t.watchWorkerStream(watchCtx, s, push, job.name, query, state, sync.OnceFunc(initial.Done))
+				var initialReport sync.Once
+				t.watchWorkerStream(watchCtx, s, push, job.name, query, state, func(err error) {
+					initialReport.Do(func() {
+						if err != nil {
+							firstInitialError.Do(func() {
+								attempt.initialErr = fmt.Errorf("%s %s: %w", cluster, resource, err)
+							})
+						}
+						initial.Done()
+					})
+				})
 			}()
 		}
 	}
@@ -135,9 +151,10 @@ func (t *BuildTester) stopWorkerWatches(s Staging, push int) {
 	delete(t.watches, key)
 }
 
-func (t *BuildTester) watchWorkerStream(ctx context.Context, s Staging, push int, job string, query BuildWatchQuery, state buildWatchState, ready func()) {
-	defer ready()
+func (t *BuildTester) watchWorkerStream(ctx context.Context, s Staging, push int, job string, query BuildWatchQuery, state buildWatchState, ready func(error)) {
+	defer func() { ready(ctx.Err()) }()
 	state.seen = maps.Clone(state.seen)
+	recoverCursor := false
 	persist := func(batch BuildWatchBatch, snapshot bool) error {
 		if batch.Version == "" {
 			return errors.New("build service: worker watch returned no resourceVersion")
@@ -159,8 +176,13 @@ func (t *BuildTester) watchWorkerStream(ctx context.Context, s Staging, push int
 			return nil
 		}
 		batch.Objects = objects
-		if err := t.append(ctx, s, push, BuildEvent{Kind: BuildWorkerWatch, Job: job, Worker: query.Cluster,
-			WatchResource: query.Resource, Watch: &batch}); err != nil {
+		batch.Snapshot = snapshot
+		event := BuildEvent{Kind: BuildWorkerWatch, Job: job, Worker: query.Cluster, WatchResource: query.Resource, Watch: &batch}
+		if !snapshot && len(objects) == 1 {
+			event.UID = objects[0].uid(query.Resource)
+		}
+		if err := t.append(ctx, s, push, event); err != nil {
+			recoverCursor = true
 			return err
 		}
 		if state.seen == nil {
@@ -174,12 +196,29 @@ func (t *BuildTester) watchWorkerStream(ctx context.Context, s Staging, push int
 	}
 
 	for ctx.Err() == nil {
+		if recoverCursor {
+			events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push)
+			if err != nil {
+				if !waitWorkerWatchRetry(ctx) {
+					return
+				}
+				continue
+			}
+			state = buildWatchState{}
+			for _, e := range events {
+				if e.Kind == BuildWorkerWatch && e.Watch != nil && e.Job == job &&
+					e.Worker == query.Cluster && e.WatchResource == query.Resource {
+					state.record(query.Resource, *e.Watch)
+				}
+			}
+			recoverCursor = false
+		}
 		if state.cursor == "" {
 			batch, err := t.Watcher.ListWatch(ctx, query)
 			if err == nil {
 				err = persist(batch, true)
 			}
-			ready()
+			ready(err)
 			if err != nil {
 				t.log().Debug("merge bot: could not list worker objects", "worker", query.Cluster, "resource", query.Resource, "error", err)
 				if !waitWorkerWatchRetry(ctx) {
@@ -188,7 +227,7 @@ func (t *BuildTester) watchWorkerStream(ctx context.Context, s Staging, push int
 				continue
 			}
 		}
-		ready()
+		ready(nil)
 		err := t.Watcher.Watch(ctx, query, state.cursor, func(batch BuildWatchBatch) error {
 			return persist(batch, false)
 		})

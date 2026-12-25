@@ -29,7 +29,10 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	if e.Staging != uuid.Nil {
 		staging, push = &e.Staging, &e.Push
 	}
-	_, err = s.pool.Exec(ctx, `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)`,
+	_, err = s.pool.Exec(ctx, `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)
+on conflict (repo, staging, push, job, (payload->>'Worker'), (payload->>'WatchResource'),
+ (payload#>>'{Watch,version}'), (coalesce(payload#>>'{Watch,snapshot}', 'false')), (coalesce(payload->>'UID', '')))
+where kind = 'worker_watch' do nothing`,
 		e.Repo, staging, push, e.Kind, e.Job, payload)
 	return err
 }

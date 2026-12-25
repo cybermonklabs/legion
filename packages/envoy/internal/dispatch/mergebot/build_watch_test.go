@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -24,6 +25,99 @@ func TestMergeBotBuildWatchRecordsDeletedPart(t *testing.T) {
 	r.removeWorkerObjects(part)
 	r.completeManagerJob(part)
 
+	r.wantPassed(part, pod)
+}
+
+func TestMergeBotBuildWatchRefusesChangedAdmission(t *testing.T) {
+	for _, worker := range []string{rigSecondWorker, rigWorker} {
+		t.Run(worker, func(t *testing.T) {
+			r := newBuildWatchRig(t)
+			part := r.toWatchedPart(rigWorker)
+			pod := r.publish(part, r.partObjects(1, 0, nil))
+			r.stream(part, BuildWatchJobs, "list-jobs-1").deliver(t, part.terminalJobBatch("job/terminal"))
+			r.stream(part, BuildWatchPods, "list-pods-1").deliver(t, part.podBatch("pod/terminal", pod))
+			if got := r.read(); got.State != BuildPending {
+				t.Fatalf("before re-admission: %+v, want pending", got)
+			}
+			r.mgr.edit(part.job.Name, func(j *fakeBuildJob) {
+				j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now.Add(time.Second), Cluster: worker}
+				j.job.Complete = true
+			})
+			wantNoResult(t, r.read(), "admission changed")
+		})
+	}
+}
+
+type watchFaultJournal struct {
+	BuildJournal
+	appendEvent func(context.Context, BuildEvent) error
+}
+
+func (j watchFaultJournal) AppendBuildEvent(ctx context.Context, event BuildEvent) error {
+	return j.appendEvent(ctx, event)
+}
+
+func TestMergeBotBuildWatchRequiresDurableBaseline(t *testing.T) {
+	for _, step := range []string{"list", "journal"} {
+		t.Run(step, func(t *testing.T) {
+			r := newBuildWatchRig(t)
+			defer r.tester.stopWorkerWatches(r.s, r.push.N)
+			unavailable := errors.New("the Pod watch baseline is unavailable")
+			if step == "list" {
+				r.watch.listError = func(q BuildWatchQuery) error {
+					if q.Cluster == rigSecondWorker && q.Resource == BuildWatchPods {
+						return unavailable
+					}
+					return nil
+				}
+			} else {
+				r.tester.Journal = watchFaultJournal{BuildJournal: r.jr, appendEvent: func(ctx context.Context, e BuildEvent) error {
+					if e.Kind == BuildWorkerWatch && e.Worker == rigSecondWorker && e.WatchResource == BuildWatchPods {
+						return unavailable
+					}
+					return r.jr.AppendBuildEvent(ctx, e)
+				}}
+			}
+			r.read()
+			r.mgr.mu.Lock()
+			defer r.mgr.mu.Unlock()
+			if len(r.mgr.creates) != 0 {
+				t.Fatalf("manager creates %v after %s failed, want none before a durable baseline", r.mgr.creates, step)
+			}
+		})
+	}
+}
+
+func TestMergeBotBuildWatchRecoversCommittedCursorAfterLostReply(t *testing.T) {
+	r := newBuildWatchRig(t)
+	part := r.toWatchedPart(rigWorker)
+	r.stream(part, BuildWatchJobs, "list-jobs-1").deliver(t, part.terminalJobBatch("job/terminal"))
+	first := r.stream(part, BuildWatchPods, "list-pods-1")
+	pod := r.publish(part, r.partObjects(1, 0, nil))
+	terminal := part.podBatch("pod/committed", pod)
+	lostReply := errors.New("journal committed but the reply was lost")
+	var once sync.Once
+	r.tester.Journal = watchFaultJournal{BuildJournal: r.jr, appendEvent: func(ctx context.Context, e BuildEvent) error {
+		err := r.jr.AppendBuildEvent(ctx, e)
+		if err == nil && e.Kind == BuildWorkerWatch && e.Watch != nil && e.Watch.Version == terminal.Version {
+			once.Do(func() { err = lostReply })
+		}
+		return err
+	}}
+	ack := make(chan error, 1)
+	first.send(t, buildWatchInput{batch: terminal, ack: ack})
+	select {
+	case err := <-ack:
+		if !errors.Is(err, lostReply) {
+			t.Fatalf("terminal insert returned %v, want the lost reply", err)
+		}
+	case <-r.ctx.Done():
+		t.Fatal("waiting for the terminal insert")
+	}
+	resumed := r.stream(part, BuildWatchPods, terminal.Version)
+	resumed.deliver(t, terminal)
+	r.wantOneRecordedPodVersion(part, terminal)
+	r.completeManagerJob(part)
 	r.wantPassed(part, pod)
 }
 
@@ -328,11 +422,12 @@ func (r *buildWatchRig) wantOneRecordedPodVersion(part watchedBuildAttempt, batc
 }
 
 type fakeBuildWatchSource struct {
-	ctx     context.Context
-	manager *fakeManager
-	mu      sync.Mutex
-	lists   map[BuildWatchQuery][]int
-	starts  map[BuildWatchQuery]chan *buildWatchStream
+	ctx       context.Context
+	manager   *fakeManager
+	mu        sync.Mutex
+	lists     map[BuildWatchQuery][]int
+	starts    map[BuildWatchQuery]chan *buildWatchStream
+	listError func(BuildWatchQuery) error
 }
 
 func (w *fakeBuildWatchSource) Clusters() []string { return []string{rigWorker, rigSecondWorker} }
@@ -344,6 +439,11 @@ func (w *fakeBuildWatchSource) ListWatch(_ context.Context, query BuildWatchQuer
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lists[query] = append(w.lists[query], creates)
+	if w.listError != nil {
+		if err := w.listError(query); err != nil {
+			return BuildWatchBatch{}, err
+		}
+	}
 	return BuildWatchBatch{Version: fmt.Sprintf("list-%s-%d", query.Resource, len(w.lists[query]))}, nil
 }
 
