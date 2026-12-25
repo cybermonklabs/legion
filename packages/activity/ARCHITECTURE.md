@@ -46,6 +46,7 @@ They get no read model, sources or store, because a read on the main event loop 
 A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
 One writer publishes a generation only after its core and surface updates succeed.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
+The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
 Every read-model connection waits up to 5 s for a lock.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
