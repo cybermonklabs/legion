@@ -142,6 +142,8 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			variant: "issue-pull-request-attribution-changed", fields: []string{"Seq"}, diverge: seqAlone},
 		{name: "deploy.recorded", eventType: "deploy.recorded", want: "DispatchResultChanged", variant: "deploy-recorded",
 			fields: []string{"Seq"}, diverge: seqAlone},
+		{name: "test_report.recorded", eventType: "test_report.recorded", want: "DispatchResultChanged",
+			pair: testReportPair, fields: []string{"Seq"}, diverge: seqAlone},
 	}
 
 	for _, typ := range dispatchFactTypes {

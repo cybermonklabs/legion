@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testreportwire",
+    srcs = ["wire.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/testreportwire",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

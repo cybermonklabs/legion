@@ -92,6 +92,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		})
 	}
 	sessionMoves := func(ctx context.Context, tx pgx.Tx) error { return lockSessionMoves(ctx, tx, "ses_lock_waits") }
+	testReports := func(ctx context.Context, tx pgx.Tx) error { return lockTestReportRepository(ctx, tx, "acme/widgets") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
@@ -99,6 +100,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksAlone)},
 		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksBesideTheInbox)},
+		{Name: "a repository's test reports (lockTestReportRepository)", Hold: testReports, Wait: testReports},
 		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
 		{Name: "a stop's withdrawn messages (lockWithdrawnMessages)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},

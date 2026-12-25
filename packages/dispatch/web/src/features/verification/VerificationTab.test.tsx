@@ -829,6 +829,162 @@ test("a check the server gives no ci reads as an ordinary check", async () => {
   expect(screen.queryByTestId("verification-check-ci-unproved")).toBeNull();
 });
 
+test("a test report names its run, attempt and tests without inferring a pass", async () => {
+  const runUrl = "https://github.com/acme/widgets/actions/runs/720/attempts/2";
+  const entry = check("c-report", [result({ not_counted: "CI declares this check" })], {
+    pass_stands: { answer: "no" },
+    version: 18,
+  });
+  const { getIssueResults, view } = renderTab(verification, [
+    {
+      ...entry,
+      report: {
+        run_id: 720,
+        run_attempt: 2,
+        run_kind: "pull_request",
+        run_url: runUrl,
+        tests: [
+          { test_id: "//widgets:unit", outcome: "fail", revision: 17, freshness: "stale" },
+          { test_id: "//widgets:smoke", outcome: "pass", revision: 18, freshness: "fresh" },
+        ],
+        reason: "",
+      },
+    } satisfies CheckBlock,
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const card = await screen.findByTestId("verification-check");
+  expect(card.getAttribute("data-pass-stands")).toBe("no");
+  const runLink = within(card).getByRole("link", { name: "CI run 720 attempt 2 (pull request)" });
+  expect(runLink.getAttribute("href")).toBe(runUrl);
+  expect(card.textContent).toContain("//widgets:unit: fail (revision 17, stale)");
+  expect(card.textContent).toContain("//widgets:smoke: pass (revision 18, fresh)");
+  expect(card.textContent).toContain("CI declares this check");
+});
+
+test("a test report names missing targets and keeps a run without a URL as text", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-missing", [], {
+      pass_stands: { answer: "no" },
+      report: {
+        run_id: 721,
+        run_attempt: 1,
+        run_kind: "pull_request",
+        tests: [{ test_id: "//widgets:unit", outcome: "pass", revision: 18, freshness: "fresh" }],
+        missing_tests: ["//widgets:integration"],
+        reason: "A declaring test has no usable result.",
+      },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const card = await screen.findByTestId("verification-check");
+  const runName = "CI run 721 attempt 1 (pull request)";
+  expect(within(card).getByText(runName).textContent).toBe(runName);
+  expect(within(card).queryByRole("link", { name: runName })).toBeNull();
+  expect(within(card).getByTestId("verification-check-report-missing").textContent).toBe(
+    "//widgets:integration"
+  );
+  expect(card.getAttribute("data-pass-stands")).toBe("no");
+});
+
+test.each([[[]], [null]])("a test report with tests %j shows the reason", async (tests) => {
+  const reason = "No accepted report tested **this commit**.";
+  const entry = check("c-unproved-report", [], { pass_stands: { answer: "no" } });
+  const { getIssueResults, view } = renderTab(verification, [
+    {
+      ...entry,
+      report: { run_id: 0, run_attempt: 0, run_kind: "", tests, reason },
+    } satisfies CheckBlock,
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const card = await screen.findByTestId("verification-check");
+  expect(within(card).getByText("test report note").tagName).toBe("DT");
+  expect(within(card).getByText(reason).closest("dd")?.textContent).toBe(reason);
+  expect(card.textContent).not.toContain("CI run 0");
+  expect(within(card).queryByTestId("verification-check-report-tests")).toBeNull();
+});
+
+test("a test report conflict shows both payloads when one report omits the check", async () => {
+  const reason = "Different reports were received for the same run attempt.";
+  const tests = [
+    { test_id: "//widgets:unit", outcome: "pass", revision: 18, freshness: "fresh" },
+  ] satisfies NonNullable<CheckBlock["report"]>["tests"];
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-conflict", [], {
+      pass_stands: { answer: "unknown", reason: "pass_and_fail" },
+      report: {
+        run_id: 720,
+        run_attempt: 2,
+        run_kind: "pull_request",
+        tests,
+        reason,
+        history: [
+          {
+            report_id: 702,
+            run_id: 720,
+            run_attempt: 2,
+            run_kind: "pull_request",
+            state: "none",
+            tests: [],
+            attempt_conflict: true,
+            applicable: false,
+          },
+          {
+            report_id: 701,
+            run_id: 720,
+            run_attempt: 2,
+            run_kind: "pull_request",
+            state: "pass",
+            tests,
+            attempt_conflict: true,
+            applicable: true,
+          },
+          {
+            report_id: 700,
+            run_id: 720,
+            run_attempt: 1,
+            run_kind: "pull_request",
+            state: "none",
+            tests: null,
+            attempt_conflict: false,
+            applicable: false,
+          },
+        ],
+      },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const card = await screen.findByTestId("verification-check");
+  expect(card.getAttribute("data-pass-stands")).toBe("unknown");
+  expect(card.textContent).toContain(reason);
+  const history = within(card).getByText("CI test report history").closest("details");
+  expect(history?.hasAttribute("open")).toBe(true);
+  expect(history?.textContent).toContain(
+    "Report 702: CI run 720 attempt 2 (pull request) — conflicting payload"
+  );
+  expect(within(card).getAllByText("No test in this report declares this check.")).toHaveLength(1);
+  expect(history?.textContent).toContain("Report 700: CI run 720 attempt 1 (pull request)");
+  expect(history?.textContent).toContain(
+    "Report 701: CI run 720 attempt 2 (pull request) — tests: pass; conflicting payload"
+  );
+  expect(history?.textContent).toContain("//widgets:unit: pass (revision 18, fresh)");
+});
+
 test("an issue with no Verification document shows the command that makes one", () => {
   const { getIssueResults, view } = renderTab(undefined, []);
   restore = () => {

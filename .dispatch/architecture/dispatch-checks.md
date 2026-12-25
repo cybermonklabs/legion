@@ -7,6 +7,8 @@ paths:
   - packages/envoy/internal/dispatch/cireconcile
   - packages/envoy/internal/dispatch/evals
   - packages/envoy/internal/dispatch/specresults
+  - packages/envoy/internal/dispatch/testreport
+  - packages/envoy/internal/dispatch/testreportwire
   - packages/envoy/internal/dispatch/model/checks_model.go
   - packages/envoy/internal/dispatch/api/apicode/checks_codes.go
   - packages/envoy/internal/dispatch/api/apicode/checks_conditions.go

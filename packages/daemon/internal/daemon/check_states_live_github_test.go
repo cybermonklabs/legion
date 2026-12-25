@@ -118,15 +118,16 @@ type statesGitHub struct {
 	t   *testing.T
 	url string
 
-	mu       sync.Mutex
-	logged   []statesGitHubRequest
-	minted   int
-	listings []time.Time
-	runs     map[string][]statesRun
-	pulls    map[statesPullKey]statesPull
-	branches map[string]string
-	window   *rankWindowGitHub
-	land     *statesLandGitHub
+	mu             sync.Mutex
+	logged         []statesGitHubRequest
+	minted         int
+	listings       []time.Time
+	runs           map[string][]statesRun
+	pulls          map[statesPullKey]statesPull
+	branches       map[string]string
+	reportIdentity map[string]map[string]any
+	window         *rankWindowGitHub
+	land           *statesLandGitHub
 }
 
 func startStatesGitHub(t *testing.T) *statesGitHub {
@@ -242,6 +243,8 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 	case statesCIResultsListing.MatchString(path):
 		g.listings = append(g.listings, time.Now())
 		return statesMakerReconcile
+	case g.reportIdentity[path] != nil:
+		return statesMakerReportIdentity
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
 	}
@@ -340,7 +343,7 @@ func (g *statesGitHub) summary(from time.Time) string {
 		return "no request"
 	}
 	var parts []string
-	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerRepair, statesMakerBackfill, statesMakerDaemon, statesMakerSettlement, statesMakerNobody} {
+	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerRepair, statesMakerBackfill, statesMakerDaemon, statesMakerReportIdentity, statesMakerSettlement, statesMakerNobody} {
 		if counts[maker] > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", maker, counts[maker]))
 		}
@@ -350,6 +353,14 @@ func (g *statesGitHub) summary(from time.Time) string {
 
 func (g *statesGitHub) answer(maker, token, method, path string, query url.Values, body []byte) (int, any) {
 	switch {
+	case maker == statesMakerReportIdentity:
+		if method == http.MethodGet {
+			g.mu.Lock()
+			answer := g.reportIdentity[path]
+			g.mu.Unlock()
+			return http.StatusOK, answer
+		}
+		return http.StatusMethodNotAllowed, map[string]any{"message": "Method not allowed"}
 	case maker == statesMakerSettlement:
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesIsJWT(token):
@@ -595,7 +606,7 @@ const statesRepositoryID = 4242
 
 func statesRepository(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
-	return map[string]any{"id": statesRepositoryID, "full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
+	return map[string]any{"id": statesRepositoryID, "full_name": full, "name": name, "owner": map[string]any{"login": owner, "id": 4844}, "default_branch": "main"}
 }
 
 func statesPullObject(pull statesPull) map[string]any {

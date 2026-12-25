@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch events carry test report records and the five check states derived from tests.
+time: 2026-12-22T18:07:49.154110078Z
+custom:
+    Issue: pr12258

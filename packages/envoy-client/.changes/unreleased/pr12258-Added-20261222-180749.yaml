@@ -1,0 +1,5 @@
+kind: Added
+body: The dispatch results command shows the deciding continuous integration run and each test outcome and revision, or why no report counts.
+time: 2026-12-22T18:07:49.154156966Z
+custom:
+    Issue: pr12258

@@ -1010,6 +1010,7 @@ export const QUESTION_MAP_RULES: Record<
   "subscription.removed": "none",
   "suggestion.accepted": "none",
   "suggestion.rejected": "none",
+  "test_report.recorded": "none",
   "thread.follower_added": "none",
   "thread.follower_removed": "none",
   "user_agent_state.updated": "none",
@@ -1487,7 +1488,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed") {
+  if (event.type === "check.state_changed" || event.type === "test_report.recorded") {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     return targets;
   }

@@ -184,6 +184,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	ids := s.readDefaultRepositoryIDs(r.Context(), repo)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -220,7 +221,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if repoNamed {
-		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
+		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo, ids)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

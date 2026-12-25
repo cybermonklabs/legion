@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "block": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "issue",
+    "block",
+    "revision"
+  ],
+  "type": "object"
+}

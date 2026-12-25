@@ -445,6 +445,17 @@ export type DispatchEvent =
       readonly payload: CheckResultRetractedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "test_report.recorded";
+      readonly payload: Readonly<{
+        report_id: number;
+        repository: string;
+        commit: string;
+        run_id: number;
+        run_attempt: number;
+        run_kind: "pull_request" | "group" | "main";
+      }>;
+    })
+  | (DispatchEventBase & {
       readonly type: "check.state_changed";
       readonly payload: CheckStateChangedEventPayload;
     })

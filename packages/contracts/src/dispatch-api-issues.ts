@@ -286,6 +286,14 @@ export const CHECK_CI_CASES_NOT_ENDED = [
   "ambiguous",
 ] as const;
 
+export const CHECK_CI_CASES_TEST_REPORT = [
+  "test_pass",
+  "test_fail",
+  "test_unknown",
+  "test_not_run",
+  "test_stale",
+] as const;
+
 export const CheckStateChangedEventPayloadSchema = z
   .strictObject({
     issue: z.string(),
@@ -300,7 +308,12 @@ export const CheckStateChangedEventPayloadSchema = z
     reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
     roles: z.array(z.string()),
     results: z.array(z.string()),
-    ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
+    ci_case: z.enum([
+      "",
+      ...CHECK_CI_CASES_ENDED,
+      ...CHECK_CI_CASES_NOT_ENDED,
+      ...CHECK_CI_CASES_TEST_REPORT,
+    ]),
     serial: z.number().int(),
     quiet: z.literal(true).optional(),
   })

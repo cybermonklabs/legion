@@ -162,7 +162,7 @@ func (c *checkStatesSettler) readBacklog(ctx context.Context) error {
 		return held
 	}
 	rows, err := c.pool.Query(ctx, `
-		select issue_key, repo, head_sha, check_block_id, state, reason, roles, ci_case
+		select issue_key, repo, head_sha, check_block_id, state, reason, roles, ci_case, awaiting_test_report
 		from check_states where event_seq = 0`)
 	if err != nil {
 		return fmt.Errorf("read the check states no event carried: %w", err)
@@ -171,7 +171,8 @@ func (c *checkStatesSettler) readBacklog(ctx context.Context) error {
 		var issue string
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&issue, &key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase); err != nil {
+		if err := rows.Scan(&issue, &key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase,
+			&row.awaitingTestReport); err != nil {
 			rows.Close()
 			return fmt.Errorf("read the check states no event carried: %w", err)
 		}
@@ -215,7 +216,7 @@ func (b *checkStatesBacklog) heldState(issue string, key checkStateKey, row publ
 	}
 	stored, ok := held.states[key]
 	return ok && stored.state == row.state && stored.reason == row.reason && stored.ciCase == row.ciCase &&
-		sameStringSet(stored.roles, row.roles)
+		stored.awaitingTestReport == row.awaitingTestReport && sameStringSet(stored.roles, row.roles)
 }
 
 func (b *checkStatesBacklog) heldSet(issue string, key checkSetKey, checks []string) bool {
@@ -492,6 +493,7 @@ type checkStateAt struct {
 	check, state, reason, ciCase string
 	version                      int
 	roles, results               []string
+	awaitingTestReport           bool
 }
 
 type checkStatesComputed struct {
@@ -531,6 +533,14 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	subjects, err := c.subjectsOf(ctx, heads)
 	if err != nil {
 		return computed, err
+	}
+	var reports testReportRead
+	if len(subjects) != 0 && slices.ContainsFunc(checks, mayUseTestReports) {
+		reportHeads, project, err := testReportHeadsForIssue(ctx, c.pool, issue, heads)
+		if err != nil {
+			return computed, err
+		}
+		reports = testReportRead{candidates: reportHeads, heads: heads, doc: doc, project: project}
 	}
 	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), heads: heads}
 	for _, head := range heads {
@@ -627,6 +637,21 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			check := placed[scoped.BlockID]
 			read, proved := reads[index].cis[check.BlockID]
 			head.checks = append(head.checks, check.BlockID)
+			evidence, err := reports.decide(ctx, c.pool, check, reportTarget{
+				repo: subject.repo, commit: subject.head, exactFormer: !subject.current,
+			})
+			if err != nil {
+				return computed, err
+			}
+			if len(evidence.declared) != 0 {
+				state, ciCase := evidence.state(model.CheckBasis{})
+				head.states = append(head.states, checkStateAt{
+					check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
+					roles: nonNilStrings(state.Roles), results: []string{}, ciCase: ciCase,
+					awaitingTestReport: evidence.answer.State == "" || evidence.answer.State == "none",
+				})
+				continue
+			}
 			head.states = append(head.states, stateAtSubject(check, subject, read, proved, derived[check.BlockID][subject.head]))
 		}
 		computed.heads = append(computed.heads, head)
@@ -871,11 +896,12 @@ type checkSetKey struct {
 }
 
 type publishedCheckState struct {
-	state    string
-	reason   string
-	roles    []string
-	ciCase   string
-	eventSeq int64
+	awaitingTestReport bool
+	state              string
+	reason             string
+	roles              []string
+	ciCase             string
+	eventSeq           int64
 }
 
 type publishedCheckSet struct {
@@ -886,13 +912,12 @@ type publishedCheckSet struct {
 
 func (p publishedCheckState) sameState(state checkStateAt) bool {
 	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase &&
-		sameStringSet(p.roles, state.roles)
+		p.awaitingTestReport == state.awaitingTestReport && sameStringSet(p.roles, state.roles)
 }
 
 func noResultYet(state checkStateAt) bool {
 	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult &&
-		!cicase.Ended(state.ciCase) &&
-		state.ciCase != cichecks.CaseAmbiguous
+		(state.awaitingTestReport || !cicase.Ended(state.ciCase) && state.ciCase != cichecks.CaseAmbiguous)
 }
 
 func readyByRemoval(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
@@ -1078,7 +1103,7 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, head_sha, check_block_id, state, reason, roles, ci_case, event_seq
+		select repo, head_sha, check_block_id, state, reason, roles, ci_case, awaiting_test_report, event_seq
 		from check_states where issue_key = $1`, issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
@@ -1087,7 +1112,8 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase,
+			&row.awaitingTestReport, &row.eventSeq); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}
@@ -1138,13 +1164,14 @@ func refusedForGood(err error, key checkStateKey) error {
 func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkStateKey, artifact *string, state checkStateAt, seq int64) error {
 	if _, err := tx.Exec(ctx, `
 		insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state,
-			reason, roles, ci_case, event_seq)
-		values ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11)
+			reason, roles, ci_case, awaiting_test_report, event_seq)
+		values ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11, $12)
 		on conflict (issue_key, repo, head_sha, check_block_id) do update set
 			check_artifact_id = excluded.check_artifact_id, check_version = excluded.check_version,
 			state = excluded.state, reason = excluded.reason, roles = excluded.roles, ci_case = excluded.ci_case,
-			event_seq = excluded.event_seq`,
-		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles), state.ciCase, seq); err != nil {
+			awaiting_test_report = excluded.awaiting_test_report, event_seq = excluded.event_seq`,
+		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles),
+		state.ciCase, state.awaitingTestReport, seq); err != nil {
 		return refusedForGood(fmt.Errorf("store the published state of %s at %s of %s: %w", key.check, key.head, issue, err), key)
 	}
 	return nil

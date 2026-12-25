@@ -1,9 +1,15 @@
 import {
+  TEST_REPORT_HISTORY_WORDS,
+  TEST_REPORT_MISSING_TESTS_WORDS,
+  TEST_REPORT_NO_BINDINGS_WORDS,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
   subjectPlace,
   subjectStateWords,
+  testReportObservationWords,
+  testReportRunWords,
+  testReportTestWords,
 } from "@legion/contracts/check-results-words";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -12,17 +18,26 @@ import { issueResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
+import { safeExternalHref } from "../../lib/external-href";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
   dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON, resultRoleWords } from "../issue-page/check-facts";
+import {
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  resultRoleWords,
+  testReportReasonFact,
+} from "../issue-page/check-facts";
+import { NodeFacts } from "../issue-page/NodeFacts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -305,6 +320,9 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
   const tone = PASS_STANDS_TEXT[stands];
   const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
+  const report = check.report;
+  const reportRun = report === undefined ? undefined : testReportRunWords(report);
+  const reportHref = report?.run_url ? safeExternalHref(report.run_url) : null;
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -352,6 +370,40 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             {check.ci.run}
           </Fact>
         )}
+        {reportRun === undefined ? null : (
+          <Fact label="CI test report" testId="verification-check-test-report">
+            {reportHref === null ? (
+              reportRun
+            ) : (
+              <a
+                className={`underline ${linkText} ${linkHoverText} ${focusVisibleRing}`}
+                href={reportHref}
+                rel="noreferrer"
+                target="_blank"
+              >
+                {reportRun}
+              </a>
+            )}
+          </Fact>
+        )}
+        {report?.tests?.length ? (
+          <Fact label="CI tests" testId="verification-check-report-tests">
+            <ul>
+              {report.tests.map((test) => (
+                <li key={`${test.test_id}:${test.revision}`}>{testReportTestWords(test)}</li>
+              ))}
+            </ul>
+          </Fact>
+        ) : null}
+        {report?.missing_tests?.length ? (
+          <Fact label={TEST_REPORT_MISSING_TESTS_WORDS} testId="verification-check-report-missing">
+            <ul>
+              {report.missing_tests.map((target) => (
+                <li key={target}>{target}</li>
+              ))}
+            </ul>
+          </Fact>
+        ) : null}
         <Fact label="Negative control" testId="verification-check-negative-control">
           {}
           {check.negative_control}
@@ -361,6 +413,31 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
         </Fact>
       </dl>
       <BlockReferences reference={check.ref} />
+      {report?.reason ? <NodeFacts facts={[testReportReasonFact(report.reason)]} /> : null}
+      {report?.history?.length ? (
+        <details
+          className={`text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}
+          open={stands === "unknown" || report.history.some((entry) => entry.attempt_conflict)}
+        >
+          <summary className="cursor-pointer font-medium">{TEST_REPORT_HISTORY_WORDS}</summary>
+          <ul className="mt-1 space-y-1 pl-4">
+            {report.history.map((entry) => (
+              <li key={entry.report_id}>
+                {testReportObservationWords(entry)}
+                {entry.tests === null ? null : entry.tests.length === 0 ? (
+                  <p className="pl-4">{TEST_REPORT_NO_BINDINGS_WORDS}</p>
+                ) : (
+                  <ul className="pl-4">
+                    {entry.tests.map((test) => (
+                      <li key={`${test.test_id}:${test.revision}`}>{testReportTestWords(test)}</li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       <CheckResults check={check} results={results} />
     </li>
   );
@@ -380,6 +457,7 @@ function CheckResults({
       </p>
     );
   if (results.length === 0) {
+    if (check.report !== undefined) return unproved;
     return (
       unproved ?? (
         <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-no-results">

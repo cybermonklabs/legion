@@ -119,6 +119,11 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
+	reportNotice, err := s.resultTestReportNotice(r.Context(), request)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	written, err := s.recordResultWithFreshWords(r.Context(), &request)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -132,6 +137,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	s.publish(r.Context(), written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
+	written.result.NotCounted = reportNotice
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
 		Line:         checkResultLine(written.check, written.result, request.words),
 		Result:       written.result,
@@ -658,8 +664,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 	if atCut {
 		checksAtTheCut(ctx, checks)
 	} else {
+		reports, err := reader.readTestReports(ctx, issueKey, checks)
+		if err != nil {
+			return issueCheckResults{}, nil, err
+		}
 		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
+			if err := reader.answer(ctx, &checks[index], reports); err != nil {
 				return issueCheckResults{}, nil, err
 			}
 		}

@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "run_attempt": {
+      "type": "integer"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_kind": {
+      "enum": [
+        "pull_request",
+        "group",
+        "main"
+      ],
+      "type": "string"
+    },
+    "tests": {
+      "items": {
+        "$ref": "#/components/schemas/TestReportTest"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "repository",
+    "commit",
+    "run_id",
+    "run_attempt",
+    "run_kind",
+    "tests"
+  ],
+  "type": "object"
+}

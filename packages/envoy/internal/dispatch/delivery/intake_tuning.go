@@ -10,9 +10,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type intakeTuning struct {
+	scheduleRepositoryIDs func(store.GitHubAuthorityChange)
+
 	messageTimeout          time.Duration
 	maxAckPending           int
 	ackLanding              time.Duration
@@ -73,6 +76,10 @@ type IntakeOption func(*intakeTuning)
 // own waits give up.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+}
+
+func WithDefaultRepositoryIDsFill(schedule func(store.GitHubAuthorityChange)) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.scheduleRepositoryIDs = schedule }
 }
 
 // ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.

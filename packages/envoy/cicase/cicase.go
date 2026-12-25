@@ -8,7 +8,8 @@ import (
 )
 
 func Ended(ciCase string) bool {
-	return ciCase == contracts.CheckCICaseJobRecorded || cievidence.Conclusion(ciCase).Ended()
+	return ciCase == contracts.CheckCICaseJobRecorded || cievidence.Conclusion(ciCase).Ended() ||
+		slices.Contains(contracts.CheckCICasesTestReport, ciCase)
 }
 
 // NotEnded includes ambiguous runs: those that cannot establish one outcome.

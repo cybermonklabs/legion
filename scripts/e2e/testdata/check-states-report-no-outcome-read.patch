@@ -1,0 +1,39 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states.go b/packages/envoy/internal/dispatch/api/check_states.go
+--- a/packages/envoy/internal/dispatch/api/check_states.go
++++ b/packages/envoy/internal/dispatch/api/check_states.go
+@@ -23,6 +23,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+ 	"github.com/sjawhar/envoy/internal/dispatch/events"
++	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+@@ -54,6 +55,7 @@ type checkStatesSettler struct {
+ 	pool              *store.Pool
+ 	events            *events.Broker
+ 	docs              docs.API
++	github            *githubapp.Client
+ 	evidence          cievents.Reader
+ 	stagedCI          bool
+ 	legacyCI          delivery.CIRecords
+@@ -106,6 +108,7 @@ func (r *refusedIssues) list() []string {
+ 
+ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
+ 	settler := &checkStatesSettler{
++		github: deps.GitHub,
+ 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
+ 		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
+ 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
+@@ -644,6 +647,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
+ 				return computed, err
+ 			}
+ 			if len(evidence.declared) != 0 {
++				owner, repo, _ := strings.Cut(subject.repo, "/")
++				token, err := c.github.RepositoryToken(ctx, owner, repo)
++				if err == nil {
++					_, _, _, _ = c.github.Read(ctx, token, githubapp.RepoPath(owner, repo)+"/commits/"+subject.head+"/check-runs")
++				}
+ 				state, ciCase := evidence.state(model.CheckBasis{})
+ 				head.states = append(head.states, checkStateAt{
+ 					check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
