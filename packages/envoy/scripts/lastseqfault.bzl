@@ -32,10 +32,7 @@ def _fault_test(name, binaries, package, data, tests, env):
         checkout = True,
         data = [binaries] + data,
         env = env,
-        tags = [
-            "merge-group-placement",
-            "no-sandbox",
-        ],
+        tags = ["no-sandbox"],
     )
 
 def lastseqfault_tests(name, binaries, package, data, cases):
