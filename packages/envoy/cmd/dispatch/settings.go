@@ -85,6 +85,10 @@ func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSi
 			problems.invalid(pool.Setting, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value))
 			continue
 		}
+		if n == 0 {
+			problems.invalid(pool.Setting, fmt.Errorf("%s requires a positive integer", pool.Setting))
+			continue
+		}
 		*pool.Size = new(n)
 	}
 	return sizes
