@@ -28,6 +28,9 @@ func withCallerContent(ctx context.Context, switches *safedeletehooks.Switches, 
 }
 
 func refuseStaleContentAt(ctx context.Context, deletes int64) error {
+	if deletes == 0 && webcaps.EarlierPage(ctx) {
+		deletes = 1
+	}
 	content, sent := ctx.Value(callerContentKey{}).(callerContent)
 	if !sent || content.deletes == deletes || !content.switches.GenerationCheckOn() {
 		return nil
