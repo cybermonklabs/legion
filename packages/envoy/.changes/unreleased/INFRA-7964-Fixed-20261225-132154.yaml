@@ -5,12 +5,14 @@ body: |-
   such as after another writer's label-only change, now needs its own label write by App 5341240,
   even when its verdict did not change; before, only a changed verdict was checked, so an unrepaired
   label passed. One label write answers at most one decision, the latest one before it that has
-  none; before, a single later write answered every decision before it. A write follows a decision
-  only when GitHub's time of the write is not before the decision's: a write listed before another
-  writer's change in the same second no longer repairs that change. An `unread` decision before its
-  `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the label:
-  before, the check demanded its removal; now a write of App 5341240 inside the gap that no other
-  decision needs fails.
+  none; before, a single later write answered every decision before it. GitHub gives a label
+  event's time only to the second, so a write of App 5341240 is placed at the time of the successful
+  write Dispatch journalled for it in that second; other label events keep their second and GitHub's
+  order. A write listed before another writer's change in the same second no longer repairs that
+  change, and a decision that the places cannot order against the label events of its second reads
+  UNKNOWN. An `unread` decision before its `peer_read_until`, in a gap in another pull request's
+  facts, needs no write and keeps the label: before, the check demanded its removal; now a write of
+  App 5341240 inside the gap that no other decision needs fails.
 time: 2026-12-25T13:21:54Z
 custom:
     Issue: INFRA-7964

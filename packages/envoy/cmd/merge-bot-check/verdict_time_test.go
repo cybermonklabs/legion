@@ -50,6 +50,10 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"peer-gap-ended-label-kept", 1, "#12 changed to unread at 2026-12-07T14:00:01Z"},
 		{"label-write-two-decisions", 1, "#12 changed to free at 2026-12-07T14:00:01Z"},
 		{"label-write-before-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it"},
+		{"repair-in-the-decisions-second", 0, "PASS: verdict-time"},
+		{"peer-gap-opening-second-rewritten", 1, "unlabeled at 2026-12-07T14:00:01.4Z came before its next decision"},
+		{"write-before-tamper-in-one-second", 0, "PASS: verdict-time"},
+		{"write-before-tamper-unjournalled", 3, "#12's held decision at 2026-12-07T10:00:06.3Z cannot be ordered"},
 		{"queue-move-no-row", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -740,6 +744,11 @@ func TestVerdictTimeBounds(t *testing.T) {
 		labelEvent("unlabeled", day.Add(12*time.Hour+4*time.Second), labelWriterAppID+1),
 	}}
 	decided := day.Add(10*time.Hour + 4*time.Second + 600*time.Millisecond)
+	unjournalled := (&verdictTimeRecord{}).placedLabels(&pull)
+	journalled := (&verdictTimeRecord{LabelWrites: []labelWrite{
+		{Action: "add", Outcome: "written", WrittenAt: decided.Add(-100 * time.Millisecond)},
+		{Action: "remove", Outcome: "written", WrittenAt: day.Add(12*time.Hour + 4*time.Second)},
+	}}).placedLabels(&pull)
 	rank := sourceEvent{source: "dispatch", at: day.Add(14 * time.Hour)}
 	write := sourceEvent{source: "dispatch", at: day.Add(16 * time.Hour), lag: workflowWriteLag}
 	for _, tc := range []struct {
@@ -754,9 +763,11 @@ func TestVerdictTimeBounds(t *testing.T) {
 		{"a pull request is open a nanosecond before it closes", pull.open(closed.Add(-time.Nanosecond)), true},
 		{"a 95th percentile of 30s is within the bound", overLimit(30 * time.Second), false},
 		{"a 95th percentile a nanosecond over 30s is over it", overLimit(30*time.Second + time.Nanosecond), true},
-		{"a label write in the decision's second is the label it found, not a write after it", pull.labeledAt(decided) && !labelWriteFollows(pull, "labeled", decided), true},
-		{"a label write in the second before does not", labelWriteFollows(pull, "labeled", decided.Add(time.Second)), false},
-		{"another App's label write does not", labelWriteFollows(pull, "unlabeled", day.Add(12*time.Hour)), false},
+		{"an App label write in the decision's second with no journal entry cannot be ordered against it", unjournalled[0].side(decided) == 0, true},
+		{"an App label write in the second before the decision is before it", unjournalled[0].side(decided.Add(time.Second)) < 0, true},
+		{"a journalled App label write is placed at its journal time, at or after it", journalled[0].side(decided.Add(-100*time.Millisecond)) > 0, true},
+		{"a journalled App label write is before a time a nanosecond after its journal time", journalled[0].side(decided.Add(-100*time.Millisecond+time.Nanosecond)) < 0, true},
+		{"another App's label write is not the label writer's, journal or not", journalled[1].app || journalled[1].exact, false},
 		{"a rank row at its event's time is Dispatch's", timedByDispatch(rank, rank.at), true},
 		{"a rank row a nanosecond later is not", timedByDispatch(rank, rank.at.Add(time.Nanosecond)), false},
 		{"a workflow row 2s after its write is Dispatch's", timedByDispatch(write, write.at.Add(2*time.Second)), true},
@@ -902,10 +913,4 @@ func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
 			t.Errorf("%s: unknown %q, failures %q; want UNKNOWN naming %q and no failure", tc.name, out.unknown, out.failures, tc.unknown)
 		}
 	}
-}
-
-func labelWriteFollows(p dayPull, write string, decided time.Time) bool {
-	return slices.ContainsFunc(p.labelWrites(), func(i int) bool {
-		return p.IssueEvents[i].Event == write && !p.IssueEvents[i].CreatedAt.Before(decided)
-	})
 }
