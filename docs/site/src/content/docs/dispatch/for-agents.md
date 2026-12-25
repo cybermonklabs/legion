@@ -683,7 +683,10 @@ Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in 
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the command says
 so and to check whether it did before retrying.
-The same [document guide](/legion/dispatch/documents/#deleting-a-document) explains how to check a delete whose outcome is unknown.
+Document delete reports `503 TRANSACTION_TIMEOUT` when the transaction stopped before commit and wrote nothing.
+It reports `503 TRANSACTION_OUTCOME_UNKNOWN` when the transaction may have committed.
+These two refusals give their own retry advice instead of the generic warning above.
+[Check the document by ID](/legion/dispatch/documents/#deleting-a-document) before retrying a delete whose outcome is unknown.
 The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a

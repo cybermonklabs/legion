@@ -138,7 +138,7 @@ An HTTP client can send the same request again.
 The page can stop a saved delete instead of sending it again.
 If the page asks for fresh confirmation, open the document again.
 After `503 TRANSACTION_OUTCOME_UNKNOWN`, the change may have committed.
-Before trying again, reload the page or read the document's text by its full ID.
+Before trying again, reload the page or read the exact document with `dispatch api --path /api/v1/artifacts/<full-ID>/text`.
 A `410 ARTIFACT_DELETED` text response means the mark is present.
 A successful text read means the document is live.
 A `404 ARTIFACT_TEXT_NOT_FOUND` can mean permanent removal or that you no longer have access.
