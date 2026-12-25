@@ -43,10 +43,10 @@ function ForecastDetail({ forecast }: { forecast: Forecast }) {
   const { validation } = forecast;
   return (
     <div className="overview-section-note overview-muted">
-      <p>
+      <p data-forecast-line>
         {forecast.status === "available"
           ? `Each dated issue shows a range meant to hold ${percent.format(forecast.validation.targetCoverage)} of finishes.`
-          : `No reliable date, because ${forecast.reason.charAt(0).toLowerCase()}${forecast.reason.slice(1)}`}
+          : forecast.reason}
       </p>
       {validation && (
         <details>

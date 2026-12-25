@@ -23,7 +23,11 @@ const prerequisite = issue.extend({
 const range = z
   .strictObject({ from: timestampSchema, to: timestampSchema })
   .refine(({ from, to }) => Date.parse(from) <= Date.parse(to));
+/** The groups of the open-work list, in its order. */
+export const workGroups = ["blocked", "in_progress", "rest"] as const;
 const workIssue = issue.extend({
+  /** Blocked: an open recorded prerequisite; in progress: a status other than backlog or todo. */
+  group: z.enum(workGroups),
   owner: text.nullable(),
   ownerEstimate: z.strictObject({ text, owner: text, at: timestampSchema, href: text }).nullable(),
   range: range.nullable(),
@@ -98,7 +102,8 @@ export const workSchema = z
     /** What each open-work figure may claim. A figure whose claim is unknown is null or empty. */
     claims: workClaimsSchema,
     counts: counts.nullable(),
-    issues: pageSchema(workIssue),
+    /** Blocked first, then in progress, then the rest, each by key; `total` counts the whole list. */
+    issues: pageSchema(workIssue).extend({ total: count }),
     /** One witnessed chain from the work that waits to the work it needs, not a critical path. */
     prerequisiteChain: z.array(issue),
     history: history.nullable(),

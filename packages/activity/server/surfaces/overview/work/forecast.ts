@@ -138,6 +138,10 @@ export function forecastGatePassed({ finished, coverage }: WorkValidation) {
   return finished >= minimumSample && coverage !== null && coverage >= minimumCoverage;
 }
 
+/**
+ * The forecast, or the one line that says why no date shows. The coverage reads in whole
+ * percent, rounded down, so it never reads as the minimum it misses.
+ */
 export function decideForecast(
   validation: WorkValidation,
   dated: number
@@ -145,11 +149,11 @@ export function decideForecast(
   const { finished, overdue, sample, covered } = validation;
   let reason: string;
   if (finished < minimumSample)
-    reason = `Only ${count(finished)} test issues with an ended range finished${overdue ? `, and ${count(overdue)} more are still open` : ""}, but the test needs ${minimumSample} finished issues.`;
+    reason = `No date: only ${count(finished)} past issues finished in the test${overdue ? `, and ${count(overdue)} more are still open after the predicted range` : ""}; it needs ${minimumSample}.`;
   else if (!forecastGatePassed(validation))
-    reason = `Only ${count(covered)} of ${count(sample)} test issues with an ended range (${Number(((100 * covered) / sample).toFixed(1))}%) finished inside it, but the test needs ${minimumCoverage * 100}%.`;
+    reason = `No date: in the test, ${count(covered)} of ${count(sample)} past issues (${Math.floor((100 * covered) / sample)}%) finished inside the predicted range; it needs ${minimumCoverage * 100}%.`;
   else if (dated === 0)
-    reason = `No open issue in this selection has ${minimumTraining} earlier finishes of the same project and type label.`;
+    reason = `No date: no open issue in this selection has ${minimumTraining} earlier finishes of the same project and type label.`;
   else return { status: "available", reason: null, validation, dated };
   return { status: "unavailable", reason, validation };
 }

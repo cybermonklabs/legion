@@ -220,7 +220,7 @@ test("each host line says its read time once, and the block says once what the l
   expect(card.split(detail).length - 1).toBe(1);
 });
 
-test("the forecast detail says why there is no date once, and its test summary does not repeat the numbers", () => {
+test("the forecast line is the server's reason, once, and its test summary does not repeat the numbers", () => {
   const { overview } = pages.ready;
   const validation = {
     method: "Earlier finishes of the same project and type",
@@ -239,8 +239,7 @@ test("the forecast detail says why there is no date once, and its test summary d
     abstained: 0,
     censored: 0,
   } as const;
-  const reason =
-    "Only 17 of 34 test issues with an ended range (50%) finished inside it, but the test needs 70%.";
+  const reason = "Example reason with 17 of 34.";
   const container = show({
     ...pages.ready,
     overview: {
@@ -251,9 +250,8 @@ test("the forecast detail says why there is no date once, and its test summary d
   const card = container.querySelector("#open-work") ?? expect.unreachable();
   const summary = card.querySelector("details > summary")?.textContent ?? "";
   expect([summary, /\d/.test(summary)]).toEqual([summary, false]);
-  expect(card.querySelector(".overview-section-note > p")?.textContent).toBe(
-    "No reliable date, because only 17 of 34 test issues with an ended range (50%) finished inside it, but the test needs 70%."
-  );
+  expect(card.querySelector("[data-forecast-line]")?.textContent).toBe(reason);
+  expect(container.textContent?.split(reason).length).toBe(2);
 });
 
 for (const [name, figures] of [

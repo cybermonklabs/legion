@@ -430,9 +430,11 @@ test("the route dates open work when 14 of 20 held-out outcomes fall in range", 
     from: iso(start + tenthPercentileOfAllFinishes),
     to: iso(start + ninetiethPercentileOfAllFinishes),
   };
-  expect(work.issues.rows.map(({ key, range }) => [key, range])).toEqual(
-    ["TEST-1", "TEST-2", "TEST-3"].map((key) => [key, range])
-  );
+  expect(
+    work.issues.rows
+      .toSorted((x, y) => (x.key < y.key ? -1 : 1))
+      .map(({ key, range }) => [key, range])
+  ).toEqual(["TEST-1", "TEST-2", "TEST-3"].map((key) => [key, range]));
 });
 
 test.each([
@@ -486,7 +488,7 @@ test.each([
 test("an experiment selection has no open work figures: each says why, and none is a zero", async () => {
   const work = await readForecast(heldOut(), { experiment: "trial-one" });
   expect(work.counts).toBeNull();
-  expect(work.issues).toEqual({ rows: [], next: null });
+  expect(work.issues).toEqual({ rows: [], next: null, total: 0 });
   expect(work.prerequisiteChain).toEqual([]);
   expect(work.history).toBeNull();
   expect(work.forecast).toBeNull();
@@ -532,6 +534,7 @@ test("the contract refuses a date without a passing test or with an unavailable 
           key: "TEST-1",
           title: null,
           status: "todo",
+          group: "rest",
           href: "dispatch://TEST-1",
           owner: null,
           ownerEstimate: null,
@@ -540,6 +543,7 @@ test("the contract refuses a date without a passing test or with an unavailable 
         },
       ],
       next: null,
+      total: 1,
     },
     prerequisiteChain: [],
     history: null,
@@ -560,7 +564,7 @@ test("the contract refuses a date without a passing test or with an unavailable 
       observedAt: work.observedAt,
       claims: { counts: claim, forecast: claim },
       forecastStatus,
-      issues: work.issues,
+      issues: { rows: work.issues.rows, next: work.issues.next },
     }).success;
   expect(page("available")).toBe(true);
   expect(page("unavailable")).toBe(false);

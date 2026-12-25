@@ -12,8 +12,8 @@ import {
   readOverviewSources,
   tablesObserved,
 } from "../claims";
-import { type Work, type WorkPage, workPageSchema, workSchema } from "./contract";
-import { readWorkFirst, readWorkPage } from "./read";
+import { type Work, type WorkPage, workGroups, workPageSchema, workSchema } from "./contract";
+import { readWorkFirst, readWorkPage, type WorkPosition } from "./read";
 
 export { workMigrations, workRefresh } from "./storage";
 
@@ -28,6 +28,10 @@ const workCursor = z.tuple([
   z.int(),
   z.int(),
   z.int(),
+  z
+    .int()
+    .min(0)
+    .max(workGroups.length - 1),
   issueKeySchema,
 ]);
 const observedAtParameter = {
@@ -51,7 +55,7 @@ function checkObservation(read: SelectionRead, observedAt: number) {
     );
 }
 
-function encodeCursor(read: SelectionRead, observedAt: number, last: string | null) {
+function encodeCursor(read: SelectionRead, observedAt: number, last: WorkPosition | null) {
   if (last === null) return null;
   const { generation, scope } = read.receipt;
   const cursor: z.infer<typeof workCursor> = [
@@ -61,7 +65,8 @@ function encodeCursor(read: SelectionRead, observedAt: number, last: string | nu
     read.from,
     read.to,
     observedAt,
-    last,
+    last.rank,
+    last.key,
   ];
   return Buffer.from(JSON.stringify(cursor)).toString("base64url");
 }
@@ -107,6 +112,7 @@ export function readWork(
     issues: {
       rows: issues.rows,
       next: encodeCursor(read, observedAt, issues.last),
+      total: issues.total,
     },
   };
 }
@@ -157,7 +163,7 @@ export function workRoutes({
         const cursor = decodeCursor(param(url, "cursor", identifier, true));
         const generation = param(url, "generation", identifier);
         const observed = param(url, "observedAt", timestampSchema);
-        const [cursorGeneration, , scope, from, to, cursorObservedAt, after] = cursor;
+        const [cursorGeneration, , scope, from, to, cursorObservedAt, rank, after] = cursor;
         return withSelection(
           model,
           selection,
@@ -185,7 +191,7 @@ export function workRoutes({
                 observedAt: tablesObserved(sources, observedAt),
                 dispatchOrigin,
               },
-              after,
+              { rank, key: after },
               claims
             );
             return {

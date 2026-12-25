@@ -3,7 +3,7 @@ import { pageSize } from "../../../../shared/contract";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import { issuesAtCut, snapshotAt } from "../claims";
 import type { Claims } from "../figures";
-import type { Work } from "./contract";
+import { type Work, workGroups } from "./contract";
 import {
   decideForecast,
   type ForecastInterval,
@@ -30,8 +30,10 @@ type CountsRow = NonNullable<Work["counts"]> & {
   openKeys: string;
 };
 
-/** One page of open issues, and the key of its last row when another page follows. */
-export type IssuePage = { rows: WorkIssue[]; last: string | null };
+/** A row's place in the open-work list: its group's rank in `workGroups`, and its key. */
+export type WorkPosition = { rank: number; key: string };
+/** One page of open issues, the position of its last row when another page follows, and the count of the list from the page on. */
+export type IssuePage = { rows: WorkIssue[]; last: WorkPosition | null; total: number };
 /** A read of open work at the selection's cut, as of the receipts up to `observedAt`. */
 export type WorkRead = {
   db: Database;
@@ -190,23 +192,46 @@ function dispatchHref(origin: string | undefined, key: string, comment?: string)
   return new URL(`/issues/${key}${comment ? `/comments/${comment}` : ""}`, origin).href;
 }
 
+/**
+ * The open-work list in its order: blocked (an open recorded prerequisite at the cut), then in
+ * progress (an open status other than the not-started triage, icebox, backlog and todo), then the
+ * rest, which holds the issues whose state is not known, each by key.
+ */
+const listedCte = `blocked AS (
+    SELECT DISTINCT i.issue_key FROM work i ${links} ${lookupBlocker}
+    WHERE i.state = 'open' AND b.state = 'open'
+  ), listed AS (
+    SELECT issue_key AS key, title, status, owner, state,
+      CASE WHEN issue_key IN (SELECT issue_key FROM blocked) THEN 0
+        WHEN state = 'open' AND status NOT IN ('triage', 'icebox', 'backlog', 'todo') THEN 1
+        ELSE 2 END AS rank
+    FROM work WHERE state = 'open' OR (state = 'unknown' AND at IS NOT NULL)
+  )`;
+
 function readIssuePage(
   { db, read, observedAt, dispatchOrigin }: WorkRead,
-  after: string | null,
+  after: WorkPosition | null,
   rangesFor: (keys: string[]) => Map<string, ForecastInterval>
 ): IssuePage {
   const scope = issuesAtCut(read, true);
   const bindings: Bindings = { ...read.bindings, observedAt };
   const page = db
-    .query<OpenRow & { state: string }, [Bindings]>(`${scope}
-    SELECT issue_key AS key, title, status, owner, state FROM work
-    WHERE (state = 'open' OR (state = 'unknown' AND at IS NOT NULL))
-      AND ($after IS NULL OR issue_key > $after)
-    ORDER BY issue_key LIMIT $limit`)
-    .all({ ...bindings, after, limit: pageSize + 1 });
-  const last = page.length > pageSize ? (page[pageSize - 1]?.key ?? null) : null;
+    .query<OpenRow & { state: string; rank: number; total: number }, [Bindings]>(`${scope},
+    ${listedCte}
+    SELECT *, count(*) OVER () AS total FROM listed
+    WHERE $afterRank IS NULL OR (rank, key) > ($afterRank, $afterKey)
+    ORDER BY rank, key LIMIT $limit`)
+    .all({
+      ...bindings,
+      afterRank: after?.rank ?? null,
+      afterKey: after?.key ?? null,
+      limit: pageSize + 1,
+    });
+  const total = page[0]?.total ?? 0;
+  const end = page.length > pageSize ? page[pageSize - 1] : undefined;
+  const last = end ? { rank: end.rank, key: end.key } : null;
   if (last !== null) page.pop();
-  if (page.length === 0) return { rows: [], last };
+  if (page.length === 0) return { rows: [], last, total };
   const keys = page.map(({ key }) => key);
   const href = (key: string, comment?: string) => dispatchHref(dispatchOrigin, key, comment);
   const pageBindings = { ...bindings, pageKeys: JSON.stringify(keys) };
@@ -256,17 +281,18 @@ function readIssuePage(
     if (!estimates.has(key)) estimates.set(key, { ...row, at: iso(at), href: href(key, id) });
   }
   const ranges = rangesFor(page.filter(({ state }) => state === "open").map(({ key }) => key));
-  const rows = page.map(({ state: _state, ...row }) => {
+  const rows = page.map(({ state: _state, rank, total: _total, ...row }) => {
     const range = ranges.get(row.key);
     return {
       ...row,
+      group: workGroups[rank] ?? "rest",
       href: href(row.key),
       ownerEstimate: estimates.get(row.key) ?? null,
       range: range ? { from: iso(range.from), to: iso(range.to) } : null,
       prerequisites: prerequisites.get(row.key) ?? [],
     };
   });
-  return { rows, last };
+  return { rows, last, total };
 }
 
 type WorkClaims = Pick<Claims, "counts" | "series" | "forecast">;
@@ -281,7 +307,7 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
   if (claims.counts.state === "unknown")
     return {
       counts: null,
-      issues: { rows: [], last: null },
+      issues: { rows: [], last: null, total: 0 },
       prerequisiteChain: [],
       history: null,
       forecast: null,
@@ -372,10 +398,11 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
  */
 export function readWorkPage(
   work: WorkRead,
-  after: string,
+  after: WorkPosition,
   claims: WorkClaims
 ): IssuePage & { status: ForecastStatus } {
-  if (claims.counts.state === "unknown") return { rows: [], last: null, status: "unavailable" };
+  if (claims.counts.state === "unknown")
+    return { rows: [], last: null, total: 0, status: "unavailable" };
   const { db, read, observedAt } = work;
   const status = claims.forecast.state === "unknown" ? "unavailable" : forecastStatus(work);
   const page = readIssuePage(work, after, (keys) =>
