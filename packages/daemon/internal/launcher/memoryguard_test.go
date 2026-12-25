@@ -484,7 +484,7 @@ func scanTable(t *testing.T, pod *guardPod) *memoryguard.Table {
 	t.Helper()
 	tables := make(chan *memoryguard.Table, 1)
 	guard := memoryguard.New(memoryguard.Config{
-		Proc: pod.proc, Cgroup: pod.cgroup, Clock: newGuardClock(), Signal: &guardSignal{proc: pod.proc},
+		Proc: pod.proc, Cgroup: pod.cgroup, Clock: newGuardClock(), Signal: &guardSignal{proc: pod.proc}, Self: guardSelf,
 		Classify: func(table *memoryguard.Table) map[int]memoryguard.Class {
 			select {
 			case tables <- table:
@@ -697,7 +697,7 @@ func testGuardTerminatesGrowingTestPostgresClient(t *testing.T, clientTitle, pro
 	)
 	rig := &guardRig{t: t, pod: pod, clock: newGuardClock(), signal: &guardSignal{proc: pod.proc}}
 	guard := memoryguard.New(memoryguard.Config{
-		Proc: pod.proc, Cgroup: pod.cgroup, Clock: rig.clock, Signal: rig.signal,
+		Proc: pod.proc, Cgroup: pod.cgroup, Clock: rig.clock, Signal: rig.signal, Self: guardSelf,
 		Start: memoryguard.Defaults(), IssuePod: true,
 		Classify: newPodClassifier(rolesDir, nil, &pidGuard{}, guardSelf).classify,
 		Logf:     rig.keep(func(string, ...any) {}),
