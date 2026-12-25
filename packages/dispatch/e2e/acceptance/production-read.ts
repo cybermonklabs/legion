@@ -531,10 +531,6 @@ async function waitRemote(
     if (delay > 0) await Bun.sleep(delay);
   }
   requireEvidence(sawMissing, "the wait expired without checking the current attempt's output");
-  requireEvidence(
-    progress.phase !== "sending",
-    "controller delivery was not confirmed and no answer arrived; run production-read-wait.sh again"
-  );
   progress.phase = "unanswered";
   await saveProgress(directory, progress);
   throw new UnknownEvidence("the controller did not answer");

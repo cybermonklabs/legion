@@ -35,6 +35,7 @@ switch (command) {
   }
   case "send-to-agent":
     if (arg("--delivery") !== "btw" || !readFileSync(arg("--body-file"), "utf8")) process.exit(92);
+    if (env.FIXTURE_DROP_SEND === "1") process.exit(98);
     if (env.FIXTURE_UNCONFIRMED_SEND === "1") {
       writeFileSync(join(dir, "delivered"), "yes");
       process.exit(98);

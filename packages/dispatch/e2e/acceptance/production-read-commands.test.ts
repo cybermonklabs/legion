@@ -300,6 +300,39 @@ test("wait can collect an answer from an initial send that was not confirmed", a
   }
 });
 
+test("an unconfirmed send permits one resend only after a full wait without a reply", async () => {
+  const f = fixture();
+  try {
+    expect((await f.run("request", [], { FIXTURE_DROP_SEND: "1" })).status).toBe(3);
+    expect(existsSync(join(f.directory, "delivered"))).toBe(false);
+    const resend = ["--resend", join(f.directory, "scenario.json")];
+    expect((await f.run("request", resend)).status).toBe(3);
+    const transportError = await f.run("wait", [slug], { FIXTURE_ERROR_AT: "0" });
+    expect(transportError.status, transportError.stderr).toBe(3);
+    expect((await f.run("request", resend)).status).toBe(3);
+    expect(sentSessions(f.calls())).toHaveLength(1);
+
+    const unanswered = await f.run("wait", [slug], { FIXTURE_POLL_COST: "20000" });
+    expect(unanswered).toMatchObject({
+      status: 3,
+      elapsed: 900_000,
+      stderr: "UNKNOWN: the controller did not answer",
+    });
+    expect(sentSessions(f.calls())).toHaveLength(1);
+    expect(await f.run("request", resend)).toMatchObject({ status: 0, stdout: slug });
+    expect((await f.run("request", resend)).status).toBe(3);
+    expect(sentSessions(f.calls())).toHaveLength(2);
+    expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
+    expect(
+      await f.run("wait", [slug], {
+        FIXTURE_RECEIPTS: '{"1":{"psqlStatus":0,"retry":null}}',
+      })
+    ).toMatchObject({ status: 0 });
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
 test("an unconfirmed SQL upload never sends or polls for a read", async () => {
   const f = fixture();
   try {
