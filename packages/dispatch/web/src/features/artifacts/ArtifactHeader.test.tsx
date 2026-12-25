@@ -357,11 +357,16 @@ test.each([
   }
 });
 
-test.each([false, true])("reloaded Delete needs the confirmed mode (%s)", async (enabled) => {
+test.each([
+  { label: "the confirmed mode", enabled: true, stopped: false },
+  { label: "a different mode", enabled: false, stopped: false },
+  { label: "the confirmed mode after Stop", enabled: true, stopped: true },
+])("a reloaded Delete reads $label", async ({ enabled, stopped }) => {
   const user = userEvent.setup();
+  const heldRead = Promise.withResolvers<boolean>();
   const read = spyOn(api, "getArtifactDeleteMode")
     .mockResolvedValueOnce(true)
-    .mockResolvedValue(enabled);
+    .mockReturnValue(heldRead.promise);
   const response = Promise.withResolvers<void>();
   const request = writeRequest("delete", "/api/v1/artifacts/{id}", { id: notes.id });
   const first = spyOn(api, "deleteArtifact")
@@ -383,13 +388,21 @@ test.each([false, true])("reloaded Delete needs the confirmed mode (%s)", async 
     const kept = keptWriteOf(key);
     view.unmount();
     original.clear();
-    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+    const persisted = stopped ? { ...kept, state: { status: "late", stopping: false } } : kept;
+    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(persisted));
 
     act(() => afterReload.resume("alice"));
-    await waitFor(() => expect(read.mock.calls.length + uncheckedSend.mock.calls.length).toBe(2));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    if (stopped) {
+      const write = afterReload.rows()[0];
+      expect(write?.status).toBe("late");
+      act(() => {
+        expect(afterReload.stop(write?.id ?? 0)).toBe(true);
+      });
+    }
+    await act(async () => heldRead.resolve(enabled));
     expect(uncheckedSend).not.toHaveBeenCalled();
-    expect(read).toHaveBeenCalledTimes(2);
-    if (enabled) {
+    if (enabled && !stopped) {
       await waitFor(() => expect(first).toHaveBeenCalledTimes(2));
       expect(first.mock.calls[1]?.[1].key).toBe(key);
     } else {
@@ -401,6 +414,7 @@ test.each([false, true])("reloaded Delete needs the confirmed mode (%s)", async 
     original.clear();
     afterReload.clear();
     await act(async () => response.resolve());
+    heldRead.resolve(enabled);
     uncheckedSend.mockRestore();
     first.mockRestore();
     read.mockRestore();

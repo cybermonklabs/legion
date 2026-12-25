@@ -289,6 +289,7 @@ export interface WriteBounds extends RequestBounds {
   readonly login?: string;
   readonly sent?: (request: WriteRequest) => void;
   readonly beforeRetry?: (signal: AbortSignal | undefined) => Promise<void>;
+  readonly stopSignal?: AbortSignal | undefined;
   readonly progress?: (loaded: number, total: number) => void;
 }
 

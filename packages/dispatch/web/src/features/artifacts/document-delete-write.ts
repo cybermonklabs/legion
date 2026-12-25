@@ -8,7 +8,7 @@ import {
   type WriteBounds,
   WriteRetryCheckError,
 } from "../../api/client";
-import { SendStoppedError } from "../writes/keyed-write";
+import { SendInterruptedError, SendStoppedError, stoppedErrorFor } from "../writes/keyed-write";
 import { shape } from "../writes/tab-storage";
 import { defineWriteKind } from "../writes/write-store";
 
@@ -43,16 +43,28 @@ export async function deleteConfirmedDocument(
   beforeSend?: () => void
 ): Promise<void> {
   const { cancelled } = attempt;
+  const stop = bounds.stopSignal;
+  const presendSignal =
+    cancelled === undefined || stop === undefined
+      ? (cancelled ?? stop)
+      : AbortSignal.any([cancelled, stop]);
+  const ensureStillTrying = () => {
+    if (stop?.aborted === true) {
+      throw attempt.attempted ? stoppedErrorFor("DELETE") : new SendInterruptedError();
+    }
+  };
   const checkMode = async (deadline?: AbortSignal) => {
     const signal =
-      cancelled === undefined || deadline === undefined
-        ? (cancelled ?? deadline)
-        : AbortSignal.any([cancelled, deadline]);
+      presendSignal === undefined || deadline === undefined
+        ? (presendSignal ?? deadline)
+        : AbortSignal.any([presendSignal, deadline]);
     let mode: boolean | undefined;
     try {
+      ensureStillTrying();
       mode = await api.getArtifactDeleteMode(id, signal);
       signal?.throwIfAborted();
     } catch (error) {
+      ensureStillTrying();
       if (
         attempt.attempted &&
         signal?.aborted !== true &&
@@ -68,6 +80,7 @@ export async function deleteConfirmedDocument(
   };
 
   if (!(await checkMode())) return;
+  ensureStillTrying();
   attempt.attempted = true;
   beforeSend?.();
   try {
@@ -76,6 +89,7 @@ export async function deleteConfirmedDocument(
         ...bounds,
         beforeRetry: async (signal) => {
           if (!(await checkMode(signal))) throw new DocumentAlreadyGone();
+          ensureStillTrying();
         },
       }),
       isArtifactNotFound
@@ -83,7 +97,7 @@ export async function deleteConfirmedDocument(
   } catch (error) {
     if (error instanceof WriteRetryCheckError) {
       if (error.cause instanceof DocumentAlreadyGone) return;
-      if (error.cause instanceof DeleteModeRefused) throw error.cause;
+      if (error.cause instanceof SendStoppedError) throw error.cause;
       throw new DeleteModeRefused(DELETE_MODE_UNAVAILABLE);
     }
     throw error;
