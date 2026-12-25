@@ -37,16 +37,23 @@ related_issues:
   ordered by `array_position(current_schemas(true), schemaname)`, which is where the name
   resolves. Let one helper name that schema for every reader that needs it, so an existence check
   and a column-type read cannot disagree about the search path.
-- Two designs do not have the failure:
+- Two designs do not have the cache failure:
   - Take the lock before BEGIN. Dispatch's runner polls a session advisory lock with
     `pg_try_advisory_lock` in autocommit statements, then begins. Its transaction starts after the
     winner committed, and a transaction start refreshes the cache.
   - Create the table with `create table if not exists` under the lock, with no read first to
     decide. The broker's runner does this. The lookup of `create table` takes the schema's lock,
     which refreshes the cache.
+- A runner whose transaction takes the lock after BEGIN must also ask for read committed
+  (`pgx.TxOptions{IsoLevel: pgx.ReadCommitted}`), not take the database's
+  `default_transaction_isolation`. At repeatable read the statement that takes the lock fixes the
+  snapshot before it waits, so every read under the lock misses what the winner committed, and
+  each runner applies every pending migration again. Both the daemon's runner and the broker's
+  had this fault.
 - Pin it with a test that starts N processes at once, each with its own pool, on one fresh
-  database for several rounds, and wants each migration applied once with no error. Add a case
-  with the table in a later schema of the search path and an empty schema ahead of it.
+  database for several rounds, and wants each migration applied once with no error. Run it with
+  the database default at read committed and at repeatable read. Add a case with the table in a
+  later schema of the search path and an empty schema ahead of it.
 
 ## Why the cache is stale (PostgreSQL 18, `REL_18_STABLE`)
 
