@@ -688,12 +688,22 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 					!reflect.DeepEqual(got.Actor, live.Resolution.Actor) || !got.At.Equal(live.Resolution.At) {
 					t.Fatalf("ask %s rewrite carries %+v, want the live resolution %+v", id, got, live.Resolution)
 				}
-				if topics := publishedDestinations(t, database, closes[0].id); !slices.Contains(topics, contracts.LegacyAgentSubject(routed)) ||
-					!slices.Contains(topics, contracts.LegacyAgentSubject(follower)) {
-					t.Fatalf("ask %s ordinary close published to %v, want both route and follower", id, topics)
+				ordinary := publishedDestinations(t, database, closes[0].id)
+				if !slices.Contains(ordinary, "notifications.agent."+routed) ||
+					!slices.Contains(ordinary, "notifications.agent."+follower) {
+					t.Fatalf("ask %s ordinary close published to %v, want both route and follower", id, ordinary)
 				}
-				if topics := publishedDestinations(t, database, rewrite.id); !slices.Equal(topics, []string{"notifications.dispatch.issue." + issue + ".ask.resolved"}) {
-					t.Fatalf("ask %s quiet rewrite published to %v, want only the issue topic", id, topics)
+				var issueTopics []string
+				for _, topic := range ordinary {
+					if strings.HasPrefix(topic, "notifications.dispatch.issue.") {
+						issueTopics = append(issueTopics, topic)
+					}
+				}
+				if !slices.Contains(issueTopics, "notifications.dispatch.issue."+issue+".ask.resolved") {
+					t.Fatalf("ask %s ordinary close has no legacy topic for %s: %v", id, issue, ordinary)
+				}
+				if topics := publishedDestinations(t, database, rewrite.id); !slices.Equal(topics, issueTopics) {
+					t.Fatalf("ask %s quiet rewrite published to %v, want only the ordinary close's issue topics %v", id, topics, issueTopics)
 				}
 			}
 		})
