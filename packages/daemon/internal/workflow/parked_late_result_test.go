@@ -269,6 +269,38 @@ func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheW
 	}
 }
 
+func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheStatusRepair(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		todoFirst bool
+	}{
+		{name: "a person's needs_review out of the park"},
+		{name: "a todo out of the park, then a person's needs_review", todoFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := parkedCheckRig(t)
+			rig.controllerMoves("backlog", 2)
+			rig.stands(waitChild, phase.Verifying, "backlog")
+			seq := int64(3)
+			if tc.todoFirst {
+				rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: waitChild, Parent: waitRoot, Rank: "V"})
+				rig.stands(waitChild, phase.Verifying, PhaseStatus(phase.Verifying))
+				seq++
+			}
+			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "needs_review", Title: waitChild, Parent: waitRoot, Rank: "V"})
+			rig.stands(waitChild, phase.Verifying, "needs_review")
+			rig.ranOut(waitChild, "dispatch_status")
+			rig.fact(intake.ControllerTick{})
+			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 || rig.issue(waitChild).Status != "needs_review" {
+				t.Fatalf("after the status repair %s stands with status %s and %d writes of %s, want the person's needs_review standing and none",
+					waitChild, rig.issue(waitChild).Status, got, PhaseStatus(phase.Verifying))
+			}
+		})
+	}
+}
+
 func checkerClaimFails(rig *waitRig, _ record.ProductionCheck) {
 	rig.fact(intake.ClaimFailed{Issue: waitChild, Role: claim.RoleTester, Reason: "the pod was evicted"})
 }
