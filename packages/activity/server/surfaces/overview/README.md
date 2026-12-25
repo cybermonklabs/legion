@@ -5,13 +5,18 @@ Use **Edit checkpoint** to set when the lists start.
 The default is your last comment in the selected scope when the service has its record.
 A comment does not show what you read.
 
-## Since check-in
+## Done and Not merged
 
-**Since check-in** comes first.
-**Done** lists the pull requests merged after the checkpoint and the issues that reached done.
-**Not merged** lists each open pull request of the selection with one record that holds it: a failing check on its current head, a requested change, a removal from the merge queue or a stopped automatic merge, or an open prerequisite of its issue.
+The page starts with three figures: what got done since the checkpoint, the open pull requests by why each is not merged, and the open issues with recorded activity.
+**Done** lists each issue that reached done after the checkpoint, and each issue that a pull request merged after it belongs to: the issue it was credited to when it merged, when that is known and in scope, else its first credited issue in scope.
+An issue's row has its merged pull requests, the newest first.
+Issues that reached done come first, then by number of merges, then by newest merge, then by key.
+**Not merged** puts each open pull request of the selection in one group, the largest group first.
+A pull request with one record that holds it is in that record's group: a failing check on its current head, a requested change, out of the merge queue (a removal from the merge queue or a stopped automatic merge), or waits for another issue (an open prerequisite of its issue).
+Else it is a draft; else, while a source is not ready, its reason is not known; else its newest review decision decides: approved, not merged yet, no approval recorded, or, for a dismissal or a requested change with no record, no recorded reason.
+The groups sum to the open pull requests.
 A row shows the record's reason, source, time, age at the cutoff and link, all from that one record.
-The Pull requests surface reads the pull request records.
+The Pull requests surface reads the pull request records and their review decisions.
 The Overview adds the open prerequisite only when the pull request has no record of its own, and dates it from the first issue snapshot that holds the link.
 A merge shows the issues it was credited to when it merged if Dispatch later moved the credit.
 
@@ -20,7 +25,7 @@ The block says once that the lists leave out work done on those hosts after thos
 A host whose records stop after the checkpoint comes first; a host whose records stop before the checkpoint is listed apart.
 
 Each number on the page states the time or the period it covers, and times read to the minute; a time's full value, to the second, is its title.
-When a row's reason or status is not known, one sentence above the list says so and for how many of the rows shown, and the rows leave the label out.
+When a row's status is not known, one sentence above the list says so and for how many of the rows shown, and the rows leave the label out.
 
 The change list uses native event times.
 It lists comments, asks that are no longer open, issue state changes, claims, document creations and approvals, pull request credit changes and deployments.
@@ -39,7 +44,7 @@ Each figure takes its claim from the state of its sources at the request.
 The check-in data and the work data are the Overview's own data, and one refresh prepares both.
 A source that is not current never makes a figure complete.
 An unknown figure shows "Unknown" and the reason, with no number, no time and no empty-list text.
-A partial figure shows its value with the gap beside it.
+A partial figure shows its value; the page states each gap once, in one line under its figures.
 A complete figure shows its value alone.
 Each block states once the time its lists are read through.
 A later page of a list keeps the claim its response gave: when that claim is not complete and differs from the first page's, its state and reason follow the rows it brought.
@@ -54,9 +59,9 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Session count | The session periods are not from this generation | The agent records of a host of the selection's sessions are not complete through the cutoff |
 | Hosts that can hide work | The session periods are not from this generation | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
 | Merged pull requests | The pull request data is missing | The pull request data is older or still loading; the credit at merge shows only when the check-in data is current |
-| Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
+| Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments; the Done line then says so too |
 | The read-through line of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
-| Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, or the work data is not current. A pull request keeps its own hold record; for the rows with none, one sentence above the list says that their reason is not known. "No recorded reason" shows only when every search was ready |
+| Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, or the work data is not current. A pull request keeps its own hold record; one with none is in "Reason not known" while a source is not ready, and its review decision, or "No recorded reason", decides only when every search was ready |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
 | Open-work counts and list | The work data is missing | The work data is older or still loading |
@@ -66,7 +71,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 
 ## Open work
 
-Open work lists the open issues of the selection with their recorded prerequisites at the same cutoff.
+Open work lists the open issues of the selection with their recorded prerequisites at the same cutoff: the blocked issues first, then those in progress (an open status other than triage, icebox, backlog or todo), then the rest, each by key.
 It reads the same issues as the page header.
 An issue's state at the cut has two sources.
 The first is its latest Dispatch record at or before the cut, received by the observation time.
@@ -82,7 +87,8 @@ A date shows only when a held-out test of the forecast method passes.
 The test takes the issues first seen open in the 14 days before the cut, and counts one only when its range ended before the cut.
 An issue that finished inside its range counts as covered; one that finished outside it, or is still open, counts as a miss.
 The test needs at least 20 finished issues, and at least 70% of the counted issues covered.
-Otherwise the card says "No reliable date" and gives the reason.
+Otherwise the forecast says in one line, starting "No date:", why no date shows.
+The test reads only Dispatch's own records: an issue life has no receipt time, so it trains and tests nothing.
 
 ## Read with an agent
 
@@ -95,5 +101,7 @@ The event cutoff comes from the selected window.
 The check-in's `observedAt` is the receipt cutoff of its Dispatch records, which is earlier while those records are behind; `pullsObservedAt` is the cutoff at which the pull requests and their holds were read, and a hold's age runs to it.
 Read each response's `claims`, keyed by figure in the shared coverage shape, before you read a figure or an empty section: a figure whose claim is unknown is null or empty.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
-A cursor from another generation answers 409 `stale_generation`; one from another selection answers 400 `invalid_cursor`.
+Continue a Not merged group with `section=notMerged` and its `reason`, and Done by issue with `section=doneByIssue`; a later page of either holds the rest of that list.
+A cursor carries the rank and key of the last row shown, and its list, selection, checkpoint and cutoffs.
+A cursor from another generation answers 409 `stale_generation`; one from another selection, list or group answers 400 `invalid_cursor`.
 The OpenAPI document at `/api/openapi.json` describes these routes.
