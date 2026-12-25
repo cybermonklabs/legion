@@ -153,7 +153,9 @@ _MEMORY = {
             anchored([test]),
         ],
         shared = True,
-        tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + (["resources:memory:%d" % _MEMORY[clusters]] if clusters else []),
+        size = "medium" if n == 3 else "small",
+        target_compatible_with = ["@platforms//os:linux"] + (["@platforms//cpu:arm64"] if n == 11 else []),
+        tags = (["no-cache"] if ci and clusters and n != 15 else []) + ([] if (ci and n != 7) or n == 4 else ["manual"]) + (["resources:memory:%d" % _MEMORY[clusters]] if clusters else []),
     )
     for n, (test, ci, clusters) in enumerate(TESTS)
     if n > 0
