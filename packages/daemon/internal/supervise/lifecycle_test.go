@@ -715,11 +715,12 @@ func TestAnAdmissionAfterAnEndWhoseAnswerWasLostTakesTheMarkItsRowHolds(t *testi
 		t.Fatalf("the wake's mark stands %s in memory and %s in the row, want %s in both", c.MessageMarkAt, stored.MessageMarkAt, woken)
 	}
 
+	launches := len(h.calls("Spawn")) + len(h.calls("Resume"))
 	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 
 	c, stored := h.claim(), h.store.load(h.token)
-	if c.State == StateQueued || stored.State == StateQueued {
-		t.Fatalf("the spawn left the claim %s and its row %s, want it launched", c.State, stored.State)
+	if n := len(h.calls("Spawn")) + len(h.calls("Resume")) - launches; n != 1 || c.State == StateQueued || stored.State == StateQueued {
+		t.Fatalf("the spawn made %d launches and left the claim %s and its row %s, want one launch and neither queued", n, c.State, stored.State)
 	}
 	if !stored.MessageMarkAt.Equal(woken) || !c.MessageMarkAt.Equal(stored.MessageMarkAt) {
 		t.Fatalf("after the admission the mark is %s in memory and %s in the row, want the wake's mark %s in both",
@@ -760,11 +761,12 @@ func TestAnAdmissionThatMovesItsRowIntoQueuedEndsTheMarkInMemoryAsInTheRow(t *te
 		t.Fatalf("the wake's mark stands %s in memory and %s in the row, want %s in both", c.MessageMarkAt, stored.MessageMarkAt, woken)
 	}
 
+	launches := len(h.calls("Spawn")) + len(h.calls("Resume"))
 	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 
 	c, stored := h.claim(), h.store.load(h.token)
-	if c.State == StateQueued || stored.State == StateQueued {
-		t.Fatalf("the spawn left the claim %s and its row %s, want it launched", c.State, stored.State)
+	if n := len(h.calls("Spawn")) + len(h.calls("Resume")) - launches; n != 1 || c.State == StateQueued || stored.State == StateQueued {
+		t.Fatalf("the spawn made %d launches and left the claim %s and its row %s, want one launch and neither queued", n, c.State, stored.State)
 	}
 	if !c.MessageMarkAt.IsZero() || !stored.MessageMarkAt.IsZero() {
 		t.Fatalf("after the admission moved the row into queued the mark is %s in memory and %s in the row, want it ended in both",
