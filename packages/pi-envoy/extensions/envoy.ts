@@ -66,7 +66,6 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type DeliveryClaim,
-  type DeliveryDedupe,
   type DeliveryReplyArgs,
   type DispatchDelivery,
   inboundTimestamp,
@@ -119,7 +118,6 @@ import {
 import { askNudgeSetting, type SessionSwitchSetting } from "@legion/envoy-client/envoy-config";
 import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
-  type EnabledEnvoySettings,
   MIN_PASS_DEADLINE_MS,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
@@ -201,7 +199,6 @@ import {
 import {
   createEnvoyClient,
   EnvoyApiError,
-  type EnvoyClient,
   EnvoyUnreachedError,
   expandSubscriptionTopics,
   holderStateOf,
@@ -259,7 +256,10 @@ import {
   publishEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
 import type {
+  AgentEndEvent,
   ContentBlock,
+  ContextEvent,
+  ContextEventResult,
   ContextUsage,
   ImageContent,
   PiApi,
@@ -846,9 +846,11 @@ interface EnvoyExtensionState {
   sessionDirectory: string;
   sessionID: string;
   recordedSessionKey: string | undefined;
+  extraTick: (() => void) | undefined;
   announced:
     | { readonly from: string; readonly reason: SessionSwitchReason | undefined }
     | undefined;
+  runUnderAnnouncement: EnvoyExtensionState["announced"];
   activeSessionContext: SessionContext | undefined;
   askAwareness: AskAwarenessState;
   awarenessGeneration: number;
@@ -862,6 +864,7 @@ interface EnvoyExtensionState {
   shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
   relay: Relay | undefined;
   listenerAdvertisedSubagentDirect: boolean;
+  passFailure: { readonly sessionID: string; readonly text: string } | undefined;
   unsubscribeRuntime: (() => void) | undefined;
   agentStreamControl: InboundSubscription | undefined;
   agentStreamControlSession: string;
@@ -871,6 +874,7 @@ interface EnvoyExtensionState {
   lastHeard: string;
   parentTopicRelay: SubagentTopicRelay | undefined;
   subagentID: string;
+  workerDirectReply: WorkerDirectReplyLink | undefined;
 }
 
 function newEnvoyExtensionState(): EnvoyExtensionState {
@@ -881,7 +885,9 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     sessionDirectory: "",
     sessionID: "",
     recordedSessionKey: undefined,
+    extraTick: undefined,
     announced: undefined,
+    runUnderAnnouncement: undefined,
     activeSessionContext: undefined,
     askAwareness: {
       session_id: "",
@@ -901,6 +907,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     shortRegistry: undefined,
     relay: undefined,
     listenerAdvertisedSubagentDirect: false,
+    passFailure: undefined,
     unsubscribeRuntime: undefined,
     agentStreamControl: undefined,
     agentStreamControlSession: "",
@@ -910,6 +917,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     lastHeard: "",
     parentTopicRelay: undefined,
     subagentID: "",
+    workerDirectReply: undefined,
   };
 }
 
@@ -928,24 +936,11 @@ interface EnvoyExtensionSetup {
   readonly inbound: boolean;
   readonly startNotice: string;
   readonly askNudge: SessionSwitchSetting;
-  readonly askNudgeEnabled: boolean;
-  readonly askNudgeState: string;
-  readonly askNudgeEnvironmentError: string | null;
-  readonly serverClock: ServerClock;
-  readonly active: { settings: EnabledEnvoySettings; client: EnvoyClient } | undefined;
-  readonly requireEnvoy: () => NonNullable<EnvoyExtensionSetup["active"]>;
-  readonly passDeadlineMs: () => number;
-  readonly delivered: DeliveryDedupe;
-  readonly registrationProof: ReturnType<typeof registrationProofStore>;
-  readonly recordOwner: object;
-  readonly continues: Map<string, string>;
-  readonly continuedBy: (id: string) => readonly string[];
-  readonly notifiedSessions: Set<string>;
-  readonly inbox: { event_id: string; at: string; from: string; summary: string }[];
 }
 
 interface EnvoyExtensionLater {
   typedPictures: TypedPictures;
+  cardWake: CardWake;
   unwritten: UnwrittenFrames;
   parentFollowSince: Map<string, number>;
   clearSubagentTopics: () => void;
@@ -981,6 +976,8 @@ interface EnvoyExtensionLater {
   inboundOutage: InboundUnavailable;
   registrations: RegistrationLane<SubscribeResult>;
   registerSession: () => Promise<SubscribeResult>;
+  ensureHeartbeat: (context: SessionContext) => void;
+  transcriptRoleRecord: (branch: readonly unknown[]) => RoleClaimEntry["data"] | undefined;
   sharedInterestTurns: Map<string, Promise<void>>;
   inTopicTurns: <T>(
     topics: readonly string[],
@@ -1002,6 +999,22 @@ interface EnvoyExtensionLater {
   ) => Promise<ToolResult>;
 }
 
+async function dispatchConfigForSession(session: BrokerSessionName): Promise<ActiveDispatchConfig> {
+  const resolution = (
+    await sessionDispatchSettings(CONFIG_FILE, process.env, {
+      cwd: process.cwd(),
+      session,
+    })
+  ).dispatch;
+  const config = activeDispatchSettings(resolution);
+  if (config === null) {
+    throw new Error(
+      `Dispatch is no longer configured: ${resolution.enabled ? "" : resolution.notice}`
+    );
+  }
+  return config;
+}
+
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const pi = scrubbedHost(hostApi);
   const vars = newEnvoyExtensionState();
@@ -1020,26 +1033,236 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: currentSessionID,
   });
   const { envoy } = atStart;
-  const dispatchConfigFor = async (session: BrokerSessionName): Promise<ActiveDispatchConfig> => {
-    const resolution = (
-      await sessionDispatchSettings(CONFIG_FILE, process.env, {
-        cwd: process.cwd(),
-        session,
-      })
-    ).dispatch;
-    const config = activeDispatchSettings(resolution);
-    if (config === null) {
-      throw new Error(
-        `Dispatch is no longer configured: ${resolution.enabled ? "" : resolution.notice}`
-      );
-    }
-    return config;
-  };
+  const dispatchConfigFor = (session: BrokerSessionName) => dispatchConfigForSession(session);
   const inbound = envoy.enabled && !("off" in envoy.inbound);
   const startNotice = atStart.notice ?? "";
   const configFile = CONFIG_FILE.error === null ? CONFIG_FILE : null;
   const askNudge =
     configFile === null ? { enabled: true, error: null } : await askNudgeSetting(configFile.path);
+  const setup: EnvoyExtensionSetup = {
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    atStart,
+    envoy,
+    dispatchConfigFor,
+    inbound,
+    startNotice,
+    askNudge,
+  };
+  const later = {} as EnvoyExtensionLater;
+  const askNudgeSettingsPart = installAskNudgeSettings(setup);
+  const envoyClientPart = installEnvoyClient(setup, vars);
+  const askAwarenessPart = installAskAwareness(vars);
+  const legionManagedPart = installLegionManaged(vars);
+  const dispatchTurnsAndAsksPart = installDispatchTurnsAndAsks(setup, vars);
+  const markLegionManagedPart = installMarkLegionManaged(setup, vars);
+  const shownPicturesPart = installShownPictures();
+  const sessionRestorePart = installSessionRestore(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...askAwarenessPart,
+      ...dispatchTurnsAndAsksPart,
+      ...shownPicturesPart,
+    },
+    vars,
+    later
+  );
+  const dispatchSessionPart = installDispatchSession(setup);
+  installSkills(setup);
+  const inboundDialPart = installInboundDial({ ...setup, ...envoyClientPart }, vars, later);
+  const dispatchReplyPart = installDispatchReply(setup, vars, later);
+  const cardsPart = installCards({ ...setup, ...envoyClientPart }, vars, later);
+  const messageTakenPart = installMessageTaken(setup, later);
+  const unwrittenFramesPart = installUnwrittenFrames(
+    { ...setup, ...envoyClientPart, ...dispatchReplyPart, ...cardsPart },
+    vars,
+    later
+  );
+  const personTurnsPart = installPersonTurns(
+    {
+      ...setup,
+      ...dispatchTurnsAndAsksPart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...messageTakenPart,
+      ...unwrittenFramesPart,
+    },
+    vars,
+    later
+  );
+  const controllerRequestsPart = installControllerRequests(
+    { ...setup, ...inboundDialPart, ...dispatchReplyPart },
+    later
+  );
+  const deliveryPart = installDelivery(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...dispatchTurnsAndAsksPart,
+      ...shownPicturesPart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...cardsPart,
+      ...messageTakenPart,
+      ...unwrittenFramesPart,
+      ...personTurnsPart,
+      ...controllerRequestsPart,
+    },
+    vars,
+    later
+  );
+  const agentStreamPublishersPart = installAgentStreamPublishers(setup, vars, later);
+  const managedStreamSessionPart = installManagedStreamSession(legionManagedPart, vars);
+  const agentStreamPart = installAgentStream(
+    {
+      ...setup,
+      ...legionManagedPart,
+      ...shownPicturesPart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...cardsPart,
+      ...messageTakenPart,
+      ...unwrittenFramesPart,
+      ...personTurnsPart,
+      ...deliveryPart,
+      ...agentStreamPublishersPart,
+      ...managedStreamSessionPart,
+    },
+    vars,
+    later
+  );
+  const hostSessionPart = installHostSession(vars, later);
+  const roleClaimErrorsPart = installRoleClaimErrors(hostSessionPart, vars);
+  const bridgeStopGuardPart = installBridgeStopGuard(hostSessionPart, vars);
+  const registrationPart = installRegistration(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...inboundDialPart,
+      ...unwrittenFramesPart,
+      ...deliveryPart,
+      ...hostSessionPart,
+    },
+    vars,
+    later
+  );
+  const dispatchTitlePart = installDispatchTitle(setup);
+  const reconcilePart = installReconcile(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...sessionRestorePart,
+      ...dispatchSessionPart,
+      ...inboundDialPart,
+      ...unwrittenFramesPart,
+      ...deliveryPart,
+      ...agentStreamPublishersPart,
+      ...agentStreamPart,
+      ...registrationPart,
+      ...dispatchTitlePart,
+    },
+    vars,
+    later
+  );
+  const roleClaimBridgePart = installRoleClaimBridge(
+    {
+      ...markLegionManagedPart,
+      ...inboundDialPart,
+      ...deliveryPart,
+      ...roleClaimErrorsPart,
+      ...bridgeStopGuardPart,
+      ...registrationPart,
+      ...reconcilePart,
+    },
+    vars
+  );
+  const topicTurnsPart = installTopicTurns(later);
+  const roleClaimInstancePart = installRoleClaimInstance({
+    ...setup,
+    ...hostSessionPart,
+    ...roleClaimBridgePart,
+    ...topicTurnsPart,
+  });
+  const subagentRelaysPart = installSubagentRelays(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...deliveryPart,
+      ...hostSessionPart,
+      ...registrationPart,
+      ...topicTurnsPart,
+    },
+    vars,
+    later
+  );
+  installSessionLifecycle(
+    {
+      ...setup,
+      ...askNudgeSettingsPart,
+      ...envoyClientPart,
+      ...dispatchTurnsAndAsksPart,
+      ...sessionRestorePart,
+      ...dispatchSessionPart,
+      ...cardsPart,
+      ...personTurnsPart,
+      ...deliveryPart,
+      ...agentStreamPublishersPart,
+      ...agentStreamPart,
+      ...hostSessionPart,
+      ...registrationPart,
+      ...reconcilePart,
+      ...roleClaimInstancePart,
+      ...subagentRelaysPart,
+    },
+    vars,
+    later
+  );
+  const envoyToolsAndCardTimesPart = installEnvoyToolsAndCardTimes(
+    { ...setup, ...subagentRelaysPart },
+    later
+  );
+  installContextHook(
+    { ...setup, ...cardsPart, ...agentStreamPart, ...envoyToolsAndCardTimesPart },
+    vars
+  );
+  installRunHooks(
+    {
+      ...setup,
+      ...askNudgeSettingsPart,
+      ...askAwarenessPart,
+      ...legionManagedPart,
+      ...dispatchTurnsAndAsksPart,
+      ...dispatchSessionPart,
+      ...cardsPart,
+      ...unwrittenFramesPart,
+      ...agentStreamPart,
+      ...dispatchTitlePart,
+      ...subagentRelaysPart,
+    },
+    vars,
+    later
+  );
+  installEnvoyToolExecute(
+    {
+      ...envoyClientPart,
+      ...inboundDialPart,
+      ...deliveryPart,
+      ...roleClaimErrorsPart,
+      ...registrationPart,
+      ...reconcilePart,
+      ...topicTurnsPart,
+      ...subagentRelaysPart,
+    },
+    vars,
+    later
+  );
+}
+
+function installAskNudgeSettings(scope: EnvoyExtensionSetup) {
+  const { askNudge } = scope;
   const askNudgeEnvironment = process.env.ENVOY_ASK_NUDGE?.trim() ?? "";
   const askNudgeEnabled = askNudge.enabled && askNudgeEnvironment !== "off";
   const askNudgeState = askNudgeEnabled
@@ -1051,6 +1274,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     askNudgeEnvironment === "" || askNudgeEnvironment === "on" || askNudgeEnvironment === "off"
       ? null
       : `ENVOY_ASK_NUDGE=${JSON.stringify(askNudgeEnvironment)} is not read; accepted values are off, on, or empty`;
+  return { askNudgeEnabled, askNudgeState, askNudgeEnvironmentError };
+}
+
+type AskNudgeSettingsPart = ReturnType<typeof installAskNudgeSettings>;
+
+function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
+  const { logger, envoy } = scope;
   const serverClock = new ServerClock(() => Date.now());
   const active = envoy.enabled
     ? {
@@ -1097,20 +1327,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     summary: string;
   }[] = [];
 
-  const setup: EnvoyExtensionSetup = {
-    pi,
-    logger,
-    notify,
-    publishedInterface,
-    atStart,
-    envoy,
-    dispatchConfigFor,
-    inbound,
-    startNotice,
-    askNudge,
-    askNudgeEnabled,
-    askNudgeState,
-    askNudgeEnvironmentError,
+  return {
     serverClock,
     active,
     requireEnvoy,
@@ -1123,110 +1340,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     notifiedSessions,
     inbox,
   };
-  const later = {} as EnvoyExtensionLater;
-  const askAwarenessPart = installAskAwareness(setup, vars);
-  const sessionRestorePart = installSessionRestore({ ...setup, ...askAwarenessPart }, vars, later);
-  const inboundDialPart = installInboundDial(setup, vars, later);
-  const dispatchReplyPart = installDispatchReply(setup, vars, later);
-  const cardsPart = installCards({ ...setup, ...dispatchReplyPart }, vars, later);
-  const personTurnsPart = installPersonTurns(
-    { ...setup, ...askAwarenessPart, ...inboundDialPart, ...dispatchReplyPart, ...cardsPart },
-    vars,
-    later
-  );
-  const controllerRequestsPart = installControllerRequests(
-    { ...setup, ...inboundDialPart, ...dispatchReplyPart, ...personTurnsPart },
-    vars,
-    later
-  );
-  const deliveryPart = installDelivery(
-    {
-      ...setup,
-      ...askAwarenessPart,
-      ...sessionRestorePart,
-      ...inboundDialPart,
-      ...dispatchReplyPart,
-      ...cardsPart,
-      ...personTurnsPart,
-      ...controllerRequestsPart,
-    },
-    vars,
-    later
-  );
-  const agentStreamPart = installAgentStream(
-    {
-      ...setup,
-      ...askAwarenessPart,
-      ...inboundDialPart,
-      ...cardsPart,
-      ...personTurnsPart,
-      ...deliveryPart,
-    },
-    vars,
-    later
-  );
-  const registrationPart = installRegistration(
-    {
-      ...setup,
-      ...sessionRestorePart,
-      ...inboundDialPart,
-      ...dispatchReplyPart,
-      ...cardsPart,
-      ...deliveryPart,
-      ...agentStreamPart,
-    },
-    vars,
-    later
-  );
-  const roleClaimBridgePart = installRoleClaimBridge(
-    { ...setup, ...sessionRestorePart, ...inboundDialPart, ...deliveryPart, ...registrationPart },
-    vars,
-    later
-  );
-  const sessionLifecyclePart = installSessionLifecycle(
-    {
-      ...setup,
-      ...askAwarenessPart,
-      ...sessionRestorePart,
-      ...cardsPart,
-      ...personTurnsPart,
-      ...deliveryPart,
-      ...agentStreamPart,
-      ...registrationPart,
-      ...roleClaimBridgePart,
-    },
-    vars,
-    later
-  );
-  installRunHooks(
-    {
-      ...setup,
-      ...askAwarenessPart,
-      ...sessionRestorePart,
-      ...cardsPart,
-      ...agentStreamPart,
-      ...registrationPart,
-      ...sessionLifecyclePart,
-    },
-    vars,
-    later
-  );
-  installEnvoyTools(
-    {
-      ...setup,
-      ...inboundDialPart,
-      ...deliveryPart,
-      ...registrationPart,
-      ...roleClaimBridgePart,
-      ...sessionLifecyclePart,
-    },
-    vars,
-    later
-  );
 }
 
-function installAskAwareness(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
-  const { pi, logger, notify } = scope;
+type EnvoyClientPart = ReturnType<typeof installEnvoyClient>;
+
+function installAskAwareness(vars: EnvoyExtensionState) {
   const takeSettledDuringCheck = (): AskSettle | undefined => {
     const settle = vars.settledDuringCheck;
     vars.settledDuringCheck = undefined;
@@ -1236,8 +1354,21 @@ function installAskAwareness(scope: EnvoyExtensionSetup, vars: EnvoyExtensionSta
     vars.askCheckAbort?.abort(new Error(reason));
     vars.askCheckAbort = undefined;
   };
+  return { takeSettledDuringCheck, abortSelfCheck };
+}
+
+type AskAwarenessPart = ReturnType<typeof installAskAwareness>;
+
+function installLegionManaged(vars: EnvoyExtensionState) {
   const legionManaged = (id: string): boolean =>
     vars.legionManagedTranscript || legionRoleClaimBridge().managedSessions.has(id);
+  return { legionManaged };
+}
+
+type LegionManagedPart = ReturnType<typeof installLegionManaged>;
+
+function installDispatchTurnsAndAsks(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
+  const { pi, logger, notify } = scope;
   const acceptingDispatchAttempts = new Map<
     string,
     Promise<AcceptedUserTurnDelivery | undefined>
@@ -1307,9 +1438,6 @@ function installAskAwareness(scope: EnvoyExtensionSetup, vars: EnvoyExtensionSta
   });
 
   return {
-    takeSettledDuringCheck,
-    abortSelfCheck,
-    legionManaged,
     acceptingDispatchAttempts,
     movedSendReplies,
     notedSessionIDs,
@@ -1320,14 +1448,114 @@ function installAskAwareness(scope: EnvoyExtensionSetup, vars: EnvoyExtensionSta
   };
 }
 
-type AskAwarenessPart = ReturnType<typeof installAskAwareness>;
+type DispatchTurnsAndAsksPart = ReturnType<typeof installDispatchTurnsAndAsks>;
+
+function installMarkLegionManaged(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
+  const { pi } = scope;
+  const markLegionManagedSession = (targetSessionID: string): void => {
+    legionRoleClaimBridge().managedSessions.add(targetSessionID);
+    if (vars.legionManagedTranscript || vars.shuttingDown) return;
+    vars.legionManagedTranscript = true;
+    pi.appendEntry(LEGION_MANAGED_ENTRY, { session_id: targetSessionID });
+  };
+
+  return { markLegionManagedSession };
+}
+
+type MarkLegionManagedPart = ReturnType<typeof installMarkLegionManaged>;
+
+function installShownPictures() {
+  const markPicturesShown = (shown: Set<string>, addresses: readonly string[]): void => {
+    for (const address of addresses) shown.add(address);
+  };
+
+  return { markPicturesShown };
+}
+
+type ShownPicturesPart = ReturnType<typeof installShownPictures>;
+
+function settleAgentStreamTurnForRestore(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly settleAgentStreamTurn: EnvoyExtensionLater["settleAgentStreamTurn"];
+  readonly starting: boolean;
+  readonly previousSessionID: string;
+}): boolean {
+  const { vars, settleAgentStreamTurn, starting, previousSessionID } = scope;
+  const resetTurn =
+    starting ||
+    (previousSessionID !== vars.sessionID && vars.agentStreamTurn?.session !== vars.sessionID);
+  if (resetTurn) settleAgentStreamTurn();
+  return resetTurn;
+}
+
+function resetAskAwarenessForSession(
+  scope: Pick<AskAwarenessPart, "abortSelfCheck"> & { readonly vars: EnvoyExtensionState }
+): void {
+  const { vars, abortSelfCheck } = scope;
+  if (vars.askAwareness.session_id !== vars.sessionID) {
+    abortSelfCheck(
+      `session changed from ${vars.askAwareness.session_id || "none"} to ${vars.sessionID}`
+    );
+    vars.askAwareness = {
+      session_id: vars.sessionID,
+      period: 0,
+      baseline_as_of: null,
+      check_due: false,
+      checks: 0,
+    };
+    vars.awarenessGeneration++;
+  }
+}
+
+function restoreLegionManagedTranscript(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly branch: readonly unknown[];
+}): void {
+  const { vars, branch } = scope;
+  vars.legionManagedTranscript = branch.some(isLegionManagedEntry);
+}
+
+function restoreDispatchTranscript(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly refreshAgentStreamBranch: EnvoyExtensionLater["refreshAgentStreamBranch"];
+  readonly bindStreamRuntimeContext: EnvoyExtensionLater["bindStreamRuntimeContext"];
+  readonly context: SessionContext;
+  readonly branch: readonly unknown[];
+  readonly entries: readonly unknown[];
+}): readonly unknown[] {
+  const { vars, refreshAgentStreamBranch, bindStreamRuntimeContext, context, branch, entries } =
+    scope;
+  vars.handledDispatchAttempts = handledAttempts(entries);
+  vars.dispatchCommands = commandReceipts(entries, vars.sessionID);
+  const live = liveContext(branch);
+  refreshAgentStreamBranch(vars.sessionID, context, { branch, live, entries });
+  bindStreamRuntimeContext(context);
+  return live;
+}
+
+function forgetDispatchSession(
+  scope: Pick<DispatchTurnsAndAsksPart, "notedSessionIDs"> & {
+    readonly vars: EnvoyExtensionState;
+    readonly typedPictures: TypedPictures;
+    readonly previousSessionID: string;
+  }
+): void {
+  const { vars, notedSessionIDs, typedPictures, previousSessionID } = scope;
+  forgetShownPictures(previousSessionID);
+  if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
+  typedPictures.dropOtherSessions(vars.sessionID);
+}
 
 function installSessionRestore(
-  scope: EnvoyExtensionSetup & AskAwarenessPart,
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    AskAwarenessPart &
+    DispatchTurnsAndAsksPart &
+    ShownPicturesPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { pi, logger, recordOwner, abortSelfCheck, notedSessionIDs } = scope;
+  const { logger, recordOwner, abortSelfCheck, notedSessionIDs, markPicturesShown } = scope;
   const clearSubagentTopics: EnvoyExtensionLater["clearSubagentTopics"] = (...args) =>
     later.clearSubagentTopics(...args);
   const undoPendingFollows: EnvoyExtensionLater["undoPendingFollows"] = (...args) =>
@@ -1344,17 +1572,6 @@ function installSessionRestore(
     later.deregisterSession(...args);
   const makeSubagentTopicRelay: EnvoyExtensionLater["makeSubagentTopicRelay"] = (...args) =>
     later.makeSubagentTopicRelay(...args);
-  const markLegionManagedSession = (targetSessionID: string): void => {
-    legionRoleClaimBridge().managedSessions.add(targetSessionID);
-    if (vars.legionManagedTranscript || vars.shuttingDown) return;
-    vars.legionManagedTranscript = true;
-    pi.appendEntry(LEGION_MANAGED_ENTRY, { session_id: targetSessionID });
-  };
-
-  const markPicturesShown = (shown: Set<string>, addresses: readonly string[]): void => {
-    for (const address of addresses) shown.add(address);
-  };
-
   const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
     const previousSessionID = vars.sessionID;
     vars.sessionDirectory = context.cwd;
@@ -1365,10 +1582,12 @@ function installSessionRestore(
       vars.hasRelayedSubagentTopics = false;
       later.parentFollowSince.clear();
     }
-    const resetTurn =
-      starting ||
-      (previousSessionID !== vars.sessionID && vars.agentStreamTurn?.session !== vars.sessionID);
-    if (resetTurn) settleAgentStreamTurn();
+    const resetTurn = settleAgentStreamTurnForRestore({
+      vars,
+      settleAgentStreamTurn,
+      starting,
+      previousSessionID,
+    });
     vars.recordedSessionKey = recordEnvoySession({
       previousKey: vars.recordedSessionKey,
       sessionFile: context.sessionManager.getSessionFile(),
@@ -1380,33 +1599,27 @@ function installSessionRestore(
     vars.activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(vars.sessionID);
     const branch = context.sessionManager.getBranch?.() ?? [];
-    if (vars.askAwareness.session_id !== vars.sessionID) {
-      abortSelfCheck(
-        `session changed from ${vars.askAwareness.session_id || "none"} to ${vars.sessionID}`
-      );
-      vars.askAwareness = {
-        session_id: vars.sessionID,
-        period: 0,
-        baseline_as_of: null,
-        check_due: false,
-        checks: 0,
-      };
-      vars.awarenessGeneration++;
-    }
-    vars.legionManagedTranscript = branch.some(isLegionManagedEntry);
+    resetAskAwarenessForSession({ vars, abortSelfCheck });
+    restoreLegionManagedTranscript({ vars, branch });
     const entries = context.sessionManager.getEntries();
-    vars.handledDispatchAttempts = handledAttempts(entries);
-    vars.dispatchCommands = commandReceipts(entries, vars.sessionID);
-    const live = liveContext(branch);
-    refreshAgentStreamBranch(vars.sessionID, context, { branch, live, entries });
-    bindStreamRuntimeContext(context);
+    const live = restoreDispatchTranscript({
+      vars,
+      refreshAgentStreamBranch,
+      bindStreamRuntimeContext,
+      context,
+      branch,
+      entries,
+    });
     later.ledger?.restore(replaySnapshot(entries));
     later.unwritten.requeueNotices(heldReplayNotices(entries));
     markPicturesShown(shownPictures(vars.sessionID), transcriptPictures(live));
     if (previousSessionID !== vars.sessionID) {
-      forgetShownPictures(previousSessionID);
-      if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
-      later.typedPictures.dropOtherSessions(vars.sessionID);
+      forgetDispatchSession({
+        vars,
+        notedSessionIDs,
+        typedPictures: later.typedPictures,
+        previousSessionID,
+      });
       later.unwritten.releaseOtherSessions(vars.sessionID);
       if (previousSessionID !== "") {
         void deregisterSession(previousSessionID).catch((error: unknown) => {
@@ -1419,6 +1632,13 @@ function installSessionRestore(
     }
   };
 
+  return { restoreLocalSessionState };
+}
+
+type SessionRestorePart = ReturnType<typeof installSessionRestore>;
+
+function installDispatchSession(scope: EnvoyExtensionSetup) {
+  const { logger } = scope;
   let dispatchLedger: { readonly sessionID: string; offset: number } | undefined;
 
   const bindDispatchSession = (id: string): void => {
@@ -1450,26 +1670,24 @@ function installSessionRestore(
     return read.entries;
   };
 
-  return {
-    markLegionManagedSession,
-    markPicturesShown,
-    restoreLocalSessionState,
-    bindDispatchSession,
-    readNewDispatchResults,
-  };
+  return { bindDispatchSession, readNewDispatchResults };
 }
 
-type SessionRestorePart = ReturnType<typeof installSessionRestore>;
+type DispatchSessionPart = ReturnType<typeof installDispatchSession>;
+
+function installSkills(scope: EnvoyExtensionSetup) {
+  const { pi } = scope;
+  pi.on("resources_discover", async () => ({ skillPaths: [envoySkillsDirectory()] }));
+}
 
 function installInboundDial(
-  scope: EnvoyExtensionSetup,
+  scope: EnvoyExtensionSetup & EnvoyClientPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
   const { pi, logger, notify, requireEnvoy, passDeadlineMs } = scope;
   const renewRelayEpoch: EnvoyExtensionLater["renewRelayEpoch"] = (...args) =>
     later.renewRelayEpoch(...args);
-  pi.on("resources_discover", async () => ({ skillPaths: [envoySkillsDirectory()] }));
   registerEnvoyMessageRenderer(pi);
 
   const requireInbound = () => {
@@ -1624,7 +1842,7 @@ function installDispatchReply(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { logger, dispatchConfigFor } = scope;
+  const { pi, logger, dispatchConfigFor } = scope;
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const postDispatchReply = async (
     delivery: DispatchDelivery,
@@ -1658,31 +1876,27 @@ function installDispatchReply(
 
   const typedPictures = new TypedPictures();
   later.typedPictures = typedPictures;
+  pi.on("input", async (event, context) => {
+    later.cardWake.noteIfIdle(context);
+    if (event.source !== "extension") return undefined;
+    const images = typedPictures.handOver(event.text);
+    return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
+  });
+
   return { postDispatchReply, typedPictures };
 }
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
 
 function installCards(
-  scope: EnvoyExtensionSetup & DispatchReplyPart,
+  scope: EnvoyExtensionSetup & EnvoyClientPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { pi, logger, publishedInterface, serverClock, delivered, typedPictures } = scope;
-  const transcriptSessionID: EnvoyExtensionLater["transcriptSessionID"] = (...args) =>
-    later.transcriptSessionID(...args);
-  const matchStreamTurn: EnvoyExtensionLater["matchStreamTurn"] = (...args) =>
-    later.matchStreamTurn(...args);
+  const { pi, logger, publishedInterface, serverClock } = scope;
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
-  pi.on("input", async (event, context) => {
-    cardWake.noteIfIdle(context);
-    if (event.source !== "extension") return undefined;
-    const images = typedPictures.handOver(event.text);
-    return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
-  });
-
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
@@ -1691,6 +1905,7 @@ function installCards(
     startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
     record: cardWakeRecord(process.env),
   });
+  later.cardWake = cardWake;
 
   const cardAges = new CardAges({
     now: () => Date.now(),
@@ -1759,6 +1974,17 @@ function installCards(
     });
   };
 
+  return { cardWake, cardAges, handCard, hostSettled, cardNotShown };
+}
+
+type CardsPart = ReturnType<typeof installCards>;
+
+function installMessageTaken(scope: EnvoyExtensionSetup, later: EnvoyExtensionLater) {
+  const { pi, logger } = scope;
+  const transcriptSessionID: EnvoyExtensionLater["transcriptSessionID"] = (...args) =>
+    later.transcriptSessionID(...args);
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
   const recordTake = (session: string, messageId: string, message?: unknown): void => {
     if (transcriptSessionID() !== session) {
       logger.warn(
@@ -1777,6 +2003,32 @@ function installCards(
     }
   };
 
+  return { recordTake };
+}
+
+type MessageTakenPart = ReturnType<typeof installMessageTaken>;
+
+function withdrawDispatchTurn(
+  scope: Pick<DispatchReplyPart, "typedPictures"> & {
+    readonly turnSessionID: string;
+    readonly messageID: string;
+  }
+): void {
+  const { typedPictures, turnSessionID, messageID } = scope;
+  dropInjectedUserTurn(turnSessionID, messageID);
+  typedPictures.withdraw(messageID);
+}
+
+function installUnwrittenFrames(
+  scope: EnvoyExtensionSetup & EnvoyClientPart & DispatchReplyPart & CardsPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { pi, logger, delivered, typedPictures, handCard, hostSettled, cardNotShown } = scope;
+  const matchStreamTurn: EnvoyExtensionLater["matchStreamTurn"] = (...args) =>
+    later.matchStreamTurn(...args);
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
   const unwritten = new UnwrittenFrames({
     sessionID: () => vars.sessionID,
     hostIsOn: (card) => hostSessionID() === card,
@@ -1793,10 +2045,8 @@ function installCards(
       );
     },
     matchTurn: (message) => matchStreamTurn(vars.sessionID, message, false),
-    turnWithdrawn: (turnSessionID, messageID) => {
-      dropInjectedUserTurn(turnSessionID, messageID);
-      typedPictures.withdraw(messageID);
-    },
+    turnWithdrawn: (turnSessionID, messageID) =>
+      withdrawDispatchTurn({ typedPictures, turnSessionID, messageID }),
     handBackFailed: (identity, error) => {
       logger.warn("envoy: a card waiting for a settled host could not be handed", {
         eventID: identity.event_id,
@@ -1846,10 +2096,10 @@ function installCards(
     return outcome === "closed" ? "failed" : outcome;
   };
 
-  return { cardWake, cardAges, cardNotShown, recordTake, unwritten, sendNotice, showReplayCard };
+  return { unwritten, sendNotice, showReplayCard };
 }
 
-type CardsPart = ReturnType<typeof installCards>;
+type UnwrittenFramesPart = ReturnType<typeof installUnwrittenFrames>;
 
 type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
 
@@ -1863,7 +2113,12 @@ interface PendingCommandHandoff {
 type MovedBtwReceipt = "pending" | "answered";
 
 function installPersonTurns(
-  scope: EnvoyExtensionSetup & AskAwarenessPart & InboundDialPart & DispatchReplyPart & CardsPart,
+  scope: EnvoyExtensionSetup &
+    DispatchTurnsAndAsksPart &
+    InboundDialPart &
+    DispatchReplyPart &
+    MessageTakenPart &
+    UnwrittenFramesPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
@@ -2480,61 +2735,6 @@ function installPersonTurns(
     if (relayOpen(owner)) owner.delivery.persist();
   };
 
-  return {
-    btwEvents,
-    noteBtw,
-    runningShellCommands,
-    answeringCommands,
-    commandAnswerKey,
-    answerCommand,
-    refuseCommand,
-    replyToReturnedCommand,
-    returnedCommandReplies,
-    returnedShells,
-    pendingShellTimeLeft,
-    cancelReturnedShell,
-    returnPendingCommand,
-    resumeShellCommandTurn,
-    runShellCommandTurn,
-    runTypedInput,
-    isHumanDispatchCard,
-    commandKind,
-    acceptedUserTurn,
-    rememberCommand,
-    markCommand,
-    replyToMovedSend,
-    movedBtwFile,
-    movedBtwReplies,
-    readMovedBtw,
-    rememberMovedBtw,
-    replyToMovedBtw,
-    settleMovedBtw,
-  };
-}
-
-type PersonTurnsPart = ReturnType<typeof installPersonTurns>;
-
-function installControllerRequests(
-  scope: EnvoyExtensionSetup & InboundDialPart & DispatchReplyPart & PersonTurnsPart,
-  vars: EnvoyExtensionState,
-  later: EnvoyExtensionLater
-) {
-  const {
-    logger,
-    publishedInterface,
-    underWay,
-    postDispatchReply,
-    answerCommand,
-    replyToReturnedCommand,
-    commandKind,
-    acceptedUserTurn,
-    rememberCommand,
-    markCommand,
-    replyToMovedSend,
-  } = scope;
-  const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
-  const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
-    later.closedRelayRefusal(...args);
   const acceptForHandoff = async (
     owner: Relay,
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
@@ -2593,6 +2793,45 @@ function installControllerRequests(
     return accepted;
   };
 
+  return {
+    btwEvents,
+    noteBtw,
+    runningShellCommands,
+    answeringCommands,
+    commandAnswerKey,
+    answerCommand,
+    refuseCommand,
+    returnedCommandReplies,
+    returnedShells,
+    pendingShellTimeLeft,
+    cancelReturnedShell,
+    returnPendingCommand,
+    resumeShellCommandTurn,
+    runShellCommandTurn,
+    runTypedInput,
+    isHumanDispatchCard,
+    commandKind,
+    markCommand,
+    movedBtwFile,
+    movedBtwReplies,
+    readMovedBtw,
+    rememberMovedBtw,
+    replyToMovedBtw,
+    settleMovedBtw,
+    acceptForHandoff,
+  };
+}
+
+type PersonTurnsPart = ReturnType<typeof installPersonTurns>;
+
+function installControllerRequests(
+  scope: EnvoyExtensionSetup & InboundDialPart & DispatchReplyPart,
+  later: EnvoyExtensionLater
+) {
+  const { logger, publishedInterface, underWay, postDispatchReply } = scope;
+  const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
+  const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
+    later.closedRelayRefusal(...args);
   const refuseControllerTarget = (
     owner: Relay,
     relayed: ConsumerFrame,
@@ -2711,7 +2950,7 @@ function installControllerRequests(
     return { body: stored.body };
   };
 
-  return { acceptForHandoff, checkControllerRequest };
+  return { checkControllerRequest };
 }
 
 type ControllerRequestsPart = ReturnType<typeof installControllerRequests>;
@@ -2742,13 +2981,31 @@ interface Relay {
   missing: string | undefined;
 }
 
+function movedBtwDelivered(
+  scope: Pick<PersonTurnsPart, "readMovedBtw" | "movedBtwFile"> & {
+    readonly id: string;
+    readonly identity: Parameters<DeliveryLedger["delivered"]>[0];
+  }
+): boolean {
+  const { readMovedBtw, movedBtwFile, id, identity } = scope;
+  if (identity.source !== "dispatch" || identity.event_id === undefined) return true;
+  try {
+    return readMovedBtw(movedBtwFile(id, `event:${identity.event_id}`)) !== "pending";
+  } catch {
+    return false;
+  }
+}
+
 function installDelivery(
   scope: EnvoyExtensionSetup &
-    AskAwarenessPart &
-    SessionRestorePart &
+    EnvoyClientPart &
+    DispatchTurnsAndAsksPart &
+    ShownPicturesPart &
     InboundDialPart &
     DispatchReplyPart &
     CardsPart &
+    MessageTakenPart &
+    UnwrittenFramesPart &
     PersonTurnsPart &
     ControllerRequestsPart,
   vars: EnvoyExtensionState,
@@ -3931,12 +4188,7 @@ function installDelivery(
         delivered: (identity) => {
           if (subagentTargets.size > 0) return false;
           if (!ledger.delivered(identity)) return false;
-          if (identity.source !== "dispatch" || identity.event_id === undefined) return true;
-          try {
-            return readMovedBtw(movedBtwFile(id, `event:${identity.event_id}`)) !== "pending";
-          } catch {
-            return false;
-          }
+          return movedBtwDelivered({ readMovedBtw, movedBtwFile, id, identity });
         },
       },
       host: {
@@ -4145,27 +4397,12 @@ function installDelivery(
 
 type DeliveryPart = ReturnType<typeof installDelivery>;
 
-function installAgentStream(
-  scope: EnvoyExtensionSetup &
-    AskAwarenessPart &
-    InboundDialPart &
-    CardsPart &
-    PersonTurnsPart &
-    DeliveryPart,
+function installAgentStreamPublishers(
+  scope: EnvoyExtensionSetup,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const {
-    pi,
-    logger,
-    legionManaged,
-    ensureConnection,
-    unwritten,
-    markCommand,
-    RESUBSCRIBE_DELAY_MS,
-    confirmSubscribed,
-  } = scope;
-  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const { logger } = scope;
   const agentStreams = new Map<string, AgentStreamPublisher>();
   const restoredAgentStreams = new Map<string, TranscriptBranchPosition>();
   const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
@@ -4198,12 +4435,99 @@ function installAgentStream(
     return ring;
   };
   later.agentStreamOf = agentStreamOf;
+  return {
+    agentStreams,
+    restoredAgentStreams,
+    agentStreamTip,
+    agentStreamUserOrigins,
+    agentStreamDispatchFirst,
+    pruneAgentStreams,
+    agentStreamOf,
+  };
+}
+
+type AgentStreamPublishersPart = ReturnType<typeof installAgentStreamPublishers>;
+
+function installManagedStreamSession(scope: LegionManagedPart, vars: EnvoyExtensionState) {
+  const { legionManaged } = scope;
   const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
     session === vars.sessionID
       ? legionManaged(session)
       : legionRoleClaimBridge().managedSessions.has(session) ||
         readBranch().some(isLegionManagedEntry);
 
+  return { managedStreamSession };
+}
+
+type ManagedStreamSessionPart = ReturnType<typeof installManagedStreamSession>;
+
+function noteSubagentWrite(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly subagentWrites: EnvoyExtensionLater["subagentWrites"];
+  readonly host: string;
+  readonly message: unknown;
+}): void {
+  const { vars, subagentWrites, host, message } = scope;
+  if (
+    vars.subagentID === host &&
+    typeof message === "object" &&
+    message !== null &&
+    "role" in message &&
+    message.role === "custom" &&
+    "customType" in message &&
+    message.customType === "envoy-message" &&
+    "details" in message &&
+    typeof message.details === "object" &&
+    message.details !== null &&
+    "subagentDelivery" in message.details &&
+    typeof message.details.subagentDelivery === "string"
+  ) {
+    subagentWrites.get(message.details.subagentDelivery)?.written();
+  }
+}
+
+function installAgentStream(
+  scope: EnvoyExtensionSetup &
+    LegionManagedPart &
+    ShownPicturesPart &
+    InboundDialPart &
+    DispatchReplyPart &
+    CardsPart &
+    MessageTakenPart &
+    UnwrittenFramesPart &
+    PersonTurnsPart &
+    DeliveryPart &
+    AgentStreamPublishersPart &
+    ManagedStreamSessionPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    legionManaged,
+    markPicturesShown,
+    ensureConnection,
+    typedPictures,
+    cardWake,
+    cardAges,
+    recordTake,
+    unwritten,
+    markCommand,
+    RESUBSCRIBE_DELAY_MS,
+    confirmSubscribed,
+    agentStreams,
+    restoredAgentStreams,
+    agentStreamTip,
+    agentStreamUserOrigins,
+    agentStreamDispatchFirst,
+    pruneAgentStreams,
+    agentStreamOf,
+    managedStreamSession,
+  } = scope;
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) => {
     const tag = storedTag(message);
     if (tag === CONTROLLER_START_TAG) return undefined;
@@ -5233,110 +5557,6 @@ function installAgentStream(
     }
     return true;
   };
-  return {
-    agentStreams,
-    restoredAgentStreams,
-    agentStreamUserOrigins,
-    pruneAgentStreams,
-    managedStreamSession,
-    matchStreamTurn,
-    writeUserTurnOrigin,
-    refreshAgentStreamBranch,
-    recordStreamBranchEvents,
-    recordStreamDispatchFirst,
-    refreshAgentStreamSettings,
-    refreshAgentStreamContext,
-    forgetAgentStreamContext,
-    publishAgentStreamTurn,
-    settleAgentStreamTurn,
-    watchAgentStream,
-    recordAgentStreamMessage,
-  };
-}
-
-type AgentStreamPart = ReturnType<typeof installAgentStream>;
-
-function installRegistration(
-  scope: EnvoyExtensionSetup &
-    SessionRestorePart &
-    InboundDialPart &
-    DispatchReplyPart &
-    CardsPart &
-    DeliveryPart &
-    AgentStreamPart,
-  vars: EnvoyExtensionState,
-  later: EnvoyExtensionLater
-) {
-  const {
-    pi,
-    logger,
-    notify,
-    publishedInterface,
-    inbound,
-    active,
-    requireEnvoy,
-    passDeadlineMs,
-    registrationProof,
-    continues,
-    continuedBy,
-    notifiedSessions,
-    markPicturesShown,
-    restoreLocalSessionState,
-    bindDispatchSession,
-    dialInbound,
-    ensureConnection,
-    heldSessions,
-    typedPictures,
-    cardWake,
-    cardAges,
-    recordTake,
-    unwritten,
-    sendNotice,
-    followed,
-    subagentTargets,
-    directSubagents,
-    pendingSubagentRemovals,
-    pendingSubscriptions,
-    childRemovalsOnWire,
-    childTopicHeld,
-    parentTopicHeld,
-    registrationFollows,
-    shortRegistryKeysFor,
-    followNew,
-    follow,
-    dropFollow,
-    settlePendingFollows,
-    takesFollowedBase,
-    unfollow,
-    ledger,
-    ledgerFollowedChanged,
-    openRelay,
-    closeRelay,
-    takeDeliveryAnswer,
-    agentStreams,
-    agentStreamUserOrigins,
-    pruneAgentStreams,
-    managedStreamSession,
-    matchStreamTurn,
-    writeUserTurnOrigin,
-    refreshAgentStreamBranch,
-    recordStreamBranchEvents,
-    refreshAgentStreamSettings,
-    refreshAgentStreamContext,
-    forgetAgentStreamContext,
-    settleAgentStreamTurn,
-    watchAgentStream,
-    recordAgentStreamMessage,
-  } = scope;
-  const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
-    later.inTopicTurns(...args);
-  const releaseSubagentInterests: EnvoyExtensionLater["releaseSubagentInterests"] = (...args) =>
-    later.releaseSubagentInterests(...args);
-  const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
-    later.carriesSession(...args);
-  let heartbeatRegistered = false;
-  let extraTick: (() => void) | undefined;
-  let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
   const eventSessionID = (context: SessionContext | undefined): string =>
     context?.sessionManager.getSessionId() ?? hostSessionID();
 
@@ -5357,22 +5577,7 @@ function installRegistration(
     const { message } = event;
     if (!vars.shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
-    if (
-      vars.subagentID === host &&
-      typeof message === "object" &&
-      message !== null &&
-      "role" in message &&
-      message.role === "custom" &&
-      "customType" in message &&
-      message.customType === "envoy-message" &&
-      "details" in message &&
-      typeof message.details === "object" &&
-      message.details !== null &&
-      "subagentDelivery" in message.details &&
-      typeof message.details.subagentDelivery === "string"
-    ) {
-      later.subagentWrites.get(message.details.subagentDelivery)?.written();
-    }
+    noteSubagentWrite({ vars, subagentWrites: later.subagentWrites, host, message });
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const mayMatchDispatch =
       userTurn === undefined ||
@@ -5442,11 +5647,33 @@ function installRegistration(
     refreshAgentStreamSettings(eventSessionID(context));
   });
 
+  return {
+    refreshAgentStreamBranch,
+    recordStreamBranchEvents,
+    recordStreamDispatchFirst,
+    forgetAgentStreamContext,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    watchAgentStream,
+    eventSessionID,
+  };
+}
+
+type AgentStreamPart = ReturnType<typeof installAgentStream>;
+
+function installHostSession(vars: EnvoyExtensionState, later: EnvoyExtensionLater) {
   const hostSessionID = (): string =>
     vars.activeSessionContext?.sessionManager.getSessionId() ?? vars.sessionID;
   later.hostSessionID = hostSessionID;
   const sessionOpen = (id: string): boolean => vars.sessionID === id && hostSessionID() === id;
   later.sessionOpen = sessionOpen;
+  return { hostSessionID, sessionOpen };
+}
+
+type HostSessionPart = ReturnType<typeof installHostSession>;
+
+function installRoleClaimErrors(scope: HostSessionPart, vars: EnvoyExtensionState) {
+  const { hostSessionID } = scope;
   const sessionLeftDuringClaim = (
     from: string,
     role: string,
@@ -5462,12 +5689,68 @@ function installRegistration(
     if (vars.shuttingDown) throw new RoleClaimStoppingError(role);
   };
 
+  return { sessionLeftDuringClaim, refuseClaimWhileStopping };
+}
+
+type RoleClaimErrorsPart = ReturnType<typeof installRoleClaimErrors>;
+
+function installBridgeStopGuard(scope: HostSessionPart, vars: EnvoyExtensionState) {
+  const { hostSessionID } = scope;
   const refuseBridgeWhileStopping = (targetSessionID: string, role: string, call: string): void => {
     if (!vars.shuttingDown) return;
     if (targetSessionID === hostSessionID()) throw new RoleClaimStoppingError(role);
     throw new Error(`Envoy has no active session for Legion ${call}: ${targetSessionID}`);
   };
 
+  return { refuseBridgeWhileStopping };
+}
+
+type BridgeStopGuardPart = ReturnType<typeof installBridgeStopGuard>;
+
+function installRegistration(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    InboundDialPart &
+    UnwrittenFramesPart &
+    DeliveryPart &
+    HostSessionPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    notify,
+    active,
+    requireEnvoy,
+    passDeadlineMs,
+    registrationProof,
+    dialInbound,
+    ensureConnection,
+    sendNotice,
+    subagentTargets,
+    directSubagents,
+    pendingSubscriptions,
+    childRemovalsOnWire,
+    childTopicHeld,
+    parentTopicHeld,
+    registrationFollows,
+    shortRegistryKeysFor,
+    followNew,
+    follow,
+    dropFollow,
+    settlePendingFollows,
+    takesFollowedBase,
+    ledgerFollowedChanged,
+    takeDeliveryAnswer,
+    sessionOpen,
+  } = scope;
+  const ensureHeartbeat: EnvoyExtensionLater["ensureHeartbeat"] = (...args) =>
+    later.ensureHeartbeat(...args);
+  const transcriptRoleRecord: EnvoyExtensionLater["transcriptRoleRecord"] = (...args) =>
+    later.transcriptRoleRecord(...args);
+  const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
+    later.inTopicTurns(...args);
   const sessionRole = goTrimSpace(process.env.ENVOY_SESSION_ROLE ?? "") || undefined;
   const sessionRoleSession = process.env.ENVOY_SESSION_ROLE_SESSION?.trim() || undefined;
   const roleTopics = readRoleTopics(process.env[ROLE_TOPICS_VAR]);
@@ -5630,7 +5913,7 @@ function installRegistration(
       vars.activeSessionContext?.setTimeout(run, delayMs);
       return undefined;
     },
-    extraTick: () => extraTick?.(),
+    extraTick: () => vars.extraTick?.(),
   });
   later.registrations = registrations;
 
@@ -5670,8 +5953,8 @@ function installRegistration(
           ? undefined
           : vars.relay?.sessionID === registeringFor && vars.relay.missing !== undefined
             ? vars.relay.missing
-            : passFailure?.sessionID === registeringFor
-              ? passFailure.text
+            : vars.passFailure?.sessionID === registeringFor
+              ? vars.passFailure.text
               : undefined),
       ownAgentSubject: legacyAgentSubject(registeringFor),
       followed: registrationFollows,
@@ -5770,6 +6053,26 @@ function installRegistration(
   const registerSession = () => registrations.register();
   later.registerSession = registerSession;
 
+  return {
+    sessionRole,
+    sessionRoleSession,
+    roleTopics,
+    roleTopicFollows,
+    sessionRoleRefusal,
+    requireSessionRoleFor,
+    registrationState,
+    deregisterSession,
+    registrations,
+    tmuxPlaces,
+    sendRegistration,
+    registerSession,
+  };
+}
+
+type RegistrationPart = ReturnType<typeof installRegistration>;
+
+function installDispatchTitle(scope: EnvoyExtensionSetup) {
+  const { logger } = scope;
   let writtenTitle: { readonly sessionID: string; readonly title: string } | undefined;
   const writeDispatchTitle = (context: SessionContext): void => {
     const id = process.env.DISPATCH_SESSION_ID;
@@ -5796,6 +6099,103 @@ function installRegistration(
     };
   };
 
+  return { dispatchTitleWriter };
+}
+
+type DispatchTitlePart = ReturnType<typeof installDispatchTitle>;
+
+function rebindDispatchSession(
+  scope: Pick<DispatchSessionPart, "bindDispatchSession"> & { readonly host: string }
+): void {
+  const { bindDispatchSession, host } = scope;
+  if ((process.env.DISPATCH_SESSION_ID ?? "") !== host) {
+    bindDispatchSession(host);
+    procmgr.refreshShellConfigCache();
+  }
+}
+
+function leaveAgentStream(
+  scope: Pick<AgentStreamPublishersPart, "pruneAgentStreams"> &
+    Pick<AgentStreamPart, "forgetAgentStreamContext"> & {
+      readonly vars: EnvoyExtensionState;
+      readonly host: string;
+    }
+): void {
+  const { vars, pruneAgentStreams, forgetAgentStreamContext, host } = scope;
+  if (vars.agentStreamControlSession !== "" && vars.agentStreamControlSession !== host) {
+    vars.agentStreamControl?.unsubscribe();
+    vars.agentStreamControl = undefined;
+    pruneAgentStreams(host);
+    vars.agentStreamControlSession = "";
+    vars.agentStreamViewerAttached = false;
+    vars.agentStreamCommandsRefreshedOnWatchAt = -Infinity;
+    forgetAgentStreamContext();
+  }
+}
+
+function installReconcile(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    SessionRestorePart &
+    DispatchSessionPart &
+    InboundDialPart &
+    UnwrittenFramesPart &
+    DeliveryPart &
+    AgentStreamPublishersPart &
+    AgentStreamPart &
+    RegistrationPart &
+    DispatchTitlePart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    inbound,
+    requireEnvoy,
+    passDeadlineMs,
+    continues,
+    continuedBy,
+    notifiedSessions,
+    restoreLocalSessionState,
+    bindDispatchSession,
+    heldSessions,
+    unwritten,
+    followed,
+    pendingSubagentRemovals,
+    childTopicHeld,
+    parentTopicHeld,
+    registrationFollows,
+    shortRegistryKeysFor,
+    dropFollow,
+    takesFollowedBase,
+    unfollow,
+    ledger,
+    openRelay,
+    closeRelay,
+    pruneAgentStreams,
+    forgetAgentStreamContext,
+    watchAgentStream,
+    sessionRole,
+    sessionRoleSession,
+    roleTopics,
+    roleTopicFollows,
+    sessionRoleRefusal,
+    registrationState,
+    registrations,
+    sendRegistration,
+    registerSession,
+    dispatchTitleWriter,
+  } = scope;
+  const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
+    later.inTopicTurns(...args);
+  const releaseSubagentInterests: EnvoyExtensionLater["releaseSubagentInterests"] = (...args) =>
+    later.releaseSubagentInterests(...args);
+  const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
+    later.carriesSession(...args);
+  let heartbeatRegistered = false;
   const ensureHeartbeat = (context: SessionContext): void => {
     if (heartbeatRegistered) return;
     let heartbeatOutageNotified = false;
@@ -5906,10 +6306,11 @@ function installRegistration(
           healing = false;
         });
     };
-    extraTick = () => tick(true);
+    vars.extraTick = () => tick(true);
     context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
     heartbeatRegistered = true;
   };
+  later.ensureHeartbeat = ensureHeartbeat;
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(vars.sessionID);
@@ -6105,6 +6506,7 @@ function installRegistration(
 
   const transcriptRoleRecord = (branch: readonly unknown[]): RoleClaimEntry["data"] | undefined =>
     branch.findLast(isRoleClaimEntry)?.data;
+  later.transcriptRoleRecord = transcriptRoleRecord;
 
   const recordedRole = (branch: readonly unknown[]): string | null | undefined => {
     const record = transcriptRoleRecord(branch);
@@ -6235,10 +6637,7 @@ function installRegistration(
     if (vars.sessionID !== host) restoreLocalSessionState(context);
     handle.actFor(host);
     if (registrationState.establishedFor() !== host) {
-      if ((process.env.DISPATCH_SESSION_ID ?? "") !== host) {
-        bindDispatchSession(host);
-        procmgr.refreshShellConfigCache();
-      }
+      rebindDispatchSession({ bindDispatchSession, host });
       tellIdChanged(host);
       if (host !== vars.lastHeard) vars.lastHeard = "";
     }
@@ -6247,15 +6646,7 @@ function installRegistration(
       leftSessions.add(other);
     }
     if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
-    if (vars.agentStreamControlSession !== "" && vars.agentStreamControlSession !== host) {
-      vars.agentStreamControl?.unsubscribe();
-      vars.agentStreamControl = undefined;
-      pruneAgentStreams(host);
-      vars.agentStreamControlSession = "";
-      vars.agentStreamViewerAttached = false;
-      vars.agentStreamCommandsRefreshedOnWatchAt = -Infinity;
-      forgetAgentStreamContext();
-    }
+    leaveAgentStream({ vars, pruneAgentStreams, forgetAgentStreamContext, host });
     if (host === "") {
       handle.markEstablished(host);
       ensureHeartbeat(context);
@@ -6292,7 +6683,8 @@ function installRegistration(
     handle.check();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
-    passFailure = failureText === undefined ? undefined : { sessionID: host, text: failureText };
+    vars.passFailure =
+      failureText === undefined ? undefined : { sessionID: host, text: failureText };
     const registration = await registrations
       .register({
         send: (sent) => sendRegistration(handle.register, sent, failureText),
@@ -6480,50 +6872,26 @@ function installRegistration(
     return { decided: true, role: desired };
   };
 
-  return {
-    eventSessionID,
-    hostSessionID,
-    sessionOpen,
-    sessionLeftDuringClaim,
-    refuseClaimWhileStopping,
-    refuseBridgeWhileStopping,
-    roleTopics,
-    roleTopicFollows,
-    sessionRoleRefusal,
-    requireSessionRoleFor,
-    registrationState,
-    deregisterSession,
-    registrations,
-    tmuxPlaces,
-    sendRegistration,
-    registerSession,
-    dispatchTitleWriter,
-    recordedRole,
-    noteMove,
-    reconcile,
-    reconcileNow,
-    registerRoleTopics,
-  };
+  return { recordedRole, noteMove, reconcile, reconcileNow, registerRoleTopics };
 }
 
-type RegistrationPart = ReturnType<typeof installRegistration>;
+type ReconcilePart = ReturnType<typeof installReconcile>;
 
 function installRoleClaimBridge(
-  scope: EnvoyExtensionSetup &
-    SessionRestorePart &
+  scope: MarkLegionManagedPart &
     InboundDialPart &
     DeliveryPart &
-    RegistrationPart,
-  vars: EnvoyExtensionState,
-  later: EnvoyExtensionLater
+    RoleClaimErrorsPart &
+    BridgeStopGuardPart &
+    RegistrationPart &
+    ReconcilePart,
+  vars: EnvoyExtensionState
 ) {
   const {
-    publishedInterface,
     markLegionManagedSession,
     requireInbound,
     followNew,
     dropFollow,
-    hostSessionID,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
     refuseBridgeWhileStopping,
@@ -6627,6 +6995,12 @@ function installRoleClaimBridge(
     }
   };
 
+  return { claim, subscribeNoticeNow };
+}
+
+type RoleClaimBridgePart = ReturnType<typeof installRoleClaimBridge>;
+
+function installTopicTurns(later: EnvoyExtensionLater) {
   const subscriptionTurns = new Map<string, Promise<void>>();
   const sharedInterestTurns = new Map<string, Promise<void>>();
   later.sharedInterestTurns = sharedInterestTurns;
@@ -6647,6 +7021,15 @@ function installRoleClaimBridge(
   };
   later.inTopicTurns = inTopicTurns;
 
+  return { sharedInterestTurns, inTopicTurns };
+}
+
+type TopicTurnsPart = ReturnType<typeof installTopicTurns>;
+
+function installRoleClaimInstance(
+  scope: EnvoyExtensionSetup & HostSessionPart & RoleClaimBridgePart & TopicTurnsPart
+) {
+  const { publishedInterface, hostSessionID, claim, subscribeNoticeNow, inTopicTurns } = scope;
   const subscribeNotice: LegionNoticeSubscription = (
     targetSessionID,
     topic,
@@ -6664,91 +7047,43 @@ function installRoleClaimBridge(
   };
   if (publishedInterface !== undefined) publishedInterface.roleClaim.instances.push(claimInstance);
 
-  return { sharedInterestTurns, inTopicTurns, claimInstance };
+  return { claimInstance };
 }
 
-type RoleClaimBridgePart = ReturnType<typeof installRoleClaimBridge>;
+type RoleClaimInstancePart = ReturnType<typeof installRoleClaimInstance>;
 
-function installSessionLifecycle(
+function installSubagentRelays(
   scope: EnvoyExtensionSetup &
-    AskAwarenessPart &
-    SessionRestorePart &
-    CardsPart &
-    PersonTurnsPart &
+    EnvoyClientPart &
     DeliveryPart &
-    AgentStreamPart &
+    HostSessionPart &
     RegistrationPart &
-    RoleClaimBridgePart,
+    TopicTurnsPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
   const {
     pi,
     logger,
-    notify,
-    publishedInterface,
-    envoy,
-    inbound,
-    startNotice,
-    askNudge,
-    askNudgeState,
-    askNudgeEnvironmentError,
     active,
     delivered,
-    recordOwner,
-    continuedBy,
-    acceptingDispatchAttempts,
-    movedSendReplies,
-    restoreLocalSessionState,
-    bindDispatchSession,
-    cardWake,
-    runningShellCommands,
-    returnedCommandReplies,
-    returnedShells,
-    cancelReturnedShell,
-    movedBtwReplies,
-    followed,
     subagentTargets,
     directSubagents,
-    parentFollowSince,
     pendingSubagentRemovals,
     childRemovalsOnWire,
     childTopicHeld,
     parentTopicHeld,
-    clearSubagentTopics,
     shortRegistryKeysFor,
-    unanswered,
-    within,
     noteInbox,
     ledger,
     ledgerOpen,
     ledgerFollowedChanged,
-    closeRelay,
-    agentStreams,
-    restoredAgentStreams,
-    refreshAgentStreamBranch,
-    recordStreamBranchEvents,
-    forgetAgentStreamContext,
-    publishAgentStreamTurn,
-    settleAgentStreamTurn,
-    hostSessionID,
     sessionOpen,
-    roleTopics,
-    sessionRoleRefusal,
-    registrationState,
-    deregisterSession,
     registrations,
-    tmuxPlaces,
     registerSession,
-    recordedRole,
-    noteMove,
-    reconcile,
-    reconcileNow,
     sharedInterestTurns,
     inTopicTurns,
-    claimInstance,
   } = scope;
-  const execute: EnvoyExtensionLater["execute"] = (...args) => later.execute(...args);
   const isSubagent = subagentSessionCheck();
 
   const releaseDirectSubagent = async (parentID: string, topic: string, route: DirectSubagent) => {
@@ -7047,7 +7382,6 @@ function installSessionLifecycle(
     },
   };
 
-  let workerDirectReply: WorkerDirectReplyLink | undefined;
   const replyAddress = async (
     context: SessionIdentityContext,
     liveSessionID = "",
@@ -7055,7 +7389,7 @@ function installSessionLifecycle(
   ): Promise<string> => {
     if (vars.sessionID !== "") return liveSessionID || vars.sessionID;
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
-    if (workerDirectReply !== undefined) return workerDirectReply.address();
+    if (vars.workerDirectReply !== undefined) return vars.workerDirectReply.address();
     vars.parentTopicRelay ??= resolveSubagentTopicRelay(
       context.sessionManager.getSessionFile(),
       vars.subagentID
@@ -7063,12 +7397,215 @@ function installSessionLifecycle(
     return (await vars.parentTopicRelay?.directAddress(subagentTopicTarget, vars.subagentID)) ?? "";
   };
 
+  return { isSubagent, subagentWrites, subagentTopicTarget, replyAddress };
+}
+
+type SubagentRelaysPart = ReturnType<typeof installSubagentRelays>;
+
+function notifyAskNudgeProblems(
+  scope: Pick<EnvoyExtensionSetup, "notify" | "askNudge"> &
+    Pick<AskNudgeSettingsPart, "askNudgeState" | "askNudgeEnvironmentError"> & {
+      readonly context: SessionContext;
+    }
+): void {
+  const { notify, askNudge, askNudgeState, askNudgeEnvironmentError, context } = scope;
+  if (askNudge.error !== null) {
+    notify(context, `envoy: ${askNudge.error}; ${askNudgeState}`, "warning");
+  }
+  if (askNudgeEnvironmentError !== null) {
+    notify(context, `envoy: ${askNudgeEnvironmentError}; ${askNudgeState}`, "warning");
+  }
+}
+
+function refreshAgentStreamOnRebind(
+  scope: Pick<
+    AgentStreamPart,
+    "refreshAgentStreamBranch" | "settleAgentStreamTurn" | "publishAgentStreamTurn"
+  > & {
+    readonly host: string;
+    readonly context: SessionContext;
+    readonly reason: SessionSwitchReason | undefined;
+  }
+): void {
+  const {
+    refreshAgentStreamBranch,
+    settleAgentStreamTurn,
+    publishAgentStreamTurn,
+    host,
+    context,
+    reason,
+  } = scope;
+  refreshAgentStreamBranch(host, context);
+  if (reason !== undefined) {
+    settleAgentStreamTurn();
+    publishAgentStreamTurn(host);
+  }
+}
+
+function refreshAgentStreamOnTree(
+  scope: Pick<HostSessionPart, "sessionOpen"> &
+    Pick<AgentStreamPart, "refreshAgentStreamBranch" | "recordStreamBranchEvents"> & {
+      readonly vars: EnvoyExtensionState;
+      readonly context: SessionContext;
+    }
+): void {
+  const { vars, sessionOpen, refreshAgentStreamBranch, recordStreamBranchEvents, context } = scope;
+  if (!vars.shuttingDown) {
+    const session = context.sessionManager.getSessionId();
+    if (sessionOpen(session)) refreshAgentStreamBranch(session, context, undefined, true);
+    recordStreamBranchEvents(session, context);
+  }
+}
+
+function stopRuntimeSubscription(scope: { readonly vars: EnvoyExtensionState }): void {
+  const { vars } = scope;
+  vars.unsubscribeRuntime?.();
+  vars.unsubscribeRuntime = undefined;
+}
+
+function stopShellCommands(
+  scope: Pick<PersonTurnsPart, "returnedShells" | "cancelReturnedShell" | "runningShellCommands">
+): void {
+  const { returnedShells, cancelReturnedShell, runningShellCommands } = scope;
+  for (const key of returnedShells.keys()) cancelReturnedShell(key);
+  for (const running of runningShellCommands.values()) running.stop();
+}
+
+function moveClaimInstanceFirst(
+  scope: Pick<EnvoyExtensionSetup, "publishedInterface"> &
+    Pick<RoleClaimInstancePart, "claimInstance">
+): void {
+  const { publishedInterface, claimInstance } = scope;
+  if (publishedInterface !== undefined) {
+    const { instances } = publishedInterface.roleClaim;
+    const bound = instances.indexOf(claimInstance);
+    if (bound !== -1) instances.unshift(...instances.splice(bound, 1));
+  }
+}
+
+function dispatchRepliesSettled(
+  scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts" | "movedSendReplies"> &
+    Pick<PersonTurnsPart, "movedBtwReplies" | "returnedCommandReplies">
+): Promise<PromiseSettledResult<unknown>[]> {
+  const { acceptingDispatchAttempts, movedSendReplies, movedBtwReplies, returnedCommandReplies } =
+    scope;
+  return Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
+    Promise.allSettled([
+      ...movedSendReplies,
+      ...movedBtwReplies.values(),
+      ...returnedCommandReplies,
+    ])
+  );
+}
+
+function forgetAgentStreams(
+  scope: Pick<AgentStreamPublishersPart, "agentStreams" | "restoredAgentStreams"> &
+    Pick<AgentStreamPart, "forgetAgentStreamContext"> & {
+      readonly vars: EnvoyExtensionState;
+      readonly context: SessionContext;
+    }
+): void {
+  const { vars, agentStreams, restoredAgentStreams, forgetAgentStreamContext, context } = scope;
+  vars.agentStreamControl = undefined;
+  vars.agentStreamControlSession = "";
+  const liveSessionID = context.sessionManager.getSessionId();
+  forgetAgentStreamContext();
+  agentStreams.clear();
+  restoredAgentStreams.clear();
+  forgetShownPictures(vars.sessionID);
+  if (liveSessionID !== vars.sessionID) forgetShownPictures(liveSessionID);
+}
+
+function dropClaimInstance(
+  scope: Pick<EnvoyExtensionSetup, "publishedInterface"> &
+    Pick<HostSessionPart, "hostSessionID"> &
+    Pick<RoleClaimInstancePart, "claimInstance">
+): void {
+  const { publishedInterface, hostSessionID, claimInstance } = scope;
+  if (publishedInterface !== undefined && hostSessionID() === "") {
+    const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
+    if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);
+  }
+}
+
+function installSessionLifecycle(
+  scope: EnvoyExtensionSetup &
+    AskNudgeSettingsPart &
+    EnvoyClientPart &
+    DispatchTurnsAndAsksPart &
+    SessionRestorePart &
+    DispatchSessionPart &
+    CardsPart &
+    PersonTurnsPart &
+    DeliveryPart &
+    AgentStreamPublishersPart &
+    AgentStreamPart &
+    HostSessionPart &
+    RegistrationPart &
+    ReconcilePart &
+    RoleClaimInstancePart &
+    SubagentRelaysPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    notify,
+    publishedInterface,
+    inbound,
+    startNotice,
+    askNudge,
+    askNudgeState,
+    askNudgeEnvironmentError,
+    active,
+    recordOwner,
+    continuedBy,
+    acceptingDispatchAttempts,
+    movedSendReplies,
+    restoreLocalSessionState,
+    bindDispatchSession,
+    cardWake,
+    runningShellCommands,
+    returnedCommandReplies,
+    returnedShells,
+    cancelReturnedShell,
+    movedBtwReplies,
+    followed,
+    parentFollowSince,
+    clearSubagentTopics,
+    unanswered,
+    within,
+    closeRelay,
+    agentStreams,
+    restoredAgentStreams,
+    refreshAgentStreamBranch,
+    recordStreamBranchEvents,
+    forgetAgentStreamContext,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    hostSessionID,
+    sessionOpen,
+    roleTopics,
+    sessionRoleRefusal,
+    registrationState,
+    deregisterSession,
+    registrations,
+    tmuxPlaces,
+    recordedRole,
+    noteMove,
+    reconcile,
+    reconcileNow,
+    claimInstance,
+    isSubagent,
+    subagentWrites,
+    subagentTopicTarget,
+  } = scope;
   pi.on("session_start", async (_event, context) => {
     if (await isSubagent(context)) {
       vars.subagentID = context.sessionManager.getSessionId();
       const sessionFile = context.sessionManager.getSessionFile();
       vars.parentTopicRelay = resolveSubagentTopicRelay(sessionFile, vars.subagentID);
-      workerDirectReply = createWorkerDirectReplyLink(
+      vars.workerDirectReply = createWorkerDirectReplyLink(
         sessionFile,
         vars.subagentID,
         subagentTopicTarget
@@ -7083,12 +7620,7 @@ function installSessionLifecycle(
     restoreLocalSessionState(context, true);
     vars.lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
-    if (askNudge.error !== null) {
-      notify(context, `envoy: ${askNudge.error}; ${askNudgeState}`, "warning");
-    }
-    if (askNudgeEnvironmentError !== null) {
-      notify(context, `envoy: ${askNudgeEnvironmentError}; ${askNudgeState}`, "warning");
-    }
+    notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     if (!inbound) return;
     const began = registrations.sent();
@@ -7159,11 +7691,14 @@ function installSessionLifecycle(
       restoreLocalSessionState(context);
     } else {
       vars.activeSessionContext = context;
-      refreshAgentStreamBranch(host, context);
-      if (reason !== undefined) {
-        settleAgentStreamTurn();
-        publishAgentStreamTurn(host);
-      }
+      refreshAgentStreamOnRebind({
+        refreshAgentStreamBranch,
+        settleAgentStreamTurn,
+        publishAgentStreamTurn,
+        host,
+        context,
+        reason,
+      });
     }
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
@@ -7200,11 +7735,13 @@ function installSessionLifecycle(
   });
   pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
   pi.on("session_tree", (_event, context) => {
-    if (!vars.shuttingDown) {
-      const session = context.sessionManager.getSessionId();
-      if (sessionOpen(session)) refreshAgentStreamBranch(session, context, undefined, true);
-      recordStreamBranchEvents(session, context);
-    }
+    refreshAgentStreamOnTree({
+      vars,
+      sessionOpen,
+      refreshAgentStreamBranch,
+      recordStreamBranchEvents,
+      context,
+    });
     return rebind(undefined, context);
   });
   const announce = (reason: SessionSwitchReason | undefined, context: SessionContext): void => {
@@ -7243,21 +7780,15 @@ function installSessionLifecycle(
   const shutDownSession = async (context: SessionContext): Promise<void> => {
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
-    vars.unsubscribeRuntime?.();
-    vars.unsubscribeRuntime = undefined;
+    stopRuntimeSubscription({ vars });
     vars.shuttingDown = true;
     registrations.stop();
     clearSubagentTopics();
     settleAgentStreamTurn();
     tmuxPlaces.shutDown();
     cardWake.cancel();
-    for (const key of returnedShells.keys()) cancelReturnedShell(key);
-    for (const running of runningShellCommands.values()) running.stop();
-    if (publishedInterface !== undefined) {
-      const { instances } = publishedInterface.roleClaim;
-      const bound = instances.indexOf(claimInstance);
-      if (bound !== -1) instances.unshift(...instances.splice(bound, 1));
-    }
+    stopShellCommands({ returnedShells, cancelReturnedShell, runningShellCommands });
+    moveClaimInstanceFirst({ publishedInterface, claimInstance });
     vars.recordedSessionKey = recordEnvoySession({
       previousKey: vars.recordedSessionKey,
       sessionFile: undefined,
@@ -7282,13 +7813,12 @@ function installSessionLifecycle(
         deadline: deadline.promise,
         warn: (message, context) => scrubbedHostLogger.warn(message, context),
       });
-      const replies = Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
-        Promise.allSettled([
-          ...movedSendReplies,
-          ...movedBtwReplies.values(),
-          ...returnedCommandReplies,
-        ])
-      );
+      const replies = dispatchRepliesSettled({
+        acceptingDispatchAttempts,
+        movedSendReplies,
+        movedBtwReplies,
+        returnedCommandReplies,
+      });
       await Promise.all([deregistered, Promise.race([replies, deadline.promise])]);
     } finally {
       clearTimeout(timer);
@@ -7297,26 +7827,22 @@ function installSessionLifecycle(
       followed.clear();
       parentFollowSince.clear();
       unanswered.clear();
-      vars.agentStreamControl = undefined;
-      vars.agentStreamControlSession = "";
-      const liveSessionID = context.sessionManager.getSessionId();
-      forgetAgentStreamContext();
-      agentStreams.clear();
-      restoredAgentStreams.clear();
-      forgetShownPictures(vars.sessionID);
-      if (liveSessionID !== vars.sessionID) forgetShownPictures(liveSessionID);
-      if (publishedInterface !== undefined && hostSessionID() === "") {
-        const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
-        if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);
-      }
+      forgetAgentStreams({
+        vars,
+        agentStreams,
+        restoredAgentStreams,
+        forgetAgentStreamContext,
+        context,
+      });
+      dropClaimInstance({ publishedInterface, hostSessionID, claimInstance });
     }
   };
 
   pi.on("session_shutdown", async (_event, context) => {
     const stopped = stopSession(context);
     for (const pending of subagentWrites.values()) pending.close();
-    const worker = workerDirectReply;
-    workerDirectReply = undefined;
+    const worker = vars.workerDirectReply;
+    vars.workerDirectReply = undefined;
     if (worker !== undefined) {
       await worker.close().catch((error: unknown) =>
         scrubbedHostLogger.warn("envoy: could not release a worker's reply address", {
@@ -7342,7 +7868,14 @@ function installSessionLifecycle(
     }
     await stopped;
   });
+}
 
+function installEnvoyToolsAndCardTimes(
+  scope: EnvoyExtensionSetup & SubagentRelaysPart,
+  later: EnvoyExtensionLater
+) {
+  const { pi, envoy, replyAddress } = scope;
+  const execute: EnvoyExtensionLater["execute"] = (...args) => later.execute(...args);
   if (envoy.enabled) {
     for (const spec of envoyToolSpecs) {
       pi.registerTool({
@@ -7358,51 +7891,6 @@ function installSessionLifecycle(
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
 
-  return { isSubagent, subagentTopicTarget, replyAddress };
-}
-
-type SessionLifecyclePart = ReturnType<typeof installSessionLifecycle>;
-
-function installRunHooks(
-  scope: EnvoyExtensionSetup &
-    AskAwarenessPart &
-    SessionRestorePart &
-    CardsPart &
-    AgentStreamPart &
-    RegistrationPart &
-    SessionLifecyclePart,
-  vars: EnvoyExtensionState,
-  later: EnvoyExtensionLater
-) {
-  const {
-    pi,
-    atStart,
-    inbound,
-    askNudgeEnabled,
-    takeSettledDuringCheck,
-    abortSelfCheck,
-    legionManaged,
-    warnAskAvailability,
-    selfCheckTimeoutMs,
-    logSelfCheckFailure,
-    queryOpenAsks,
-    readNewDispatchResults,
-    cardWake,
-    cardAges,
-    unwritten,
-    recordStreamBranchEvents,
-    recordStreamDispatchFirst,
-    publishAgentStreamTurn,
-    settleAgentStreamTurn,
-    eventSessionID,
-    dispatchTitleWriter,
-    isSubagent,
-  } = scope;
-  let runUnderAnnouncement: EnvoyExtensionState["announced"];
-  let armingPersonInput: { readonly session: string; readonly generation: number } | undefined;
-  let askCheckInFlight = false;
-  let runSeq = 0;
-  later.armAskAwarenessForPersonInput = armAskAwarenessForPersonInput;
   let readingAhead: Promise<void> = Promise.resolve();
   const readRequestAhead = (readBranch: () => readonly unknown[] | undefined): Promise<void> => {
     readingAhead = readingAhead
@@ -7414,6 +7902,40 @@ function installRunHooks(
     return readingAhead;
   };
 
+  return { readRequestAhead };
+}
+
+type EnvoyToolsAndCardTimesPart = ReturnType<typeof installEnvoyToolsAndCardTimes>;
+
+function withDispatchFirstContext(
+  scope: Pick<AgentStreamPart, "recordStreamDispatchFirst"> & {
+    readonly event: ContextEvent;
+    readonly context: SessionContext;
+    readonly id: string;
+    readonly mainContext: boolean;
+    readonly aged: ReturnType<CardAges["annotate"]>;
+  }
+): ContextEventResult | undefined {
+  const { recordStreamDispatchFirst, event, context, id, mainContext, aged } = scope;
+  const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
+  if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
+  const result = withSkill ?? aged;
+  return result === undefined ? undefined : { messages: result };
+}
+
+function installContextHook(
+  scope: EnvoyExtensionSetup & CardsPart & AgentStreamPart & EnvoyToolsAndCardTimesPart,
+  vars: EnvoyExtensionState
+) {
+  const {
+    pi,
+    atStart,
+    inbound,
+    cardAges,
+    recordStreamBranchEvents,
+    recordStreamDispatchFirst,
+    readRequestAhead,
+  } = scope;
   if (atStart.dispatch.enabled || inbound) {
     pi.on("context", async (event, context) => {
       const id = context.sessionManager.getSessionId();
@@ -7444,13 +7966,88 @@ function installRunHooks(
       }
       const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
-      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
-      if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
-      const result = withSkill ?? aged;
-      return result === undefined ? undefined : { messages: result };
+      return withDispatchFirstContext({
+        recordStreamDispatchFirst,
+        event,
+        context,
+        id,
+        mainContext,
+        aged,
+      });
     });
   }
+}
 
+function startEnvoyRun(
+  scope: Pick<CardsPart, "cardWake"> & {
+    readonly vars: EnvoyExtensionState;
+    readonly session: string;
+  }
+): void {
+  const { vars, cardWake, session } = scope;
+  cardWake.agentStart();
+  vars.runUnderAnnouncement = vars.announced?.from === session ? vars.announced : undefined;
+}
+
+function endRunAnnouncement(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly event: AgentEndEvent;
+  readonly id: string;
+  readonly lastReply: NonNullable<AgentEndEvent["messages"]>[number] | undefined;
+}): void {
+  const { vars, event, id, lastReply } = scope;
+  if (vars.runUnderAnnouncement !== undefined && event.willContinue !== true) {
+    if (
+      vars.announced === vars.runUnderAnnouncement &&
+      vars.announced.from === id &&
+      lastReply !== undefined &&
+      lastReply.stopReason !== "aborted"
+    ) {
+      vars.announced = undefined;
+    }
+    vars.runUnderAnnouncement = undefined;
+  }
+}
+
+function installRunHooks(
+  scope: EnvoyExtensionSetup &
+    AskNudgeSettingsPart &
+    AskAwarenessPart &
+    LegionManagedPart &
+    DispatchTurnsAndAsksPart &
+    DispatchSessionPart &
+    CardsPart &
+    UnwrittenFramesPart &
+    AgentStreamPart &
+    DispatchTitlePart &
+    SubagentRelaysPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    askNudgeEnabled,
+    takeSettledDuringCheck,
+    abortSelfCheck,
+    legionManaged,
+    warnAskAvailability,
+    selfCheckTimeoutMs,
+    logSelfCheckFailure,
+    queryOpenAsks,
+    readNewDispatchResults,
+    cardWake,
+    unwritten,
+    recordStreamBranchEvents,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    eventSessionID,
+    dispatchTitleWriter,
+    isSubagent,
+  } = scope;
+  let armingPersonInput: { readonly session: string; readonly generation: number } | undefined;
+  let askCheckInFlight = false;
+  let runSeq = 0;
+  later.armAskAwarenessForPersonInput = armAskAwarenessForPersonInput;
   pi.on("before_agent_start", async (event, context) => {
     if (event.prompt.trim() === "") return undefined;
     await armAskAwarenessForPersonInput(context);
@@ -7470,8 +8067,7 @@ function installRunHooks(
       publishAgentStreamTurn(session, vars.agentStreamTurn.id);
     }
     runSeq += 1;
-    cardWake.agentStart();
-    runUnderAnnouncement = vars.announced?.from === session ? vars.announced : undefined;
+    startEnvoyRun({ vars, cardWake, session });
   });
 
   function armAskAwareness(id: string, asOf: string): void {
@@ -7534,17 +8130,7 @@ function installRunHooks(
     if (lastReply?.stopReason === "aborted") unwritten.runAborted();
     endInjectedUserTurns(vars.sessionID);
     await unwritten.textTurnsEnded();
-    if (runUnderAnnouncement !== undefined && event.willContinue !== true) {
-      if (
-        vars.announced === runUnderAnnouncement &&
-        vars.announced.from === id &&
-        lastReply !== undefined &&
-        lastReply.stopReason !== "aborted"
-      ) {
-        vars.announced = undefined;
-      }
-      runUnderAnnouncement = undefined;
-    }
+    endRunAnnouncement({ vars, event, id, lastReply });
     const ask = sideTurn(context);
     if (
       event.willContinue === true ||
@@ -7697,13 +8283,15 @@ function installRunHooks(
   });
 }
 
-function installEnvoyTools(
-  scope: EnvoyExtensionSetup &
+function installEnvoyToolExecute(
+  scope: EnvoyClientPart &
     InboundDialPart &
     DeliveryPart &
+    RoleClaimErrorsPart &
     RegistrationPart &
-    RoleClaimBridgePart &
-    SessionLifecyclePart,
+    ReconcilePart &
+    TopicTurnsPart &
+    SubagentRelaysPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
