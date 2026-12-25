@@ -145,7 +145,7 @@ func (r *spawnHeldRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (r
 }
 
 // A move of the issue to backlog that commits while its claim's start is being spawned, after the
-// launch gate read the issue in the workflow (supervise's gateTry), is met by the move's own end:
+// launch gate read the issue in the workflow (supervise's decideTry), is met by the move's own end:
 // the end_session row the move writes runs through the outbox behind the start and stops the
 // process the start launched, so the claim is queued with no process.
 //
