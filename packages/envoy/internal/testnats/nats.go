@@ -333,11 +333,6 @@ func (s *Server) stop(t testing.TB) {
 	stopBeforeGivingUp(t, []*Server{s})
 }
 
-func (s *Server) cleanup(t testing.TB) {
-	t.Helper()
-	stopInCleanup(t, []*Server{s})
-}
-
 func stopInCleanup(t testing.TB, servers []*Server) {
 	t.Helper()
 	if _, shared := t.(*sharedTB); shared {
@@ -376,79 +371,46 @@ func startStop(server *Server) *serverStop {
 	return stop
 }
 
-type stopTurns struct {
-	mu      sync.Mutex
-	ended   bool
-	current *serverStop
-	stopped []*serverStop
-}
-
-func (r *stopTurns) start(server *Server) (stop *serverStop, ended bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.ended {
-		return nil, true
-	}
-	r.current = startStop(server)
-	return r.current, false
-}
-
-func (r *stopTurns) finish(stop *serverStop) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.current = nil
-	r.stopped = append(r.stopped, stop)
-}
-
-func (r *stopTurns) end() (*serverStop, []*serverStop) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.ended = true
-	return r.current, slices.Clone(r.stopped)
-}
-
 func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string) {
 	t.Helper()
 	pending := slices.DeleteFunc(slices.Clone(servers), func(server *Server) bool { return !server.running() })
 	if len(pending) == 0 {
 		return
 	}
-	var turns stopTurns
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for len(pending) > 0 {
-			i := nextToStop(pending)
-			stop, ended := turns.start(pending[i])
-			pending = slices.Delete(pending, i, i+1)
-			if ended {
-				return
-			}
-			if stop != nil {
-				<-stop.down
-				turns.finish(stop)
-			}
+	var expired <-chan time.Time
+	if bounded {
+		timer := time.NewTimer(time.Until(end))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	var stopped []*serverStop
+	for len(pending) > 0 {
+		order := make(chan int, 1)
+		go func(servers []*Server) { order <- nextToStop(servers) }(slices.Clone(pending))
+		var i int
+		select {
+		case i = <-order:
+		case <-expired:
+			reportLate(t, nil, stopped, pending, cutoff)
+			return
 		}
-	}()
-	if !bounded {
-		<-done
-		return
-	}
-	timer := time.NewTimer(time.Until(end))
-	defer timer.Stop()
-	select {
-	case <-done:
-		return
-	case <-timer.C:
-	}
-	current, stopped := turns.end()
-	var unbegun []string
-	for _, server := range servers {
-		if startStop(server) != nil {
-			unbegun = append(unbegun, server.label())
+		if bounded && !time.Now().Before(end) {
+			reportLate(t, nil, stopped, pending, cutoff)
+			return
+		}
+		stop := startStop(pending[i])
+		pending = slices.Delete(pending, i, i+1)
+		if stop == nil {
+			continue
+		}
+		select {
+		case <-stop.down:
+			stopped = append(stopped, stop)
+		case <-expired:
+			reportLate(t, stop, stopped, pending, cutoff)
+			return
 		}
 	}
-	reportLate(t, current, stopped, unbegun, cutoff)
 }
 
 func nextToStop(servers []*Server) int {
@@ -496,8 +458,14 @@ func nextToStop(servers []*Server) int {
 	return next
 }
 
-func reportLate(t testing.TB, current *serverStop, stopped []*serverStop, unbegun []string, cutoff string) {
+func reportLate(t testing.TB, current *serverStop, stopped []*serverStop, unbegun []*Server, cutoff string) {
 	t.Helper()
+	var waiting []string
+	for _, server := range unbegun {
+		if startStop(server) != nil {
+			waiting = append(waiting, fmt.Sprintf("%s (store %s)", server.label(), server.store))
+		}
+	}
 	if current != nil {
 		select {
 		case <-current.down:
@@ -506,10 +474,7 @@ func reportLate(t testing.TB, current *serverStop, stopped []*serverStop, unbegu
 		default:
 		}
 	}
-	if current == nil {
-		if len(unbegun) > 0 {
-			t.Errorf("the NATS servers %s had not begun their stop %s", strings.Join(unbegun, ", "), cutoff)
-		}
+	if current == nil && len(waiting) == 0 {
 		return
 	}
 	others := ""
@@ -520,8 +485,16 @@ func reportLate(t testing.TB, current *serverStop, stopped []*serverStop, unbegu
 		}
 		others = "; of the others of its stop, these shut down: " + strings.Join(names, ", ")
 	}
-	if len(unbegun) > 0 {
-		others += "; these had not begun their stop: " + strings.Join(unbegun, ", ")
+	if current == nil {
+		subject, verb := "the NATS server", "had not begun its stop"
+		if len(waiting) > 1 {
+			subject, verb = "the NATS servers", "had not begun their stop"
+		}
+		t.Errorf("%s %s %s %s%s", subject, strings.Join(waiting, ", "), verb, cutoff, others)
+		return
+	}
+	if len(waiting) > 0 {
+		others += "; these had not begun their stop: " + strings.Join(waiting, ", ")
 	}
 	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s%s",
 		current.server.label(), current.server.store, time.Since(current.began).Round(time.Millisecond), cutoff, others)
@@ -834,7 +807,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	registerServer(address, server)
 	t.Cleanup(func() {
 		unregisterServer(address)
-		server.cleanup(t)
+		stopInCleanup(t, []*Server{server})
 		server.relay.Close(t)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the test NATS server's directory: %v", err)

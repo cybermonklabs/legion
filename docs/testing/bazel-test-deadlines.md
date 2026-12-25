@@ -6,7 +6,7 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
 1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, naming what it waited for.
 
 2. A test NATS server of Envoy's `internal/testnats` that a test's cleanup stops waits on its shutdown until 1 s before go test's alarm, the room `testwait.Eventually` keeps for its report (`testwait.BeforeDeadline`), and fails the test naming each server still running then.
-   The members of a cluster stop one at a time, first those leading the fewest streams that another member is still catching up on, then those leading the fewest streams, because a follower whose leader stops while it catches up can wait nats-server's 5 s catch-up start interval before its own shutdown ends.
+   The members of a cluster stop one at a time, first those leading the fewest streams that another member is not current on (as a follower catching up is not), then those leading the fewest streams, because a follower whose leader stops while it catches up can wait nats-server's 5 s catch-up start interval before its own shutdown ends.
 
 3. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack no later than the end of `deadline.sh`'s budget, 5 s before its TERM.
    `deadline.sh` exports that budget as `TEST_TIMEOUT` (at least 1 s), and its end, in epoch seconds, as `LEGION_DEADLINE_END`.
