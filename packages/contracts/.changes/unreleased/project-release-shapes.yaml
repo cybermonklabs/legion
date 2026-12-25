@@ -14,10 +14,7 @@ body: |-
   is no enum. A stopped claim's `ended`
   takes each suspension source, the controller's `controller` among them. A claim's `suspendedBy`
   on the operator routes gains `project_release`, a claim the project release
-  stopped, which the daemon's next boot starts again. An in-flight controller action can also
+  stopped, which the release's completion starts again unless a project pause holds it. An
+  in-flight controller action can also
   report `project_release` in `suspendedBy` or `suspensionHeldBy`. The daemon omits that source
   for older contract readers without changing the state or whether suspension is held.
-  The release's refusal while the project is
-  paused or a pod a pause stopped is still held is `PROJECT_PAUSED` with `heldPods` (fixture
-  `project-release-paused.json`), and a pause while a project release runs is refused
-  `PROJECT_RELEASING` (fixture `project-pause-releasing.json`).
