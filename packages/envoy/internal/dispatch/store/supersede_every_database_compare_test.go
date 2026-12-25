@@ -515,6 +515,17 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, datab
 				if probeErr == nil {
 					probeErr = supersedeProbe(ctx, postN, pair, "post-N")
 				}
+				if probeErr == nil {
+					probeTx, txErr := store.Pool.Begin(ctx)
+					if txErr != nil { return history, txErr }
+					for _, exception := range pair.entry.Exceptions {
+						for _, statement := range exception.Statements {
+							if _, txErr = probeTx.Exec(ctx, statement.SQL); txErr != nil { break }
+						}
+					}
+					if rollbackErr := probeTx.Rollback(ctx); txErr == nil { txErr = rollbackErr }
+					if txErr != nil { return history, txErr }
+				}
 				supersedeDiscard(t, admin, probeBefore)
 				supersedeDiscard(t, admin, postN)
 				if probeErr != nil {
