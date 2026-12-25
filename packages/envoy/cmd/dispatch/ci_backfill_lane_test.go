@@ -141,9 +141,10 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 // ci-lane serve switches to event evidence only once a lane gap under the activation can clear
 // (cievents.SetServing): after the activation's full backfill it refuses, naming why, an activation
 // published within 5 minutes of the migration that stores receipts before copies, a ledger of
-// committed receipts that starts at or after the first receipt the stream retains, a receipt durable
-// whose floor passed a receipt the intake never committed, and an activation under which a listener
-// stored a copy before its receipt; with each of them proved it serves.
+// committed receipts that starts at or after the first receipt the stream retains, a receipt
+// durable whose floor passed a receipt the intake never committed, and an activation under which a
+// listener stored a copy before its receipt; with each of them proved it serves.
+// TestTheReceiptLedgerRefusesUntilItCanProveCoverage holds the rest of the ledger's rule.
 // Mutants: the migration's margin not read (the first serve exits 0; fails); the ledger's start not
 // read (fails); the unproved floor not read (fails); the copy-first receipt not read (fails).
 func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {

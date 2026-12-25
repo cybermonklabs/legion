@@ -207,16 +207,20 @@ When the copies are to carry every delivery again:
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
 
-   `serve` reaches NATS as `activate` does, and switches only once a lane gap under the activation can clear; otherwise it exits 2, names the reason and switches nothing:
+   `serve` reaches NATS as `activate` does, and switches only once a lane gap under the activation can clear.
+   It exits 2, names the reason and switches nothing where one of these holds; a database or a broker it cannot reach exits 1.
 
-   - generation `<N>` is not the latest control, or has no completed full backfill;
+   - generation `<N>` is not the latest control, or has no completed full backfill: read `ci-lane status`, and run the full backfill of the latest activation;
 
    - the activation was not published more than 5 minutes after Dispatch's migration to the release that stores receipts before copies: suspend the lane and activate it again;
 
-   - a receipt without the `receipt_first` mark was stored from 5 minutes before the activation on: suspend the lane and activate it again once every listener that stores copies before their receipts has gone;
+   - a receipt without the `receipt_first` mark was stored from 5 minutes before the activation on: find the listener that stores copies before their receipts and roll it forward, then suspend the lane and activate it again more than 5 minutes after it has gone, and run the full backfill again;
 
-   - the receipt ledger cannot prove a gap's receipt coverage: `dispatch-ci-receipts` is not the durable the topology declares (every receipt, explicit acknowledgements, no delivery limit), the receipt intake holds no position on that durable, its acknowledgement floor passed a receipt the intake never committed, or its ledger of committed receipts starts at or after the first receipt `ENVOY_CI_RECEIPTS` retains.
-     Create `dispatch-ci-receipts` again from the topology, or wait out the stream's retention, then run `serve` again.
+   - the receipt intake holds no position on `ENVOY_CI_RECEIPTS` and `dispatch-ci-receipts`, has not started its ledger of committed receipts, or has not applied every receipt the stream holds, or the durable has not acknowledged them: wait for the intake, and read the [CI intake](/legion/dispatch/server/ci-intake/)'s metrics where it does not catch up;
+
+   - `dispatch-ci-receipts` is not the durable the topology declares (every receipt, explicit acknowledgements, no delivery limit, no headers-only delivery, no push subject), or its acknowledgement floor passed a receipt the intake never committed: create the durable again from the topology;
+
+   - the ledger of committed receipts starts at or after the first receipt `ENVOY_CI_RECEIPTS` retains: create `dispatch-ci-receipts` again from the topology, or wait out the stream's 72-hour retention.
 
 ## An outage nobody planned
 

@@ -271,7 +271,9 @@ func TestAGapOfUnknownExtentIsRecordedUnmeasured(t *testing.T) {
 // a re-created consumer, which the alarm never merges into.
 // Mutants: the alarm recorded measured at its guess (13..13 measured; fails); the row located by any
 // later prefix (the prefix past the first unacknowledged copy locates it; fails); a re-creation row
-// located (fails); the alarm merged into an open re-creation row (one unmeasured row; fails).
+// located (fails); the alarm merged into an open re-creation row (one unmeasured row; fails); two
+// alarms of one epoch merged, whatever copy each waits on (the prefix of the second locates
+// neither; fails).
 func TestAnAgeOnlyGapStaysUnmeasuredUntilAPrefixLocatesIt(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -335,6 +337,24 @@ func TestAnAgeOnlyGapStaysUnmeasuredUntilAPrefixLocatesIt(t *testing.T) {
 	store(findCIGaps(behind(3, 9), reading(3, 15, base.Add(3*time.Hour)), time.Time{}))
 	if got := rows(3); got != "10..14 10..14 10..10?" {
 		t.Errorf("a prefix 10..14 left %q, want the alarm's row located and the re-creation row unmeasured", got)
+	}
+
+	alarmAt := func(floor uint64, at time.Time) {
+		t.Helper()
+		reading := ciStreamReading{epoch: 4, firstSeq: 1, lastSeq: 30, ackFloor: floor, consumerCreated: 7, metadataOnly: true,
+			now: at, maxAge: time.Hour, oldest: base, oldestFound: true}
+		store(findCIGaps(ciPosition{stored: true, epoch: 4, fetchedSeq: floor + 3, lastAppliedSeq: floor, consumerCreated: 7,
+			lastAppliedPublishedAt: base, behindSince: base}, reading, time.Time{}))
+	}
+	alarmAt(9, base.Add(2*time.Hour))
+	alarmAt(19, base.Add(4*time.Hour))
+	if got := rows(4); got != "13..13? 23..23?" {
+		t.Fatalf("two age alarms at the unacknowledged copies 10 and 20 recorded %q, want a row of each", got)
+	}
+	store(ciGapFinding{gaps: []ciGap{{epoch: 4, firstSeq: 20, lastSeq: 24, count: 1, from: base, to: base.Add(5 * time.Hour),
+		reason: ciGapRetentionPrefix}}})
+	if got := rows(4); got != "13..13? 20..24 20..24" {
+		t.Errorf("a prefix 20..24 left %q, want the second alarm's row located and the first still unmeasured", got)
 	}
 }
 
