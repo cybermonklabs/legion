@@ -75,6 +75,7 @@ go_test(
         "lane_hold_unparsed_lock_test.go",
         "lane_mixed_build_deadlock_test.go",
         "lane_read_snapshot_test.go",
+        "lane_transient_apply_test.go",
         "lanestart_test.go",
         "lock_test.go",
         "lock_waits_test.go",
