@@ -168,6 +168,7 @@ func withMarkerText(t *testing.T, stored []byte, from, marker string) []byte {
 }
 
 func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)

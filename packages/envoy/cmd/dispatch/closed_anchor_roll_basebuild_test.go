@@ -19,6 +19,7 @@ const rollSigningKey = "closed-anchor-roll-signing-key"
 
 const rollHeadBuildStamp = "2260226022602260226022602260226022602260"
 
+//nolint:paralleltest // the second unreserved Dispatch process calls requireRunsAlone, which changes the environment with t.Setenv.
 func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)

@@ -344,6 +344,7 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 }
 
 func TestAReplayedUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
+	t.Parallel()
 	input := readReplayInput(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)

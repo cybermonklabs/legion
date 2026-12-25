@@ -41,6 +41,7 @@ func corpusVersions(t *testing.T, dir string) []corpusVersion {
 	return versions
 }
 
+//nolint:paralleltest // the reported alignment durations and slowest-upload measurement exclude parallel tests' load.
 func TestEachUploadOfACorpusAlignsWithinTheBudget(t *testing.T) {
 	dir := os.Getenv("UPLOAD_CORPUS_DIR")
 	if dir == "" {

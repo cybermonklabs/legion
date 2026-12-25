@@ -437,6 +437,7 @@ func timesOf(times [][]time.Duration, index int) []time.Duration {
 	return of
 }
 
+//nolint:paralleltest // uploadTimes measures elapsed upload time against the twice-base bound without parallel tests' load.
 func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)
@@ -451,10 +452,12 @@ func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // testAdditionalUploadCosts compares uploadTimes against the twice-base elapsed-time bound without parallel tests' load.
 func TestTheAdditionalReuploadShapesCostAtMostTwiceTheBase(t *testing.T) {
 	testAdditionalUploadCosts(t, uploadTimes)
 }
 
+//nolint:paralleltest // testAdditionalUploadCosts compares anchoredUploadTimes against the twice-base elapsed-time bound without parallel tests' load.
 func TestTheAdditionalAnchoredReuploadShapesCostAtMostTwiceTheBase(t *testing.T) {
 	testAdditionalUploadCosts(t, anchoredUploadTimes)
 }
@@ -635,6 +638,7 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 	return times
 }
 
+//nolint:paralleltest // anchoredUploadTimes measures elapsed upload time against the twice-base bound without parallel tests' load.
 func TestAnAnchoredReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)

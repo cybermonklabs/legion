@@ -48,6 +48,8 @@ body: |-
   form into its canonical spelling, so a serving process opens one more connection: 139.
   CI intake tests wait for the gap-recording watch to finish before checking its metrics and
   logs, so a committed row cannot be mistaken for completed publication.
+  Cross-build identity and replay tests can run in parallel; upload and corpus measurements
+  keep their serial execution with explicit lint reasons.
 time: 2026-12-18T18:37:40Z
 custom:
     Issue: INFRA-7439
