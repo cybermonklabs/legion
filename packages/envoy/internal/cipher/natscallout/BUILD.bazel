@@ -52,6 +52,7 @@ go_test(
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
+        "forced_hold_8440_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
         "hubclock_test.go",
