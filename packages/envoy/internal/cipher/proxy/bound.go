@@ -231,8 +231,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// makes in the broker's memory before it could be forwarded, and the proxy streams
 		// instead. The Slack bodies this function reads are a Limited name's, which
 		// slackPostAllowed below reads, bounded, to tell which Slack channel it posts to, and a
-		// call of the Legion Slack bot token's, which slackChannelsOnly reads for the
-		// conversations it names.
+		// call of the Legion Slack bot token's, which slackChannelsOnly reads to tell whether it is
+		// one the token may make.
 		Body: "",
 	}
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
@@ -543,10 +543,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		if secret.ChannelsOnly {
 			// The Legion Slack bot token, whoever's grant it is
-			// (requests.AirlockSecret.ChannelsOnly): slackChannelsOnly refuses a call that names a
-			// conversation that is not a channel, and conversations.open. A body it read is what
-			// goes upstream, byte for byte, so the call Slack reads is the one checked.
-			body, read, why := slackChannelsOnly(r)
+			// (requests.AirlockSecret.ChannelsOnly): slackChannelsOnly carries a short list of
+			// exact calls, and a post among them goes only once Slack's conversations.info says its
+			// channel is a channel (slackChannelLookup). A body read is what goes upstream, byte for
+			// byte, so the call Slack reads is the one checked.
+			body, read, post, why := slackChannelsOnly(r, info.host)
+			if why == "" && post != "" {
+				why = s.slackChannelLookup(r.Context(), info.host, value, post)
+			}
 			if why != "" {
 				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelsOnly, channelsOnly+": "+why)
 				return

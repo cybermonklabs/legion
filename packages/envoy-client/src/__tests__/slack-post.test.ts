@@ -605,6 +605,27 @@ describe("postSlackReply", () => {
     });
   });
 
+  test("the airlock's refusal of the post comes back as the airlock's, and says nothing was posted", async () => {
+    const said =
+      "airlock: Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message: Slack's conversations.info says the channel is a group direct message (answer a-1)";
+    const slack = reflectingSlack(
+      () =>
+        new Response(`${said}\n`, {
+          status: 403,
+          headers: {
+            "Cipher-Proxy-Code": "DIRECT_MESSAGE_REFUSED",
+            "Cipher-Proxy-Forwarded": "false",
+          },
+        })
+    );
+    const { env } = brokerEnvironment("granted", slack.url);
+
+    expect(await outcome(env)).toBe(
+      `the secrets broker's airlock refused chat.postMessage (DIRECT_MESSAGE_REFUSED: ${said}); nothing was posted`
+    );
+    expect(slack.posts()).toBe(1);
+  });
+
   test("Slack's refusal comes back verbatim", async () => {
     const slack = fakeSlack({ ok: false, error: "not_in_channel" });
     const { env } = brokerEnvironment("granted", slack.url);

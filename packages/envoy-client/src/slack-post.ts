@@ -159,6 +159,7 @@ try {
   }
   let status = 0;
   let raw = "";
+  let airlock = null;
   try {
     sent = true;
     const response = await fetch(base + "/chat.postMessage", {
@@ -169,8 +170,16 @@ try {
     });
     status = response.status;
     raw = await response.text();
+    const code = response.headers.get("Cipher-Proxy-Code");
+    if (code !== null && /^[A-Z_]{1,64}$/.test(code) && response.headers.get("Cipher-Proxy-Forwarded") === "false") {
+      airlock = code;
+    }
   } catch {
     out({ unanswered: true });
+    await exit();
+  }
+  if (airlock !== null) {
+    out({ airlock, said: raw.trim().split("\\n")[0].slice(0, 600) });
     await exit();
   }
   let answer;
@@ -215,6 +224,8 @@ interface PosterLine {
   readonly invalid?: string;
   readonly direct?: "im" | "mpim";
   readonly unread?: string;
+  readonly airlock?: string;
+  readonly said?: string;
 }
 
 const MAY_HAVE_POSTED = "the message may have been posted, and posting it again may post it twice";
@@ -404,6 +415,11 @@ export async function postSlackReply(
   if (line.unread !== undefined) {
     throw new Error(
       `slack_post could not read from Slack's conversations.info whether ${reply.channel} is a channel (${line.unread}), and posts only to a conversation it read as one; nothing was posted`
+    );
+  }
+  if (line.airlock !== undefined) {
+    throw new Error(
+      `the secrets broker's airlock refused chat.postMessage (${line.airlock}: ${line.said ?? ""}); nothing was posted`
     );
   }
   if (line.refused === null) {

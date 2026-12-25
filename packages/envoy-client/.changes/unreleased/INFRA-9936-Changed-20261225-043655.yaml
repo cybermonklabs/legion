@@ -7,7 +7,9 @@ body: |-
   refusal names the decision. It then reads the conversation with Slack's `conversations.info` and
   posts nothing when Slack calls it a direct message or a group direct message, or when the read
   fails, except for the airlock's `403 CHANNEL_NOT_ALLOWED`, which a private project's grant answers
-  to every call but its post. The tool's description and its `channel` argument say so.
+  to every call but its post; the proxy then asks Slack about the post's channel itself. When the
+  airlock refuses the post itself, `slack_post` says so, with the airlock's code and words, and that
+  nothing was posted. The tool's description and its `channel` argument say so.
 time: 2026-12-25T04:36:55Z
 custom:
     Issue: INFRA-9936

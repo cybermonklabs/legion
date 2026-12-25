@@ -12,7 +12,7 @@ Read this when you subscribe to one of these sources, post to Slack, or test a s
 - The payload records `subtype` for edits, deletes and bot messages, `thread_ts` for replies, and `bot_id` and `bot_name` when a bot sent it.
 
 - Post with `slack_post`, in a channel or in a thread of one, by the channel's id (`C...`).
-  Legion never sends a person a direct message: `slack_post` refuses a direct message (`D...`), a person (`U...`, `W...`), a `G...` id and a conversation Slack calls a direct message or a group direct message, and the secrets broker refuses any call of the bot token that names a conversation that is not a `C...` id, and `conversations.open`.
+  Legion never sends a person a direct message: `slack_post` refuses a direct message (`D...`), a person (`U...`, `W...`), a `G...` id and a conversation Slack calls a direct message or a group direct message, and behind the airlock the secrets broker carries the bot token only on a few reads, that one post to a channel, and a file's download.
   To reach a person, mention them in the channel or its thread.
 
 ```text

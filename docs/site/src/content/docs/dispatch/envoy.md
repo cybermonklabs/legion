@@ -312,11 +312,13 @@ message), a `G` id, which Slack gives a group direct message, or a channel's nam
 the conversation with Slack's `conversations.info` and posts nothing when Slack calls it a direct
 message or a group direct message (`is_im` or `is_mpim`) or the read fails, since Slack says only
 those fields, and not the id's prefix, tell a group direct message from a channel. The one failed
-read it posts after is the airlock's `403 CHANNEL_NOT_ALLOWED`: a private project's grant carries
-only a post, to a channel the project's owner named. Behind the airlock, the broker's proxy holds
-every grant of `LEGION_SLACK_BOT_TOKEN` to the same rule by the ids a call names, so a session
-that spends the token through `agent-secrets` with its own call cannot send a direct message
-either, short of a group direct message that has a `C` id
+read it posts after is the airlock's `403 CHANNEL_NOT_ALLOWED`, which a private project's grant
+answers to every call but its post; the proxy then asks Slack about the post's channel itself.
+Behind the airlock, the broker's proxy carries only a short list of exact calls of
+`LEGION_SLACK_BOT_TOKEN`, whoever's grant it is: a few reads, this post to a `C` id, which it too
+checks with `conversations.info` first, and a file's download.
+So a session that spends the token through `agent-secrets` with its own call cannot send a direct
+message either
 ([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
 
 ## How Dispatch's events arrive
