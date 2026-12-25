@@ -242,22 +242,16 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-query_root=$root
-if [ -n "$patch" ] || [ "$ref" != "$(git -C "$root" rev-parse HEAD)" ] ||
-   [ -n "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
-  query_root=$work/query
-  mkdir "$query_root"
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
-fi
+# Bazel reads the tested tree, never the working tree: a file git ignores leaves the working tree
+# clean, and a glob that matched it there matches nothing in CI's checkout.
+query_root=$work/query
+mkdir "$query_root"
+GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
 pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
 bazel=bazel
 if ! command -v "$bazel" >/dev/null; then
   bazel=bazelisk
   command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
-fi
-query_flags=()
-if [ "$query_root" != "$root" ]; then
-  query_flags=(--batch "--output_base=$work/bazel")
 fi
 printf '%s\n' "$step_json" > "$work/requested.json"
 python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
@@ -265,7 +259,7 @@ python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.
   refuse 'cannot resolve the requested Go packages'
 (
   cd "$query_root"
-  "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
+  "$bazel" --batch "--output_base=$work/bazel" query --query_file="$work/bazel.query" \
     --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
     --noproto:flatten_selects --proto:output_rule_attrs=env,args,service,services > "$work/rules.jsonl"
 ) || {
