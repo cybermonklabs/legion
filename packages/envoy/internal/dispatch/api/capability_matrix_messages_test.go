@@ -462,10 +462,6 @@ var _ = capabilityMatrixStates{
 
 	"POST /api/v2/agents/{session_id}/messages api.routeScopeRefusal": {noFixture: "the row's OAuth scopes hold the caller to " +
 		"the person scope before its handler (gateRouteScopes), so actingPerson's own check refuses no caller that reaches it"},
-	"PATCH /api/v2/messages/{id} api.routeScopeRefusal": {noFixture: "correctionActor reaches actingPerson only for a credential " +
-		"that holds the person scope"},
-	"DELETE /api/v2/messages/{id} api.routeScopeRefusal": {noFixture: "correctionActor reaches actingPerson only for a credential " +
-		"that holds the person scope"},
 	"POST /api/v2/agents/{session_id}/messages api.actingPersonOf": {noInput: "the row declares no query, so no planned step names " +
 		"the session parameter actingPersonOf refuses for naming another session than the credential proved"},
 	"PATCH /api/v2/messages/{id} api.actingPersonOf": {noInput: "the row declares no query, so no planned step names the session " +

@@ -422,13 +422,16 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		presented, _ := s.credentialOf(r)
-		var viewer model.Viewer
-		passes, err := s.sightPassesUnread(route, presented == credentialSignIn, r.PathValue("key"), func() (model.Viewer, bool, error) {
-			read, seen, resolved, err := s.requestViewerOf(r)
-			r, viewer = read, seen
-			return seen, resolved, err
-		}, func() (model.Actor, bool, error) {
+		if presented, _ := s.credentialOf(r); signInPassesBearerSight(route, presented == credentialSignIn) {
+			next(w, r)
+			return
+		}
+		r, viewer, resolved, err := s.requestViewerOf(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		passes, err := s.sightPassesUnread(route, r.PathValue("key"), viewer, resolved, func() (model.Actor, bool, error) {
 			return s.optionalActor(r)
 		})
 		if err != nil {
@@ -455,38 +458,25 @@ func sightReadsPathRow(sight sightClass) bool {
 	return sight == sightPath || sight == sightProjectSettings
 }
 
-func (s *server) sightPassesUnread(route apiRoute, signIn bool, key string, viewerOf func() (model.Viewer, bool, error),
-	actorOf func() (model.Actor, bool, error)) (bool, error) {
-	if route.Auth == authBearer && signIn {
-		return true, nil
-	}
-	viewer, resolved, err := viewerOf()
-	if err != nil {
-		return false, err
-	}
-	if route.PrivacyStoresReach {
-		caller, _, err := actorOf()
-		if err != nil {
+func signInPassesBearerSight(route apiRoute, signIn bool) bool {
+	return route.Auth == authBearer && signIn
+}
+
+func (s *server) sightPassesUnread(route apiRoute, key string, viewer model.Viewer, resolved bool, actorOf func() (model.Actor, bool, error)) (bool, error) {
+	var caller model.Actor
+	var ownSignIn bool
+	if route.PrivacyStoresReach || resolved && (route.AdminsReach || route.AccessAccountsReach) {
+		var err error
+		if caller, ownSignIn, err = actorOf(); err != nil {
 			return false, err
 		}
-		if s.privacyStoreOfActor(caller) != "" {
-			return true, nil
-		}
 	}
-	if !resolved {
+	if route.PrivacyStoresReach && s.privacyStoreOfActor(caller) != "" || !resolved {
 		return true, nil
 	}
-	adminReaches := false
-	if route.AdminsReach {
-		caller, ownSignIn, err := actorOf()
-		adminReaches = err == nil && adminReachesCaller(viewer, caller, ownSignIn, key, s.deps.Admins)
-	}
-	accessAccount := false
-	if route.AccessAccountsReach {
-		caller, _, err := actorOf()
-		accessAccount = err == nil && s.accessAccountActor(caller)
-	}
-	return viewerSeesEveryRow(viewer) || adminReaches || accessAccount, nil
+	return viewerSeesEveryRow(viewer) ||
+		route.AdminsReach && adminReachesCaller(viewer, caller, ownSignIn, key, s.deps.Admins) ||
+		route.AccessAccountsReach && s.accessAccountActor(caller), nil
 }
 
 func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathValues, viewer model.Viewer) (refusal, err error) {

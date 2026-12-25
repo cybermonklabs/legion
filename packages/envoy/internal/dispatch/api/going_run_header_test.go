@@ -11,9 +11,11 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -608,5 +610,94 @@ func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`,
 		refs.BlockNodeKind, spec+"#dropped").Scan(&state); err != nil || state != graphstore.StateGone {
 		t.Fatalf("the dropped block's node is %q (%v), want gone: the edit did not drop it", state, err)
+	}
+}
+
+func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoLongerReadsTheRow(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	server := directServer(deps)
+	ctx := context.Background()
+	issue := createTestIssue(t, handler, "RUK", "Rows a run writes under kept keys")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+	created := func(what, path string, body map[string]any) string {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("write %s: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+		return decodeBody[writtenRecord](t, response).ID
+	}
+	writes := []struct {
+		kind, method, path string
+		body               map[string]any
+		id                 string
+	}{
+		{"comment", http.MethodPatch, "/api/v2/comments/{id}", map[string]any{"body": "Edited under the run."},
+			created("the comment", "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark the run edits."})},
+		{"message", http.MethodPatch, "/api/v2/messages/{id}", map[string]any{"body": "Edited under the run."},
+			created("the message", "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "A note the run edits."})},
+		{"ask", http.MethodPut, "/api/v2/asks/{id}/state", map[string]any{"state": "resolved", "reason": "Settled under the run."},
+			openAskAs(t, handler, issue, "session-asking", "Which way does the run settle?")},
+		{"result", http.MethodPut, "/api/v2/results/{id}/state", map[string]any{"state": "retracted", "reason": "Retracted under the run."},
+			recordResultAsSession(t, handler, issue, "ses_run_recorder", resultBody("k1", "pass", headCommit, nil)).ID},
+	}
+	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Write for me under kept keys.")
+	if err != nil {
+		t.Fatalf("record alice's run: %v", err)
+	}
+	runWindowAhead(t, database, run.ID)
+	send := func(method, path, id, run, key string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode request body: %v", err)
+		}
+		request := httptest.NewRequest(method, strings.Replace(path, "{id}", id, 1), bytes.NewReader(data))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Dispatch-User", "alice")
+		if run != "" {
+			request.Header.Set(contracts.GoingRunHeader, run)
+		}
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	keys := make([]string, len(writes))
+	for index, write := range writes {
+		keys[index] = uuid.NewString()
+		if first := send(write.method, write.path, write.id, run.ID, keys[index], write.body); first.Code != http.StatusOK {
+			t.Fatalf("the %s's write under alice's live run: status=%d body=%s, want 200", write.kind, first.Code, first.Body.String())
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run.ID); err != nil {
+		t.Fatalf("end run %s: %v", run.ID, err)
+	}
+	for index, write := range writes {
+		kept := send(write.method, write.path, write.id, run.ID, keys[index], write.body)
+		if kept.Code != http.StatusOK || kept.Header().Get(contracts.IdempotencyReplayedHeader) == "" {
+			t.Errorf("the %s's write repeated under its kept key once the run ended, while alice reads the row: %d (Idempotency-Replayed %q) %s, want the stored 200 replayed",
+				write.kind, kept.Code, kept.Header().Get(contracts.IdempotencyReplayedHeader), strings.TrimSpace(kept.Body.String()))
+		}
+	}
+	const carol = "carol-owns-the-run-keys-project@example.com"
+	seedExec(t, database, "carol, a full member", `insert into people (email, member_kind) values ($1, 'full') on conflict (email) do nothing`, carol)
+	accessWrite(t, database, "give RUK to carol and make it private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "RUK", carol, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "RUK", model.ProjectPrivate, by)
+		return err
+	})
+	for index, write := range writes {
+		hidden := send(write.method, write.path, write.id, run.ID, keys[index], write.body)
+		absent := uuid.NewString()
+		missing := send(write.method, write.path, absent, "", uuid.NewString(), write.body)
+		if want := strings.ReplaceAll(missing.Body.String(), absent, write.id); missing.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != want {
+			t.Errorf("the %s's write repeated under its kept key once the run ended and alice no longer reads the row: %d %s, and a write of an id no row holds %d %s: want the missing id's answer, not the stored one",
+				write.kind, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
+		}
 	}
 }

@@ -65,17 +65,6 @@ func allowedProjectLogin(ctx context.Context, q queryer, login string, targetPro
 	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
 }
 
-func allowedActingPerson(ctx context.Context, q queryer, person string) (string, error) {
-	known, err := signedIn(ctx, q, person)
-	if err != nil {
-		return "", err
-	}
-	if !known {
-		return "", errorf(apicode.AssigneeNotAllowed, "the person this credential acts for has not signed in to Dispatch")
-	}
-	return person, nil
-}
-
 func signedIn(ctx context.Context, q queryer, canonical string) (bool, error) {
 	if canonical == "" {
 		return false, nil

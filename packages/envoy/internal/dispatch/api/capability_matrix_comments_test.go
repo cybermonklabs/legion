@@ -57,6 +57,7 @@ const (
 	matrixDeletedAnchorsName  = "Matrix anchors deleted"
 	matrixAskQuestion         = "Which sentence should the matrix keep?"
 	matrixAnchoredBody        = "A comment anchored to the first sentence."
+	matrixAnchoredReplyBody   = "A reply in the thread anchored to the first sentence."
 	matrixPendingReplacement  = "The second sentence as the suggestion writes it."
 	matrixAcceptedReplacement = "The third sentence as the accepted suggestion wrote it."
 )
@@ -68,6 +69,7 @@ const (
 		`' and issue_key is null and name = '` + matrixDeletedDocumentName + `'`
 	matrixIssueDocumentID  = `select id::text from artifacts where issue_key = '` + matrixComments + `-3' and name = '` + matrixAnchorDocumentName + `'`
 	matrixAnchoredID       = `select id::text from comments where issue_key = '` + matrixComments + `-3' and body = '` + matrixAnchoredBody + `'`
+	matrixAnchoredReplyID  = `select id::text from comments where issue_key = '` + matrixComments + `-3' and body = '` + matrixAnchoredReplyBody + `'`
 	matrixPendingID        = `select id::text from comments where suggestion->>'replace_with' = '` + matrixPendingReplacement + `'`
 	matrixAcceptedID       = `select id::text from comments where suggestion->>'replace_with' = '` + matrixAcceptedReplacement + `'`
 	matrixDeletedAnchorsID = `select id::text from artifacts where issue_key = '` + matrixComments + `-3' and name = '` + matrixDeletedAnchorsName + `'`
@@ -317,8 +319,13 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 	anchor := func(quote string) map[string]any {
 		return map[string]any{"artifact": issueDocument, "quote": quote}
 	}
-	if _, err := made("the anchored comment", fill.asPerson(t, http.MethodPost, anchorPath,
-		map[string]any{"body": matrixAnchoredBody, "anchor": anchor(matrixAnchoredQuote)})); err != nil {
+	anchoredRoot, err := made("the anchored comment", fill.asPerson(t, http.MethodPost, anchorPath,
+		map[string]any{"body": matrixAnchoredBody, "anchor": anchor(matrixAnchoredQuote)}))
+	if err != nil {
+		return err
+	}
+	if _, err := made("the reply in the anchored thread", fill.asPerson(t, http.MethodPost, anchorPath,
+		map[string]any{"body": matrixAnchoredReplyBody, "reply_to": anchoredRoot})); err != nil {
 		return err
 	}
 	if _, err := made("the pending suggestion", fill.asPerson(t, http.MethodPost, anchorPath,
@@ -525,6 +532,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_comment", state: "anchored-comment",
 		lookup: map[string]string{"comment": matrixAnchoredID}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantDenied("NOT_AUTHOR"), map[string]matrixWant{"browser": wantRuleAtCall("REQUEST_TOO_LARGE")})},
+	{tool: "dispatch_edit_comment", state: "reply-in-an-anchored-thread",
+		lookup: map[string]string{"comment": matrixAnchoredReplyID}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantDenied("NOT_AUTHOR"), map[string]matrixWant{"browser": wantRuleAtCall("REQUEST_TOO_LARGE")})},
 	{tool: "dispatch_edit_comment", state: "anchored-to-a-gone-document",
 		targets: map[string]string{"comment": matrixGoneAnchorComment}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantDenied("NOT_AUTHOR"), map[string]matrixWant{"browser": matrixGoneAnchorAtCall})},
@@ -580,6 +590,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_comment", state: "anchored-comment",
 		lookup: map[string]string{"comment": matrixAnchoredID},
 		want:   matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
+	{tool: "dispatch_resolve_comment", state: "reply-in-an-anchored-thread",
+		lookup: map[string]string{"comment": matrixAnchoredReplyID},
+		want:   matrixIssuesWant(wantAllowed(), nil)},
 	{tool: "dispatch_resolve_comment", state: "anchored-to-a-gone-document",
 		targets: map[string]string{"comment": matrixGoneAnchorComment},
 		want:    matrixIssuesWant(matrixGoneAnchorAtCall, nil)},
@@ -642,8 +655,12 @@ var _ = capabilityMatrixStates{
 	"api.server.describeAsk":        {cases: []string{"dispatch_comment/reply-to-another-issues-ask"}},
 	"api.server.anchorDocument":     {cases: []string{"dispatch_comment/a-quote-with-no-document"}},
 	"api.server.askIDInputForOwner": {cases: []string{"dispatch_comment/reply-to-an-ask-with-no-id"}},
-	"api.personMentionRefusal": {noInput: "dispatch_comment declares mentions as strings, while commentInput decodes objects with a target. " +
-		"The decoder refuses a nonempty explicit list before the predicate runs. Body-only unknown people are ignored"},
+	"POST /api/v2/issues/{key}/comments api.personMentionRefusal": {noInput: "dispatch_comment declares mentions as strings, while " +
+		"commentInput decodes objects with a target. The decoder refuses a nonempty explicit list before the predicate runs. Body-only " +
+		"unknown people are ignored"},
+	"POST /api/v2/artifacts/{id}/comments api.personMentionRefusal": {noInput: "dispatch_comment declares mentions as strings, while " +
+		"commentInput decodes objects with a target. The decoder refuses a nonempty explicit list before the predicate runs. Body-only " +
+		"unknown people are ignored"},
 	"POST /api/v2/issues/{key}/comments api.visiblePersonMentions": {noInput: "dispatch_comment declares mentions as strings, while " +
 		"commentInput decodes objects with a target, so the decoder refuses a nonempty explicit list before the predicate runs. " +
 		"A body's mention of a person outside the project's people is dropped, not refused"},

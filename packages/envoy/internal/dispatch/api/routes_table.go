@@ -368,25 +368,24 @@ func threadPageDescription(entries, filters string) string {
 
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
-	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
+	declared := slices.DeleteFunc(slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod), func(declaration routeDecl) bool {
+		return declaration.TestHook && !s.deps.TestHooksEnabled
+	})
 	rows := s.routeRows()
 	size := 2 * len(rows)
 	for index := range declared {
-		switch {
-		case !declared[index].TestHook:
+		size++
+		if declared[index].TestHook {
 			size++
-		case s.deps.TestHooksEnabled:
-			size += 2
 		}
 	}
 	routes := make([]apiRoute, 0, size)
 	for _, declaration := range declared {
-		switch {
-		case !declaration.TestHook:
-			routes = append(routes, v1Route(s, declaration, replays))
-		case s.deps.TestHooksEnabled:
+		if declaration.TestHook {
 			routes = append(routes, testHookRoutes(s, declaration)...)
+			continue
 		}
+		routes = append(routes, v1Route(s, declaration, replays))
 	}
 	computations := map[string]bool{}
 	for _, row := range rows {
@@ -408,7 +407,7 @@ func (s *server) routes() []apiRoute {
 			routes[index].Description += controllerRuleText
 		}
 	}
-	if faults := applyApprovePolicy(routes, approveList(declared, s.deps.TestHooksEnabled)); len(faults) > 0 {
+	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
 	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
