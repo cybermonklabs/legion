@@ -1,0 +1,8 @@
+table: project_privacy_acks
+owner: projects
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

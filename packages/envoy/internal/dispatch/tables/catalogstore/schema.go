@@ -33,7 +33,7 @@ type Effects struct {
 	Calls          []string
 	Reachable      []string
 	Writes         []string
-	SequenceWrites []string // Sequences with no owning column.
+	SequenceWrites []string
 	Notifies       []string
 	Err            error
 }

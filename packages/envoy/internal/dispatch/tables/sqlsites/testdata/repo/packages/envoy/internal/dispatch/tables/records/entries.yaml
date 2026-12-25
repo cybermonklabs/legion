@@ -1,8 +1,0 @@
-table: entries
-owner: alpha
-class: entity
-lifecycle: lasting
-as_of: refused-under-cut
-readers:
-  - package: packages/envoy/audit
-    reason: Read entries for the audit.

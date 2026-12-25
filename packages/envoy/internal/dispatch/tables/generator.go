@@ -115,7 +115,6 @@ func rewriteDerived(before []byte, table string, derived Derived) ([]byte, error
 			if i+2 < len(root.Content) {
 				stop = root.Content[i+2].Line - 1
 			}
-			// Keep blank lines and top-level comments between fields.
 			for stop > start+1 && isYAMLGap(lines[stop-1], len(indent)) {
 				stop--
 			}

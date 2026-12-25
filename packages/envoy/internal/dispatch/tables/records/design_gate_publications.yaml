@@ -1,0 +1,8 @@
+table: design_gate_publications
+owner: issues
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

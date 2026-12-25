@@ -64,7 +64,7 @@ func (s *Set) findStorePackages() map[string][]string {
 		case fileClaim:
 			add(c.path)
 		case globClaim:
-			matches, _ := fs.Glob(s.repo, c.path) // A valid glob skips paths it cannot read.
+			matches, _ := fs.Glob(s.repo, c.path)
 			for _, name := range matches {
 				info, err := fs.Stat(s.repo, name)
 				if err == nil && !info.IsDir() {
@@ -72,7 +72,6 @@ func (s *Set) findStorePackages() map[string][]string {
 				}
 			}
 		case directoryClaim:
-			// Store locations are diagnostic suggestions. An unreadable directory supplies none.
 			_ = fs.WalkDir(s.repo, c.path, func(name string, entry fs.DirEntry, err error) error {
 				if err != nil {
 					return nil

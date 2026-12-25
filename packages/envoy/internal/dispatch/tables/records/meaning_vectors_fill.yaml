@@ -1,0 +1,16 @@
+table: meaning_vectors_fill
+owner: search
+class: backfill
+lifecycle: one-time
+retire: >-
+  The fill is done in production, and a release without its loop is the previous release of the
+  two-build tests. The task table-drops of dispatch://INFRA-7373 then drops the table.
+as_of: refused-under-cut
+triggers:
+  - name: meaning_vectors_fill_progress
+    function: meaning_vectors_fill_progress
+    owner: search
+functions:
+  - meaning_vectors_fill_progress
+written_by:
+  - meaning_vectors_fill_batch

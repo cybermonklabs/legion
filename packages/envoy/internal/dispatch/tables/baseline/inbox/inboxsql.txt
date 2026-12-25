@@ -1,0 +1,14 @@
+place decl AskFollowers sites=1 writes=
+place decl AskReaches sites=1 writes=
+place decl AskReplyChains sites=1 writes=
+place decl CommentSideTables sites=1 writes=
+place decl CommentSideTablesAtCut sites=1 writes=
+place decl GateVersions sites=1 writes=
+place decl MyAgentRowColumns sites=1 writes=
+place decl MyAgentRowFacts sites=2 writes=
+place decl MyAgentRowsSelect sites=1 writes=
+place decl NewestReply sites=1 writes=
+place decl askOwnerProjectByLookup sites=1 writes=
+place decl commentSideTables sites=1 writes=
+place decl openApprovalAsksSelect sites=1 writes=
+place func InboxAskVisibleByLookup sites=1 writes=

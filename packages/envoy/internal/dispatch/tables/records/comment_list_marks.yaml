@@ -1,0 +1,15 @@
+table: comment_list_marks
+owner: posts
+class: machinery
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: comment_list_marks_guard
+    function: comment_list_marks_guard
+    owner: posts
+functions:
+  - comment_list_marks_guard
+written_by:
+  - comment_list_mark
+  - comment_side_table_watermark
+  - comments_watermark

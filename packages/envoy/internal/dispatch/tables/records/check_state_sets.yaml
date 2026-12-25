@@ -1,0 +1,8 @@
+table: check_state_sets
+owner: checks
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

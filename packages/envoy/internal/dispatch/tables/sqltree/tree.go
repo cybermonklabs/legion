@@ -177,7 +177,6 @@ func RelationArgument(fn *pg.FuncCall) *pg.RangeVar {
 	if value == nil {
 		return nil
 	}
-	// Both indexes and sequences use this qualified relation-name grammar.
 	parsed, err := pgquery.Parse("ALTER SEQUENCE " + value.Sval + " RESTART")
 	if err != nil || len(parsed.Stmts) != 1 {
 		return nil

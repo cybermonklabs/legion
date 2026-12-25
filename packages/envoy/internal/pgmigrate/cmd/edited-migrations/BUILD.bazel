@@ -2,10 +2,30 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "edited-migrations_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "check.go",
+        "contract.go",
+        "history.go",
+        "main.go",
+        "owners.go",
+        "run.go",
+        "server.go",
+        "setup.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/cmd/edited-migrations",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/pgmigrate"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/catalogstore",
+        "//packages/envoy/internal/dispatch/tables/contractstore",
+        "//packages/envoy/internal/dispatch/tables/sqltree",
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
 )
 
 go_binary(
@@ -17,7 +37,19 @@ go_binary(
 go_test(
     name = "edited-migrations_test",
     size = "small",  # keep
-    srcs = ["main_test.go"],
+    srcs = [
+        "contract_test.go",
+        "main_test.go",
+        "owners_test.go",
+        "run_test.go",
+    ],
     embed = [":edited-migrations_lib"],
-    deps = ["//packages/envoy/internal/pgmigrate"],
+    tags = ["x86_64"],  # keep
+    tools = ["postgresql_server"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/contractstore",
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

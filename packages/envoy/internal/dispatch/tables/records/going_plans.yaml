@@ -1,0 +1,8 @@
+table: going_plans
+owner: going
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

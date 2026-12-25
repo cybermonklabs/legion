@@ -1,0 +1,8 @@
+table: github_read_claims
+owner: github
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

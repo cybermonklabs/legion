@@ -1,0 +1,2 @@
+place decl comparedTables sites=1 writes=
+place func TableNames sites=1 writes=

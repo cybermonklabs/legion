@@ -1,6 +1,5 @@
 package catalogstore_test
 
-
 import (
 	"maps"
 	"os"
@@ -53,6 +52,5 @@ func TestEveryOneTimeTableNamesItsRetireCondition(t *testing.T) {
 		_, err := tables.LoadFS(os.DirFS("../../../../../.."), records, owners)
 		wantError(t, err, "records/entries.yaml: one-time lifecycle needs a retire condition")
 	})
-	// The committed records load only where each one-time record names its retire condition.
 	loadRecords(t)
 }

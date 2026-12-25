@@ -1,3 +1,4 @@
+import package . sites=1 writes=
 place decl MentionCopyHolderSQL sites=1 writes=
 place decl MentionCopyRolesSQL sites=1 writes=
 place decl MentionCopyRuleSQL sites=1 writes=

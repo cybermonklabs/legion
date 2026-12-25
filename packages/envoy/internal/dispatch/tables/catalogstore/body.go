@@ -42,8 +42,6 @@ func (b *body) readSQL(sql string) error {
 	return b.walkSQL(tree.ProtoReflect())
 }
 
-// Walk protobuf message fields, not a hand-maintained list of expression positions.
-// This visits nested queries, writable CTEs, defaults and subexpressions.
 func (b *body) walkSQL(tree protoreflect.Message) error {
 	return sqltree.Walk(tree, b.readSQLNode)
 }

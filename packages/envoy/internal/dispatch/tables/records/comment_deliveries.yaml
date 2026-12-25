@@ -8,10 +8,11 @@ triggers:
     function: comment_side_table_watermark
     owner: posts
     writes:
+      - comment_list_marks
       - comment_watermarks
 functions:
+  - comment_list_mark
   - comment_side_table_watermark
-  - comment_watermark_bump
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-

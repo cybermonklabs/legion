@@ -17,8 +17,6 @@ func TestStandaloneSQLMatchesTheKeywordFilter(t *testing.T) {
 		"insert into entries values (1)", "update entries set id = 1", "delete from entries",
 		"merge into entries using incoming on true when matched then delete", "copy entries from stdin", "truncate entries",
 		"create table entries (id int)", "alter table entries add column label text", "drop table entries",
-		// Written apart so this parse fixture holds no opening of a database's creation, which
-		// internal/textcheck's checks read as a test that creates one.
 		"create" + " database example", "alter database example connection limit 5", "drop database example",
 		"create schema scratch",
 		"alter collation scratch refresh version",
@@ -83,17 +81,17 @@ func TestStandaloneSQLMatchesTheKeywordFilter(t *testing.T) {
 		"create subscription scratch connection 'dbname=example' publication source",
 		"alter subscription scratch disable",
 		"drop subscription scratch",
-		"alter table entries rename to old_entries",                   // RenameStmt
-		"create index on entries (id)",                                // IndexStmt
-		"create view listed as select 1",                              // ViewStmt
-		"create rule skip as on insert to entries do instead nothing", // RuleStmt
-		"create type value",                                           // DefineStmt
+		"alter table entries rename to old_entries",
+		"create index on entries (id)",
+		"create view listed as select 1",
+		"create rule skip as on insert to entries do instead nothing",
+		"create type value",
 		"comment on table entries is 'comment'",
 		"security label on table entries is 'label'",
-		"grant select on entries to reader", "revoke all on entries from reader", // GrantStmt
-		"grant reader to member", "revoke reader from member", // GrantRoleStmt
+		"grant select on entries to reader", "revoke all on entries from reader",
+		"grant reader to member", "revoke reader from member",
 		"reindex table entries", "refresh materialized view listed", "import foreign schema src from server remote into dst",
-		"create type pair as (x int, y int)", // CompositeTypeStmt
+		"create type pair as (x int, y int)",
 	} {
 		t.Run(sql, func(t *testing.T) {
 			tree, err := pgquery.Parse(sql)
@@ -109,8 +107,6 @@ func TestStandaloneSQLMatchesTheKeywordFilter(t *testing.T) {
 			if !standaloneKeyword.MatchString(sql) {
 				t.Fatal("the keyword filter would skip this statement")
 			}
-			// The deparser cannot print this variant. Its fixture is already
-			// the canonical ALTER DATABASE ... REFRESH COLLATION VERSION form.
 			if kind == "alter_database_refresh_coll_stmt" {
 				return
 			}
@@ -123,12 +119,11 @@ func TestStandaloneSQLMatchesTheKeywordFilter(t *testing.T) {
 			}
 		})
 	}
-	// Each accepted top-level protobuf variant needs a canonical SQL example.
 	oneof := (&pg.Node{}).ProtoReflect().Descriptor().Oneofs().ByName("node")
 	for i := range oneof.Fields().Len() {
 		field := oneof.Fields().Get(i)
 		if !strings.HasSuffix(string(field.Name()), "_stmt") {
-			continue // A non-statement AST child has no top-level canonical SQL.
+			continue
 		}
 		node := &pg.Node{}
 		node.ProtoReflect().Mutable(field)

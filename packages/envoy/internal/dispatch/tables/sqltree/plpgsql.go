@@ -27,8 +27,6 @@ func FunctionBody(fn *pg.CreateFunctionStmt) (language, quoted string, ok bool) 
 	return language, quoted, ok
 }
 
-// The parser has no catalog, so it knows no field of a variable declared as a table's row type. It
-// reads the fields of a record.
 var rowType = regexp.MustCompile(`(?i)[\w$."]+%rowtype\b`)
 
 // ParsePLpgSQLFunction parses a PL/pgSQL function, procedure or DO block.
@@ -60,14 +58,12 @@ func AssignmentParts(sql string) (left, right string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	// The target may call a function in an array subscript. An equals sign inside that
-	// subscript is not the assignment operator.
 	depth := 0
 	for _, token := range scan.Tokens {
 		switch token.Token {
-		case pg.Token_ASCII_40, pg.Token_ASCII_91: // ( [
+		case pg.Token_ASCII_40, pg.Token_ASCII_91:
 			depth++
-		case pg.Token_ASCII_41, pg.Token_ASCII_93: // ) ]
+		case pg.Token_ASCII_41, pg.Token_ASCII_93:
 			depth--
 		case pg.Token_COLON_EQUALS, pg.Token_ASCII_61:
 			if depth == 0 {

@@ -1,0 +1,8 @@
+dynamic func readBool sites=1 writes=
+place func Check sites=6 writes=
+place func CheckAssets sites=2 writes=
+place func RecordPassReceipt sites=1 writes=release_pass_receipts
+place func checkProjectOwners sites=2 writes=
+place func readBool sites=1 writes=
+place func recordedVersions sites=1 writes=
+place func tableExists sites=1 writes=

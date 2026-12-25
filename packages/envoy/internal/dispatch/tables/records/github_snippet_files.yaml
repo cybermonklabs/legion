@@ -1,0 +1,8 @@
+table: github_snippet_files
+owner: github
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

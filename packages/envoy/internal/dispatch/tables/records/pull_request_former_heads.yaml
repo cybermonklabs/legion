@@ -1,0 +1,23 @@
+table: pull_request_former_heads
+owner: deploys
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: check_states_owe_former_head
+    function: check_states_owe_former_head
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+functions:
+  - check_states_issue_repo
+  - check_states_link_holders
+  - check_states_owe
+  - check_states_owe_former_head
+  - check_states_owe_pull_request
+  - check_states_repo_spellings
+written_by:
+  - check_states_rekey_former_heads
+  - pull_request_former_heads_close

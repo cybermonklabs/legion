@@ -142,7 +142,7 @@ func ParseBaselineFile(name string, r io.Reader, knownRule func(string) bool) (B
 	return parseBaseline(r, knownRule, false)
 }
 
-// Holder identifies a function, method, package declaration, Go file or SQL function.
+// Holder identifies a function, method, package declaration, Go package or SQL function.
 type Holder struct {
 	Kind string
 	Name string
@@ -159,7 +159,7 @@ type BaselineKey struct {
 type Allowance struct {
 	Sites       int
 	Writes      []string
-	PullRequest int // The pull request below the cutoff that added the line, or zero.
+	PullRequest int
 }
 
 type Baseline map[BaselineKey]Allowance
@@ -218,8 +218,8 @@ func parseBaselineLine(fields []string, knownRule func(string) bool, functions b
 		allowance.PullRequest = n
 		fields = fields[:len(fields)-1]
 	}
-	want := "<rule> (func|decl|file) <name> sites=<n> writes=<table>,… [pr=<n>]"
-	valid := len(fields) == 5 && slices.Contains([]string{"func", "decl", "file"}, fields[1]) &&
+	want := "<rule> (func|decl|package) <name> sites=<n> writes=<table>,… [pr=<n>]"
+	valid := len(fields) == 5 && slices.Contains([]string{"func", "decl", "package"}, fields[1]) &&
 		strings.HasPrefix(fields[3], "sites=")
 	if functions {
 		want = "owner function <name> writes=<table>,… [pr=<n>]"

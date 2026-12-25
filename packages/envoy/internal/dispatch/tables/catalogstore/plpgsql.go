@@ -10,7 +10,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// RawParseMode values from PostgreSQL's parser/parser.h, decoded as JSON numbers.
 const (
 	parseStatement   float64 = 0
 	parseExpression  float64 = 2
@@ -63,8 +62,6 @@ func walkPLpgSQL(source string, visitSQL func(string) error) error {
 	return plpgSQLVisitor(visitSQL).walk(function)
 }
 
-// Every PL/pgSQL expression wraps SQL text with its parse mode. Dynamic query
-// positions execute the value of the expression, rather than the expression itself.
 type plpgSQLVisitor func(string) error
 
 func (visit plpgSQLVisitor) walk(node any) error {
@@ -150,7 +147,6 @@ func (visit plpgSQLVisitor) dynamic(value any, field string) error {
 	if err := visit(sql); err != nil {
 		return fmt.Errorf("constant EXECUTE: %w", err)
 	}
-	// The constant has no calls, but the USING arguments and loop body may.
 	for key, child := range stmt {
 		if key != field {
 			if err := visit.walk(child); err != nil {
@@ -161,7 +157,6 @@ func (visit plpgSQLVisitor) dynamic(value any, field string) error {
 	return nil
 }
 
-// constantString reads a literal string, including concatenations and casts to text.
 func constantString(n *pg.Node) (string, bool) {
 	if s := n.GetAConst().GetSval(); s != nil {
 		return s.Sval, true

@@ -1,0 +1,7 @@
+dynamic func readIssues sites=1 writes=
+dynamic func readProjects sites=1 writes=
+import package . sites=1 writes=
+place func Write sites=2 writes=
+place func eventPosts sites=1 writes=
+place func readIssues sites=1 writes=
+place func readProjects sites=3 writes=

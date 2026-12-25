@@ -1,3 +1,5 @@
-place func Announcer.announce sites=2 writes=server_build_announcements
+place decl lapseRead sites=1 writes=
+place decl passRead sites=1 writes=
+place func Announcer.announce sites=3 writes=server_build_announcements
+place func Announcer.lapsed sites=1 writes=
 place func Announcer.publish sites=3 writes=server_build_announcements
-place func readAnnouncements sites=1 writes=

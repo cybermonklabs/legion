@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "catalogstore",
@@ -6,6 +6,9 @@ go_library(
         "body.go",
         "catalog.go",
         "connect.go",
+        "migration_body.go",
+        "migration_catalog.go",
+        "migration_effects.go",
         "objects.go",
         "ownership.go",
         "plpgsql.go",
@@ -20,5 +23,33 @@ go_library(
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
         "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "catalogstore_test",
+    size = "small",  # keep
+    srcs = [
+        "body_test.go",
+        "catalog_test.go",
+        "generator_test.go",
+        "object_owners_test.go",
+        "record_treatment_test.go",
+        "records_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//:dispatch_architecture",  # keep
+        "//packages/envoy/internal/dispatch/tables:function_baseline",  # keep
+    ],
+    services = ["postgres"],  # keep
+    tools = ["source_tree"],  # keep
+    deps = [
+        ":catalogstore",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

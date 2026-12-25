@@ -4,6 +4,25 @@ class: entity
 lifecycle: lasting
 as_of: shadowed
 triggers:
+  - name: check_states_owe_issue_tree
+    function: check_states_owe_issue_tree
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: check_states_owe_reparented_approval
+    function: check_states_owe_reparented_approval
+    owner: checks
+    writes:
+      - check_state_serials
+    notifies:
+      - dispatch_check_states_owed
+  - name: delivery_rank_issue_revision
+    function: delivery_rank_issue_revision
+    owner: issues
+    writes:
+      - delivery_rank_issue_revisions
   - name: issues_embeddings_enqueue
     function: embeddings_enqueue_issue
     owner: search
@@ -81,6 +100,21 @@ triggers:
     owner: search
     writes:
       - search_term_queue
+  - name: meaning_vectors_issue_changed
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_issue_deleted
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_issue_insert
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
   - name: search_coverage_issues_rows
     function: search_coverage_issues_refresh
     owner: search
@@ -93,7 +127,19 @@ triggers:
       - search_coverage_counts
       - search_coverage_deltas
       - search_coverage_issues
+  - name: task_progress_owe_issues
+    function: task_progress_owe
+    owner: documents
+    writes:
+      - task_progress_owed
+    notifies:
+      - dispatch_task_progress_owed
 functions:
+  - check_states_owe
+  - check_states_owe_issue_tree
+  - check_states_owe_reparented_approval
+  - delivery_rank_advance_issue
+  - delivery_rank_issue_revision
   - embeddings_enqueue
   - embeddings_enqueue_issue
   - embeddings_owner_project_key
@@ -111,6 +157,9 @@ functions:
   - issues_search
   - issues_search_items_queue
   - issues_search_term_queue
+  - meaning_vectors_owner_changed
+  - meaning_vectors_queue_owner_if_source
+  - meaning_vectors_sync_owner
   - priority_members_lock
   - priority_members_lock_shared
   - priority_members_mark_exclusive
@@ -123,6 +172,7 @@ functions:
   - search_document_text
   - search_text
   - search_vector
+  - task_progress_owe
   - title_lexemes
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
