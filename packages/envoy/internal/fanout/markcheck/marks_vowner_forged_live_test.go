@@ -267,7 +267,7 @@ func TestMarksVOwner9(t *testing.T) {
 		t.Fatalf("the mark subject of %s: %v", sid, err)
 	}
 	var logs logtest.Recorder
-	r, _ := startLoggedOwnerRig(t, RigOptions{ClientsDirectGet: true, ClientsLiteral: []string{subject}}, &logs)
+	r, f := startLoggedOwnerRig(t, RigOptions{ClientsDirectGet: true, ClientsLiteral: []string{subject}}, &logs)
 	c := r.Context(sid, 1, 1)
 	registerContexts(t, r, c, r.Context(other, 1, 1))
 	makeClientsHeld(t, r)
@@ -338,8 +338,10 @@ func TestMarksVOwner9(t *testing.T) {
 				})
 				lines = append(lines, line)
 			}
-			t.Fatalf("the owner's mark of %s at %d got no answer within 2m; partition 0's checkpoint is %d, the forged sources are stored at %v; fan-out logged:\n%s",
-				other, realP, r.Checkpoint(t, 0), stored, strings.Join(lines, "\n"))
+			p := f.Owner(0)
+			rec, recorded := r.Record(t, other)
+			t.Fatalf("the owner's mark of %s at %d got no answer within 2m; partition 0's checkpoint is %d, the forged sources are stored at %v; the gate answers %+v; the mark stats read %+v; %s's view is %+v, pending %+v; %s's view is %+v, pending %+v; %s's record reads %+v, %t; the owner's lane holds %+v; fan-out logged:\n%s",
+				other, realP, r.Checkpoint(t, 0), stored, p.MarksGate().MarksOn(testnats.Context(t)), p.MarkStats(), other, p.MarkView(other), p.MarkPending(other), sid, p.MarkView(sid), p.MarkPending(sid), other, rec, recorded, r.Lane(t, nativeaccounts.RigOwner), strings.Join(lines, "\n"))
 		}
 	}
 	if real.Applied == nil {

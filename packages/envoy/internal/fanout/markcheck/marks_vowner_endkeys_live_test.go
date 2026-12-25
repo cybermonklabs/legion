@@ -193,6 +193,10 @@ func TestMarksVOwner10(t *testing.T) {
 	awaitEndedBy(t, r, later, native.MarkEndCaseB, 4)
 
 	endB := native.MarkEnd{Kind: native.MarkEndCaseB, N: 2, Actor: fanouttest.OwnerActor, BindingGeneration: 1}
+	// Each planted empty line is bare, the answer's own four headers past it: envoy_session_ends holds
+	// a message to 286 bytes, header and body, and a clustered stream counts the Nats-Request-Info
+	// that CLIENTS' literal import adds before it strips it, so the owner key's answer with that line
+	// already comes to the limit and one more planted header would be refused.
 	expected := "NATS/1.0\r\n" + jetstream.ExpectedLastSubjSeqHeader + ": 0\r\n"
 	forged := func(row string, n int, block string, noHeaders bool, op bool, end native.MarkEnd) withheldKey {
 		w := withheldKey{sid: sids[row], key: ownerKeyOf(t, sids[row], op)}
@@ -202,15 +206,19 @@ func TestMarksVOwner10(t *testing.T) {
 	}
 	ops := map[string]withheldKey{
 		"op_headers": forged("op_headers", 1, expected+"\r\n", false, true, endB),
-		"op_empty":   forged("op_empty", 2, expected+"\r\nX-Planted: 1\r\n\r\n", false, true, endB),
+		"op_empty":   forged("op_empty", 2, expected+"\r\n\r\n", false, true, endB),
 		"op_nohdr":   forged("op_nohdr", 3, expected+"\r\n", true, true, endB),
 	}
 	endA := native.MarkEnd{Kind: native.MarkEndCaseA, N: 1, Actor: fanouttest.OwnerActor, BindingGeneration: 1}
-	randomID := "NATS/1.0\r\n" + native.HeaderNatsMsgID + ": " + fmt.Sprintf("%032x", 0xd007) + "\r\n"
+	// Each row's Nats-Msg-Id is its own, since CLIENTS_HELD drops a repeated id within its duplicate
+	// window.
+	randomID := func(n int) string {
+		return "NATS/1.0\r\n" + native.HeaderNatsMsgID + ": " + fmt.Sprintf("%032x", 0xd000+n) + "\r\n"
+	}
 	owners := map[string]withheldKey{
-		"own_headers": forged("own_headers", 4, randomID+"\r\n", false, false, endA),
-		"own_empty":   forged("own_empty", 5, randomID+"\r\nX-Planted: 1\r\n\r\n", false, false, endA),
-		"own_nohdr":   forged("own_nohdr", 6, randomID+"\r\n", true, false, endA),
+		"own_headers": forged("own_headers", 4, randomID(4)+"\r\n", false, false, endA),
+		"own_empty":   forged("own_empty", 5, randomID(5)+"\r\n\r\n", false, false, endA),
+		"own_nohdr":   forged("own_nohdr", 6, randomID(6)+"\r\n", true, false, endA),
 	}
 	value, err := native.EncodeMarkEnd(endA)
 	if err != nil {
