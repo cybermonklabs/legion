@@ -21,6 +21,7 @@ const (
 	WorkflowHubRestore        Workflow = "hub-restore"
 	WorkflowStreamsCensus     Workflow = "streams-census"
 	WorkflowMeasure           Workflow = "measure"
+	WorkflowHeldDelete        Workflow = "held-delete"
 )
 
 type Operation struct {

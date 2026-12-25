@@ -260,6 +260,24 @@ PARTS = [
     [
         "TestHoldMeasureReadsMoreThanTheHubMayOweIt",
     ],
+    [
+        "TestHeldDeleteReplacesAConsumerUnlikeItsRow",
+    ],
+    [
+        "TestHeldDeleteDeletesOnlyWhereTheJobRunsAgain",
+    ],
+    [
+        "TestHeldDeleteLeavesTheApplyToItsCaller",
+    ],
+    [
+        "TestHeldDeleteDeletesAtLimitsRetentionAlone",
+    ],
+    [
+        "TestHeldDeleteARerunFinishesAKilledRun",
+    ],
+    [
+        "TestHeldDeleteARerunSetsAHoldThatItsKilledRunPrepared",
+    ],
 ]
 
 SUBTESTS = [

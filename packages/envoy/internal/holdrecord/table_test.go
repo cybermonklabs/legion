@@ -2,13 +2,14 @@ package holdrecord
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
 
 func workflows() []Workflow {
 	return []Workflow{WorkflowCutover, WorkflowRollback, WorkflowSelectionRecovery, WorkflowBucketsRecreate, WorkflowBucketsRestore,
-		WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus, WorkflowMeasure}
+		WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus, WorkflowMeasure, WorkflowHeldDelete}
 }
 
 func TestAMeasureHoldStaysInPrepareAndIsAborted(t *testing.T) {
@@ -40,6 +41,42 @@ func TestAMeasureHoldStaysInPrepareAndIsAborted(t *testing.T) {
 		if err := Decide(Done{Workflow: w}, Request{Command: CommandSet}); (err == nil) != (w != WorkflowMeasure) {
 			t.Errorf("hold set in a prepared %s hold answered %v", w, err)
 		}
+	}
+}
+
+// The held delete is a workflow of its own: one command, final and stoppable, and the table's abort. A
+// done one completes the hold, so release ends it, a stopped one is left by abort, and no other
+// workflow admits it, nor does the table of a command built before it.
+//
+// Controls: the command added to the streams-update workflow; one that is not final.
+func TestTheHeldDeleteIsAWorkflowOfItsOwn(t *testing.T) {
+	const command = "store held-delete"
+	op := func(state string) Operation { return Operation{Command: command, State: state} }
+	set := []Operation{{Command: CommandSet, State: StateIntent}, {Command: CommandSet, State: StateDone}}
+	if got := strings.Join(Commands(WorkflowHeldDelete), ", "); got != command+", "+CommandAbort {
+		t.Errorf("the workflow's commands are %s", got)
+	}
+	if !Final(WorkflowHeldDelete, command) || !Stoppable(WorkflowHeldDelete, command) {
+		t.Errorf("final %t, stoppable %t, want both", Final(WorkflowHeldDelete, command), Stoppable(WorkflowHeldDelete, command))
+	}
+	for _, w := range workflows() {
+		if err := Decide(Done{Workflow: w, Ops: set}, Request{Command: command}); (err == nil) != (w == WorkflowHeldDelete) {
+			t.Errorf("the held delete in a %s hold answered %v", w, err)
+		}
+	}
+	done := Done{Workflow: WorkflowHeldDelete, Ops: append(slices.Clone(set), op(StateIntent), op(StateDone)), Complete: true}
+	if err := Decide(done, Request{Command: CommandRelease}); err != nil {
+		t.Errorf("release after a done held delete answered %v", err)
+	}
+	if err := Decide(done, Request{Command: command}); !errors.Is(err, ErrAlreadyDone) {
+		t.Errorf("a second held delete in one hold answered %v, want ErrAlreadyDone", err)
+	}
+	stopped := Done{Workflow: WorkflowHeldDelete, Ops: append(slices.Clone(set), op(StateIntent), op(StateStop))}
+	if err := Decide(stopped, Request{Command: CommandAbort}); err != nil {
+		t.Errorf("abort after a stopped held delete answered %v", err)
+	}
+	if err := DecideBeforeHeldDelete(Done{Workflow: WorkflowHeldDelete, Ops: set}, Request{Command: command}); !errors.Is(err, ErrNotAdmitted) {
+		t.Errorf("the older table's held delete answered %v, want ErrNotAdmitted", err)
 	}
 }
 

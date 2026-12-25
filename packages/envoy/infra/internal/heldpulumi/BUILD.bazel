@@ -12,7 +12,10 @@ ci_tools_excerpt(
 
 go_library(
     name = "heldpulumi",
-    srcs = ["heldpulumi.go"],
+    srcs = [
+        "heldpulumi.go",
+        "previewfile.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/internal/heldpulumi",
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
@@ -26,8 +29,8 @@ go_test(
     name = "heldpulumi_test",
     size = "small",  # keep
     srcs = [
-        "export_test.go",
         "heldpulumi_test.go",
+        "previewfile_test.go",
     ],
     data = [":pulumi_cli_rows"],  # keep
     deadline = 60,  # keep
