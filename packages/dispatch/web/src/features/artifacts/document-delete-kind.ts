@@ -330,6 +330,7 @@ export function newDeleteRecord(
     ...intent,
     key,
     login,
+    owner: intent.owner,
     pressedAt,
     version: 2,
     kind: DOCUMENT_DELETE,
@@ -339,6 +340,8 @@ export function newDeleteRecord(
     wireRevision: 0,
     attempts: 0,
     priorPossible: false,
+    revoked: undefined,
+    outcome: undefined,
     replaces,
   };
 }

@@ -274,11 +274,12 @@ test.each([
       await waitFor(() => expect(checks().length).toBeGreaterThan(0));
       const check = checks()[0];
       const ended = check?.saved.get(deleteSlot(pressed.key));
+      if (typeof ended !== "string") throw new Error("The 401 ended without a saved Delete.");
       expect(checks().map(({ saved }) => saved.get(deleteSlot(pressed.key)))).toEqual(
         checks().map(() => ended)
       );
       const turn = earlier ? 2 : 1;
-      expect(JSON.parse(ended ?? "null")).toMatchObject({
+      expect(JSON.parse(ended)).toMatchObject({
         phase,
         login: "alice",
         id,

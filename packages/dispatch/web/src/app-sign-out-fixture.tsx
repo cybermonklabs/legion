@@ -220,6 +220,9 @@ export function seedRefusedDelete(login: "alice" | "bob"): SavedDeleteFixture {
     wireRevision: 1,
     attempts: 1,
     priorPossible: false,
+    owner: undefined,
+    revoked: undefined,
+    replaces: undefined,
     outcome: {
       kind: "api",
       code: "ARTIFACT_NOT_UNTOUCHED",
