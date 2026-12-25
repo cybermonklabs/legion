@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -45,7 +46,7 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 	t.Parallel()
 	onHubs(t, 2, []hubRow{
 		{"a presence bucket that holds no stream id is adopted, then its readers are made", applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders},
-		{"each identified store is made with a fresh stream id", applyMakesEachIdentifiedStoreWithAFreshStreamID},
+		{"each identified store is made with a fresh stream id, given one where it holds none, and keeps the one it holds", applyGivesEachIdentifiedStoreOneStreamID},
 		{"the stream id, the recovery records and the generation are kept and other metadata removed", applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata},
 		{"an unresolved store is left unmade, then made at a fixture capacity", applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity},
 		{"an owed max_msg_size is left as the hub holds it", applyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt},
@@ -117,26 +118,95 @@ func applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *test
 	}
 }
 
-func applyMakesEachIdentifiedStoreWithAFreshStreamID(t *testing.T, h *hub) {
-	presence := fanoutBucketRow(topology.PresenceBucket, 0, 1)
-	positions := fanoutBucketRow(topology.PositionsBucket, 72*time.Hour, 1)
-	measure := rowNamed(t, topology.MeasureStream)
-	stores := []topology.Store{presence, positions, measure}
-	h.applied(t, stores)
-	ids := map[string]string{}
-	for _, store := range stores {
-		ids[store.Name()] = h.streamInfo(t, store.Name()).Config.Metadata[topology.StreamIDMetadataKey]
+func applyGivesEachIdentifiedStoreOneStreamID(t *testing.T, h *hub) {
+	atFixtureCapacity := func(name string) topology.Store {
+		row := atFixtureMsgSize(rowNamed(t, name))
+		stream := *row.Stream
+		stream.MaxBytes = 64 << 20
+		row.Stream = &stream
+		return row
 	}
-	for _, store := range []topology.Store{presence, positions} {
-		if !streamID.MatchString(ids[store.Name()]) {
-			t.Errorf("%s was made with %s %q, want a fresh 32-hex identity", store.Name(), topology.StreamIDMetadataKey, ids[store.Name()])
+	identified := []topology.Store{
+		atFixtureCapacity(topology.MailboxStream), atFixtureCapacity(topology.ControlStream),
+		rowNamed(t, "KV_"+topology.FanoutStateBucket),
+		fanoutBucketRow(topology.PresenceBucket, 0, 1), fanoutBucketRow(topology.PositionsBucket, 72*time.Hour, 1),
+	}
+	measure := rowNamed(t, topology.MeasureStream)
+	stores := append(slices.Clone(identified), measure)
+	identities := func(after string) map[string]string {
+		t.Helper()
+		held, holders := map[string]string{}, map[string]string{}
+		for _, store := range identified {
+			id := h.streamInfo(t, store.Name()).Config.Metadata[topology.StreamIDMetadataKey]
+			if !streamID.MatchString(id) {
+				t.Errorf("after %s %s holds %s %q, want a fresh 32-hex identity", after, store.Name(), topology.StreamIDMetadataKey, id)
+			}
+			if other := holders[id]; other != "" {
+				t.Errorf("after %s %s and %s hold one identity, %s", after, other, store.Name(), id)
+			}
+			held[store.Name()], holders[id] = id, store.Name()
+		}
+		if id := h.streamInfo(t, measure.Name()).Config.Metadata[topology.StreamIDMetadataKey]; id != "" {
+			t.Errorf("after %s %s, which carries no identity, holds %s %q", after, measure.Name(), topology.StreamIDMetadataKey, id)
+		}
+		return held
+	}
+	admin := h.modernAdmin(t)
+	setMetadata := func(set func(metadata map[string]string)) {
+		t.Helper()
+		for _, store := range identified {
+			held, err := admin.Stream(testwait.Context(t), store.Name())
+			if err != nil {
+				t.Fatalf("read %s: %v", store.Name(), err)
+			}
+			config := held.CachedInfo().Config
+			set(config.Metadata)
+			if _, err := admin.UpdateStream(testwait.Context(t), config); err != nil {
+				t.Fatalf("set %s's metadata: %v", store.Name(), err)
+			}
 		}
 	}
-	if ids[presence.Name()] == ids[positions.Name()] {
-		t.Errorf("both buckets were made with the identity %s, want one of their own each", ids[presence.Name()])
+	h.applied(t, stores)
+	made := identities("the apply that makes them")
+
+	setMetadata(func(metadata map[string]string) { delete(metadata, topology.StreamIDMetadataKey) })
+	h.applied(t, stores)
+	given := identities("the apply that finds them with none")
+	for name, id := range given {
+		if id == made[name] {
+			t.Errorf("%s holds its first identity %s again, so the apply found one on it", name, id)
+		}
 	}
-	if id := ids[measure.Name()]; id != "" {
-		t.Errorf("%s, which carries no identity, was made with %s %q", measure.Name(), topology.StreamIDMetadataKey, id)
+
+	watch := h.watchWrites(t)
+	if changes, err := h.apply(t, stores); err != nil || len(changes) > 0 {
+		t.Fatalf("a second apply returned %v (%v), want nothing", changes, err)
+	}
+	watch.requireNone(t, "the second apply")
+	if again := identities("the second apply"); !maps.Equal(again, given) {
+		t.Fatalf("the second apply moved the identities from %v to %v", given, again)
+	}
+
+	const deployed, undeclared = "Deployed-By.An_Older-Build", "envoy.test.other"
+	recovery := topology.RecoveryMetadataPrefix + deployed
+	setMetadata(func(metadata map[string]string) {
+		metadata[topology.StreamIDMetadataKey] = deployed
+		metadata[recovery] = `{"restored_through":7}`
+		metadata[undeclared] = "planted"
+	})
+	var removed []changeKey
+	for _, store := range identified {
+		removed = append(removed, changeKey{store.Name(), "", "metadata." + undeclared})
+	}
+	changes, err := h.apply(t, stores)
+	if err != nil || !slices.Equal(changeKeys(changes), removed) {
+		t.Fatalf("the apply of stores that hold an identity returned %v (%v), want the removal of %s from each alone", changes, err, undeclared)
+	}
+	for _, store := range identified {
+		metadata := h.streamInfo(t, store.Name()).Config.Metadata
+		if metadata[topology.StreamIDMetadataKey] != deployed || metadata[recovery] != `{"restored_through":7}` {
+			t.Errorf("the apply that wrote %s left it the metadata %v, want its identity %s and its recovery record kept", store.Name(), metadata, deployed)
+		}
 	}
 }
 
