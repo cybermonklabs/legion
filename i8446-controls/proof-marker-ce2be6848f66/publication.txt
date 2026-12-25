@@ -1,0 +1,8 @@
+PR: https://github.com/cybermonklabs/legion/pull/10646
+head: ce2be6848f66fa0dcef7c3aa766b66d6730cc4dd
+draft: false
+published-body.md equals marker-corrected body.md: true
+Exactly one marker-phrase replacement against proof-ce2be6848f66/body.md: true
+UTF-8 characters: 63412
+SHA-256: d43ce2bb49779ffd7dd83fa5fc08bfa06bf1200bf53480873c0db5c3bec3da8e
+No W3 or behavioral rerun after this wording correction.

@@ -1,0 +1,8 @@
+--- /legion/scratch/tmp/i8446/wt-ctl2/i8446-controls/proof-ce2be6848f66/body.md	2026-12-25 16:58:17.529811595 +0000
++++ /legion/scratch/tmp/i8446/wt-ctl2/i8446-controls/proof-marker-ce2be6848f66/body.md	2026-12-25 17:09:06.724742988 +0000
+@@ -244,4 +244,4 @@
+ 
+ ### How a control's runs are read
+ 
+-Under flake-rules-md v8, section 4, which replaces the CI clause's reading, a control's result is its six counted runs: with the kit applied, the base `3f670058875b` fails 3 of 3 at the check its Controls line names and the head `ce2be6848f66` passes 3 of 3, each log showing the kit's `FORCED` line. INFRA-8086's `c-fix-at-cause` reads them where it fits; elsewhere the six runs are counted by hand from their logs, and the record says so. A head that fails ends the series and the row goes back to its fix; a base that passes means the forcing was too weak; a run that ended before the test binary started is no result. Each run is the kit's one test as its README gives it, so no Bazel label or `ci` run is read.
++Under flake-rules-md v8, section 4, which replaces the CI clause's reading, a control's result is its six counted runs: with the kit applied, the base `3f670058875b` fails 3 of 3 at the check its Controls line names and the head `ce2be6848f66` passes 3 of 3, each log showing the kit's forcing (`FORCED` or `126-start: held send` entries). INFRA-8086's `c-fix-at-cause` reads them where it fits; elsewhere the six runs are counted by hand from their logs, and the record says so. A head that fails ends the series and the row goes back to its fix; a base that passes means the forcing was too weak; a run that ended before the test binary started is no result. Each run is the kit's one test as its README gives it, so no Bazel label or `ci` run is read.
