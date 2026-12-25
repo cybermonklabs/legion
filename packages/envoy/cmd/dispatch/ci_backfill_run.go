@@ -35,6 +35,7 @@ type backfillLane struct {
 	copyBoundary   func(ctx context.Context) (seq uint64, epoch int64, err error)
 	answerBoundary func(ctx context.Context) (seq uint64, epoch int64, err error)
 	publish        func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
+	publishWhole   func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (seq uint64, tooLarge bool, err error)
 	durable        string
 }
 
@@ -70,7 +71,9 @@ type ciBackfillRun struct {
 	generation    int64
 	installations map[string]*backfillInstallation
 	listed        int
+	covers        []backfillHead
 	covered       int
+	unrecorded    int
 	stillHeld     int
 	wholeBefore   int
 	published     int
@@ -89,7 +92,6 @@ type backfillRead struct {
 	head     backfillHead
 	answered int
 	failed   bool
-	covered  bool
 }
 
 type unreadHead struct {
@@ -189,6 +191,10 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			return 1
 		}
 	}
+	if err := r.countCovers(ctx); err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: count the covers the CI intake recorded: %v\n", err)
+		r.failed = true
+	}
 	r.holdUnread(ctx)
 	var notWhole, running, noCI int
 	for _, read := range reads {
@@ -219,7 +225,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			code = 1
 		}
 	}
-	if r.failed || len(r.unread) > 0 || r.laneChanged {
+	if r.failed || len(r.unread) > 0 || r.unrecorded > 0 || r.laneChanged {
 		code = 1
 	}
 	code, completion := r.recordCompletion(ctx, code)
@@ -503,8 +509,6 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}
-		read.covered = true
-		r.covered++
 	}
 	return read
 }
@@ -594,12 +598,36 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h back
 		Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started,
 		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}},
 	}
-	last, _, err := r.lane.publish(ctx, subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
-	if err != nil {
+	last, tooLarge, err := r.lane.publishWhole(ctx, subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
+	switch {
+	case err != nil:
 		return err
+	case tooLarge:
+		r.unrecorded++
+		fmt.Fprintf(r.err, "ci-backfill: %s %s: the lane_start_cover answer naming %d answers is past the hub's max payload; the run publishes no cover of the head, which stays held\n",
+			h.repo, h.sha, len(components))
+		return nil
 	}
 	r.published++
 	r.lastSeq, r.lastEpoch = max(r.lastSeq, last), epoch
+	r.covers = append(r.covers, h)
+	return nil
+}
+
+func (r *ciBackfillRun) countCovers(ctx context.Context) error {
+	for _, h := range r.covers {
+		var recorded bool
+		if err := r.pool.QueryRow(ctx, `select exists (select 1 from ci_lane_covers where generation = $1 and repo = lower($2) and head_sha = $3)`,
+			r.generation, h.repo, h.sha).Scan(&recorded); err != nil {
+			return err
+		}
+		if recorded {
+			r.covered++
+			continue
+		}
+		r.unrecorded++
+		fmt.Fprintf(r.err, "ci-backfill: %s %s: the CI intake recorded no cover of the head, which stays held\n", h.repo, h.sha)
+	}
 	return nil
 }
 
@@ -677,10 +705,10 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int, complet
 		last = at.UTC().Format(time.RFC3339)
 	}
 	fmt.Fprintf(r.out, "ci-backfill: started %s, last call %s, %d heads listed, %d heads read, %d heads whole before read, "+
-		"%d heads covered after the activation, %d open heads still held, %d objects published, %d GitHub calls, "+
+		"%d heads covered after the activation, %d covers the CI intake did not record, %d open heads still held, %d objects published, %d GitHub calls, "+
 		"%d heads still not whole, %d heads whose only gaps are suites running now, %d heads GitHub holds no CI for, "+
 		"%d status contexts the list did not reach, %d heads whose status list stopped at %d pages; window %s",
-		r.started.Format(time.RFC3339), last, r.listed, read, r.wholeBefore, r.covered, r.stillHeld, r.published, r.calls(),
+		r.started.Format(time.RFC3339), last, r.listed, read, r.wholeBefore, r.covered, r.unrecorded, r.stillHeld, r.published, r.calls(),
 		notWhole, running, noCI, r.unreached, r.capped, backfillStatusPages, r.pace.window)
 	for _, owner := range r.owners() {
 		inst := r.installations[owner]

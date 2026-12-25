@@ -96,7 +96,7 @@ Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`, and Dis
 Once the CI intake has applied every answer the run published, the command reads each head again and prints its last line:
 
 ```
-ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>; full backfill of activation <N> recorded
+ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <j> covers the CI intake did not record, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>; full backfill of activation <N> recorded
 ```
 
 `<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read: the others read whole when the run listed them, or by the time it reached them (`<s>`).
@@ -124,7 +124,8 @@ a fact with no such time counts as before.
   A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; where the run then holds the head for what the read left unread, it does so once the CI intake has applied the run's answers, and that hold takes the place of the read's holds.
   A head's hold of its checks and its hold of its statuses alone stand side by side, each until a cover: the read that holds the head before its first answer takes every hold of the head as its own, so a read that stops before it has read the check lists of a head held by its statuses alone leaves the head held by its checks too, and a read that reads every check list of a head held by its checks and cuts its status list leaves it held by its statuses alone.
   `--statuses-only` covers none, and holds no head before it reads it.
-  `<v>` counts the heads covered.
+  `<v>` counts the heads whose cover the CI intake recorded for the run's activation (`ci_lane_covers`), read once the intake has applied every answer the run published, and `<j>` the covers it did not record: a cover that names an answer the intake parked, which it records nothing of, and a cover past the hub's max payload, which the run does not publish, since a cover published without its body covers nothing.
+  The head of each cover counted in `<j>` stays held, and the run exits 1.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads:
   each reads `unread`, with the rule named, until a later run reads it or a newer fact clears it.
@@ -132,7 +133,7 @@ a fact with no such time counts as before.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
 
-A full run that listed at least one head records the completion of the latest activation's full backfill (`backfill_completed_at` of its row in `ci_lane_controls`) whatever `<w>`, `<h>`, `<u>` and `<p>` count, and though it could not read some repositories:
+A full run that listed at least one head records the completion of the latest activation's full backfill (`backfill_completed_at` of its row in `ci_lane_controls`) whatever `<w>`, `<h>`, `<u>`, `<p>` and `<j>` count, and though it could not read some repositories:
 a head the run left not whole keeps its own gaps, and a head it held stays held, each on its own.
 A repository it could not read is one whose installation it refused or stopped, or one where a read of a head failed at GitHub: the lookup of the repository's installation or the mint of its token, the list of its check runs, suites or workflow runs, or its status list, answered with an error or not answered.
 The full run holds each head it could not read as a whole (`head_before_activation`, a gap of its check runs, or of its statuses alone where only its status list failed) until a later full run reads the head whole and covers it, unless the record read the head whole, or known with no gap but suites running now: for a head whose read failed, as the record read it before the run published anything of it, since the answers the run did publish before the failure leave the rest unread; for a head of an installation it refused or stopped, of which it published nothing, as the record reads it once the CI intake has applied the run's answers.
