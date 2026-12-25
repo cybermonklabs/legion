@@ -63,6 +63,8 @@ function fixture(migrations: readonly Migration[] = []): SurfaceDependencies & {
       to,
       to,
     ]);
+    // The classifier read each host too: a host whose intervals were never read is a gap.
+    db.run("INSERT INTO coverage VALUES ('intervals', ?, ?, 'complete', NULL, ?)", [host, to, to]);
   }
   for (const key of ["DEMO-1", "DEMO-2"]) {
     db.run("INSERT INTO memberships VALUES (?, 'host-a', ?, NULL, NULL, ?, NULL, '[\"claim\"]')", [
@@ -863,6 +865,7 @@ function partialMeasurementFixture() {
     from + 20 * minute,
     from + 80 * minute,
   ]);
+  db.run("INSERT INTO coverage VALUES ('intervals', 'host-c', ?, 'complete', NULL, ?)", [to, to]);
   db.run("INSERT INTO coverage VALUES ('intervals', 'host-d', ?, 'partial', ?, ?)", [
     from + 55 * minute,
     "The host's work import stops before the end of the window.",
@@ -1028,8 +1031,11 @@ test.each([
       sql: roleSessionsSql,
       rows: expect.arrayContaining([{ host: "host-b", session_id: session, issue_key: "DEMO-1" }]),
     });
+    const gap = missingCut
+      ? ` Coverage is incomplete for transcripts on host-a (through ${window.to}).`
+      : "";
     expect(result.text).toBe(
-      `1 session is not measured yet and not counted. ${note} ${label} with incomplete work coverage. ${summary}`
+      `1 session is not measured yet and not counted. ${note} ${label} with incomplete work coverage. ${summary}${gap}`
     );
     expect(calls).toBe(2);
   }

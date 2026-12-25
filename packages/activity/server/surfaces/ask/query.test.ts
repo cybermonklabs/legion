@@ -110,6 +110,20 @@ function fixture(store: StoreReader = noStore) {
   return { model, deps };
 }
 
+type TranscriptState = "complete" | "partial" | "unknown";
+
+/** Stores a transcripts receipt for one host as the refresh writes it: read whole through the
+ * cut, read only in part, or never read ("No committed transcript load."). */
+function readTranscripts(model: Model, coverageHost: string, state: TranscriptState) {
+  model.db.run("INSERT INTO coverage VALUES ('transcripts', ?, ?, ?, ?, ?)", [
+    coverageHost,
+    state === "unknown" ? null : state === "complete" ? to : from,
+    state,
+    state === "unknown" ? "No committed transcript load." : null,
+    state === "complete" ? to : null,
+  ]);
+}
+
 // Fails if Ask reads the stored link span, which the store does not update while a session runs,
 // instead of the period in which the session belongs to the issue.
 test("a session whose stored link ended before the window still counts while its span overlaps", async () => {
@@ -196,6 +210,7 @@ type Options = {
   prior?: Partial<Prior> & { question: string; focus: string[] };
   reader?: typeof readModel;
   signal?: AbortSignal;
+  selection?: Selection;
 };
 
 function ask(deps: SurfaceDependencies, question: string, options: Options = {}) {
@@ -217,7 +232,7 @@ function ask(deps: SurfaceDependencies, question: string, options: Options = {})
     deps,
     input: { question, mode: options.mode },
     parsed,
-    selection,
+    selection: options.selection ?? selection,
     focus,
     prior,
     store,
@@ -286,6 +301,117 @@ test("an exploratory answer over session rows reports transcript coverage for ea
   expect(hosts).toEqual(["fixture-a", "other-host"]);
 });
 
+// Fails if an incomplete Dispatch read presents an empty result as a measured zero.
+test.each([
+  { shape: "no rows", sql: "SELECT label FROM issue_events WHERE 0" },
+  {
+    shape: "label and count",
+    sql: "SELECT 'comments' AS label, count(*) AS n, NULL AS time_ms FROM issue_events WHERE 0",
+  },
+  {
+    shape: "an all-NULL aggregate",
+    sql: "SELECT sum(length(label)) AS n FROM issue_events WHERE 0",
+  },
+])("an incomplete Dispatch result with $shape suppresses the model's zero", async ({ sql }) => {
+  const { deps, model } = fixture();
+  const through = "2025-01-02T19:00:00.000Z";
+  model.db.run("INSERT INTO coverage VALUES ('dispatch', NULL, ?, 'partial', NULL, NULL)", [
+    Date.parse(through),
+  ]);
+  let calls = 0;
+  const result = await ask(deps, "How many comments were recorded?", {
+    mode: "exploratory",
+    complete: async () =>
+      ++calls === 1 ? { reports: "other", sql } : { text: "There were zero comments." },
+  });
+  expect(result.text).not.toContain("There were zero comments.");
+  expect(result.text).toMatch(/dispatch/i);
+  expect(result.text).toContain(through);
+  expect(calls).toBe(1);
+});
+
+// Fails if unrelated pull request coverage turns a zero over issues into an unknown result.
+test("an issues-only zero ignores an unrelated partial pull request source", async () => {
+  const { deps, model } = fixture();
+  model.db.run("INSERT INTO coverage VALUES ('pull_requests', NULL, ?, 'partial', NULL, NULL)", [
+    from,
+  ]);
+  let calls = 0;
+  const result = await ask(deps, "How many issue rows were recorded?", {
+    mode: "exploratory",
+    complete: async (_, input) => {
+      if (++calls === 1)
+        return {
+          reports: "other",
+          sql: "SELECT count(*) AS n FROM issues WHERE title = 'no-match'",
+        };
+      expect(JSON.parse(input).incompleteSources).toEqual([]);
+      return { text: "No issue rows matched." };
+    },
+  });
+  expect(result.queries.at(-1)?.rows).toEqual([{ n: 0 }]);
+  expect(result.text).toBe("No issue rows matched.");
+  expect(result.receipt.coverage.some(({ source }) => source === "pull_requests")).toBe(false);
+});
+
+// Fails if a measured nonzero is discarded, a missing source stays hidden, or each table adds a note.
+test("a nonzero answer shows one coverage sentence and passes the incomplete sources to the summary", async () => {
+  const { deps, model } = fixture();
+  const dispatchThrough = "2025-01-02T19:00:00.000Z";
+  const stagesThrough = "2025-01-02T20:00:00.000Z";
+  for (const [source, time] of [
+    ["dispatch", dispatchThrough],
+    ["stage_visits", stagesThrough],
+  ])
+    model.db.run("INSERT INTO coverage VALUES (?, NULL, ?, 'partial', NULL, NULL)", [
+      source ?? null,
+      Date.parse(time ?? ""),
+    ]);
+  let calls = 0;
+  const result = await ask(deps, "Summarize the recorded issue and event counts.", {
+    mode: "exploratory",
+    complete: async (_, input) => {
+      if (++calls === 1)
+        return {
+          reports: "other",
+          sql: "SELECT (SELECT count(*) FROM issues) AS issues, count(*) AS events FROM issue_events",
+        };
+      expect(JSON.parse(input).incompleteSources).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ source: "dispatch", through: dispatchThrough }),
+          expect.objectContaining({ source: "stage_visits", through: stagesThrough }),
+        ])
+      );
+      return { text: "The query returned recorded issues and events." };
+    },
+  });
+  const [summary, coverage, rest] = result.text.split(/(?<=\.)\s+/);
+  expect(summary).toBe("The query returned recorded issues and events.");
+  expect(coverage).toMatch(/dispatch.*stage visits|stage visits.*dispatch/i);
+  expect(coverage).toContain(dispatchThrough);
+  expect(coverage).toContain(stagesThrough);
+  expect(rest).toBeUndefined();
+});
+
+// Fails if a genuinely complete explored source adds a coverage warning or suppresses a measured zero.
+test("a complete Dispatch source keeps its measured zero without a coverage sentence", async () => {
+  const { deps, model } = fixture();
+  readTranscripts(model, host, "complete");
+  readTranscripts(model, "other-host", "complete");
+  model.db.run("INSERT INTO coverage VALUES ('dispatch', NULL, ?, 'complete', NULL, ?)", [to, to]);
+  let calls = 0;
+  const result = await ask(deps, "How many comments matched?", {
+    mode: "exploratory",
+    complete: async (_, input) => {
+      if (++calls === 1)
+        return { reports: "other", sql: "SELECT count(*) AS n FROM issue_events WHERE 0" };
+      expect(JSON.parse(input).incompleteSources).toEqual([]);
+      return { text: "No recorded comments matched." };
+    },
+  });
+  expect(result.text).toBe("No recorded comments matched.");
+});
+
 // Fails if a count the model chose is labelled verified: the server cannot tell whether that count
 // dropped a condition the question names.
 test("a count the model chose runs as exploratory SQL over the bound selection", async () => {
@@ -332,16 +458,349 @@ test("a question with a condition beyond a bare shape never gets a verified type
   }
 });
 
-// Fails if an exploratory answer over issue events names no transcript coverage.
-test("an exploratory answer over issue events reports transcript coverage for the linked hosts", async () => {
-  const { deps } = fixture();
-  const result = await ask(deps, "Which events happened?", {
+// Fails if an event zero ignores a partial marker source or reports a gap from a host outside the selection.
+test("issue-event zeros reflect Dispatch and only the transcript coverage of member hosts", async () => {
+  const sql = "SELECT count(*) AS n FROM issue_events WHERE kind = 'compaction'";
+  const run = async (source: string, coverageHost: string | null) => {
+    const { deps, model } = fixture();
+    // Every member host is read whole except the one this case makes partial.
+    readTranscripts(model, "other-host", "complete");
+    if (coverageHost !== host) readTranscripts(model, host, "complete");
+    model.db.run("INSERT INTO coverage VALUES (?, ?, ?, 'partial', NULL, NULL)", [
+      source,
+      coverageHost,
+      from,
+    ]);
+    return ask(deps, "Which compactions were recorded?", {
+      mode: "exploratory",
+      complete: exploratory(sql, "No compactions matched."),
+    });
+  };
+  const outside = await run("transcripts", "wrong-host");
+  expect(outside.receipt.coverage.some(({ host }) => host === "wrong-host")).toBe(false);
+  expect(outside.text).toBe("No compactions matched.");
+  const member = await run("transcripts", host);
+  expect(member.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "transcripts", host, state: "partial" })
+  );
+  expect(member.text).not.toContain("No compactions matched.");
+  expect(member.text).toContain(host);
+  const dispatch = await run("dispatch", null);
+  expect(dispatch.text).not.toContain("No compactions matched.");
+  expect(dispatch.text).toMatch(/dispatch/i);
+});
+
+// Fails if a missing watermark turns an observed zero into an unknown result.
+test("a Dispatch zero stays a zero when its only caveat is the absence of a watermark", async () => {
+  const { deps, model } = fixture();
+  readTranscripts(model, host, "complete");
+  readTranscripts(model, "other-host", "complete");
+  model.db.run(
+    "INSERT INTO coverage VALUES ('dispatch', NULL, NULL, 'unknown', 'No completeness watermark.', NULL)"
+  );
+  let calls = 0;
+  const result = await ask(deps, "Which comments matched?", {
     mode: "exploratory",
-    complete: exploratory("SELECT count(*) AS n FROM issue_events", "Events."),
+    complete: async () =>
+      ++calls === 1
+        ? {
+            reports: "other",
+            sql: "SELECT count(*) AS n FROM issue_events WHERE kind = 'no-match'",
+          }
+        : { text: "No comments matched at the snapshot." },
   });
-  expect(
-    result.receipt.coverage.filter(({ source }) => source === "transcripts").length
-  ).toBeGreaterThan(0);
+  expect(result.text).toBe("No comments matched at the snapshot.");
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "dispatch", state: "unknown" })
+  );
+  expect(calls).toBe(2);
+});
+
+// Fails if a member host whose transcripts were never read keeps a zero over a table read from
+// transcripts, as a source with no watermark does (review Q2): transcripts publish a watermark, so
+// `unknown` there means the host was not read. A host with no receipt at all is unknown too.
+for (const [table, sql] of [
+  ["session_activity", "SELECT count(*) AS n FROM session_activity WHERE host = 'other-host'"],
+  ["issue_events", "SELECT count(*) AS n FROM issue_events WHERE kind = 'compaction'"],
+] as const)
+  test(`a zero over ${table} is unknown unless every member host's transcripts were read whole`, async () => {
+    const states: (TranscriptState | null)[] = [null, "unknown", "partial", "complete"];
+    for (const state of states) {
+      const { deps, model } = fixture();
+      readTranscripts(model, host, "complete");
+      if (state !== null) readTranscripts(model, "other-host", state);
+      let calls = 0;
+      const result = await ask(deps, "How many records matched?", {
+        mode: "exploratory",
+        complete: async () =>
+          ++calls === 1 ? { reports: "other", sql } : { text: "Nothing matched." },
+      });
+      expect(result.queries.at(-1)?.rows).toEqual([{ n: 0 }]);
+      if (state === "complete") {
+        expect(calls).toBe(2);
+        expect(result.text).toBe("Nothing matched.");
+      } else {
+        expect(calls).toBe(1);
+        expect(result.text).not.toContain("Nothing matched.");
+        expect(result.text).toContain("other-host");
+      }
+    }
+  });
+
+// Fails if a host receipt that the refresh left partial for a reason besides its cut (here a
+// transcript load that has not committed) stops counting as a gap once its through passes the
+// window's end, or if a cut before the window's end does not count (acceptance check 4).
+test("a host receipt is a gap unless the refresh read it whole through the window's end", async () => {
+  const cases = [
+    { through: to - 1, completeThrough: to - 1, detail: null, gap: true },
+    {
+      through: to,
+      completeThrough: null,
+      detail: "A transcript load has not committed.",
+      gap: true,
+    },
+    { through: to, completeThrough: to, detail: null, gap: false },
+  ];
+  for (const { through, completeThrough, detail, gap } of cases) {
+    const { deps, model } = fixture();
+    readTranscripts(model, host, "complete");
+    // As the refresh writes it: a complete-through time only when its cut is the only limit.
+    model.db.run("INSERT INTO coverage VALUES ('transcripts', 'other-host', ?, ?, ?, ?)", [
+      through,
+      completeThrough === null ? "partial" : "complete",
+      detail,
+      completeThrough,
+    ]);
+    const result = await ask(deps, "How many records matched?", {
+      mode: "exploratory",
+      complete: exploratory(
+        "SELECT count(*) AS n FROM session_activity WHERE host = 'other-host'",
+        "Nothing matched."
+      ),
+    });
+    expect(result.queries.at(-1)?.rows).toEqual([{ n: 0 }]);
+    if (gap) {
+      expect(result.text).not.toContain("Nothing matched.");
+      expect(result.text).toContain(new Date(through).toISOString());
+    } else expect(result.text).toBe("Nothing matched.");
+  }
+});
+
+// Fails if the read model's issue snapshots receipt, which counts issues outside the selection,
+// makes a zero over the selected issues unknown, or if a selected issue without a snapshot does
+// not (acceptance check 4).
+test("a zero over the selected issues is unknown only when a selected issue has no snapshot", async () => {
+  const run = async (roots: string[], setup: string) => {
+    const { deps, model } = fixture();
+    model.db.run(setup);
+    model.db.run(
+      "INSERT INTO coverage VALUES ('issue snapshots', NULL, NULL, 'partial', '1 issues in the read model have no retained snapshot.', NULL)"
+    );
+    const result = await ask(deps, "How many of the selected issues have the status done?", {
+      mode: "exploratory",
+      selection: { scope: { kind: "roots", roots }, window },
+      complete: exploratory(
+        "SELECT count(*) AS done_issues FROM issues WHERE status = 'done'",
+        "No selected issue is done."
+      ),
+    });
+    expect(result.queries.at(-1)?.rows).toEqual([{ done_issues: 0 }]);
+    return result;
+  };
+  const snapshotted = await run(
+    ["DEMO-3"],
+    "INSERT INTO issues VALUES ('OUTSIDE-2', 'OUTSIDE', NULL, NULL)"
+  );
+  expect(snapshotted.text).toBe("No selected issue is done.");
+  const missing = await run(
+    ["DEMO-16"],
+    "UPDATE issues SET title = NULL, status = NULL WHERE issue_key = 'DEMO-17'"
+  );
+  expect(missing.text).not.toContain("No selected issue is done.");
+  expect(missing.text).toMatch(/\b1 of the 2\b/);
+});
+
+// Fails if a mixed NULL-and-text title column makes a nonempty session list look like a numeric zero.
+test("a session list with a NULL title keeps its summary and names the transcript gap", async () => {
+  const { deps, model } = fixture();
+  model.db.run("UPDATE memberships SET title = NULL WHERE host = ?", [host]);
+  model.db.run("INSERT INTO coverage VALUES ('transcripts', ?, ?, 'partial', NULL, NULL)", [
+    host,
+    from,
+  ]);
+  let calls = 0;
+  const result = await ask(deps, "Which sessions were linked?", {
+    mode: "exploratory",
+    complete: async () =>
+      ++calls === 1
+        ? {
+            reports: "other",
+            sql: "SELECT host, session_id, title FROM session_links ORDER BY host",
+          }
+        : { text: "The table lists two recorded sessions." },
+  });
+  expect(result.queries.at(-1)?.rows).toEqual([
+    { host, session_id: session, title: null },
+    { host: "other-host", session_id: session, title: "Other selected session" },
+  ]);
+  expect(result.text).toContain("The table lists two recorded sessions.");
+  expect(result.text).toContain(host);
+  expect(calls).toBe(2);
+});
+
+// Fails if a failed refresh allows a zero over the snapshot to read as a complete result.
+test("an explicitly failed refresh makes a snapshot zero unknown", async () => {
+  const { deps, model } = fixture();
+  model.db.run("UPDATE generation SET refresh_error = 'fixture refresh failed'");
+  let calls = 0;
+  const result = await ask(deps, "Which issue rows matched?", {
+    mode: "exploratory",
+    complete: async () =>
+      ++calls === 1
+        ? { reports: "other", sql: "SELECT count(*) AS n FROM issues WHERE title = 'no-match'" }
+        : { text: "No issue rows matched." },
+  });
+  expect(result.text).not.toContain("No issue rows matched.");
+  expect(result.text).toMatch(/unknown/i);
+  expect(result.text).toMatch(/refresh/i);
+  expect(calls).toBe(1);
+});
+
+// Fails if a count omits the Timeline link or reuses the requested rather than the resolved bounds.
+test("issue counts link to Timeline with the receipt selection and clipped window", async () => {
+  const { deps, model } = fixture();
+  const clipped = "2025-01-01T22:00:22.014Z";
+  model.db.run("UPDATE generation SET start_at = ?", [Date.parse(clipped)]);
+  const verified = await ask(deps, "How many issues are there?");
+  let calls = 0;
+  const exploratory = await ask(deps, "How many issue rows matched?", {
+    mode: "exploratory",
+    complete: async () =>
+      ++calls === 1
+        ? { reports: "other", sql: "SELECT count(*) AS n FROM issues" }
+        : { text: "45 issues matched." },
+  });
+  for (const result of [verified, exploratory]) {
+    const link = result.links.find(({ kind }) => kind === "timeline");
+    expect(link?.href).toBeDefined();
+    if (!link) continue;
+    const { pathname, searchParams } = new URL(link.href, "http://localhost");
+    expect(pathname).toBe("/timeline");
+    expect(Object.fromEntries(searchParams)).toEqual({
+      root: "DEMO-3",
+      related: "DEMO-11",
+      from: clipped,
+      to: window.to,
+    });
+  }
+});
+
+// Fails if a count of named issues links to the whole selection rather than to the issues it
+// counted (review S3).
+test("a count of named issues links to those issues on the Timeline with the window", async () => {
+  const { deps } = fixture();
+  const verified = await ask(deps, "How many issues are in DEMO-16?");
+  let calls = 0;
+  const exploratory = await ask(deps, "How many issue rows in DEMO-16 matched?", {
+    mode: "exploratory",
+    complete: async () =>
+      ++calls === 1
+        ? { reports: "other", sql: "SELECT count(*) AS n FROM issues" }
+        : { text: "2 issues matched." },
+  });
+  expect(verified.kind).toBe("verified");
+  expect(exploratory.kind).toBe("exploratory");
+  for (const result of [verified, exploratory]) {
+    expect(result.focus?.named).toEqual(["DEMO-16"]);
+    const link = result.links.find(({ kind }) => kind === "timeline");
+    expect(link?.href).toBeDefined();
+    if (!link) continue;
+    const { pathname, searchParams } = new URL(link.href, "http://localhost");
+    expect(pathname).toBe("/timeline");
+    expect(Object.fromEntries(searchParams)).toEqual({ root: "DEMO-16", ...window });
+  }
+});
+
+// Fails if a count of a named issue under a project selection links to a Timeline page that also
+// shows the issue's descendants in another project (review F1), or loses the link when none is.
+test("under a project selection, a named count links only when the Timeline shows what it counted", async () => {
+  const project: Selection = { scope: { kind: "project", project: "DEMO" }, window };
+  for (const elsewhere of [false, true]) {
+    const { deps, model } = fixture();
+    if (elsewhere) {
+      model.db.run(
+        "INSERT INTO issues VALUES ('OUTSIDE-2', 'OUTSIDE', 'Child elsewhere', 'testing')"
+      );
+      model.db.run("INSERT INTO issue_ancestors VALUES ('DEMO-16', 'OUTSIDE-2')");
+    }
+    const verified = await ask(deps, "How many issues are in DEMO-16?", { selection: project });
+    const counted = await ask(deps, "How many issue rows in DEMO-16 matched?", {
+      mode: "exploratory",
+      selection: project,
+      complete: exploratory("SELECT count(*) AS n FROM issues", "2 issues matched."),
+    });
+    expect(verified.kind).toBe("verified");
+    expect(verified.queries[0]?.rows).toEqual([{ count: 2 }]);
+    expect(counted.queries.at(-1)?.rows).toEqual([{ n: 2 }]);
+    for (const result of [verified, counted]) {
+      const link = result.links.find(({ kind }) => kind === "timeline");
+      if (elsewhere) {
+        expect(link).toBeUndefined();
+        expect(result.text).toMatch(/Timeline/);
+        continue;
+      }
+      expect(result.text).not.toMatch(/Timeline/);
+      const { searchParams } = new URL(link?.href ?? "/", "http://localhost");
+      expect(Object.fromEntries(searchParams)).toEqual({ root: "DEMO-16", ...window });
+    }
+  }
+});
+
+// Fails if a single exploratory session cannot open its scoped transcript, or a fabricated row gets a link.
+test("an exploratory answer about one selected session links to its actual transcript", async () => {
+  const { deps } = fixture(async function* (_sql, _params, decode) {
+    yield decode({ id: "entry-1", at: from + 1, kind: "user", text: "Fix the parser." });
+  });
+  let calls = 0;
+  const result = await ask(deps, "What was this session asked to do?", {
+    mode: "exploratory",
+    complete: async () =>
+      ++calls === 1
+        ? {
+            reports: "other",
+            sql: "SELECT host, session_id FROM session_links WHERE host = 'fixture-a'",
+          }
+        : { text: "The recorded instructions are in the transcript." },
+  });
+  const link = result.links.find(({ kind }) => kind === "transcript");
+  expect(link?.href).toStartWith("/api/ask/transcript?");
+  if (!link) return;
+  const url = new URL(link.href, "http://localhost");
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    ...window,
+    root: "DEMO-16",
+    host,
+    session,
+  });
+  const response = await createHandler(routes(deps))(
+    new Request(url, {
+      headers: { [callerHeader]: "reader@example.test" },
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ entries: [{ text: "Fix the parser." }] });
+  calls = 0;
+  const outside = await ask(deps, "What was this session asked to do?", {
+    mode: "exploratory",
+    complete: async () =>
+      ++calls === 1
+        ? {
+            reports: "other",
+            sql: "SELECT 'wrong-host' AS host, 'fixture-transcript' AS session_id",
+          }
+        : { text: "The query returned one row." },
+  });
+  expect(outside.links.some(({ kind }) => kind === "transcript")).toBe(false);
 });
 
 // Fails if a count with a filter takes the fixed whole-selection count.
@@ -626,21 +1085,48 @@ test("a count after an investigation counts the whole selection", async () => {
   expect(result.queries[0]?.rows).toEqual([{ count: 45 }]);
 });
 
-// Fails if exploration over stale session spans reports no host coverage instead of unknown
-// (review-final B7).
-test("exploration over stale session spans reports host coverage as unknown", async () => {
+// Fails if unavailable member-host coverage is silently discarded from an issue-events read.
+test("issue events disclose when the hosts of their compaction source are unknown", async () => {
   const { model, deps } = fixture();
   publish(model, "recorded-ask", "older-generation");
+  let calls = 0;
   const result = await ask(deps, "Which events happened?", {
     mode: "exploratory",
-    complete: exploratory("SELECT count(*) AS n FROM issue_events", "Events."),
+    complete: async () =>
+      ++calls === 1
+        ? { reports: "other", sql: "SELECT count(*) AS n FROM issue_events" }
+        : { text: "Events." },
   });
+  expect(result.queries.at(-1)?.rows).toEqual([{ n: 1 }]);
   expect(result.receipt.coverage).toContainEqual({
     source: "transcripts",
     host: null,
     through: null,
     state: "unknown",
     detail: "Session spans are not ready for this snapshot, so the linked hosts are unknown.",
+  });
+  expect(result.text).toMatch(/transcripts/i);
+});
+
+// Fails if verifying a link needs stale spans and discards an event that was already read.
+test("issue events with a session identity still answer while session links are unavailable", async () => {
+  const { model, deps } = fixture();
+  model.db.run("UPDATE markers SET host = ?, session_id = ? WHERE id = ?", [
+    host,
+    session,
+    recordedDispatchEvent.id,
+  ]);
+  publish(model, "recorded-ask", "older-generation");
+  const answer = await ask(deps, "Which events happened?", {
+    mode: "exploratory",
+    complete: exploratory("SELECT host, session_id FROM issue_events", "One event was recorded."),
+  }).catch((cause: unknown) => cause);
+  expect(answer).toMatchObject({
+    kind: "exploratory",
+    queries: expect.arrayContaining([
+      expect.objectContaining({ rows: [{ host, session_id: session }] }),
+    ]),
+    links: [],
   });
 });
 
@@ -854,6 +1340,12 @@ test("model SQL reads only the selection's rows and is labelled exploratory", as
   });
   expect(result.kind).toBe("exploratory");
   expect(result.text).toBe("The selection holds 45 issues and one pull request event.");
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({
+      source: "pull requests (live read)",
+      state: "unknown",
+    })
+  );
   const sql = result.queries.find(
     ({ source }) => source === "Exploratory SQL written by the model"
   );

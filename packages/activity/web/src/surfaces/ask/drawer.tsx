@@ -113,7 +113,17 @@ function statusText(turn: Turn) {
   }
 }
 
-const TurnEntry = memo(function TurnEntry({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
+const TurnEntry = memo(function TurnEntry({
+  turn,
+  working,
+  followUp,
+  onRetry,
+}: {
+  turn: Turn;
+  working: boolean;
+  followUp: (question: string, previous: string) => void;
+  onRetry?: () => void;
+}) {
   const { job } = turn;
   const error =
     turn.requestError ??
@@ -134,7 +144,20 @@ const TurnEntry = memo(function TurnEntry({ turn, onRetry }: { turn: Turn; onRet
         </p>
       )}
       {job?.status === "complete" ? (
-        <Answer answer={job.answer} elapsedMs={job.elapsedMs} />
+        <>
+          <Answer answer={job.answer} elapsedMs={job.elapsedMs} />
+          {!turn.expired &&
+            job.answer.followUps?.map((question) => (
+              <Button
+                key={question}
+                variant="secondary-compact"
+                refused={working ? "Wait for the current question or cancel it." : undefined}
+                onClick={() => followUp(question, job.id)}
+              >
+                {question}
+              </Button>
+            ))}
+        </>
       ) : (
         <>
           <p className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
@@ -277,37 +300,58 @@ export function AskDrawer({
   });
   const inputIssue = input.success || !question ? undefined : "Use 4,000 characters or fewer.";
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!input.success || working) return;
-    const turn: Turn = { question: input.data.question, mode: thread.mode };
-    update(key, (current) => ({ ...current, draft: "", turns: [...current.turns, turn] }));
-    await start(input.data);
-  }
+  const start = useCallback(
+    async (data: AskInput) => {
+      try {
+        const next = await startAsk(selection, data).catch((error: unknown) => {
+          // The server keeps a finished question for a limited time and loses it on a restart.
+          const forgotten = error instanceof ActivityReadError && error.code === "ask_not_found";
+          if (!forgotten || !data.previous) throw error;
+          update(key, startOver);
+          return startAsk(selection, { ...data, previous: undefined });
+        });
+        update(key, (current) => updateLast(current, { job: next }));
+      } catch (error) {
+        update(key, (current) =>
+          updateLast(
+            current,
+            isBusy(error)
+              ? { busy: true }
+              : {
+                  requestError: failure(error, "Could not submit the question."),
+                  unconfirmed: error instanceof AskNoResponseError,
+                }
+          )
+        );
+      }
+    },
+    [key, selection, update]
+  );
 
-  async function start(data: AskInput) {
-    try {
-      const next = await startAsk(selection, data).catch((error: unknown) => {
-        // The server keeps a finished question for a limited time and loses it on a restart.
-        const forgotten = error instanceof ActivityReadError && error.code === "ask_not_found";
-        if (!forgotten || !data.previous) throw error;
-        update(key, startOver);
-        return startAsk(selection, { ...data, previous: undefined });
-      });
-      update(key, (current) => updateLast(current, { job: next }));
-    } catch (error) {
-      update(key, (current) =>
-        updateLast(
-          current,
-          isBusy(error)
-            ? { busy: true }
-            : {
-                requestError: failure(error, "Could not submit the question."),
-                unconfirmed: error instanceof AskNoResponseError,
-              }
-        )
-      );
-    }
+  const sendQuestion = useCallback(
+    async (question: AskInput, clearDraft: boolean) => {
+      if (working) return;
+      const turn: Turn = { question: question.question, mode: question.mode ?? "scoped" };
+      update(key, (current) => ({
+        ...current,
+        draft: clearDraft ? "" : current.draft,
+        turns: [...current.turns, turn],
+      }));
+      await start(question);
+    },
+    [key, start, update, working]
+  );
+
+  const followUp = useCallback(
+    (question: string, previous: string) => {
+      void sendQuestion({ question, previous, mode: thread.mode }, false);
+    },
+    [sendQuestion, thread.mode]
+  );
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (input.success) void sendQuestion(input.data, true);
   }
 
   async function retry() {
@@ -404,6 +448,8 @@ export function AskDrawer({
                 <TurnEntry
                   key={index}
                   turn={turn}
+                  working={working}
+                  followUp={followUp}
                   onRetry={index === thread.turns.length - 1 ? retry : undefined}
                 />
               ))}

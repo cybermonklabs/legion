@@ -1,7 +1,14 @@
 import { EmptyState, Row } from "@legion/design/compositions";
 import { Status } from "@legion/design/forms";
 import { Button, Dialog, DialogPopup } from "@legion/design/ui";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  type QueryClient,
+  skipToken,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -21,12 +28,18 @@ import {
   activityResolutionMs,
   type IssueHours,
   rolesSchema,
+  type Sessions,
   sessionsSchema,
   type Timeline,
   timelinePageSchema,
 } from "../../../../shared/timeline";
+import {
+  decodeTimelineLink,
+  timelineLinkParameterNames,
+  timelinePagePath,
+} from "../../../../shared/timeline-link";
 import { isStaleGeneration, readActivity } from "../../api";
-import { useActivityPages } from "../../pages";
+import { activityPageOptions, useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import {
@@ -143,27 +156,62 @@ const TargetLane = memo(function TargetLane({
   );
 });
 
+function timelineRolesKey(selection: Selection, generation: string, group?: Group) {
+  return [timelinePath, "roles", selection, generation, group?.kind, group?.key] as const;
+}
+
+function timelineSessionOptions(
+  selection: Selection,
+  generation: string,
+  group: Group | undefined,
+  role: string | undefined
+) {
+  return activityPageOptions(
+    `${timelinePath}/sessions`,
+    sessionsSchema,
+    selection,
+    {
+      ...(group && { [groupParam(group)]: group.key }),
+      role: role ?? "",
+      generation,
+    },
+    (page) => page.sessions,
+    role !== undefined
+  );
+}
+
+type InitialBranch = {
+  group: Group;
+  role?: string;
+  inspector?: { target: Target; tab: "summary" | "transcript"; serial: number };
+};
+
 function TimelineRows({
   first,
   groups,
   selection,
   reload,
   ask,
+  initial,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
   reload: () => void;
   ask: SurfaceProps["ask"];
+  initial?: InitialBranch;
 }) {
-  const [expandedGroup, setExpandedGroup] = useState<Group>();
-  const [role, setRole] = useState<string>();
-  const [inspector, setInspector] = useState<{
-    target: Target;
-    tab: "summary" | "events";
-    serial: number;
-    markerWindow?: Window;
-  }>();
+  const [expandedGroup, setExpandedGroup] = useState(initial?.group);
+  const [role, setRole] = useState(initial?.role);
+  const [inspector, setInspector] = useState<
+    | {
+        target: Target;
+        tab: "summary" | "events" | "transcript";
+        serial: number;
+        markerWindow?: Window;
+      }
+    | undefined
+  >(initial?.inspector);
   const heading = useRef<HTMLHeadingElement>(null);
   const invoker = useRef<HTMLElement | null>(null);
   const tree = useRef<HTMLDivElement>(null);
@@ -179,14 +227,7 @@ function TimelineRows({
   const generation = first.receipt.generation;
   const groupKind = groups[0]?.kind;
   const roles = useQuery({
-    queryKey: [
-      timelinePath,
-      "roles",
-      selection,
-      generation,
-      expandedGroup?.kind,
-      expandedGroup?.key,
-    ],
+    queryKey: timelineRolesKey(selection, generation, expandedGroup),
     queryFn:
       expandedGroup === undefined
         ? skipToken
@@ -196,17 +237,8 @@ function TimelineRows({
               generation,
             }),
   });
-  const sessions = useActivityPages(
-    `${timelinePath}/sessions`,
-    sessionsSchema,
-    selection,
-    {
-      ...(expandedGroup && { [groupParam(expandedGroup)]: expandedGroup.key }),
-      role: role ?? "",
-      generation,
-    },
-    (page) => page.sessions,
-    role !== undefined
+  const sessions = useInfiniteQuery(
+    timelineSessionOptions(selection, generation, expandedGroup, role)
   );
 
   // Each level keeps its row objects while another level changes, so a lane whose data did not
@@ -645,7 +677,80 @@ function TimelineRows({
   );
 }
 
-function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
+async function readInitialBranch(
+  client: QueryClient,
+  group: Group,
+  selection: Selection,
+  generation: string,
+  role: string | null,
+  session: { host: string; id: string } | null,
+  tab: "summary" | "transcript",
+  signal: AbortSignal
+): Promise<InitialBranch | null> {
+  const params = { [groupParam(group)]: group.key, generation };
+  const rolePage = await readActivity(
+    `${timelinePath}/roles`,
+    rolesSchema,
+    selection,
+    signal,
+    params
+  );
+  const roles = rolePage.roles;
+  const preferred = roles.find((candidate) => candidate.role === role);
+  if (!session) {
+    client.setQueryData(timelineRolesKey(selection, generation, group), rolePage);
+    return { group, role: preferred?.role };
+  }
+  const candidates = preferred
+    ? [preferred, ...roles.filter((candidate) => candidate !== preferred)]
+    : roles;
+  for (const candidate of candidates) {
+    const options = timelineSessionOptions(selection, generation, group, candidate.role);
+    const pages: Sessions[] = [];
+    const pageParams: (typeof options.initialPageParam)[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: Sessions = await readActivity(
+        `${timelinePath}/sessions`,
+        sessionsSchema,
+        selection,
+        signal,
+        {
+          ...params,
+          role: candidate.role,
+          ...(cursor === null ? {} : { cursor }),
+        }
+      );
+      pages.push(page);
+      pageParams.push(cursor === null ? null : { cursor, generation });
+      const match = page.sessions.rows.find(
+        ({ host, sessionId }) => host === session.host && sessionId === session.id
+      );
+      if (match) {
+        signal.throwIfAborted();
+        client.setQueryData(timelineRolesKey(selection, generation, group), rolePage);
+        client.setQueryData<InfiniteData<Sessions, typeof options.initialPageParam>>(
+          options.queryKey,
+          (cached) =>
+            cached && cached.pages.length >= pages.length ? cached : { pages, pageParams }
+        );
+        const target: Target = { kind: "session", group, role: candidate, session: match };
+        return { group, role: candidate.role, inspector: { target, tab, serial: 0 } };
+      }
+      cursor = page.sessions.next;
+    } while (cursor !== null);
+  }
+  return null;
+}
+
+function TimelineView({
+  selection,
+  setSelection,
+  onWindowRead,
+  queryParameters,
+  ask,
+}: SurfaceProps) {
+  const client = useQueryClient();
   const query = useActivityPages(
     timelinePath,
     timelinePageSchema,
@@ -682,6 +787,81 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
       ) ?? [],
     [query.data]
   );
+  const target = decodeTimelineLink(queryParameters);
+  const groupId = target?.group ?? null;
+  const role = target?.role ?? null;
+  const host = target?.host ?? null;
+  const sessionId = target?.session ?? null;
+  const tab = target?.tab ?? "transcript";
+  const deepLink = target !== null;
+  const group = deepLink ? groups.find(({ key }) => key === groupId) : undefined;
+  const {
+    fetchNextPage,
+    hasNextPage,
+    isFetching,
+    isFetchNextPageError,
+    refetch: refetchOverview,
+  } = query;
+  useEffect(() => {
+    if (deepLink && !group && hasNextPage && !isFetching && !isFetchNextPageError)
+      void fetchNextPage();
+  }, [deepLink, group, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+  const generation = first?.receipt.generation;
+  const lookup = useQuery({
+    queryKey: [
+      timelinePath,
+      "initial branch",
+      selection,
+      generation,
+      groupId,
+      role,
+      host,
+      sessionId,
+      tab,
+    ],
+    queryFn:
+      group && generation && (host || role)
+        ? ({ signal }) =>
+            readInitialBranch(
+              client,
+              group,
+              selection,
+              generation,
+              role,
+              host && sessionId ? { host, id: sessionId } : null,
+              tab,
+              signal
+            )
+        : skipToken,
+  });
+  const { error: lookupError, refetch: refetchLookup } = lookup;
+  const staleLink = isStaleGeneration(lookupError);
+  const linkAddress = JSON.stringify([selection, groupId, role, host, sessionId, tab]);
+  const recovery = useRef({ address: linkAddress, attempted: false });
+  const refreshLink = useCallback(async () => {
+    const attempt = recovery.current;
+    const refreshed = await refetchOverview();
+    if (
+      recovery.current === attempt &&
+      refreshed.isSuccess &&
+      refreshed.data.pages[0]?.receipt.generation === generation
+    )
+      await refetchLookup();
+  }, [refetchOverview, refetchLookup, generation]);
+  useEffect(() => {
+    if (recovery.current.address !== linkAddress)
+      recovery.current = { address: linkAddress, attempted: false };
+    if (staleLink && !recovery.current.attempted) {
+      recovery.current.attempted = true;
+      void refreshLink();
+    }
+  }, [linkAddress, staleLink, refreshLink]);
+  const initial = group && (role || host ? (lookup.data ?? undefined) : { group });
+  const openingLink =
+    (deepLink && !group && hasNextPage && !isFetchNextPageError) ||
+    (group &&
+      (role || host) &&
+      (lookup.isPending || (lookupError && (lookup.isFetching || (staleLink && isFetching)))));
   const experimentScope = selection.scope.kind === "experiments";
   const groupNoun = experimentScope ? "experiment" : "issue";
   const zoomScope = JSON.stringify(selection.scope);
@@ -843,14 +1023,33 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                     </Suspense>
                   )}
                 </div>
-                <TimelineRows
-                  key={JSON.stringify([first.receipt.generation, selection])}
-                  first={first}
-                  groups={groups}
-                  selection={selection}
-                  reload={reload}
-                  ask={ask}
-                />
+                {!openingLink && lookupError && (
+                  <LoadError
+                    error={lookupError}
+                    action={staleLink ? "Reload timeline" : "Retry"}
+                    reload={() => void (staleLink ? refreshLink() : refetchLookup())}
+                  />
+                )}
+                {openingLink ? (
+                  <p role="status" className="lane-message">
+                    Opening Timeline link…
+                  </p>
+                ) : (
+                  <TimelineRows
+                    key={JSON.stringify([
+                      first.receipt.generation,
+                      selection,
+                      queryParameters.toString(),
+                      initial?.group.key,
+                    ])}
+                    first={first}
+                    groups={groups}
+                    selection={selection}
+                    reload={reload}
+                    ask={ask}
+                    initial={initial}
+                  />
+                )}
                 {query.hasNextPage && !query.isFetchNextPageError && (
                   <div className="lane-message">
                     <Button
@@ -883,8 +1082,12 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
 }
 
 export default {
-  path: "/timeline",
+  path: timelinePagePath,
   label: "Timeline",
   order: 10,
+  queryParameters: timelineLinkParameterNames.map((name) => ({
+    name,
+    resetOnScopeChange: true as const,
+  })),
   Component: TimelineView,
 } satisfies SurfaceDescriptor;

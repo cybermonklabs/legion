@@ -12,6 +12,8 @@ const linkKinds: Record<Link["kind"], string> = {
   transcript: "Transcript",
   dispatch: "Dispatch",
   pull: "Pull request",
+  session: "Session",
+  timeline: "Timeline",
 };
 const linkLook = "font-medium text-(--activity-link) underline underline-offset-2";
 
@@ -202,14 +204,99 @@ function SourceLinks({ links }: { links: AskResult["links"] }) {
   );
 }
 
+function durationCell(ms: number | null): string {
+  if (ms === null) return "Unknown";
+  if (ms === 0) return "0 hours";
+  const sign = ms < 0 ? "-" : "";
+  const hours = Math.abs(ms) / 3_600_000;
+  if (hours < 0.1) return sign ? "under 0.1 hours (negative)" : "< 0.1 hours";
+  if (hours < 48) return `${sign}${hours.toFixed(1)} hours`;
+  return `${sign}${(hours / 24).toFixed(1)} days`;
+}
+
+function ResultTable({
+  rows,
+  links,
+}: {
+  rows: AskResult["queries"][number]["rows"];
+  links: Link[];
+}) {
+  const columns = Object.keys(rows[0] ?? {});
+  const sessions = links.filter((link) => link.kind === "session");
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-left text-sm" aria-label="Query result">
+        <thead className="bg-bg">
+          <tr>
+            {columns.map((column) => (
+              <th key={column} scope="col" className="border-b border-border px-2 py-1">
+                {column}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => {
+            const matches = sessions.filter(
+              ({ target }) => target.host === row.host && target.session === row.session_id
+            );
+            const group = row.issue_key ?? row.experiment_id;
+            const session = matches.find(({ target }) => target.group === group) ?? matches[0];
+            return (
+              <tr key={index}>
+                {columns.map((column) => {
+                  const value = row[column];
+                  const ms =
+                    column.endsWith("_ms") && typeof value === "number" && Number.isFinite(value)
+                      ? value
+                      : null;
+                  const cell =
+                    column.endsWith("_ms") && (ms !== null || value == null)
+                      ? durationCell(ms)
+                      : value == null
+                        ? "Unknown"
+                        : typeof value === "string"
+                          ? value
+                          : JSON.stringify(value);
+                  return (
+                    <td
+                      key={column}
+                      className="border-b border-border px-2 py-1 wrap-anywhere"
+                      title={ms === null ? undefined : `${ms} ms`}
+                    >
+                      {column === "session_id" && session ? (
+                        <a className={linkLook} href={session.href}>
+                          {cell}
+                        </a>
+                      ) : (
+                        cell
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: number }) {
   const exploratory = answer.kind === "exploratory";
   const { receipt, focus, queries, links } = answer;
-  const featured = (["transcript", "dispatch", "pull"] as const).flatMap((kind) => {
+  const rows = queries.at(-1)?.rows;
+  const table = rows && rows.length >= 2 && rows.length <= 50 ? rows : undefined;
+  const featuredKinds: Link["kind"][] = ["transcript", "dispatch", "pull", "timeline"];
+  if (!table) featuredKinds.push("session");
+  const featured = featuredKinds.flatMap((kind) => {
     const link = links.find((link) => link.kind === kind);
     return link ? [link] : [];
   });
-  const more = links.filter((link) => !featured.includes(link));
+  const more = links.filter(
+    (link) => (!table || link.kind !== "session") && !featured.includes(link)
+  );
   return (
     <div className="space-y-3 rounded-lg border border-border bg-surface p-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -232,6 +319,7 @@ export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: nu
       )}
       {featured.length > 0 && <SourceLinks links={featured} />}
       <p className="text-sm wrap-anywhere whitespace-pre-wrap">{answer.text}</p>
+      {table && <ResultTable rows={table} links={links} />}
       {more.length > 0 && (
         <details className="space-y-1">
           <summary className="py-1 text-sm font-medium">More source links ({more.length})</summary>

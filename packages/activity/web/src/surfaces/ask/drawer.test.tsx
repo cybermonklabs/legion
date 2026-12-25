@@ -5,7 +5,7 @@ import type { Receipt, Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import type { AskRequest } from "./drawer";
 
-const { fireEvent, render, waitFor, within } = await registerDom("http://activity.test/");
+const { act, fireEvent, render, waitFor, within } = await registerDom("http://activity.test/");
 // The drawer imports React DOM, which must load after the DOM registration above.
 const { AskDrawer } = await import("./drawer");
 const { Answer } = await import("./answer");
@@ -446,6 +446,16 @@ test("an experiment answer shows its receipt's label and bounds above the collap
   expect(page.getByText("2025-01-01 18:00:00.000 UTC").closest("details")).toBeNull();
 });
 
+// Fails if a count's Timeline link is hidden in the collapsed evidence.
+test("a count shows its Timeline source as an accessible link", () => {
+  const href =
+    "/timeline?root=DEMO-3&from=2025-01-01T00%3A00%3A00.000Z&to=2025-01-01T18%3A00%3A00.000Z";
+  const page = renderAnswer({ ...answer, links: [{ kind: "timeline", label: "DEMO-3", href }] });
+  const link = page.queryByRole("link", { name: /Timeline.*DEMO-3/ });
+  expect(link?.getAttribute("href")).toBe(href);
+  expect(Boolean(link?.closest("details"))).toBe(false);
+});
+
 // Fails if an exploratory answer loses its badge or the note that a model wrote its SQL.
 test("an exploratory answer is marked as model-written SQL that is not verified", () => {
   const page = renderAnswer({ ...answer, kind: "exploratory" });
@@ -454,6 +464,138 @@ test("an exploratory answer is marked as model-written SQL that is not verified"
     "A model wrote the SQL for this answer over the selected rows. Check the query and rows before you rely on it."
   );
   expect(page.queryByText("Verified scoped answer")).toBeNull();
+});
+
+// Fails if a single row renders a table or five rows lose their body table, headers, or duration units.
+test("five result rows make a body table with exact duration tooltips and one row does not", () => {
+  expect(renderAnswer(answer).queryAllByRole("table").length).toBe(0);
+  const rows = [230_400_000, 172_800_000, 171_000_000, 5_400_000, 0].map((duration_ms, index) => ({
+    host: "host-a",
+    session_id: `session-${index}`,
+    duration_ms,
+  }));
+  const page = renderAnswer({
+    ...answer,
+    text: "Five sessions by recorded span.",
+    queries: [{ source: "SQL", sql: "SELECT rows", params: {}, rows, truncated: false }],
+  });
+  expect(page.queryByRole("table")).not.toBeNull();
+  const table = page.getByRole("table");
+  expect(table.closest("details")).toBeNull();
+  expect(within(table).getAllByRole("row")).toHaveLength(6);
+  expect(within(table).getByRole("columnheader", { name: "duration_ms" })).toBeDefined();
+  for (const [label, milliseconds] of [
+    ["2.7 days", 230_400_000],
+    ["2.0 days", 172_800_000],
+    ["47.5 hours", 171_000_000],
+    ["1.5 hours", 5_400_000],
+  ] as const)
+    expect(within(table).getByRole("cell", { name: label }).getAttribute("title")).toBe(
+      `${milliseconds} ms`
+    );
+});
+
+// Fails if a duration loses its sign, displays the wrong unit, or hides its exact value.
+test("duration cells use signed hours or days and retain their exact milliseconds", () => {
+  const durations = [
+    { ms: null, label: "Unknown" },
+    { ms: 0, label: "0 hours" },
+    { ms: 60_000, label: "< 0.1 hours" },
+    { ms: -60_000, label: "under 0.1 hours (negative)" },
+    { ms: 360_000, label: "0.1 hours" },
+    { ms: -5_400_000, label: "-1.5 hours" },
+    { ms: 171_000_000, label: "47.5 hours" },
+    { ms: 172_800_000, label: "2.0 days" },
+    { ms: -172_800_000, label: "-2.0 days" },
+  ];
+  const page = renderAnswer({
+    ...answer,
+    queries: [
+      {
+        source: "SQL",
+        sql: "SELECT durations",
+        params: {},
+        truncated: false,
+        rows: durations.map(({ ms }) => ({ work_ms: ms })),
+      },
+    ],
+  });
+  const cells = page.queryAllByRole("cell").map((cell) => ({
+    label: cell.textContent,
+    title: cell.getAttribute("title"),
+  }));
+  expect(cells).toEqual(
+    durations.map(({ ms, label }) => ({
+      label,
+      title: ms === null ? null : `${ms} ms`,
+    }))
+  );
+});
+
+// Fails if the session ID cell is matched by parsing the address instead of using the typed target.
+test("a session cell opens its scoped Timeline deep link", () => {
+  const href =
+    "/timeline?from=2025-01-01T00%3A00%3A00.000Z&to=2025-01-01T18%3A00%3A00.000Z&experiment=exp-alpha&group=exp-alpha&role=tester&host=host-b&session=session-1";
+  const page = renderAnswer({
+    ...answer,
+    links: [
+      {
+        kind: "session",
+        label: "exp-alpha · session-1",
+        href,
+        target: { group: "exp-alpha", role: "tester", host: "host-a", session: "session-1" },
+      },
+    ],
+    queries: [
+      {
+        source: "SQL",
+        sql: "SELECT sessions",
+        params: {},
+        truncated: false,
+        rows: [
+          { host: "host-b", session_id: "session-1" },
+          { host: "host-a", session_id: "session-1" },
+        ],
+      },
+    ],
+  });
+  expect(page.queryByRole("link", { name: "session-1" })?.getAttribute("href")).toBe(href);
+  const table = within(page.getByRole("table"));
+  const row = table.getByRole("link", { name: "session-1" }).closest("tr");
+  expect(row?.textContent).toContain("host-a");
+  expect(table.getAllByRole("link")).toHaveLength(1);
+});
+
+// Fails if the button loses its answer ID or clears a question the reader was typing.
+test("the working-time button sends a follow-up of the answer that offered it", async () => {
+  const question = "Which sessions had the most working time?";
+  const sent = replaceFetch((_, index) =>
+    json({
+      id: index === 0 ? firstJob : secondJob,
+      status: "complete",
+      elapsedMs: 900,
+      answer: index === 0 ? { ...answer, followUps: [question] } : answer,
+    })
+  );
+  const page = renderDrawer({ selection });
+  ask("Which sessions lasted the longest?");
+  await waitFor(() => expect(page.queryByRole("button", { name: question })).not.toBeNull());
+  ask("How many issues are there?", "Send follow-up");
+  await page.findByText("How many issues are there?");
+  await waitFor(() =>
+    expect(page.getByRole("button", { name: question }).getAttribute("aria-disabled")).not.toBe(
+      "true"
+    )
+  );
+  const draft = "Which of them ran tests?";
+  fireEvent.change(page.getByRole("textbox"), { target: { value: draft } });
+  fireEvent.click(page.getByRole("button", { name: question }));
+  await waitFor(() => expect(page.getAllByText("3 issues are in the selection.")).toHaveLength(3));
+  await act(() => Promise.resolve());
+  expect(sent).toHaveLength(3);
+  expect(sent[2]?.body).toEqual({ question, mode: "scoped", previous: firstJob });
+  expect(sent[2]?.query).toEqual(selectionQuery);
+  expect(page.getByRole("textbox")).toHaveProperty("value", draft);
 });
 
 const transcriptHref =

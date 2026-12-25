@@ -178,6 +178,7 @@ export function admit(
   columns: ReadonlyMap<string, ReadonlySet<string>>;
   declared: ReadonlyMap<string, readonly string[]>;
   aggregates: boolean;
+  counts: boolean;
 } {
   const sql = text.trim().replace(/;\s*(?:--[^\n]*)?$/, "");
   using schema = new Database(":memory:");
@@ -208,6 +209,7 @@ export function admit(
   }
   const opened = new Map<string, Set<string>>();
   const cursors = new Map<number, string>();
+  let counts = false;
   for (const { opcode, p1, p2, p3, p4 } of program) {
     const refused =
       !readOpcodes.has(opcode) ||
@@ -218,6 +220,8 @@ export function admit(
         "invalid_sql",
         `Use one SELECT statement that only reads the tables (SQLite step ${opcode} is not allowed).`
       );
+    if (opcode === "Count" || (opcode.startsWith("AggStep") && /^count\(/i.test(String(p4))))
+      counts = true;
     if (opcode.startsWith("Open")) {
       const table = opcode === "OpenRead" && p3 === 0 ? roots.get(p2) : undefined;
       if (table === undefined) cursors.delete(p1);
@@ -238,6 +242,7 @@ export function admit(
     columns: opened,
     declared: tableColumns,
     aggregates: program.some(({ opcode }) => opcode.startsWith("Agg") || opcode === "Count"),
+    counts,
   };
 }
 

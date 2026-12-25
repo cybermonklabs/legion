@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { experimentIdSchema, issueKeySchema, receiptSchema, timestampSchema } from "./contract";
+import { decodeTimelineLink, timelinePagePath, timelineSessionTargetSchema } from "./timeline-link";
 
 export const askIdSchema = z.uuid();
 export const askInputSchema = z.strictObject({
@@ -18,16 +19,45 @@ const querySchema = z.strictObject({
   queryId: z.string().min(1).optional(),
 });
 
-const linkSchema = z.strictObject({
-  kind: z.enum(["transcript", "dispatch", "pull"]),
-  label: z.string().min(1),
-  href: z.string().regex(/^(https?:\/\/[^\s]+|\/api\/(?!\/)[^\s]+)$/),
-});
+const timelineHref = z.string().startsWith(`${timelinePagePath}?`).regex(/^\S+$/);
+const linkSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.enum(["transcript", "dispatch", "pull"]),
+    label: z.string().min(1),
+    href: z.string().regex(/^(https?:\/\/[^\s]+|\/api\/(?!\/)[^\s]+)$/),
+  }),
+  z
+    .strictObject({
+      kind: z.literal("session"),
+      label: z.string().min(1),
+      href: timelineHref,
+      target: timelineSessionTargetSchema,
+    })
+    // One identity: the target names the session that the href opens.
+    .refine(({ href, target }) => {
+      const opened = decodeTimelineLink(new URLSearchParams(href.slice(href.indexOf("?") + 1)));
+      return (
+        opened !== null &&
+        opened.group === target.group &&
+        opened.role === target.role &&
+        opened.host === target.host &&
+        opened.session === target.session
+      );
+    }, "The session link's target must be the session its href opens."),
+  z.strictObject({ kind: z.literal("timeline"), label: z.string().min(1), href: timelineHref }),
+]);
 
 const focusSchema = z.strictObject({
   named: z.array(issueKeySchema).min(1),
   issues: z.int().nonnegative(),
 });
+
+export const askFollowUpSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(300)
+  .regex(/^[^\p{Cc}\p{Cf}<>[\]`]+\?$/u);
 
 export const askResultSchema = z.strictObject({
   kind: z.enum(["verified", "exploratory"]),
@@ -36,6 +66,7 @@ export const askResultSchema = z.strictObject({
   focus: focusSchema.nullable(),
   queries: z.array(querySchema),
   links: z.array(linkSchema),
+  followUps: z.array(askFollowUpSchema).min(1).max(1).optional(),
 });
 
 export const askFailureCodes = [

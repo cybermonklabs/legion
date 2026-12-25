@@ -301,7 +301,7 @@ export function Inspector({
   target: Target;
   selection: Selection;
   receipt: Receipt;
-  initialTab: "summary" | "time" | "events";
+  initialTab: "summary" | "time" | "events" | "transcript";
   markerWindow?: Window;
   close: () => void;
   headingRef: Ref<HTMLHeadingElement>;
