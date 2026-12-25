@@ -124,10 +124,14 @@ A session's inspector starts reading the first transcript page when it opens, an
    The production bundle uses the same discovery rule and imports the entries at build time.
    A route pairs the response schema with its handler, so the service uses the same schema for response validation and OpenAPI.
    Declare each route's accepted query fields.
+   A route that does not read the selection sets `usesSelection: false`.
+   The service then refuses every query field that the route does not declare.
    A route that reads a request body declares its `requestSchema` for OpenAPI and parses the body in its handler.
    Set `experiments: true` only when the route handles an experiment selection.
    Use `deps.store(sql, params, decode, signal)` for a live query.
    Keep the SQL and its row decoder in the surface.
+   Pass a `queryId` as the sixth argument when the store's query log must identify the query.
+   A retried try sends the ID with `-retry<n>` added, so the log tells the tries apart.
 
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.
@@ -139,6 +143,9 @@ A session's inspector starts reading the first transcript page when it opens, an
    Page navigation drops the previous page's fields.
    A scope change also drops fields marked `resetOnScopeChange`.
    A surface uses the shared schema to decode the service response.
+   Call the `ask(selection, question?)` prop to open Ask for a row.
+   The shell owns the drawer, the header button and Cmd/Ctrl+K.
+   Ask's drawer lives in `web/src/surfaces/ask/drawer.tsx`, outside page discovery.
 
 3. Export `migrations` from the server surface entry for the tables it owns.
    Give each migration a stable ID that includes the surface name.
@@ -192,3 +199,19 @@ Name the row's own project column when the row can name an issue that has no sna
 A keyset continuation is tied to its route, scope, window selector, detail identifiers and generation.
 A continuation from another generation returns 409 `stale_generation`; one from another selection returns 400 `invalid_cursor`.
 On a generation conflict, restart the list rather than joining pages from different generations.
+
+## Ask
+
+Ask runs each question as a job.
+`POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` are Ask's `mainRoutes`: they hold the job table and read nothing.
+`POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
+The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
+Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
+The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.
+Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.
+`admit` in `server/surfaces/ask/read.ts` accepts it only when it compiles as a subquery and its plan uses only read opcodes; `readModel` admits it again before it runs.
+The copy keeps temporary data in memory, and the result holds at most 50 rows and about 1 MB.
+Bun's SQLite does not enforce `PRAGMA hard_heap_limit`, so the main process kills a question's process when its resident memory passes 2 GiB.
+Cancel and the 90 s deadline also kill the child.
+`/api/ask/transcript` is a read worker route.
+The agent guide is `server/agent-guide.md`, served at `GET /api`.
