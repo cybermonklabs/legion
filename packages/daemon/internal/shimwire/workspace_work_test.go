@@ -162,8 +162,9 @@ func TestAWorkspaceWorkFrameNeitherEndCanActOnIsRefused(t *testing.T) {
 }
 
 // A pod's shim reads a SHA-256 repository's workspace at 64-digit commit ids, and the daemon reads
-// its answer, from an older shim as from a current one; the request side, the merged heads the
-// daemon sends, stays 40 digits until the daemon sends 64-digit ones only to shims that take them.
+// its answer, from an older shim as from a current one. The request takes 64-digit merged heads as
+// well: the daemon's read again sends the 64-digit commits origin holds (runtime/sandbox
+// leaveOutOriginHeld); an older shim refuses that request as malformed.
 func TestAWorkspaceWorkAnswerOfASHA256RepositoryIsRead(t *testing.T) {
 	head, commit := strings.Repeat("3f", 32), strings.Repeat("a1", 32)
 	for name, answer := range map[string]WorkspaceWorkResult{
@@ -187,7 +188,16 @@ func TestAWorkspaceWorkAnswerOfASHA256RepositoryIsRead(t *testing.T) {
 		}
 	}
 	request := WorkspaceWork{ID: "x", Issue: "OSSV-1424", TimeoutMs: 1, MergedHeads: []string{strings.Repeat("5d", 32)}}
-	if err := request.Validate(); !errors.Is(err, ErrMalformedFrame) {
-		t.Errorf("a request naming a 64-digit merged head: Validate = %v, want ErrMalformedFrame: an older shim refuses it, so no daemon sends one yet", err)
+	if err := request.Validate(); err != nil {
+		t.Errorf("a request naming a 64-digit merged head: Validate = %v, want nil: the read again sends the 64-digit commits origin holds", err)
+	}
+	for name, heads := range map[string][]string{
+		"a merged head of 63 hex digits":       {strings.Repeat("5", 63)},
+		"a 64-digit merged head in upper case": {strings.Repeat("5D", 32)},
+	} {
+		bad := WorkspaceWork{ID: "x", Issue: "OSSV-1424", TimeoutMs: 1, MergedHeads: heads}
+		if err := bad.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("a request naming %s: Validate = %v, want ErrMalformedFrame", name, err)
+		}
 	}
 }
