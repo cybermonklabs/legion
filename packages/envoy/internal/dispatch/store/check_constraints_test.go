@@ -224,6 +224,7 @@ var checkKinds = map[string]checkClass{
 
 	"session_moves.session_moves_check":                                               onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
 	"session_moves.session_moves_generation_submicro_check":                           onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
+	"session_moves.session_moves_legacy_receipt_check":                                onlySQL("the assignment writes the source UID and prior registration together; no Go predicate checks the stored receipt"),
 	"embedder_active.embedder_active_one_check":                                       singleton,
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
@@ -814,6 +815,38 @@ func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
 		{Name: "maximum", Values: map[string]any{"generation_submicro": int16(999)}, Go: true},
 		{Name: "above maximum", Values: map[string]any{"generation_submicro": int16(1000)}, Go: false},
 	})
+}
+
+func TestSessionMoveLegacyReceiptCheckBoundaries(t *testing.T) {
+	t.Parallel()
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	const source = "019a0000-1234-7000-8000-000000000001"
+	const destination = "019a0000-1234-7000-8000-000000000002"
+	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
+	rows := []storetest.CheckRow{}
+	for _, tc := range []struct {
+		name                  string
+		source, consumed      any
+		principal, thumbprint any
+		want                  bool
+	}{
+		{name: "ordinary pending reservation", want: true},
+		{name: "ordinary assignment", consumed: stamp, want: true},
+		{name: "keyless legacy assignment", source: source, consumed: stamp, want: true},
+		{name: "keyed legacy assignment", source: source, consumed: stamp, principal: "service:legacy", thumbprint: "key", want: true},
+		{name: "legacy reservation", source: source},
+		{name: "source is the destination", source: destination, consumed: stamp},
+		{name: "key evidence on an ordinary assignment", consumed: stamp, principal: "service:legacy", thumbprint: "key"},
+		{name: "principal without a key", source: source, consumed: stamp, principal: "service:legacy"},
+		{name: "key without a principal", source: source, consumed: stamp, thumbprint: "key"},
+		{name: "principal with an empty key", source: source, consumed: stamp, principal: "service:legacy", thumbprint: ""},
+	} {
+		rows = append(rows, storetest.CheckRow{Name: tc.name, Values: map[string]any{
+			"sandbox_uid": destination, "legacy_source_sandbox_uid": tc.source, "consumed_at": tc.consumed,
+			"prior_registration_principal": tc.principal, "prior_registration_key_thumbprint": tc.thumbprint,
+		}, Go: tc.want})
+	}
+	storetest.HoldCheckRows(t, db, "session_moves_legacy_receipt_check", rows)
 }
 
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {

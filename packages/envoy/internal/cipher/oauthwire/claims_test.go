@@ -15,7 +15,7 @@ var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-	"introspectors", "person_pod", "sandbox_uid",
+	"introspectors", "person_pod", "sandbox_uid", "prior_registration",
 }
 
 type claimRow struct {
@@ -132,6 +132,13 @@ func claimRows() []claimRow {
 		claims: []string{"person_pod", "sandbox_uid"},
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
 		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
+	}, {
+		name:   "an attested pod's write token names the legacy registration it may replace",
+		claims: []string{"prior_registration"},
+		typed: oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1",
+			PriorRegistration: &oauthwire.PriorRegistration{Principal: "service:system:serviceaccount:example:legacy", KeyThumbprint: "old-key"}},
+		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1",` +
+			`"prior_registration":{"principal":"service:system:serviceaccount:example:legacy","key_thumbprint":"old-key"}}`,
 	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
@@ -251,6 +258,10 @@ func malformedClaims() []malformedClaim {
 		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
 		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
 		{"person_pod", "a string rather than a Boolean", "true"},
+		{"prior_registration", "a string rather than an object", `{"principal":"service:x","key_thumbprint":"k"}`},
+		{"prior_registration", "an object with no key", map[string]any{"principal": "service:x"}},
+		{"prior_registration", "an object with an empty principal", map[string]any{"principal": "", "key_thumbprint": "k"}},
+		{"prior_registration", "an object with a member no prior registration holds", map[string]any{"principal": "service:x", "key_thumbprint": "k", "sandbox_uid": "forged"}},
 	}
 }
 
