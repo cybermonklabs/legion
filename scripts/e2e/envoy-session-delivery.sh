@@ -663,7 +663,7 @@ model=${SESSION_DELIVERY_MODEL:-claude-haiku-4-5}
 real_codex_model=${SESSION_DELIVERY_CODEX_MODEL:-gpt-5.5}
 shim_grace_s=""
 if [[ -n "$serve" ]]; then
-  shim_grace_s=$(sed -n 's/^[[:space:]]*DefaultGrace = \([1-9][0-9]*\) \* time\.Second$/\1/p' \
+  shim_grace_s=$(sed -n 's/^[[:space:]]*DefaultGrace[[:space:]]*=[[:space:]]*\([1-9][0-9]*\) \* time\.Second$/\1/p' \
     "$repo_root/packages/daemon/internal/shim/shim.go")
   [[ "$shim_grace_s" =~ ^[1-9][0-9]*$ ]] ||
     refuse "could not read the worker shim's grace, DefaultGrace = <n> * time.Second, from packages/daemon/internal/shim/shim.go: a clean restart gives omp that grace"
