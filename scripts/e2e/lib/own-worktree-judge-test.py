@@ -220,6 +220,16 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual((answer.returncode, answer.stdout.strip()), (1, "FAIL arm: observed ['codegraph-sync'], expected []"))
         self.assertEqual(self.run_judge(placed('kubernetes'), 'placed').stdout.strip(), 'PASS arm: all observations hold')
 
+    def test_a_stopped_arm_leaves_what_it_saw_and_the_judge_names_it(self):
+        row = placed('kubernetes')
+        stopped = {key: row[key] for key in ('runtime', 'issue_copy', 'tasks', 'foreground', 'attaches', 'git', 'codegraph')}
+        answer = self.run_judge(stopped, 'placed')
+        self.assertEqual(answer.returncode, 1)
+        self.assertEqual(answer.stdout.strip(), 'UNKNOWN arm: missing or invalid background; the observations hold '
+                         'attaches, codegraph, foreground, git, issue_copy, runtime, tasks')
+        nothing = self.run_judge({}, 'placed')
+        self.assertTrue(nothing.stdout.strip().endswith('the observations hold nothing'), nothing.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

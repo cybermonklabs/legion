@@ -193,11 +193,14 @@ def main():
     parser.add_argument('--reject', action='append', default=[])
     args = parser.parse_args()
     arm = args.observations.stem
+    held = []
     try:
         row = json.loads(args.observations.read_text())
+        held = sorted(row) if isinstance(row, dict) else []
         failures = {'placed': placed_failures, 'refused': refused_failures}[args.row](row)
     except (ValueError, AttributeError, TypeError, OSError) as err:
-        print(f'UNKNOWN {arm}: {err}')
+        # An arm that stopped leaves what it saw, so name that as well as what is missing.
+        print(f'UNKNOWN {arm}: {err}; the observations hold {", ".join(held) if held else "nothing"}')
         return 1
     if failures != set(args.reject):
         print(f'FAIL {arm}: observed {sorted(failures)}, expected {sorted(args.reject)}')

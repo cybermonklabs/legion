@@ -124,7 +124,8 @@ type ownWorktreeRun struct {
 	standin                           *issueCreateStandin
 	repo                              firstMessageRepository
 	issueCopy, issuePod, issuePodName string
-	revision                          string
+	revision, out                     string
+	observations                      map[string]any
 }
 
 //nolint:paralleltest // each arm gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
@@ -316,8 +317,12 @@ func (p *ownWorktreeRun) token(id string) claim.Token {
 	return token
 }
 
+// ownWorktreeWhereStep prints where the process that runs it works. Only an answer that carries the
+// whole WHERE line is taken: a relaunch ends the turn of the process it replaces, and that
+// process's unfinished tool call reaches the next one as an empty result in the same conversation.
 func ownWorktreeWhereStep(id string) issueCreateStep {
-	return issueCreateStep{id: id, command: `printf 'WHERE\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(pwd -P)" "${LEGION_WORKSPACE:-}" "$(cat /proc/sys/kernel/hostname)" "${POD_UID:-}" "$(GIT_TRACE2_EVENT=0 git rev-parse HEAD 2>/dev/null)" "${LEGION_GENERATION:-}"`}
+	return issueCreateStep{id: id, accept: func(output string) bool { _, ok := parseOwnWorktreeWhere(output); return ok },
+		command: `printf 'WHERE\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(pwd -P)" "${LEGION_WORKSPACE:-}" "$(cat /proc/sys/kernel/hostname)" "${POD_UID:-}" "$(GIT_TRACE2_EVENT=0 git rev-parse HEAD 2>/dev/null)" "${LEGION_GENERATION:-}"`}
 }
 
 // ownWorktreeNextWhereStep is a WHERE step that only a process of a later generation than after
@@ -349,12 +354,18 @@ func parseOwnWorktreeWhere(output string) (ownWorktreeWhere, bool) {
 
 // ownWorktreeCodegraphStep is the joiner's first CodeGraph query, held until the driver marks the
 // attach window closed. It syncs an index that exists, and builds one where none does.
+//
+// The relaunch that makes the joiner ends the turn of the process it replaces, and that process's
+// unfinished tool call comes back to the next one as an empty result in the same conversation. Only
+// an answer that carries the query's own last line is taken, so the step is asked again until a
+// process has run it whole.
 func ownWorktreeCodegraphStep() issueCreateStep {
 	return issueCreateStep{id: "codegraph", timeout: 3600, command: `m="$LEGION_WORKSPACE/` + ownWorktreeMarks + `" && ` +
 		`timeout 3000 sh -c 'until [ -f "$1/codegraph-go" ]; do sleep 1; done' cg "$m" && s=$(codegraph status --json 2>&1); ` +
 		`printf 'CODEGRAPH\tstatus\t%s\n' "$(printf %s "$s" | tr -d '\n')"; ` +
 		`case $s in *'"initialized": true'* | *'"initialized":true'*) a=sync ;; *) a=init ;; esac; ` +
-		`printf 'CODEGRAPH\taction\t%s\n' "$a"; codegraph "$a" 2>&1; printf 'CODEGRAPH\texit\t%s\n' "$?"`}
+		`printf 'CODEGRAPH\taction\t%s\n' "$a"; codegraph "$a" 2>&1; printf 'CODEGRAPH\texit\t%s\n' "$?"`,
+		accept: func(output string) bool { return strings.Contains(output, "CODEGRAPH\texit\t") }}
 }
 
 // scriptTasks gives each task's session its commands. a edits a tracked file, writes ticks in its
@@ -662,17 +673,22 @@ func (p *ownWorktreeRun) report(id string, facts report.Facts) {
 
 func (p *ownWorktreeRun) run(out string) {
 	t, r := p.t, p.r
+	p.out = out
+	p.observations = map[string]any{"runtime": "kubernetes"}
 	a := p.observe("a", "where-1")
 	p.issueCopy, p.issuePod, p.issuePodName = a.Workspace, a.Pod, a.PodName
 	if p.issueCopy == "" {
 		t.Fatal("task a's process names no LEGION_WORKSPACE")
 	}
+	p.keep("issue_copy", p.issueCopy)
 	rows := map[string]*ownWorktreeProcess{"a": &a}
+	tasks := map[string]ownWorktreeProcess{"a": a}
+	p.keep("tasks", tasks)
 	for _, id := range []string{"t", "r", "b", "d"} {
 		row := p.observe(id, "where-1")
-		rows[id] = &row
+		rows[id], tasks[id] = &row, row
+		p.keep("tasks", tasks)
 	}
-	tasks := map[string]ownWorktreeProcess{"a": a, "t": *rows["t"], "r": *rows["r"], "b": *rows["b"], "d": *rows["d"]}
 	first := *rows["b"]
 
 	p.growing("a-fg")
@@ -680,29 +696,40 @@ func (p *ownWorktreeRun) run(out string) {
 	p.revision = foreground.Before.Head
 	aRow := p.alive("a", a)
 	foreground.A = &aRow
+	p.keep("revision", p.revision)
+	p.keep("foreground", foreground)
+	p.keep("attaches", attaches)
 	p.mark("codegraph-go")
-	codegraph := p.codegraph(ownWorktreeJoiner)
+	p.keep("codegraph", p.codegraph(ownWorktreeJoiner))
 
 	p.mark("fg-stop")
 	r.await("a's background writer to start", 5*time.Minute, func() bool { _, ok := p.result("a", "bg"); return ok })
 	p.growing("a-bg")
 	background, more := p.attach("a-bg", "where-3", rows, "t")
 	attaches = append(attaches, more...)
+	p.keep("background", background)
+	p.keep("attaches", attaches)
+	// The trace and the copies are read here, where the last attach window has closed, so a stop
+	// after this point still leaves what the forbidden-trace and resources checks read.
+	p.keepPlace()
 
 	p.selectPlan(2, true)
 	r.await("Dispatch to select generation 2 of the plan", 3*time.Minute, func() bool {
 		current := p.snapshot().Plan
 		return current != nil && current.ID == workflow.PlanID(p.issue, 2)
 	})
-	selected := ownWorktreeNow()
+	change := map[string]any{"first": first, "selected_at": ownWorktreeNow()}
+	p.keep("plan_change", change)
 	p.kill("b", first)
 	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeWhereStep("where-2")})
 	again := p.relaunched("b", first, "where-2")
+	change["relaunch"] = again
+	p.keep("plan_change", change)
 
 	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeNextWhereStep("where-3", again.Generation)})
 	p.report("b", report.Facts{Summary: "b's first attempt is done.", Commit: p.revision, Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
 	p.report("c", report.Facts{Summary: "b's first attempt fails on purpose.", Verdict: "fail", FailedTasks: []string{"b"},
-		Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
+		Commit: p.revision, Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
 	var attempt dispatch.WorkflowAttempt
 	var launched store.SavedTaskLaunch
 	r.await("b's next attempt to be bound to a process", ownWorktreeStart, func() bool {
@@ -730,8 +757,32 @@ func (p *ownWorktreeRun) run(out string) {
 		next.Attempt, next.Launch, next.StartedAt = attempt.ID, launched.Launch, ownWorktreeNow()
 		r.note("b's next attempt %s went to the live process of attempt %s, generation %d, in %s", attempt.ID, again.Attempt, again.Generation, again.Cwd)
 	}
+	change["next"] = next
+	p.keep("plan_change", change)
 	p.mark("bg-stop")
+	p.keepPlace()
+	r.note("observations in %s", out)
+}
 
+// keep writes the observations made so far, so an arm that stops leaves what it saw. The judge
+// reads that file and reports what is missing as UNKNOWN.
+func (p *ownWorktreeRun) keep(name string, value any) {
+	p.t.Helper()
+	p.observations[name] = value
+	wire, err := json.MarshalIndent(p.observations, "", "  ")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.WriteFile(p.out, append(wire, '\n'), 0o644); err != nil {
+		p.t.Fatalf("write the observations: %v", err)
+	}
+}
+
+// keepPlace reads the copies beside the issue copy, the issue's running pods and the Git trace, and
+// keeps them with the arm's evidence.
+func (p *ownWorktreeRun) keepPlace() {
+	t := p.t
+	t.Helper()
 	copies := p.must(p.issuePodName, `find "$(dirname "$1")" -mindepth 1 -maxdepth 1 -type d -name "$(basename "$1").*" -print`, p.issueCopy)
 	trace := p.must(p.issuePodName, `find "$1" -type f -exec cat {} +`, ownWorktreeTraceDir)
 	pods, err := p.client.CoreV1().Pods(p.ns).List(testwait.Context(t), metav1.ListOptions{LabelSelector: "legion.dev/issue=" + p.issue})
@@ -747,19 +798,9 @@ func (p *ownWorktreeRun) run(out string) {
 	if err := os.WriteFile(filepath.Join(p.evidence, "git-trace2.jsonl"), []byte(trace), 0o644); err != nil {
 		t.Fatalf("keep the trace: %v", err)
 	}
-	observations := map[string]any{
-		"runtime": "kubernetes", "issue_copy": p.issueCopy, "copies": strings.Fields(copies), "pods": podUIDs, "revision": p.revision,
-		"tasks": tasks, "foreground": foreground, "background": background, "git": trace, "attaches": attaches, "codegraph": codegraph,
-		"plan_change": map[string]any{"first": first, "selected_at": selected, "relaunch": again, "next": next},
-	}
-	wire, err := json.MarshalIndent(observations, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(out, append(wire, '\n'), 0o644); err != nil {
-		t.Fatalf("write the observations: %v", err)
-	}
-	r.note("observations in %s", out)
+	p.keep("copies", strings.Fields(copies))
+	p.keep("pods", podUIDs)
+	p.keep("git", trace)
 }
 
 // codegraph reads task id's first CodeGraph query: the index status it found, what it ran and how
@@ -836,5 +877,58 @@ func TestOwnWorktreeWhereOfTheNextProcessIsNotTakenFromTheOldOne(t *testing.T) {
 	w, ok := parseOwnWorktreeWhere(s.results(token)["where-3"].Output)
 	if !ok || w.generation != 3 || w.cwd != "/w/issue-1" {
 		t.Fatalf("where-3 = %+v (parsed %t), want the next process's answer: generation 3 in the issue copy", w, ok)
+	}
+}
+
+func TestOwnWorktreeStepsAreAskedAgainAfterAnInterruptedAnswer(t *testing.T) {
+	t.Parallel()
+	const token = "legion-own-worktree-reviewer"
+	tools := []json.RawMessage{json.RawMessage(`{"name":"bash"}`)}
+	answer := func(id, text string) json.RawMessage {
+		wire, err := json.Marshal(map[string]any{"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wire
+	}
+	const query = "CODEGRAPH\tstatus\t{\"initialized\": true}\nCODEGRAPH\taction\tsync\nSynced 0 files\nCODEGRAPH\texit\t0\n"
+	for _, tc := range []struct {
+		name        string
+		step        issueCreateStep
+		interrupted string
+		whole       string
+	}{
+		{"a where step", ownWorktreeWhereStep("where-2"), "", fmt.Sprintf("WHERE\t/w/issue-1\t/w/issue-1\thost\tuid\t%s\t2\n", strings.Repeat("a", 40))},
+		{"the CodeGraph query", ownWorktreeCodegraphStep(), "", query},
+		{"the CodeGraph query cut off before its exit line", ownWorktreeCodegraphStep(), "CODEGRAPH\tstatus\t{\"initialized\": true}\n", query},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &issueCreateStandin{scripts: map[string]*issueCreateScript{}}
+			s.script(token, "r", "", []issueCreateStep{tc.step})
+			m := roleProfileMessages{Tools: tools}
+			first, call := s.next(token, m)
+			if call != "bash" || first.id != tc.step.id {
+				t.Fatalf("the ended process's turn was offered %q with %q, want %q", first.id, call, tc.step.id)
+			}
+			m.Messages = append(m.Messages, answer(first.id, tc.interrupted))
+			if _, call := s.next(token, m); call != "" {
+				t.Fatal("the turn went on after the interrupted answer")
+			}
+			if result := s.results(token)[tc.step.id]; !result.Answered.IsZero() {
+				t.Fatalf("the interrupted answer was taken as %s: %q", tc.step.id, result.Output)
+			}
+			again, call := s.next(token, roleProfileMessages{Tools: tools, Messages: slices.Clone(m.Messages)})
+			if call != "bash" || again.id == first.id {
+				t.Fatalf("the next process was offered %q with %q, want %s again under a new id", again.id, call, tc.step.id)
+			}
+			m.Messages = append(m.Messages, answer(again.id, tc.whole))
+			if _, call := s.next(token, m); call != "" {
+				t.Fatalf("the script went on after %s: %q", tc.step.id, call)
+			}
+			if got := s.results(token)[tc.step.id]; got.Answered.IsZero() || got.Output != tc.whole {
+				t.Fatalf("%s = %q, want the whole answer %q", tc.step.id, got.Output, tc.whole)
+			}
+		})
 	}
 }
