@@ -225,26 +225,36 @@ func (e *Engine) addImplementer(ctx context.Context, tx pgx.Tx, issue record.Iss
 		name, at, task, issue.Key)})
 }
 
-func (e *Engine) prepareRestated(ctx context.Context, tx pgx.Tx, stored *record.StoredPlan, next plan.Plan) (plan.Plan, error) {
+func (e *Engine) prepareRestated(ctx context.Context, tx pgx.Tx, stored *record.StoredPlan, next plan.Plan) (plan.Plan, map[string]bool, error) {
+	if stored.Version.Source != record.PlanSourceOwner {
+		return next, nil, nil
+	}
+	isImplementer := func(role string) bool { return role == string(claim.RoleImplementer) }
 	merging := plan.Merging(next.Tasks)
 	next.Tasks = slices.Clone(next.Tasks)
+	deferred := map[string]bool{}
 	for i, task := range next.Tasks {
 		row, ok := stored.TaskOf(task.ID)
 		merges := len(merging) == 1 && merging[0] == task.ID
-		if !ok || row.State != record.TaskWaiting ||
+		if !ok || slices.ContainsFunc(task.Steps, func(s plan.Step) bool { return isImplementer(s.Role) }) ||
 			plan.MissingPreparation(task.ID, task.Steps, merges, len(task.Needs), samePlanStep).Reason == "" {
+			continue
+		}
+		if slices.ContainsFunc(stored.Steps[task.ID], func(s record.PlanStep) bool { return isImplementer(s.Role) }) {
+			next.Tasks[i].Steps = slices.Insert(slices.Clone(task.Steps), plan.PreparationAt(task.Steps, samePlanStep)-1,
+				plan.Step{Role: string(claim.RoleImplementer)})
+			continue
+		}
+		if row.State != record.TaskWaiting {
 			continue
 		}
 		ran, err := e.store.TaskRan(ctx, tx, row.ID)
 		if err != nil {
-			return next, err
+			return next, nil, err
 		}
-		if !ran {
-			next.Tasks[i].Steps = slices.Insert(slices.Clone(task.Steps), plan.PreparationAt(task.Steps, samePlanStep)-1,
-				plan.Step{Role: string(claim.RoleImplementer)})
-		}
+		deferred[task.ID] = !ran
 	}
-	return next, nil
+	return next, deferred, nil
 }
 
 func samePlanStep(s plan.Step) plan.Step {

@@ -72,7 +72,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			return refusal, err
 		}
 	}
-	if fact.Plan, err = e.prepareRestated(ctx, tx, given.stored, fact.Plan); err != nil {
+	var deferred map[string]bool
+	if fact.Plan, deferred, err = e.prepareRestated(ctx, tx, given.stored, fact.Plan); err != nil {
 		return nil, err
 	}
 	held := heldPlan(given.stored, fact.Held)
@@ -131,7 +132,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		refused = append(refused, e.startedTasksMoved(*fact, *given, refused)...)
 	}
 	previousMerge, _ := given.stored.MergingTask()
-	refused = append(refused, plan.PreparationRefusals(fact.Plan, given.changed, previousMerge)...)
+	refused = append(refused, slices.DeleteFunc(plan.PreparationRefusals(fact.Plan, given.changed, previousMerge), func(r plan.Refusal) bool {
+		return deferred[r.Task]
+	})...)
 	if len(refused) > 0 {
 		return intake.PlanRefused(refused), nil
 	}
