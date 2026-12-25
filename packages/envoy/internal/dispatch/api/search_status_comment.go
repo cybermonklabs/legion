@@ -27,7 +27,7 @@ func searchStatusCommentBodySQL(body, author, viewer string) string {
 
 func searchStatusProjectedBodySQL(body, viewer string) string {
 	literal := store.QuoteLiteral
-	keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + `-[0-9]+`
+	keyPattern := contracts.ProjectKeyShape + `-[0-9]+`
 	introKeyPattern := literal(`^(` + keyPattern + `)(?:[` + contracts.DispatchStatusCommentIntroDelimiters + `]|$)`)
 	starts := func(value, prefix string) string {
 		return `starts_with(` + value + `, ` + literal(prefix) + `)`

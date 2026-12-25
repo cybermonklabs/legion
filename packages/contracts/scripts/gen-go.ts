@@ -267,7 +267,7 @@ import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
-import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
+import { goConcat, goNamedValues, goRegexpShape, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -574,6 +574,10 @@ const ProjectKeyRule = ${JSON.stringify(PROJECT_KEY_RULE)}
 // constraint holds. Generated from PROJECT_KEY_PATTERN in packages/contracts, which the dispatch
 // command checks a key against, so the two accept the same keys.
 const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
+
+// ProjectKeyShape is ProjectKeyPattern without its anchors, for a pattern that holds a project key
+// among other text. Generated from PROJECT_KEY_PATTERN in packages/contracts.
+const ProjectKeyShape = ${goRegexpShape(PROJECT_KEY_PATTERN)}
 
 // SearchKindDepth is how many of its best matches each kind of content lists before
 // GET /api/v1/search merges the kinds; a kind's later matches count in the total and no offset

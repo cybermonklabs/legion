@@ -231,7 +231,7 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
-var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
+var childEventIssueKeyPattern = "^(" + contracts.ProjectKeyShape + ")-[0-9]+$"
 
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."

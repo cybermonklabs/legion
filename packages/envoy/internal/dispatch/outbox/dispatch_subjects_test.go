@@ -37,7 +37,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	t.Parallel()
 	const project, session, role = "ACME", "s-subjects", "legion-acme-acme-1-tester"
 	families := contracts.SubjectProjectFamilies()
-	build := func(what, project string, subjects ...string) {
+	check := func(what, project string, subjects ...string) {
 		t.Helper()
 		for _, subject := range subjects {
 			if !slices.ContainsFunc(families, func(family string) bool { return underFamily(subject, family) }) {
@@ -73,7 +73,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the envelope of a %s on %s: %v", eventType, owner.name, err)
 			}
-			build("one of the owner subjects of "+eventType+" on "+owner.name, project, subjects...)
+			check("one of the owner subjects of "+eventType+" on "+owner.name, project, subjects...)
 		}
 	}
 	routed := &destinations{seen: map[string]struct{}{}}
@@ -82,13 +82,13 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 		if err := addRoute(routed, &route); err != nil {
 			t.Fatalf("add route %s: %v", route, err)
 		}
-		build("routeTopic("+route+")", routeProjects[route], routeTopic(route))
+		check("routeTopic("+route+")", routeProjects[route], routeTopic(route))
 	}
 	if len(routed.list) != 2 {
 		t.Fatalf("the two routes added %d destinations, want 2", len(routed.list))
 	}
 	for _, dest := range routed.list {
-		build("the destination of route "+dest.id, routeProjects[dest.id], dest.subject)
+		check("the destination of route "+dest.id, routeProjects[dest.id], dest.subject)
 	}
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopicPrefix+role, "dispatch-1")
 	forwarded, kept := &subjectsSent{}, &subjectsSent{}
@@ -99,19 +99,19 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	if len(forwarded.subjects) != 1 || len(kept.subjects) != 2 {
 		t.Fatalf("the role route's forward sent on %v and its two keeps on %v, want one subject and two", forwarded.subjects, kept.subjects)
 	}
-	build("a role route's forward to its holder", contracts.NoProject, forwarded.subjects...)
-	build("a role route's copy kept on the role's kept lane, a first keep or a keep again", project, kept.subjects...)
+	check("a role route's forward to its holder", contracts.NoProject, forwarded.subjects...)
+	check("a role route's copy kept on the role's kept lane, a first keep or a keep again", project, kept.subjects...)
 	for _, formProject := range []string{project, contracts.NoProject} {
 		form, err := native.DispatchAgentSubject(formProject, session)
 		if err != nil {
 			t.Fatalf("Dispatch's form of %s under %s: %v", session, formProject, err)
 		}
-		build("Dispatch's form of a session's copy", formProject, form)
+		check("Dispatch's form of a session's copy", formProject, form)
 	}
-	build("Dispatch's publish for a role", project, publishedRoleTopic(t, role))
-	build("the copy Dispatch's API queues for a session", contracts.NoProject,
+	check("Dispatch's publish for a role", project, publishedRoleTopic(t, role))
+	check("the copy Dispatch's API queues for a session", contracts.NoProject,
 		contracts.AgentSendEnvelope(session, "k", contracts.Message{Source: "dispatch", Text: "m"}).Topic)
-	build("Dispatch's start announcement", contracts.NoProject, startup.Subject)
+	check("Dispatch's start announcement", contracts.NoProject, startup.Subject)
 }
 
 func underFamily(subject, family string) bool {

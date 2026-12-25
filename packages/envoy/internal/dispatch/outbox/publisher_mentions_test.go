@@ -192,7 +192,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 				Notify:    true,
 				CreatedAt: fixtureTime,
 			}
-			err := publish(ctx, Deps{Store: database, Publisher: publisher}, event, "", routing{route: tc.route}, map[string]struct{}{})
+			err := publish(ctx, Deps{Store: database, Publisher: publisher}, event, "", routing{route: tc.route}, recordedSet{})
 			if tc.wantErr == nil && err != nil {
 				t.Fatalf("publish comment with mention flags: %v", err)
 			}
@@ -233,7 +233,7 @@ func TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute(t *testing.T) {
 		event,
 		"",
 		routing{route: new("session:new-holder")},
-		map[string]struct{}{},
+		recordedSet{},
 	); err != nil {
 		t.Fatalf("publish route-changed comment: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 		event,
 		"",
 		routing{route: new("session:s1")},
-		map[string]struct{}{},
+		recordedSet{},
 	); err != nil {
 		t.Fatalf("publish role-to-session route change: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 			err := publish(ctx, deps, model.Event{
 				ID: 103, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
-			}, "", routing{route: route}, map[string]struct{}{})
+			}, "", routing{route: route}, recordedSet{})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("publish returned %v, want %v", err, tc.wantErr)
 			}
@@ -379,7 +379,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 					"suppressed_route": "role:reviewer",
 				},
 				Notify: true, CreatedAt: fixtureTime,
-			}, "", routing{route: new(tc.route)}, map[string]struct{}{})
+			}, "", routing{route: new(tc.route)}, recordedSet{})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("publish returned %v, want %v", err, tc.wantErr)
 			}
@@ -788,7 +788,7 @@ func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t
 			publishing := func(through *store.Store) error {
 				on := deps
 				on.Store = through
-				return publish(ctx, on, event, "", routing{route: new("session:s1")}, map[string]struct{}{})
+				return publish(ctx, on, event, "", routing{route: new("session:s1")}, recordedSet{})
 			}
 
 			var err error
@@ -1589,7 +1589,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 			}
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-			if err := publish(ctx, deps, event, "", routing{route: &route, claimant: claimant}, map[string]struct{}{}); err != nil {
+			if err := publish(ctx, deps, event, "", routing{route: &route, claimant: claimant}, recordedSet{}); err != nil {
 				t.Fatalf("publish the comment: %v", err)
 			}
 			keys := map[string]string{}

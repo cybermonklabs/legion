@@ -205,6 +205,10 @@ const ProjectKeyRule = "an uppercase letter, then 1 to 9 uppercase letters or di
 // command checks a key against, so the two accept the same keys.
 const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 
+// ProjectKeyShape is ProjectKeyPattern without its anchors, for a pattern that holds a project key
+// among other text. Generated from PROJECT_KEY_PATTERN in packages/contracts.
+const ProjectKeyShape = `[A-Z][A-Z0-9]{1,9}`
+
 // SearchKindDepth is how many of its best matches each kind of content lists before
 // GET /api/v1/search merges the kinds; a kind's later matches count in the total and no offset
 // returns them. Generated from SEARCH_KIND_DEPTH in packages/contracts so the server's cut and the

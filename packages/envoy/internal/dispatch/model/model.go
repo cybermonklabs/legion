@@ -3141,7 +3141,7 @@ const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.c
 // comments.sql, a script psql runs, holds its text for d.subject.
 func DispatchFormSessionSQL(subject string) string {
 	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
-		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
+		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + contracts.ProjectKeyShape + `)\.(` + native.SessionIDShape + `)$')`
 	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
 }
 
@@ -3152,10 +3152,6 @@ func DispatchFormSessionSQL(subject string) string {
 func SessionOfTopicSQL(topic string) string {
 	return `(case when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, ` +
 		strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `) else ` + DispatchFormSessionSQL(topic) + ` end)`
-}
-
-func unanchored(pattern string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
 }
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt

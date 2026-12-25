@@ -1319,7 +1319,7 @@ func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 			}
 			publisher := &recordingPublisher{}
 			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}, event, "",
-				routing{route: &route, claimant: "session-claimant"}, map[string]struct{}{}); err != nil {
+				routing{route: &route, claimant: "session-claimant"}, recordedSet{}); err != nil {
 				t.Fatalf("publish ask.resolved: %v", err)
 			}
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {

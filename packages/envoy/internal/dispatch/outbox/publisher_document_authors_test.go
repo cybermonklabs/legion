@@ -324,7 +324,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			event.CreatedAt = fixtureTime
 			event.Notify = events.NewBroker().Notify(event)
 			publisher := &recordingPublisher{}
-			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher}, event, slug, routing{claimant: tc.claimant}, map[string]struct{}{}); err != nil {
+			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher}, event, slug, routing{claimant: tc.claimant}, recordedSet{}); err != nil {
 				t.Fatalf("publish %s: %v", event.Type, err)
 			}
 			topics := topicsOf(publisher.all())
@@ -385,7 +385,7 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 		t.Fatal("a person's artifact.human_edited does not notify, so no route would carry it")
 	}
 	publisher := &recordingPublisher{}
-	if err := publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: &route}, map[string]struct{}{}); err != nil {
+	if err := publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: &route}, recordedSet{}); err != nil {
 		t.Fatalf("publish artifact.human_edited: %v", err)
 	}
 	topics := topicsOf(publisher.all())
@@ -426,7 +426,7 @@ func TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt(t *te
 	event.Notify = events.NewBroker().Notify(event)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher}
-	if err := publish(context.Background(), deps, event, "", routing{claimant: claimant.ID}, map[string]struct{}{}); err != nil {
+	if err := publish(context.Background(), deps, event, "", routing{claimant: claimant.ID}, recordedSet{}); err != nil {
 		t.Fatalf("publish artifact.human_edited: %v", err)
 	}
 	topics := topicsOf(publisher.all())
