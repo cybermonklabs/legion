@@ -301,7 +301,7 @@ test.each([...completionCases])("sign-out start $start: $first comes first", ({ 
       { label: "Close CORE-1", status: "sending", sent: true },
       { label: "Edit priority p1", status: "sending", sent: true },
       { label: "Delete session group", status: "sending", sent: true },
-    ];
+    ] satisfies ReturnType<typeof rows>;
     try {
       const outcomes = [pressIssue(writes), pressPriority(writes), pressGroup(writes)];
       expect(wire.requests).toEqual(writesOnWire);
