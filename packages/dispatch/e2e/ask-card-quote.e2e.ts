@@ -17,6 +17,7 @@ import {
   createProjectDocument,
   dashboardOrigin,
   editArtifact,
+  getArtifactBlocks,
   getArtifactText,
   getAsk,
   getIssueEvents,
@@ -1340,8 +1341,10 @@ for (const surface of [
         await field.press("End");
         await page.keyboard.insertText("Why does the ledger move first?");
         await form.getByRole("button", { name: "Send", exact: true }).click();
-        const link = page.locator(`a[data-dispatch-href="${reference}"]`);
-        await expect(link).toBeVisible();
+        const link = page.locator(
+          `a:is([data-dispatch-ref="${reference}"], [data-dispatch-href="${reference}"])`
+        );
+        await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
         await link.click();
         await expect(page).toHaveURL(`${path}#b-${block}`);
         const landed = page.getByTestId("version-view").locator(`[data-block-id="${block}"]`);
@@ -1374,15 +1377,18 @@ for (const target of ["removed", "remaining"] as const) {
       content: "The **ledger** moves first.\n\nThe **ledger** moves second.",
       name: "Order.md",
     });
+    const [firstBlock, secondBlock] = (await getArtifactBlocks(artifact.id)).filter(
+      (block) => block.type === "paragraph"
+    );
+    if (firstBlock === undefined || secondBlock === undefined) {
+      throw new Error("Expected two live paragraph IDs");
+    }
     await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}?version=1`);
     const editor = page.getByTestId("version-view").locator(".ProseMirror");
     const first = editor.getByText("The ledger moves first.");
     const second = editor.getByText("The ledger moves second.");
     await expect(second).toBeVisible();
-    const firstId = await first.getAttribute("data-block-id");
-    const secondId = await second.getAttribute("data-block-id");
-    if (firstId === null || secondId === null) throw new Error("Expected two saved block IDs");
-    await editArtifact(artifact.id, { ops: [{ block: firstId, op: "delete" }] });
+    await editArtifact(artifact.id, { ops: [{ block: firstBlock.id, op: "delete" }] });
     await expect
       .poll(async () => (await getArtifactText(artifact.id)).markdown)
       .not.toContain("first");
@@ -1411,7 +1417,7 @@ for (const target of ["removed", "remaining"] as const) {
     const response = await sent;
     expect(response.ok()).toBe(true);
     expect(await response.json()).toMatchObject({
-      anchor: { block_id: secondId, quote: "ledger" },
+      anchor: { block_id: secondBlock.id, quote: "ledger" },
     });
   });
 }
