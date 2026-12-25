@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -390,7 +391,7 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 func defineWords(selected []string) ([]string, error) {
 	words := make([]string, 0, len(selected))
 	for _, word := range selected {
-		word = strings.TrimSpace(pmdoc.LineFeeds(word))
+		word = strings.TrimSpace(lineending.ToLF(word))
 		if word == "" {
 			continue
 		}
@@ -411,9 +412,9 @@ func defineWords(selected []string) ([]string, error) {
 func lineFeedDefinitions(definitions []reviewer.Definition) {
 	for i := range definitions {
 		definition := &definitions[i]
-		definition.Words, definition.Meaning = pmdoc.LineFeeds(definition.Words), pmdoc.LineFeeds(definition.Meaning)
+		definition.Words, definition.Meaning = lineending.ToLF(definition.Words), lineending.ToLF(definition.Meaning)
 		for j, link := range definition.Links {
-			definition.Links[j] = pmdoc.LineFeeds(link)
+			definition.Links[j] = lineending.ToLF(link)
 		}
 	}
 }
@@ -739,7 +740,7 @@ func defineDeployment(chosen reviewer.Model) string {
 
 func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, deployment string) error {
 	return s.deps.Store.RecordDefineUse(ctx, tx, store.DefineUse{
-		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: pmdoc.LineFeeds(deployment),
+		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: lineending.ToLF(deployment),
 		At: s.clock().Now(),
 	})
 }
