@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WindowReconcileInterval is the period of the merge window's bounded repair pass. A pass takes
-// at most windowPassMost, which leaves windowPassMargin before the next tick.
+// WindowReconcileInterval is the default period (Run) of the merge window's bounded repair pass. A
+// pass takes at most windowPassMost, which leaves windowPassMargin before the next tick.
 const WindowReconcileInterval = 5 * time.Minute
 
 const windowRulePages = 10
@@ -199,10 +199,15 @@ const (
 )
 
 // Run runs the reconcile until ctx ends, using one woken loop (duty.RunWoken). Repair passes and
-// refreshes share a lease connection and cannot run at the same time. No attempt starts sooner
-// than windowWakeGap after the last one began. The schedule and retries use the reconcile's clock.
+// refreshes share a lease connection and cannot run at the same time. A nonzero interval, which only
+// a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), sets both the repair-pass period and the
+// minimum attempt gap, but no bound of a pass. Zero uses WindowReconcileInterval for the period and
+// windowWakeGap for the gap: no attempt starts sooner than the gap after the last one began. The
+// schedule and retries use the reconcile's clock. The lease is duty.ExclusiveFenced's, and each
+// write of a pass or a refresh is fenced by its generation (duty.BeginFenced, duty.ExecFenced), so a
+// holder that lost the lease writes nothing once a later holder has taken it.
 //
-//   - A Repair at start and every WindowReconcileInterval after, under duty.Exclusive with that
+//   - A Repair at start and every interval after, under duty.Exclusive with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
 //     otherwise its bounded repair (window_repair.go). A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
@@ -227,9 +232,13 @@ const (
 //     until a repair pass reads it; another read waits for the next wake or pass.
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A repair pass due sooner takes precedence.
-func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || len(r.repos) == 0 {
 		return
+	}
+	gap := interval
+	if interval == 0 {
+		interval, gap = WindowReconcileInterval, windowWakeGap
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -246,7 +255,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	due := r.clock.Now()
 	var owed time.Time
 	retry := func() time.Time {
-		if again := r.clock.Now().Add(duty.Jittered(windowWakeGap)); again.Before(due) {
+		if again := r.clock.Now().Add(duty.Jittered(gap)); again.Before(due) {
 			return again
 		}
 		return due
@@ -259,25 +268,25 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:    wake,
-		MinGap:  windowWakeGap,
+		MinGap:  gap,
 		Clock:   r.clock,
 		Waiting: r.waiting,
 		Pass: func(ctx context.Context) time.Time {
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(WindowReconcileInterval)
+					due = due.Add(interval)
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+				if duty.ExclusiveFenced(ctx, r.logger, leases, windowReconcileLease, owed, interval, pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return next()
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, interval); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}
@@ -285,7 +294,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 				}
 				owed = time.Time{}
 			}
-			if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, time.Time{}, 0, refresh) {
+			if duty.ExclusiveFenced(ctx, r.logger, leases, windowReconcileLease, time.Time{}, 0, refresh) {
 				return next()
 			}
 			return retry()
@@ -497,7 +506,12 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 	}
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	rows, err := r.pool.Query(writeCtx, `
+	tx, err := duty.BeginFenced(writeCtx, r.pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(writeCtx, tx)
+	rows, err := tx.Query(writeCtx, `
 		update pull_request_window_facts f set approval_check_asked_at = null, `+unreadSetOf("f.", "$4", "$5", "jsonb_build_object($6::text, asked.cause)")+`
 		from unnest($2::integer[], $3::timestamptz[], $7::text[]) as asked(number, at, cause)
 		where f.repo = $1 and f.number = asked.number and f.approval_check_asked_at = asked.at
@@ -510,13 +524,21 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 	for _, number := range marked {
 		cost.leftUnread(repo, number, causes[number], mergewindow.UnreadApprovalCheck)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(writeCtx)
 }
 
 func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowPassCost, cause string, repos ...string) error {
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	rows, err := r.pool.Query(writeCtx, `
+	tx, err := duty.BeginFenced(writeCtx, r.pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(writeCtx, tx)
+	rows, err := tx.Query(writeCtx, `
 		with candidates as (
 			select f.repo, f.number from pull_request_window_facts f
 			where f.repo = any($1::text[]) and `+unconfirmedApproval+`
@@ -539,7 +561,10 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 		cost.leftUnread(repo, number, cause, mergewindow.UnreadReviews)
 		return nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(writeCtx)
 }
 
 // Pass reads each repository, then repairs stale mergeability with what time is left, within one
@@ -656,7 +681,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		owedRead = owedRead && (codeOwnersRead || !codeOwnersOwed)
 	}
 	stage = "prune checks"
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_window_checks c
 		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
 			and not exists (select 1 from pull_request_heads h
@@ -664,7 +689,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		full, queue.started, windowReplayHorizon); err != nil {
 		return whole, err
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from merge_window_repairs d where d.repo = $1
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number and h.state <> 'open')`,
 		full); err != nil {
@@ -690,7 +715,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	case owedRead && r.caughtUp(ctx, through):
 		readAt = &through.at
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c
 		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
 			and not exists (select 1 from pull_request_heads h
@@ -704,7 +729,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	reviews := rules.reviews
 	stage = "record repository"
-	_, err = r.pool.Exec(ctx, `
+	_, err = duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
@@ -1291,7 +1316,7 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 	}
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	_, err := r.pool.Exec(writeCtx, `
+	_, err := duty.ExecFenced(writeCtx, r.pool, `
 		update pull_request_window_facts set `+unreadSet("$3", "$4", "$5")+`
 		where repo = $1 and number = any($2::integer[])
 			and (not (unread && $3::text[]) or unread_causes->>$6 is distinct from $7)`,
@@ -1398,7 +1423,7 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 }
 
 func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, err error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -1577,12 +1602,17 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
 			if needsClaim {
-				if _, claimErr := r.pool.Exec(writeCtx, windowClaimRetryOwed, repo.full, p.Number, p.Head, p.HeadRef,
+				if _, claimErr := duty.ExecFenced(writeCtx, r.pool, windowClaimRetryOwed, repo.full, p.Number, p.Head, p.HeadRef,
 					p.BaseRef, needsClaim, p.UpdatedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
 					return errors.Join(failure, claimErr)
 				}
 			}
-			markErr := r.pool.QueryRow(writeCtx, `
+			tx, markErr := duty.BeginFenced(writeCtx, r.pool, pgx.TxOptions{})
+			if markErr != nil {
+				return errors.Join(err, markErr)
+			}
+			defer rollbackOnItsOwnContext(writeCtx, tx)
+			markErr = tx.QueryRow(writeCtx, `
 				with apart as (
 					select f.repo, f.number from pull_request_window_facts f
 					where f.repo = $1 and f.number = $2 and f.head_sha = $3 and f.updated_at < $4
@@ -1597,6 +1627,9 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 				select exists (select from apart)`,
 				repo.full, p.Number, p.Head, started, windowNames(mergewindow.UnreadState), windowCauses(cause, mergewindow.UnreadState),
 				mergewindow.UnreadState, windowStoredCause(cause)).Scan(&marked)
+			if markErr == nil {
+				markErr = tx.Commit(writeCtx)
+			}
 			if markErr != nil {
 				return errors.Join(err, markErr)
 			}
@@ -1655,7 +1688,7 @@ const windowClaimRetryOwed = `
 	select pg_notify($9, '') from owed`
 
 func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int) error {
-	_, err := r.pool.Exec(ctx, `
+	_, err := duty.ExecFenced(ctx, r.pool, `
 		update pull_request_window_facts set `+unreadSet("'{}'", "$3", "null")+`
 		where repo = $1 and number = $2 and ($4 = any(unread) or unread_causes ? $4)`,
 		repo.full, number, windowNames(mergewindow.UnreadState), mergewindow.UnreadState)
@@ -1680,7 +1713,7 @@ func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, number
 }
 
 func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -1788,14 +1821,14 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 	defer cancel()
 	var err error
 	if answered {
-		_, err = r.pool.Exec(writeCtx, `
+		_, err = duty.ExecFenced(writeCtx, r.pool, `
 			with ended as (
 				delete from pull_request_link_reads where repo = $1 and number = $2 and generation = $3 returning repo
 			)
 			select pg_notify($4, '') from ended`,
 			read.repo, read.number, read.generation, mergewindow.MergeWindowChannel)
 	} else {
-		_, err = r.pool.Exec(writeCtx, `
+		_, err = duty.ExecFenced(writeCtx, r.pool, `
 			update pull_request_link_reads set due_at = clock_timestamp() + $4::interval
 			where repo = $1 and number = $2 and generation = $3 and due_at < 'infinity'`,
 			read.repo, read.number, read.generation, windowLinkRetryAfter)
@@ -1824,10 +1857,17 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 			return nil, 0, nil, err
 		})
 		if err == nil && known {
-			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+			tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
+			if err != nil {
+				return err
+			}
+			defer rollbackOnItsOwnContext(ctx, tx)
+			if _, err := recordLegacyWindowObservation(ctx, tx, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
-			})
-			return err
+			}); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
 		}
 		cause := "no CI record of the head"
 		if err != nil {
@@ -1896,7 +1936,7 @@ const windowChecksCausesSet = `
 		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from ` + windowChecksCauses
 
 func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo, number int, head string, held windowChecksRow, failure string) error {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -1976,7 +2016,7 @@ func askFencedApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo windowRepo,
 }
 
 func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, cause string, entries ...string) (bool, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}

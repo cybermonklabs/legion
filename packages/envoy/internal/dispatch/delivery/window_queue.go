@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -35,7 +36,13 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		cause := fmt.Sprintf("the read of the merge queue failed: %v", err)
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		rows, writeErr := r.pool.Query(writeCtx, `
+		tx, writeErr := duty.BeginFenced(writeCtx, r.pool, pgx.TxOptions{})
+		if writeErr != nil {
+			err = errors.Join(err, writeErr)
+			return
+		}
+		defer rollbackOnItsOwnContext(writeCtx, tx)
+		rows, writeErr := tx.Query(writeCtx, `
 			update pull_request_window_facts
 			set `+unreadSet("$2", "$3", "$5")+`,
 				queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
@@ -48,6 +55,9 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			for _, number := range marked {
 				cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
 			}
+		}
+		if writeErr == nil {
+			writeErr = tx.Commit(writeCtx)
 		}
 		err = errors.Join(err, writeErr)
 	}()
@@ -133,7 +143,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			return read, err
 		}
 	}
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return read, err
 	}
