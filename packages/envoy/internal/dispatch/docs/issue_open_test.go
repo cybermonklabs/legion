@@ -380,7 +380,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	alicesRoom := service.srv.GetDoc(artifactID)
 	head := storedHead(t, database, artifactID)
 
-	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, alice, artifactID, "before")
+	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, artifactID, "before", func(old, text string) { typeOver(t, alice, old, text) })
 	if through, _, _ := service.roomBatchThrough(artifactID, queued[0], false); through != queued[1].seq {
 		t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run", through, queued[1].seq)
 	}
@@ -407,7 +407,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", stored)
 }
 
-func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, alice *docstest.Peer, artifactID, from string) []*queuedClass {
+func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, artifactID, from string, keystroke func(old, text string)) []*queuedClass {
 	t.Helper()
 	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
@@ -424,14 +424,25 @@ func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, serv
 		})
 		return queued
 	}
-	typeOver(t, alice, from, "typed in time")
+	keystroke(from, "typed in time")
 	queuedOnRoom(1)
-	time.Sleep(closeMargin / 2)
-	typeOver(t, alice, "typed in time", "typed after the close")
+	keystroke("typed in time", "typed after the close")
 	queued := queuedOnRoom(2)
-	between := queued[0].observed.Add(queued[1].observed.Sub(queued[0].observed) / 2)
-	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = $2 where key = $1`, "DOC-1", between.Add(-closeMargin)); err != nil {
-		t.Fatalf("close issue DOC-1 a close margin before the moment between its two keystrokes: %v", err)
+	state := service.lockExistingState(artifactID)
+	if state == nil {
+		t.Fatal("the room keeps no state while its appends are held, so it queued its two keystrokes on none")
+	}
+	inTime, late := queued[0].observed, queued[1].observed
+	inOrder := !inTime.IsZero() && !late.IsZero() && !inTime.After(late)
+	if inOrder {
+		queued[0].observed = late.Add(-time.Hour)
+	}
+	service.unlockState(artifactID, state)
+	if !inOrder {
+		t.Fatalf("the room observed its two keystrokes at %v and %v, want both set and in order: the gate compares those times with the close", inTime, late)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = $2 where key = $1`, "DOC-1", queued[0].observed.Add(-closeMargin/2)); err != nil {
+		t.Fatalf("close issue DOC-1 half a close margin before the room observed its first keystroke: %v", err)
 	}
 	return queued
 }
@@ -464,7 +475,7 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	head := storedHead(t, database, artifactID)
 
-	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, alice, artifactID, "before")
+	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, artifactID, "before", func(old, text string) { typeOver(t, alice, old, text) })
 
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -520,7 +531,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", storedMarkdown(t, database, artifactID))
 	head := storedHead(t, database, artifactID)
 
-	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, alice, artifactID, "Context")
+	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, artifactID, "Context", func(old, text string) { typeOver(t, alice, old, text) })
 
 	closer := model.Actor{Kind: "user", ID: "carol"}
 	err := joinedWrite(service, func(ctx context.Context) error {

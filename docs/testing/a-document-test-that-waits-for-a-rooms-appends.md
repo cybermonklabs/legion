@@ -25,7 +25,10 @@ A test that sends a browser's edit and needs it stored first waits for the room 
 For any other update on a browser's socket, a deletion among them, the wait is the room's answer to that browser's next message (`requireRoomAnswers`): the room takes a connection's messages one at a time, and runs each one's observers before it reads the next.
 A test that must not ask the room, or has no socket to ask on, delivers the room's update log itself (`observeRoomDoc`), which counts every update committed by then.
 
-A test of the close margin sets the issue's `closed_at` from the times the room observed its keystrokes, never from the wall clock around them.
-`queueAKeystrokeEachSideOfTheClose` (`issue_open_test.go`) and `past-the-close-cut` (`dropped_update_answer_test.go`) hold the room's appends until the flush, type the second keystroke only once the room has counted the first, and close the issue a close margin before the moment between the two observed times.
+A test of the close margin sets the times the append gate compares, never waits on the wall clock around them.
+`queueAKeystrokeEachSideOfTheClose` (`issue_open_test.go`), which `past-the-close-cut` (`dropped_update_answer_test.go`) also calls, holds the room's appends until the flush, types the second keystroke only once the room has counted the first, checks that the room observed both and in order, moves the first keystroke's observed time an hour back, and closes the issue half a close margin before it.
 The append gate admits an update while its age on Go's clock plus the margin is at least the time since the close on the database's clock (`observedBeforeClose`, `append_gate.go`), and it reads those two clocks a moment apart.
-A keystroke typed after the close is refused only while that moment is shorter than half the time between the two keystrokes, so the test types the second one half a close margin after the first.
+So the first keystroke, taken after the close, is admitted only by the margin, and the second is refused unless that moment passes an hour less half a margin: no machine's delay decides either verdict.
+The helper moves the first time back, never the second forward, because the room's linger waits for a time in the future (`roomBatchThrough`).
+It writes the time under the room's state lock and before it releases the hold: the room reads it under that lock while it lingers, and outside it only once the hold is released.
+`TestTheCloseMarginAdmitsAnUpdateAtItsEdgeAndRefusesOneAMicrosecondPastIt` (`append_gate_test.go`) checks the margin's edge with no clock at all.

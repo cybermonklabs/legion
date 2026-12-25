@@ -1,6 +1,22 @@
 package docs
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+func TestTheCloseMarginAdmitsAnUpdateAtItsEdgeAndRefusesOneAMicrosecondPastIt(t *testing.T) {
+	t.Parallel()
+	observed := time.Unix(1, 0)
+	closedFor := time.Hour
+	edge := closedFor - closeMargin
+	if !observedBeforeClose(observed, edge, closedFor, closeMargin) {
+		t.Errorf("the room took an update %s ago, of an issue closed %s ago: the gate refused it, want it admitted at the close margin's edge %s", edge, closedFor, closeMargin)
+	}
+	if past := edge - time.Microsecond; observedBeforeClose(observed, past, closedFor, closeMargin) {
+		t.Errorf("the room took an update %s ago, of an issue closed %s ago: the gate admitted it, want it refused a microsecond past the close margin %s", past, closedFor, closeMargin)
+	}
+}
 
 func TestAppendGateReadAfterAQueuedRebuildHoldsNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
