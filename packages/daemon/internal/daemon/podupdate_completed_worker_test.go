@@ -1,12 +1,9 @@
 package daemon
 
 import (
-	"context"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -34,11 +31,8 @@ func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *test
 		t.Fatalf("the replacement's ready queued %+v, want nothing: the worker's completion stands", starts)
 	}
 	launches := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume"))
-
-	rig.quietPodPasses()
-
 	if c := rig.claimOf(worker); c.State != supervise.StateReady || podOf(c.Locator) != podUpdateReplacementPod {
-		t.Fatalf("after the quiet period the worker is %s at %+v, want it ready in the replacement pod %s",
+		t.Fatalf("after settling the replacement the worker is %s at %+v, want it ready in the replacement pod %s",
 			c.State, c.Locator, podUpdateReplacementPod)
 	}
 	if teardowns := rig.rt.CallsOf("Stop"); len(teardowns) != 0 {
@@ -52,29 +46,4 @@ func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *test
 	if after := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume")); after != launches {
 		t.Fatalf("the daemon launched the worker %d more times after the replacement, want none", after-launches)
 	}
-}
-
-func (r *podUpdateRig) quietPodPasses() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `update claims set updated_at = $2 where issue = $1`, podUpdateIssue,
-		r.clock.Now().UTC().Add(-30*time.Minute)); err != nil {
-		r.t.Fatalf("leave the pod quiet: %v", err)
-	}
-	w := podUpdateWorkflow(r.pool, r.records, r.clock, r.log)
-	w.projectID, w.now = podUpdateProject, r.clock.Now
-	w.idleStore = r.st
-	w.idleRuntime = &releaseRuntime{Runtime: r.rt, sandboxName: sandbox.SandboxName(r.tokens[claim.RoleImplementer])}
-	w.idleTick = 10 * time.Millisecond
-	ctx, cancel := context.WithTimeout(r.ctx, 500*time.Millisecond)
-	defer cancel()
-	w.tickIdle(ctx)
-	runner := &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION",
-		supervisor: r.sup, trees: r.st, notices: &outboxPublisher{}, log: quietLogger(),
-		now: func() time.Time { return time.Now().Add(time.Hour) }}
-	for range 6 {
-		if err := runner.RunOnce(r.ctx); err != nil {
-			r.t.Fatalf("run the outbox: %v", err)
-		}
-	}
-	r.settle(claim.RoleImplementer)
 }

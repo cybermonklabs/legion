@@ -371,7 +371,6 @@
 ["TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount"]	120
 ["TestAParallelRetroWaitsOnItsOwnRun"]	120
 ["TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus"]	120
-["TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive"]	120
 ["TestAPassStartsAfterTheKeyTheLastPassStoppedOn"]	120
 ["TestAPauseIsRefusedWhileAReleaseRuns"]	120
 ["TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits"]	120
@@ -396,9 +395,7 @@
 ["TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch"]	120
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn"]	120
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
-["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
 ["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
-["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
 ["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120
 ["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120
 ["TestAPodlessBootRoundOverALeftRepositoryGoesOn"]	120

@@ -455,7 +455,6 @@
 ["TestTheHoldersNameKeepsItsBootAndPidWhenItsHostIsLong"]	300
 ["TestTheIdleBoundEndsAStalledTransactionAndFreesTheConnection"]	300
 ["TestTheIdleBoundIsAskedOnlyOfAServerThatHasIt"]	300
-["TestTheIdleViewReadsEachRunningStep"]	300
 ["TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack"]	300
 ["TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep"]	300

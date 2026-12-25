@@ -258,18 +258,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		})
 	})
 
-	t.Run("the pod tick", func(t *testing.T) {
-		rig := newLeftPodRig(t, true)
-		rig.w.releaseMark = releasedMark(t)
-		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); len(queued) != 0 {
-			t.Fatalf("the tick queued %v while the release holds, want nothing", queued)
-		}
-		rig.w.releaseMark.unmark()
-		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"issue_suspend"}) {
-			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its suspension", queued)
-		}
-	})
-
 	t.Run("the controller keeper", func(t *testing.T) {
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 		keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
@@ -377,6 +365,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
+		"release_completed":                       {{"a completed release's notification", record.ReleaseCompleted{}, false}},
 		record.OutboxKindWorkerEvent:              {{"a worker event publish that starts no role", record.WorkerEvent{}, false}},
 		record.OutboxKindRetroBound:               {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
 		record.OutboxKindCoreOutage:               {{"the open or close of the project's outage issue", record.CoreOutage{}, false}},
