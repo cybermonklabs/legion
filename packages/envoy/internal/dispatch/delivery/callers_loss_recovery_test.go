@@ -29,7 +29,8 @@ func newTakeOverLossRig(t *testing.T) *takeOverLossRig {
 	logs := captureIntakeLogs(t)
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond),
+		bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect through the reply hold: %v", err)
 	}

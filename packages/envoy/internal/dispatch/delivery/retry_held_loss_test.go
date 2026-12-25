@@ -33,7 +33,8 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	replies := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(replies.Restore)
-	client, err := bus.ConnectOwningStream([]string{replies.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{replies.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond),
+		bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect through the reply hold: %v", err)
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -169,7 +170,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		t.Fatalf("bind to the record consumer: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	messages, err := sub.Fetch(len(recorded), natsgo.Context(ctx))
+	messages, err := sub.Fetch(len(recorded), natsgo.Context(testnats.Context(t)))
 	if err != nil || len(messages) != len(recorded) {
 		t.Fatalf("fetched %d record messages, want %d: %v", len(messages), len(recorded), err)
 	}

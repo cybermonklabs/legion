@@ -76,7 +76,7 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	t.Helper()
 	cieventstest.ActivateLongAgo(t, pool)
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
+	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}

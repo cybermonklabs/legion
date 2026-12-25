@@ -23,7 +23,7 @@ func TestForcedOrderCIPurgeRecordsTheStoredCopyBeforeItsConsumerCountsIt(t *test
 			hooks := testnats.Hook(t)
 			conn := testnats.Connect(t, url)
 			t.Cleanup(conn.Close)
-			js, err := conn.JetStream(nats.Context(ctx))
+			js, err := conn.JetStream(nats.Context(ctx), testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}

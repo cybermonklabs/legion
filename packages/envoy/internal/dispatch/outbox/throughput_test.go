@@ -490,7 +490,7 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	t.Helper()
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	direct, err := bus.Connect([]string{url})
+	direct, err := bus.Connect([]string{url}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect directly to seed role holders: %v", err)
 	}

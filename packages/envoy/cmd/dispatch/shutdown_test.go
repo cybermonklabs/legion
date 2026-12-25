@@ -897,7 +897,8 @@ func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
 	t.Helper()
 	publisher, err := bus.Connect([]string{natsURL},
 		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the event publisher: %v", err)
 	}

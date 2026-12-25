@@ -104,7 +104,7 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	t.Helper()
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	var clientOptions []bus.ConnectOption
+	clientOptions := []bus.ConnectOption{bus.WithJetStreamDefaultTimeout(testnats.Wait(t))}
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
 	}
@@ -855,7 +855,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	urls := []string{url}
 	environment := testnats.SeedOnly(seed)
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := bus.Connect(urls, bus.WithEnvironment(environment))
+	client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -1065,7 +1065,7 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{MaxBytes: limit})
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}

@@ -60,7 +60,7 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 			_, url := testnats.Start(t)
 			conn := testnats.Connect(t, url)
 			defer conn.Close()
-			js, err := conn.JetStream()
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,7 +130,7 @@ func TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 			_, url := testnats.Start(t)
 			conn := testnats.Connect(t, url)
 			defer conn.Close()
-			js, err := conn.JetStream()
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -239,7 +239,7 @@ func TestCIPurgeRecordsOneGapFromTheFirstPendingCopy(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestCIPurgeRefusesRecreatedStreamOrConsumerAfterRecordingItsGap(t *testing.
 			_, url := testnats.Start(t)
 			conn := testnats.Connect(t, url)
 			defer conn.Close()
-			js, err := conn.JetStream(nats.Context(ctx))
+			js, err := conn.JetStream(nats.Context(ctx), testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}

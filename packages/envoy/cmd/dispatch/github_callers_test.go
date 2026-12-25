@@ -73,7 +73,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
-	natsClient := connectDispatchPublisher(t, natsURL, natsURL)
+	natsClient := connectDispatchPublisher(t, natsURL, natsURL, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	eventPublisher := connectEventPublisher(t, natsURL)
 
 	fake := &serverRateGitHub{

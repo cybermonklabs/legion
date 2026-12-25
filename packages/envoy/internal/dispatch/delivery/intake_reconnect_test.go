@@ -553,7 +553,7 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 
 func reconnectTestClient(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	natsClient, err := bus.Connect([]string{uri}, options...)
+	natsClient, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithJetStreamDefaultTimeout(testnats.Wait(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect NATS at %s: %v", uri, err)
 	}

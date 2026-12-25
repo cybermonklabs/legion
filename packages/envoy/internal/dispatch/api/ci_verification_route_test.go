@@ -342,7 +342,7 @@ func TestCIVerificationRejectsMutationsWithoutChangingCI(t *testing.T) {
 
 func (rig *ciVerificationRig) ciState(t *testing.T) string {
 	t.Helper()
-	info, err := rig.client.JS().StreamInfo("KV_"+bus.CIStateBucket, natsgo.Context(testwait.Context(t)))
+	info, err := rig.client.JS().StreamInfo("KV_"+bus.CIStateBucket, natsgo.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("read the CI bucket's state: %v", err)
 	}

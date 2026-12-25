@@ -275,7 +275,7 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	_, r.natsURL = testnats.Start(t)
 	conn := testnats.Connect(t, r.natsURL)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

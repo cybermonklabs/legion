@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,7 +111,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 					t.Errorf("unsubscribe from %s: %v", tc.filter, err)
 				}
 			})
-			messages, err := sub.Fetch(len(tc.want), natsgo.Context(ctx))
+			messages, err := sub.Fetch(len(tc.want), natsgo.Context(testnats.Context(t)))
 			if err != nil || len(messages) != len(tc.want) {
 				t.Fatalf("%s fetched %d messages, want %d: %v", tc.filter, len(messages), len(tc.want), err)
 			}

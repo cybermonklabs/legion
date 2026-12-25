@@ -160,7 +160,7 @@ func connectSettingsBus(t *testing.T, url string) *bus.Client {
 	urls := []string{url}
 	env := bootEnvironment(nil)
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
-	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup))
+	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect to the provisioned test bus: %v", err)
 	}

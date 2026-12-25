@@ -63,7 +63,7 @@ func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options c
 	r := &ciRig{t: t, url: url, pool: storetest.Open(t).Pool, options: options, registry: registry,
 		metrics: metrics.New(), logs: &lockedBuffer{}}
 	r.admin = testnats.Connect(r.t, r.url)
-	js, err := r.admin.JetStream()
+	js, err := r.admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

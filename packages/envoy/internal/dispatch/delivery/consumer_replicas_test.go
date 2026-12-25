@@ -16,7 +16,7 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 	cluster := testnats.StartCluster(t, 3)
 	urls := cluster.URLs()
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Replicas: 1})
-	client, err := bus.Connect(urls)
+	client, err := bus.Connect(urls, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect NATS: %v", err)
 	}

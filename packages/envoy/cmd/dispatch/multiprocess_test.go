@@ -461,7 +461,7 @@ func (f sessionFrame) eventRow(t *testing.T) int64 {
 func newTestSession(t *testing.T, rig *sessionRig, id string, subjects ...string) *testSession {
 	t.Helper()
 	s := &testSession{id: id, natsURL: rig.natsURL, subjects: subjects, taken: map[string]bool{}}
-	if err := s.connect(); err != nil {
+	if err := s.connect(testnats.Context(t)); err != nil {
 		t.Fatalf("connect session %s: %v", id, err)
 	}
 	t.Cleanup(func() {
@@ -472,7 +472,7 @@ func newTestSession(t *testing.T, rig *sessionRig, id string, subjects ...string
 	return s
 }
 
-func (s *testSession) connect() error {
+func (s *testSession) connect(ctx context.Context) error {
 	conn, err := natsgo.Connect(s.natsURL, natsgo.Timeout(time.Second))
 	if err != nil {
 		return err
@@ -483,7 +483,7 @@ func (s *testSession) connect() error {
 			return fmt.Errorf("subscribe to %s: %w", subject, err)
 		}
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(ctx); err != nil {
 		conn.Close()
 		return fmt.Errorf("flush the subscriptions: %w", err)
 	}
@@ -493,12 +493,12 @@ func (s *testSession) connect() error {
 	return nil
 }
 
-func (s *testSession) reconnect() error {
+func (s *testSession) reconnect(ctx context.Context) error {
 	s.mu.Lock()
 	old := s.conn
 	s.mu.Unlock()
 	old.Close()
-	return s.connect()
+	return s.connect(ctx)
 }
 
 func (s *testSession) receive(msg *natsgo.Msg) {
@@ -639,7 +639,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 		t.Fatalf("subscribe to the role's topic: %v", err)
 	}
 	t.Cleanup(func() { _ = laneSub.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 	rig.registerHolder(t, outboxRoleLane, outboxRoleHolder)
@@ -2096,7 +2096,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 		key := routedIssue(t, role)
 		first := writeComment(t, key, "Event N.")
 		waitUntil(t, outboxDeliveryWithin, "the holder taking event N", takes(holder, first))
-		if err := holder.reconnect(); err != nil {
+		if err := holder.reconnect(testnats.Context(t)); err != nil {
 			t.Fatalf("reconnect the holder: %v", err)
 		}
 		second := writeComment(t, key, "Event N+1.")

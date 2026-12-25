@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -127,7 +129,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 		if index == 0 {
 			continue
 		}
-		if err := msg.AckSync(); err != nil {
+		if err := msg.AckSync(natsgo.Context(testnats.Context(t))); err != nil {
 			t.Fatalf("the admin acknowledges delivery %d: %v", index+1, err)
 		}
 	}
@@ -191,7 +193,7 @@ func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 	g.server = testnats.StartGranted(t, g.user(older))
 	adminEnv := testnats.SeedOnly("")
 	bustest.ProvisionStream(t, []string{g.server.AdminURL}, testnatsstream.Settings{Environment: adminEnv})
-	admin, err := bus.Connect([]string{g.server.AdminURL}, bus.WithEnvironment(adminEnv))
+	admin, err := bus.Connect([]string{g.server.AdminURL}, bus.WithEnvironment(adminEnv), bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect as the admin: %v", err)
 	}

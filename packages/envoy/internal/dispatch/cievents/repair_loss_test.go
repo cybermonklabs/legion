@@ -71,7 +71,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	_, url := testnats.Start(t)
 	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
-	js, err := client.Connection().JetStream()
+	js, err := client.Connection().JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}

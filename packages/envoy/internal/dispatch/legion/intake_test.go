@@ -424,7 +424,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	database := storetest.Open(t)
 	urls := []string{testnats.URL(t)}
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	publisher, err := bus.Connect(urls)
+	publisher, err := bus.Connect(urls, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

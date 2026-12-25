@@ -431,7 +431,7 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	t.Helper()
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
+	publisher, err := bus.Connect([]string{natsURL}, bus.WithJetStreamDefaultTimeout(testnats.Wait(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

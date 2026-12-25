@@ -197,7 +197,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	srv, uri := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	connect := func(options ...bus.ConnectOption) *bus.Client {
-		client, err := bus.Connect([]string{uri}, options...)
+		client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithJetStreamDefaultTimeout(testnats.Wait(t))}, options...)...)
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
