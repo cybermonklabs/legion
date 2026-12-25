@@ -786,7 +786,7 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindPullRequestLinkRead}
 
 func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
-	if slices.Contains(readAgainKinds, kind) {
+	if kind != record.OutboxKindCloseRead && slices.Contains(readAgainKinds, kind) {
 		return fault.BackoffUpTo(attempts, workflow.ReadAgainMost)
 	}
 	return fault.Backoff(attempts)
