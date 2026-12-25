@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+    A task declaring a wait keeps its issue's admission slot while another task has work running or a step due to start.
+    When no other task can work, the wait returns the slot.
+time: 2026-12-25T11:38:24Z
+custom:
+    Issue: INFRA-3570
