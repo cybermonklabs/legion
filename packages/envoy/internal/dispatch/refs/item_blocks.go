@@ -1755,7 +1755,11 @@ func WriteItemsWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemIDs []
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
+	batch.Queue(statement, args...)
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("write the windows of %d %ss: %w", len(written), kind, err)
 	}
 	return nil

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,17 +26,12 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 		"search table", "term statistics", "vacuum", olderBlockIndexes); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
-	_, counted, _ := strings.Cut(stdout.String(), "\nrow counts\n")
-	counted, _, _ = strings.Cut(counted, "\n\n")
-	documentTables := []string{"artifact_versions", "document_blocks", "block_refs", "refs",
-		"document_block_versions", "document_indexed_versions", "document_block_texts"}
-	var documentRows []string
-	for line := range strings.Lines(counted) {
-		if fields := strings.Fields(line); len(fields) == 2 && slices.Contains(documentTables, fields[0]) {
-			documentRows = append(documentRows, fields[1]+" "+fields[0])
-		}
+	if _, counted, found := strings.Cut(stdout.String(), "\nrow counts\n"); found {
+		counted, _, _ = strings.Cut(counted, "\n\n")
+		t.Logf("row counts\n%s", counted)
+	} else {
+		t.Logf("the seed's stdout holds no row counts section:\n%s", stdout.String())
 	}
-	t.Logf("seeded document rows: %s", strings.Join(documentRows, ", "))
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
 		t.Fatalf("register the Inbox reader: %v", err)
 	}

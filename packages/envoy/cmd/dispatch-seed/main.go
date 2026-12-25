@@ -5,9 +5,11 @@
 // base time and one fixed random seed. The block ids come from a counter each version's render
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
-// It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
-// document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
-// transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
+// It writes the rows and then indexes them with the server's own indexers (refs.PlanBlockIndex
+// for a document's versions, refs.PlanNewItemIndex and refs.QueueNewItems for a batch of new
+// comments, refs.IndexItem for an edited comment and for a message, refs.PlanAskParts for an
+// ask's parts), runs in its own transaction the plans that PlanBlockIndex, PlanNewItemIndex and
+// PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
 // the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the

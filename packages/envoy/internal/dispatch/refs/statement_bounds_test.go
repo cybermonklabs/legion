@@ -209,6 +209,44 @@ func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	}
 }
 
+// The batched window write (WriteItemsWindows) runs its one statement under
+// windowsStatementTimeout too, in the caller's transaction, and gives that transaction back its
+// own bound after it. The same statement-level trigger on embedding_window_states records the
+// statement_timeout in force inside it; the comment it windows is written and indexed before the
+// trigger is put on.
+func TestTheBatchedWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	fixture, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture's transaction: %v", err)
+	}
+	createReferenceProject(t, fixture, "CORE")
+	createReferenceIssue(t, fixture, "CORE-1", "CORE")
+	if err := fixture.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+	var comment string
+	if err := database.Pool.QueryRow(ctx, markedItems[0].insert).Scan(&comment); err != nil {
+		t.Fatalf("insert the comment: %v", err)
+	}
+	indexOwedItem(t, database, ItemComment, comment, "the insert")
+	seen := storetest.RecordStatementTimeouts(t, database, "embedding_window_states", "insert or update")
+
+	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
+	if err := WriteItemsWindows(ctx, tx, ItemComment, []string{comment}); err != nil {
+		t.Fatalf("write the windows: %v", err)
+	}
+	got := seen(tx)
+	if len(got) == 0 || slices.ContainsFunc(got, func(bound time.Duration) bool { return bound != windowsStatementTimeout }) {
+		t.Fatalf("the batched window write ran under statement_timeout %v, want its own bound, %s", got, windowsStatementTimeout)
+	}
+	if after := storetest.StatementTimeoutIn(t, tx, "in the caller's transaction after the write"); after != callersStatementTimeout {
+		t.Fatalf("statement_timeout = %s in the caller's transaction after the write, want the caller's own %s back", after, callersStatementTimeout)
+	}
+}
+
 // A document's block_refs stamp (queueStamp) runs its update under blockRefsStampStatementTimeout,
 // not the role's default, in the caller's transaction, and gives that transaction back its own
 // bound after it. A statement-level trigger on block_refs records the statement_timeout in force
