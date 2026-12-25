@@ -191,6 +191,7 @@ PRIVATE_NAMES_CHECK = ".github/scripts/check-private-names.sh"
 NOT_DEPENDENCY_SCRIPTS = (
     RELEASE_PUSH,
     PRIVATE_NAMES_CHECK,
+    ".github/scripts/dispatch-ci-input-inventory.py",
     ".github/scripts/dispatch-ci-input-scan.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-publish-npm.sh",

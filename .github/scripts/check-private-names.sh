@@ -28,6 +28,8 @@
 #      client's own `this` property of that name in the Claude plugin's bundle that vendors it
 #      (packages/claude-envoy/dist/envoy-channel.js, which reaches this check on main and through
 #      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff).
+#      For an extracted Dispatch test install, specific layout keys from ELK and a NATS
+#      JavaScript property also pass, only in the exact audited npm files below.
 #      A namespace passes too: a name holding a capital letter, then a segment spelled
 #      exactly `Internal` and a full stop, as a Lean module or function or an OCaml value path
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
@@ -199,6 +201,33 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 # method after it, as src/Lean/Elab/Frontend.lean of leanprover/lean4 sets it.
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
+
+# These are layout options and a JavaScript field, not hosts. Check the public package's
+# whole bytes and the exact match; a different file or deployment term has no exemption.
+declare -A dispatch_install_sha256=(
+  [node_modules/.bun/elkjs@0.11.1/node_modules/elkjs/lib/elk-worker.js]=c93ae799ceb15b94b19272307b5bfde46e7dde6f274a2fb78afeba2ac0393f77
+  [node_modules/.bun/elkjs@0.11.1/node_modules/elkjs/lib/elk-worker.min.js]=458fbe927f19d11d8d054e34b7587011b9a4d1ecbdfb688b60e491fbdfb2a8d7
+  [node_modules/.bun/elkjs@0.11.1/node_modules/elkjs/lib/elk.bundled.js]=20dd2114d683ce758b3ce19bcc56e28a504a617b0d280f760407c37314631d0e
+  [node_modules/.bun/nats@2.29.3/node_modules/nats/lib/nats-base-client/service.js]=15e64798fe1d05f8685ea8ce0e6e6af7b662e535b5fa1798d34d2d4c52168beb
+)
+declare -A dispatch_install_sums=()
+permitted_dispatch_install_host() {
+  local file=$1 match=$2 expected sum
+  [[ ${PRIVATE_NAME_DISPATCH_INSTALL:-no} == yes ]] || return 1
+  expected=${dispatch_install_sha256[$file]:-}
+  [[ -n $expected ]] || return 1
+  case "$file" in
+    node_modules/.bun/elkjs@0.11.1/node_modules/elkjs/lib/*)
+      [[ $match == nodespacing.internal".algorithm" ]] || return 1 ;;
+    *)
+      [[ $match == this.internal".push" ]] || return 1 ;;
+  esac
+  if [[ -z ${dispatch_install_sums[$file]:-} ]]; then
+    sum=$(sha256sum < "$file") || return 1
+    dispatch_install_sums[$file]=${sum%% *}
+  fi
+  [[ ${dispatch_install_sums[$file]} == "$expected" ]]
+}
 
 # Six files of the compound-engineering package that the Pi Legion plugin bundles, as
 # EveryInc/compound-engineering-plugin holds them at bea80fcea450cae35de947d0e35494c80a62d81d:
@@ -613,6 +642,7 @@ search() {
   while IFS= read -r -d '' file && IFS= read -r rest; do
     if [ "$rule" != term ]; then
       if allowed "$file" "${rest#*:}"; then continue; fi
+      if [[ $rule == private_host_rule ]] && permitted_dispatch_install_host "$file" "${rest#*:}"; then continue; fi
       if [[ $rule == proper_noun_rule ]] && permitted_audited "$file" "${rest%%:*}" "${rest#*:}"; then continue; fi
     fi
     printf '%s\t%s\t%s\0' "${rest%%:*}" "$label" "$file"

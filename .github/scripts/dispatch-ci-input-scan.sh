@@ -85,9 +85,12 @@ then
 fi
 
 scan() (
+  audit=no
+  if [[ $1 == install ]]; then audit=yes; fi
+  shift
   cd -- "$1"
   shift
-  PRIVATE_NAME_SCAN_ROOT=$PWD "$script_dir/check-private-names.sh" "$@"
+  PRIVATE_NAME_DISPATCH_INSTALL=$audit PRIVATE_NAME_SCAN_ROOT=$PWD "$script_dir/check-private-names.sh" "$@"
 )
 for entry in source install payload go-modules; do
   (
@@ -95,7 +98,7 @@ for entry in source install payload go-modules; do
     shopt -s dotglob nullglob
     entries=(*)
     if ((${#entries[@]} == 0)); then exit 2; fi
-    scan "$PWD" "${entries[@]}"
+    scan "$entry" "$PWD" "${entries[@]}"
   )
 done
-scan "$work" file-list.txt
+scan list "$work" file-list.txt

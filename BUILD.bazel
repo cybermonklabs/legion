@@ -56,6 +56,23 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "dispatch_ci_input_scan_test",
+    size = "small",
+    src = ".github/scripts/dispatch-ci-input-scan.test.sh",
+    cacheable = True,
+    data = [
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/dispatch-ci-input-inventory.py",
+        ".github/scripts/dispatch-ci-input-scan.sh",
+        "MODULE.bazel",
+        "packages/envoy/scripts/dispatch-build-pins.txt",
+    ],
+    tags = ["block-network"],
+    tools = ["zstd"],
+)
+
+# keep
+tool_harness_test(
     name = "check_private_names_terms_test",
     size = "small",
     src = ".github/scripts/check-private-names-terms.test.sh",

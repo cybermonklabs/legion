@@ -61,6 +61,8 @@ jobs:
     timeout-minutes: 35
     environment: release
     cache-mode: none
+    outputs:
+      scanned_archives_sha256: ${{ steps.scan.outputs.archives_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,16 +73,18 @@ jobs:
           path: ${{ runner.temp }}/assets
           merge-multiple: true
       - name: Check every archive's file names and contents
+        id: scan
         env:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
           PRIVATE_NAME_PUBLIC_ONLY: 'no'
         run: |
-          shopt -s nullglob
-          archives=("$RUNNER_TEMP"/assets/*.tar.zst)
-          [[ ${#archives[@]} -eq 20 ]]
-          for archive in "${archives[@]}"; do
-            "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-scan.sh" "$archive"
-          done
+          inventory=$(env -u PRIVATE_NAME_TERMS "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-inventory.py" verify "$RUNNER_TEMP/assets")
+          mapfile -t archives <<< "$inventory"
+          cd -- "$RUNNER_TEMP/assets"
+          printf '%s\0' "${archives[@]}" |
+            xargs -0 -n 1 -P 2 "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-scan.sh"
+          receipt=$(sha256sum -- "${archives[@]}" | sha256sum)
+          printf 'archives_sha256=%s\n' "${receipt%% *}" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: [build, names]
@@ -100,6 +104,8 @@ jobs:
       - name: Publish a non-latest prerelease without changing any other release
         env:
           GH_TOKEN: ${{ github.token }}
+          SCANNED_ARCHIVES_SHA256: ${{ needs.names.outputs.scanned_archives_sha256 }}
+          LC_ALL: C
         run: |
           [[ $GITHUB_REPOSITORY == cybermonklabs/legion && $GITHUB_REF == refs/heads/main ]]
           [[ $GITHUB_SHA =~ ^[a-f0-9]{40}$ ]]
@@ -114,25 +120,32 @@ jobs:
             grep -qF '(HTTP 404)' "$errors" || { cat "$errors" >&2; exit 1; }
           done
           shopt -s nullglob
-          assets=("$RUNNER_TEMP"/assets/*.tar.zst)
+          cd -- "$RUNNER_TEMP/assets"
+          assets=(*.tar.zst)
           [[ ${#assets[@]} -eq 20 ]]
+          for asset in "${assets[@]}"; do
+            [[ $asset =~ ^dispatch_[a-z_]+-[a-f0-9]{40}-linux-(amd64|arm64)-(with|without)-pi-shared\.tar\.zst$ && -f $asset && ! -L $asset ]]
+          done
+          hashes=$(sha256sum -- "${assets[@]}")
+          receipt=$(printf '%s\n' "$hashes" | sha256sum)
+          if [[ ${receipt%% *} != "$SCANNED_ARCHIVES_SHA256" ]]; then
+            echo 'Publication refused: the archive set differs from the scanned set.' >&2
+            exit 1
+          fi
           notes="$RUNNER_TEMP/release-notes.md"
           {
             printf 'Build inputs for Dispatch CI, produced by workflow run %s at `%s`. This is not a product release.\n\n' "$GITHUB_RUN_ID" "$GITHUB_SHA"
             printf '| Archive | Contents | SHA-256 |\n| --- | --- | --- |\n'
-            for asset in "${assets[@]}"; do
-              name=${asset##*/}
-              [[ $name =~ ^dispatch_[a-z_]+-[a-f0-9]{40}-linux-(amd64|arm64)-(with|without)-pi-shared\.tar\.zst$ && -f $asset && ! -L $asset ]]
-              sum=$(sha256sum < "$asset")
-              printf '| `%s` | `source.tar` (the named public Git commit), `node_modules.tar` (frozen Bun dependencies for the named Linux platform and install variant), and `goproxy/` (pinned public Go module data) | `%s` |\n' "$name" "${sum%% *}"
-            done
+            while read -r sum name; do
+              printf '| `%s` | `source.tar` (the named public Git commit), `node_modules.tar` (frozen Bun dependencies for the named Linux platform and install variant), and `goproxy/` (pinned public Go module data) | `%s` |\n' "$name" "$sum"
+            done <<< "$hashes"
           } > "$notes"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false --title 'Dispatch CI input archives' --notes-file "$notes" "${assets[@]}"
 
   discard:
-    needs: names
-    if: ${{ always() && (needs.names.result == 'failure' || needs.names.result == 'cancelled') }}
+    needs: [build, names]
+    if: ${{ always() && github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/main' && (needs.build.result != 'success' || needs.names.result != 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     cache-mode: none
