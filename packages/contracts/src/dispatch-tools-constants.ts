@@ -19,6 +19,13 @@ export const MAX_COMMENT_MENTIONS = 10;
 
 export const SEARCH_QUERY_MAX = 1000;
 
+export const PRIORITY_SCHEDULING =
+  "Numeric levels do not order delivery rank. " +
+  "The admission line, the merge window and the next issue follow board rank. " +
+  "The following P0 effects remain until a later change retires them: " +
+  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
+  "and a holder's resolved level determines which cap counts it. ";
+
 type SearchKindParameter = NonNullable<
   NonNullable<paths["/api/v1/search/results"]["get"]["parameters"]["query"]>["kind"]
 >[number];
