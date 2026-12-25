@@ -123,6 +123,8 @@ var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
 
+var r307Held = map[string]chan struct{}{"epoch-frame-moved": make(chan struct{}, 1), "lateretry-moved": make(chan struct{}, 1)}
+
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (bool, error) {
 	if !frameStoredLate(frame, stored.Time) {
 		return false, nil
@@ -154,6 +156,15 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		defer cancelRead()
 		if faults.lateMarkRead != nil {
 			err = faults.lateMarkRead(role, ack.Sequence)
+		}
+		if held, ok := r307Held[role]; ok {
+			select {
+			case held <- struct{}{}:
+				fmt.Printf("r307 forcing: held the mark read of role %s for 3s after its window was armed\n", role)
+				time.Sleep(3 * time.Second)
+				fmt.Printf("r307 forcing: released the mark read of role %s\n", role)
+			default:
+			}
 		}
 		if err == nil {
 			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
