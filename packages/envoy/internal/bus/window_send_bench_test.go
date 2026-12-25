@@ -167,10 +167,13 @@ func reportTimed(b *testing.B, spent time.Duration) {
 // its steps in its order, so a row that times it and one that times window.send differ by that
 // check alone.
 func sendWithoutSizeCheck(w *window, subject string, item contracts.Envelope, msgID string) (func() error, error) {
+	if w.answers.isStopped() {
+		return nil, ErrWindowStopped
+	}
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
-	if err := w.client.checkSendSubject(subject); err != nil {
+	if err := checkSubject(subject, maxSubjectBytes); err != nil {
 		return nil, err
 	}
 	if !StreamCaptures(subject) {
@@ -181,7 +184,13 @@ func sendWithoutSizeCheck(w *window, subject string, item contracts.Envelope, ms
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
+	if err := w.client.lineFits(msg, asyncReply); err != nil {
+		return nil, err
+	}
 	if err := w.pinToSend(); err != nil {
+		return nil, err
+	}
+	if err := w.closed(); err != nil {
 		return nil, err
 	}
 	return w.sendJetStream(msg)

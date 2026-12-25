@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/synadia-io/orbit.go/jetstreamext"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -133,32 +135,36 @@ type RequestOptions struct {
 // send past the deadline answers ErrWindowDeadline whatever else is wrong with its message, the
 // answer on which a caller stops its batch and counts nothing, not a refusal it counts once per
 // event (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before
-// the wait for a connection: a Request with no message id, a subject NATS does not take, a topic
-// the stream does not capture (PublishAsync, PublishStoredAsync), and last a message past the max
-// payload, headers included: the client's limit until the window pins its connection, then the
-// limit the window read on that connection, to which it holds each later send (window.checkSend).
-// Its first send waits for a connection no later
-// than the deadline, and every send checks it again once pinned, the last act before the write; a
-// send that finds it passed at any of these answers ErrWindowDeadline, in the channel when the send
-// returns, and sends nothing. A nil deadline is none. A Probe sends no envelope and does not check
-// it.
+// the wait for a connection: a Request with no message id, a subject NATS does not take or one
+// past 4,032 bytes, a topic the stream does not capture (PublishAsync, PublishStoredAsync), then,
+// on the message built, a protocol line the server would close the connection for: past its 4,096
+// bytes with the reply the send carries (a publish's acknowledgement inbox, a Request's own inbox)
+// and the decimal digits of the message's own sizes. Last comes a message past the max payload,
+// headers included: the client's limit until the window pins its connection, then the limit the
+// window read on that connection, to which it holds each later send (window.checkSend).
+// Its first send waits for a connection no later than the deadline, and every send checks it again
+// once pinned, the last act before the write; a send that finds it passed at any of these answers
+// ErrWindowDeadline, in the channel when the send returns, and sends nothing. A nil deadline is
+// none. A Probe sends no envelope and does not check it.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return c.fencedWindowUntil(deadline, nil)
 }
 
 // fencedWindowUntil is WindowUntil with a fence (window.fence): window.send, window.request and
 // publishBatch ask it immediately before the write, after the pin and the window's own checks; a
-// fence that answers false refuses the send with ErrReplyPathShut and nothing sent. Probe asks
-// nothing. WindowUntil leaves the fence nil, and a nil fence asks nothing.
+// fence that answers false refuses the send with ErrReplyPathShut and nothing sent, and
+// BatchRefusals answers it as the window's refusal. Probe asks nothing. WindowUntil leaves the
+// fence nil, and a nil fence asks nothing.
 func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) Sender {
-	return &window{client: c, deadline: deadline, fence: fence}
+	return &window{client: c, deadline: deadline, fence: fence, newFastPublisher: newOrbitFastPublisher}
 }
 
 type window struct {
-	client   *Client
-	deadline func() time.Time
-	fence    func() bool
-	stopped  atomic.Bool
+	client           *Client
+	deadline         func() time.Time
+	fence            func() bool
+	answers          answerBook
+	newFastPublisher func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error)
 
 	pinning               sync.Mutex
 	conn                  *nats.Conn
@@ -181,41 +187,50 @@ type window struct {
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
 // repeated sends under a non-empty id on the same topic store one copy (StoredMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return outcomeOf(w.send(item.Topic, item, StoredMsgID(item)))
+	return w.answered(w.send(item.Topic, item, StoredMsgID(item)))
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return outcomeOf(w.send(subject, item, msgID))
+	return w.answered(w.send(subject, item, msgID))
 }
 
-// Stop refuses every send asked of the window after it with ErrWindowStopped, answered at once
-// with nothing sent. Probe still answers as the connection does.
+// Stop ends the window: every answer it has handed out and not given answers ErrWindowStopped
+// from the call, an answer that comes after is dropped, and every send asked after it is refused
+// with ErrWindowStopped, answered at once with nothing sent. It ends each fast batch the window
+// started, and returns once each has given its answers. Probe still answers as the connection
+// does.
 func (w *window) Stop() {
-	w.stopped.Store(true)
+	w.answers.stop()
 }
 
-func (w *window) shut() bool {
-	return w.fence != nil && !w.fence()
-}
-
-func outcomeOf(answer func() error, err error) <-chan error {
-	outcome := make(chan error, 1)
-	if err != nil {
-		outcome <- err
-		return outcome
+func (w *window) closed() error {
+	if w.answers.isStopped() {
+		return ErrWindowStopped
 	}
-	go func() { outcome <- answer() }()
-	return outcome
+	if w.fence != nil && !w.fence() {
+		return ErrReplyPathShut
+	}
+	return nil
+}
+
+func (w *window) answered(answer func() error, err error) <-chan error {
+	slot := w.answers.slot()
+	if err != nil {
+		slot.give(err)
+	} else {
+		go func() { slot.give(answer()) }()
+	}
+	return slot.answer
 }
 
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
-	if w.stopped.Load() {
+	if w.answers.isStopped() {
 		return nil, ErrWindowStopped
 	}
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
-	if err := w.client.checkSendSubject(subject); err != nil {
+	if err := checkSubject(subject, maxSubjectBytes); err != nil {
 		return nil, err
 	}
 	if !StreamCaptures(subject) {
@@ -226,14 +241,17 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
+	if err := w.client.lineFits(msg, asyncReply); err != nil {
+		return nil, err
+	}
 	if err := w.checkSend(msg); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
 		return nil, err
 	}
-	if w.shut() {
-		return nil, ErrReplyPathShut
+	if err := w.closed(); err != nil {
+		return nil, err
 	}
 	return w.sendJetStream(msg)
 }
@@ -427,11 +445,11 @@ const requestReplies = 4
 //
 // Its inbox is unsubscribed once the outcome is decided.
 func (w *window) Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error {
-	return outcomeOf(w.request(subject, item, opts))
+	return w.answered(w.request(subject, item, opts))
 }
 
 func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (func() error, error) {
-	if w.stopped.Load() {
+	if w.answers.isStopped() {
 		return nil, ErrWindowStopped
 	}
 	if err := w.expired(); err != nil {
@@ -440,7 +458,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if opts.MsgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
-	if err := w.client.checkSendSubject(subject); err != nil {
+	if err := checkSubject(subject, maxSubjectBytes); err != nil {
 		return nil, err
 	}
 	data, err := json.Marshal(item)
@@ -448,6 +466,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(opts.MsgID)}
+	if err := w.client.lineFits(msg, inboxReply); err != nil {
+		return nil, err
+	}
 	if err := w.checkSend(msg); err != nil {
 		return nil, err
 	}
@@ -474,9 +495,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		endReplies(inboxSub, false)
 		return nil, err
 	}
-	if w.shut() {
+	if err := w.closed(); err != nil {
 		endReplies(inboxSub, false)
-		return nil, ErrReplyPathShut
+		return nil, err
 	}
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()

@@ -579,7 +579,7 @@ func TestAFastBatchCutAgainBeforeItsCloseLeavesNoSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := w.conn.NumSubscriptions()
-	msg, err := batchMessage(internalBatchItems()[0], client.batchSubjectCap())
+	msg, err := batchMessage(internalBatchItems()[0])
 	if err != nil {
 		t.Fatal(err)
 	}

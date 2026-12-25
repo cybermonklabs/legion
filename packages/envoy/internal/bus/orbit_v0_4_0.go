@@ -7,6 +7,10 @@ import (
 	"github.com/synadia-io/orbit.go/jetstreamext"
 )
 
+const batchReplyTailBytes = len(".65535.fail.18446744073709551615.4.$FI")
+
+const batchReply = inboxReply + replyShape(batchReplyTailBytes)
+
 func orbitUnsent(err error) bool {
 	if errors.Is(err, jetstreamext.ErrBatchClosed) {
 		return true
