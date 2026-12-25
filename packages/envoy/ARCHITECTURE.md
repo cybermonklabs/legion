@@ -156,6 +156,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 

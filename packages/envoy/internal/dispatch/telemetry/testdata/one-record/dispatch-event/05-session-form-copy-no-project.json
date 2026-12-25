@@ -1,0 +1,15 @@
+{
+  "route": "stored",
+  "subject": "notifications.dispatch.agent._.ses_other",
+  "body": {
+    "event_id": "dispatch-101",
+    "source": "dispatch",
+    "source_event_id": "101",
+    "topic": "notifications.agent._.ses_other",
+    "dedupe_key": "dispatch-101",
+    "issued_at": 1797402099228,
+    "payload_summary": "TT-1 issue updated",
+    "payload": "{\"id\":101,\"issue_key\":\"TT-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":4,\"type\":\"issue.updated\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_writer\"},\"notify\":true,\"created_at\":\"2026-12-16T06:21:39.228716Z\",\"payload\":{\"changed\":[\"status\"],\"status\":\"in_progress\"},\"quiet\":false}",
+    "trace_id": "dispatch-101"
+  }
+}

@@ -187,8 +187,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	sessionID := ""
 	if send.dest.forward != nil {
 		sessionID = send.dest.forward.holder
-	} else if id, ok := strings.CutPrefix(send.dest.subject, contracts.AgentTopicPrefix); ok {
-		sessionID = id
+	} else {
+		sessionID, _ = sessionOfSubject(send.dest.subject)
 	}
 	if sessionID == "" {
 		send.intentDecided = true

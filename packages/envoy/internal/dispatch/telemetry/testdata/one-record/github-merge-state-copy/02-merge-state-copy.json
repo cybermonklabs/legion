@@ -1,0 +1,15 @@
+{
+  "route": "stored",
+  "subject": "notifications.github._._.merge_state.ses_reader.acme.sprockets.7",
+  "body": {
+    "event_id": "5d1c0b9a8f7e6d5c4b3a291807f6e5d4",
+    "source": "github",
+    "source_event_id": "merge_state.ef8a3ff1ece569c5e4b17dd1151c2c87.ses_reader",
+    "topic": "notifications.agent.ses_reader",
+    "dedupe_key": "github.merge_state.ef8a3ff1ece569c5e4b17dd1151c2c87.ses_reader",
+    "issued_at": 1797400800000,
+    "payload_summary": "pull request acme/sprockets#7 conflicts with main at 89abcde: merge main into it",
+    "payload": "{\"kind\":\"merge_state\",\"repo\":\"acme/sprockets\",\"number\":\"7\",\"url\":\"https://github.com/acme/sprockets/pull/7\",\"head_sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"base_ref\":\"main\",\"mergeable\":\"CONFLICTING\",\"confirmed_at\":1797400800000}",
+    "trace_id": "e4d5f6e7f8091a2b3c4d5e6f7a8b9c0d"
+  }
+}

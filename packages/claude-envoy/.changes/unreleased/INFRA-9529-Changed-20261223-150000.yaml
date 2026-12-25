@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The `envoy_publish` tool's description names two more topics the listener refuses a publish
+    to: a topic under `notifications.envoy.brokerwake.` or `notifications.envoy.notice.`, since
+    only that lane's writer stores a wake or a notice for the session its subject names.
+time: 2026-12-23T15:00:00Z
+custom:
+    Issue: INFRA-9529

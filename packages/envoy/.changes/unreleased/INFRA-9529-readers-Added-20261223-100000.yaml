@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch reads a delivery recorded on Dispatch's form
+  `notifications.dispatch.agent.<project>.<session>` with a well-formed project and session as the
+  session's, and the event store's reader drops the copies on Dispatch's form and the merge-state
+  form `notifications.github._._.merge_state.<session>.<owner>.<repo>.<n>`.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-9529

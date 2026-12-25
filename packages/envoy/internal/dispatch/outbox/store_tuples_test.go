@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -73,9 +74,37 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		t.Fatalf("the role still holds %s after the resolution that read it unclaimed", current)
 	}
 
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	commentID := seedComment(t, database, key, alice, "for two sessions", nil)
+	created := appendEvent(t, database, broker, model.Event{
+		IssueKey: new(key), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new(key), Body: "for two sessions"}},
+	})
+	copies := map[string]string{
+		contracts.NoProject: "019a1c0a-1111-7000-8000-000000000002",
+		"TT":                "019a1c0a-1111-7000-8000-000000000003",
+	}
+	var records []fallbackRecord
+	for project, session := range copies {
+		records = append(records, fallbackRecord{held: fallbackCopy{
+			commentID: commentID, destination: dispatchForm(t, project, session), eventID: created.ID,
+			key: session, kind: sessionMentions,
+		}, settled: true, published: true})
+	}
+	if _, err := recordFallbackCopies(ctx, deps, holding(t, deps).instance, records); err != nil {
+		t.Fatalf("record the copies published on Dispatch's form: %v", err)
+	}
+	for _, session := range copies {
+		requireTuple(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo,
+			graphstore.KindSession, session, true)
+	}
+
 	requireBaseAttributes(t, database, []graphstore.Node{
 		{Kind: graphstore.KindRole, ID: role},
 		{Kind: graphstore.KindPage, ID: graphstore.RolePageID(role)},
+		{Kind: graphstore.KindSession, ID: copies[contracts.NoProject]},
+		{Kind: graphstore.KindSession, ID: copies["TT"]},
 	})
 }
 

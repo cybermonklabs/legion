@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { utf8Bytes } from "./dispatch-text-rules";
 import {
   canonicalRole,
   canonicalTopic,
@@ -9,10 +10,12 @@ import {
   issueProject,
   legacyTwin,
   parseRoleClaimKey,
+  perSessionForm,
   roleClaimKey,
   roleProject,
   subjectProject,
   topicForms,
+  underPerSessionFormPrefix,
 } from "./subject-project";
 
 const fixture = JSON.parse(
@@ -21,6 +24,14 @@ const fixture = JSON.parse(
   issueProject: { key: string; project: string; ok: boolean }[];
   roleProject: { role: string; project: string }[];
   subjectProject: { subject: string; project: string; repo: string; ok: boolean }[];
+  perSessionForm: { subject: string; prefix: boolean; kind?: string; session?: string }[];
+  perSessionFormBound: {
+    fill: string;
+    repeat: number;
+    bytes: number;
+    kind?: string;
+    session?: string;
+  }[];
   canonicalTopic: { topic: string; canonical: string; legacy: boolean }[];
   legacyTwin: { canonical: string; twin: string | null }[];
   canonicalRole: { role: string; project: string; name: string; legacy: boolean }[];
@@ -48,6 +59,51 @@ test("each family's message name is read for its project", () => {
       project: row.project,
       repo: row.repo,
       ok: row.ok,
+    });
+  }
+});
+
+test("a per-session form names its session only when it is well formed", () => {
+  const forms = fixture.perSessionForm.map(
+    (row) =>
+      row.kind ??
+      (row.prefix ? "under a form's prefix that names no session" : "outside every form's prefix")
+  );
+  expect([...new Set(forms)]).toEqual(
+    expect.arrayContaining([
+      "dispatch",
+      "merge_state",
+      "broker_wake",
+      "notice",
+      "under a form's prefix that names no session",
+      "outside every form's prefix",
+    ])
+  );
+  expect({
+    named: fixture.perSessionFormBound.some((row) => row.kind !== undefined),
+    unnamed: fixture.perSessionFormBound.some((row) => row.kind === undefined),
+  }).toEqual({ named: true, unnamed: true });
+  for (const row of fixture.perSessionForm) {
+    expect({ subject: row.subject, prefix: underPerSessionFormPrefix(row.subject) }).toEqual({
+      subject: row.subject,
+      prefix: row.prefix,
+    });
+    expect<unknown>({ subject: row.subject, form: perSessionForm(row.subject) }).toEqual({
+      subject: row.subject,
+      form: row.kind === undefined ? undefined : { kind: row.kind, session: row.session },
+    });
+  }
+  for (const row of fixture.perSessionFormBound) {
+    const subject = `notifications.github._._.merge_state.ses_a.acme.${row.fill.repeat(row.repeat)}.7`;
+    expect(utf8Bytes(subject)).toBe(row.bytes);
+    expect(underPerSessionFormPrefix(subject)).toBe(true);
+    expect<unknown>(perSessionForm(subject), `${row.fill}: ${row.bytes} bytes`).toEqual(
+      row.kind === undefined ? undefined : { kind: row.kind, session: row.session }
+    );
+    expect(subjectProject(subject)).toEqual({
+      project: "",
+      repo: `acme/${row.fill.repeat(row.repeat)}`,
+      ok: true,
     });
   }
 });

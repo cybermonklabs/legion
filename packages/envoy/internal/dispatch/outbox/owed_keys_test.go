@@ -34,6 +34,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
+	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
 	roleTopic := contracts.RoleTopicPrefix + "reviewer"
 	for _, row := range []struct {
 		name    string
@@ -54,6 +55,32 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
 			},
 			want: []string{model.OwedTopicFamily},
+		},
+		{
+			name:  "Dispatch's form with no project and the topic family, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: noProjectForm}}},
+			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name:  "Dispatch's form under a project beside the session's own subject, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: projectForm}, {subject: s1}}},
+			want:  []string{s1},
+		},
+		{
+			name: "the session's own subject, reached on Dispatch's form by an earlier batch",
+			event: batchEvent{
+				delivered:      publishedDestinationSet([]string{topic, noProjectForm}),
+				destinationsOf: []destination{{subject: topic}, {subject: s1}},
+			},
+			want: []string{},
+		},
+		{
+			name: "Dispatch's form under a project, reached on the session's own subject by an earlier batch",
+			event: batchEvent{
+				delivered:      publishedDestinationSet([]string{s1}),
+				destinationsOf: []destination{{subject: projectForm}},
+			},
+			want: []string{},
 		},
 		{
 			name: "a role route resolved to a holder, recorded as its role topic",

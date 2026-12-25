@@ -1,6 +1,7 @@
 package sessionanswers
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -30,8 +31,12 @@ import (
 // (benchtime.Runner.Pair); and each side's shared buffers at its top plan node are read under the
 // plan made for its values and under the generic plan, every count and both plans of each side
 // are logged, and the read must read fewer than main's under each plan
-// (benchtime.Runner.PairBuffers). Each of these is a subtest, so one that fails leaves the rest of
-// the run to log its own numbers.
+// (benchtime.Runner.PairBuffers). The statements List makes where the probe of Dispatch's forms
+// finds no item, the read of the project keys (projectKeysQuery), the read of the topic and the
+// probe of Dispatch's forms of the session's copy (formsProbeQuery), must stay within the bound of
+// the read alone (benchtime.Runner.PairWithin), and the probe must read fewer shared buffers at its
+// top node than the read under each plan. Each of these is a subtest, so one that fails leaves the
+// rest of the run to log its own numbers.
 //
 //nolint:paralleltest // its assertion compares two timings. Each pair fails unless the after text's median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it (PairWithin), and a reading taken beside another test's work is that test's reading too.
 func TestStatementTimings(t *testing.T) {
@@ -43,12 +48,23 @@ func TestStatementTimings(t *testing.T) {
 		arguments := []any{session.Session, subjects.AnswersSince, agentTopic(session.Session)}
 		mains := benchtime.Statement{SQL: mainQuery, Args: arguments}
 		reads := benchtime.Statement{SQL: query, Args: append(arguments, serverVisibility)}
+		forms, err := readDispatchForms(context.Background(), database.Pool, session.Session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := benchtime.Statement{SQL: formsProbeQuery, Args: []any{forms, subjects.AnswersSince}}
 		t.Run(name+", its rows", func(t *testing.T) {
 			requireTheSameAnswerRows(t, database, session, subjects.AnswersSince)
 		})
 		runner.Pair(t, name, mains, reads)
 		t.Run(name+", its top node's buffers", func(t *testing.T) {
 			runner.PairBuffers(t, name, mains, reads)
+		})
+		withForms := name + " with the probe of Dispatch's forms"
+		keys := benchtime.Statement{SQL: projectKeysQuery}
+		runner.PairWithin(t, withForms, []benchtime.Statement{reads}, []benchtime.Statement{keys, reads, probe})
+		t.Run(withForms+", the probe's top node's buffers", func(t *testing.T) {
+			runner.PairBuffers(t, withForms, reads, probe)
 		})
 	}
 }
