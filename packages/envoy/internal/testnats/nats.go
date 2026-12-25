@@ -301,6 +301,9 @@ type Server struct {
 	jetStream bool
 	monitor   string
 	started   time.Time
+	// routing is what routeSet checks of the Options the member last started or reloaded with:
+	// /routez reports only each route's negotiated compression, and nothing of the first PING.
+	routing routeOptions
 }
 
 func (s *Server) URL() string { return s.url }
@@ -495,6 +498,9 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.routing = routeOptionsOf(opts)
+	s.mu.Unlock()
 	if err := os.Rename(pending, s.configPath); err != nil {
 		t.Fatalf("keep the configuration the server took: %v", err)
 	}
@@ -625,6 +631,28 @@ func (s *Server) runningSince() (*natsserver.Server, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.srv, s.started
+}
+
+func (s *Server) routeOptions() routeOptions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.routing
+}
+
+type routeOptions struct {
+	compression       string
+	shortFirstPingOff bool
+}
+
+// routeOptionsOf reads opts' cluster compression, where an unset mode is accept, which nats-server
+// sets in its stead (nats-server v2.15.4 server/opts.go:6297-6302), and whether the short first
+// PING is off, as serverOptions turns it off for a member with an auth callout.
+func routeOptionsOf(opts *natsserver.Options) routeOptions {
+	compression := opts.Cluster.Compression.Mode
+	if compression == "" {
+		compression = natsserver.CompressionAccept
+	}
+	return routeOptions{compression: compression, shortFirstPingOff: opts.DisableShortFirstPing}
 }
 
 func (s *Server) running() bool { return s.natsServer() != nil }
@@ -805,6 +833,7 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 type launching struct {
 	srv       *natsserver.Server
 	jetStream bool
+	routing   routeOptions
 	returned  chan struct{}
 	failed    <-chan struct{}
 	began     time.Time
@@ -816,7 +845,7 @@ type launching struct {
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	launch := s.begin(t)
-	defer launch.abandon()
+	defer launch.abandon(t)
 	return s.finish(t, launch)
 }
 
@@ -835,7 +864,7 @@ func (s *Server) begin(t testing.TB) *launching {
 	}
 	failed := s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	launch := &launching{srv: srv, jetStream: opts.JetStream, returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now()}
+	launch := &launching{srv: srv, jetStream: opts.JetStream, routing: routeOptionsOf(opts), returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now()}
 	go func() {
 		defer close(launch.returned)
 		srv.Start()
@@ -843,11 +872,24 @@ func (s *Server) begin(t testing.TB) *launching {
 	return launch
 }
 
-func (l *launching) abandon() {
-	if !l.launched {
-		l.srv.Shutdown()
-		l.srv.WaitForShutdown()
+// abandon shuts down a member whose start failed. It first waits, until testnats' bound, for the
+// member's Start to return: Shutdown runs once (nats-server v2.15.4 server/server.go:3369), and a
+// Start still inside startMonitoring can open its monitor listener after it (:3913-4009). A test
+// with no deadline has no bound, so its member shuts down at once.
+func (l *launching) abandon(t testing.TB) {
+	if l.launched {
+		return
 	}
+	if end := boundOf(t); end.bounded {
+		expired := time.NewTimer(end.left())
+		select {
+		case <-l.returned:
+		case <-expired.C:
+		}
+		expired.Stop()
+	}
+	l.srv.Shutdown()
+	l.srv.WaitForShutdown()
 }
 
 func (s *Server) finish(t testing.TB, launch *launching) startTimes {
@@ -873,6 +915,7 @@ func (s *Server) finish(t testing.TB, launch *launching) startTimes {
 	s.started = launch.started
 	launch.launched = true
 	s.jetStream = launch.jetStream
+	s.routing = launch.routing
 	if addr := launch.srv.MonitorAddr(); addr != nil {
 		s.monitor = "http://" + addr.String()
 	}
@@ -990,8 +1033,14 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
 	}
+	// With the short first PING off, a route's first PING waits the full ping interval (2 min by
+	// default, nats-server v2.15.4 server/const.go:125) plus a random delay of up to a fifth of it
+	// (client.go:7397-7409), so its round trip cannot show the route live in time (SettledRoutes).
+	// Such a member runs one pooled route connection, which carries $G (route.go:545-548), and a
+	// request and reply in $G between two members proves that connection instead (routeProbe).
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
+		opts.Cluster.PoolSize = 1
 	}
 	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
 		return strings.Compare(a.String(), b.String())
@@ -1358,13 +1407,7 @@ func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 
 func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	end := boundOf(t)
-	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
-	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
-		conn, err := natsgo.Connect(uri, options...)
-		return dialAttempt{conn: conn, err: err}, err == nil
-	})
-	conn := dial.conn
+	conn := dialAs(t, uri, seed, opts...)
 	returned := false
 	defer func() {
 		if !returned {
@@ -1374,6 +1417,16 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 	AwaitJetStream(t, conn)
 	returned = true
 	return conn
+}
+
+func dialAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	end := boundOf(t)
+	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
+	return until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
+		conn, err := natsgo.Connect(uri, options...)
+		return dialAttempt{conn: conn, err: err}, err == nil
+	}).conn
 }
 
 func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {

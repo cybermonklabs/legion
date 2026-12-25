@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -166,56 +167,179 @@ func (h *LeaderlessStream) Restart(t testing.TB) {
 	}
 }
 
-func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string, readWait time.Duration) *LeaderlessStream {
+func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string) *LeaderlessStream {
 	t.Helper()
-	var attempt leaderlessAttempt
-	what := fmt.Sprintf("the copy of stream %s left running, once its leader and one peer stop, to answer a read naming no leader", stream)
-	return until(t, boundOf(t), what, func() (leaderlessAttempt, bool) {
-		attempt.number++
-		read := AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
-		members := []int{cluster.Member(read.Cluster.Leader)}
-		for _, peer := range read.Cluster.Replicas {
-			members = append(members, cluster.Member(peer.Name))
-		}
-		if slices.Contains(members, -1) || len(slices.Compact(slices.Sorted(slices.Values(members)))) != 3 {
-			t.Fatalf("the read of %s names members %v, not three distinct members of the cluster", stream, members)
-		}
-		stopped, kept := members[:2], members[2]
-		for _, member := range stopped {
-			cluster.Servers[member].Stop(t)
-		}
-		js := cluster.MemberJetStream(t, kept)
-		answer := awaitInfo(t, fmt.Sprintf("a read of %s on member %d, the copy left running, to be answered", stream, kept),
-			func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
-			func(*natsgo.StreamInfo) bool { return true },
-			describeStream)
-		if answer.Cluster == nil {
-			t.Fatalf("the read of %s on member %d names no cluster: %+v", stream, kept, answer)
-		}
-		attempt.stopped, attempt.kept, attempt.leader = stopped, kept, answer.Cluster.Leader
-		t.Logf("%s", attempt)
-		if answer.Cluster.Leader == "" {
-			attempt.held = &LeaderlessStream{cluster: cluster, Info: answer, Stopped: stopped, Kept: kept}
-			return attempt, true
-		}
-		for _, member := range stopped {
-			cluster.Servers[member].Start(t)
-		}
-		cluster.AwaitReady(t)
-		return attempt, false
-	}).held
+	read := AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
+	members := []int{cluster.Member(read.Cluster.Leader)}
+	for _, peer := range read.Cluster.Replicas {
+		members = append(members, cluster.Member(peer.Name))
+	}
+	if slices.Contains(members, -1) || len(slices.Compact(slices.Sorted(slices.Values(members)))) != 3 {
+		t.Fatalf("the read of %s names members %v, not three distinct members of the cluster", stream, members)
+	}
+	stopped, kept, group := members[:2], members[2], read.Cluster.RaftGroup
+	cluster.awaitLeaderNamed(t, kept, members[0], group)
+	cluster.moveMetaLead(t, stopped, kept)
+	node, err := raftNode(cluster.Servers[kept].natsServer(), group)
+	if err != nil {
+		t.Fatalf("read member %s's Raft group %s: %v", cluster.Name(kept), group, err)
+	}
+	// An observing copy stands for no term, whether a stopping leader hands it the lead or its own
+	// election timer fires (nats-server v2.15.4 server/raft.go:5318, :3173-3175, :6594), so no vote
+	// either stopping member grants can elect it.
+	node.SetObserver(true)
+	for _, member := range []int{stopped[1], stopped[0]} {
+		cluster.Servers[member].Stop(t)
+	}
+	node.SetObserver(false)
+	// With both stopped, no running member can vote for the copy, so its candidacy wins nothing
+	// (raft.go:6467-6477) and clears the leader it named (:6633-6641). Campaign only arms its
+	// election timer (:2582-2586), so the reads firstStreamInfo sends before the copy stands go
+	// unanswered. CampaignImmediately would also set maybeLeader, which changes how the group
+	// counts votes once Restart brings the stopped members back (:2589-2595, :4567).
+	if err := node.Campaign(); err != nil {
+		t.Fatalf("member %s, the copy left running, leads Raft group %s once its leader and peer have stopped: %v", cluster.Name(kept), group, err)
+	}
+	answer := firstStreamInfo(t, cluster.Servers[kept].URL(), stream,
+		fmt.Sprintf("a read of %s on member %s, the copy left running, to be answered", stream, cluster.Name(kept)))
+	if answer.Cluster == nil || answer.Cluster.Leader != "" {
+		t.Fatalf("member %s, the copy left running, which no running member can vote for, answered the read of %s: %s", cluster.Name(kept), stream, describeStream(answer))
+	}
+	t.Logf("stopped members %v; the copy left running, member %d, names no leader", stopped, kept)
+	return &LeaderlessStream{cluster: cluster, Info: answer, Stopped: stopped, Kept: kept}
 }
 
-type leaderlessAttempt struct {
-	number  int
-	stopped []int
-	kept    int
-	leader  string
-	held    *LeaderlessStream
+// awaitLeaderNamed waits until member kept names member leader the leader of Raft group group. A
+// copy with no leader answers a read of its stream naming none only by nats-server's rule (v2.15.4
+// server/jetstream_cluster.go:1578-1592): one that has had a leader (raft.go:4829-4830), once its
+// server's JetStream has run startupThreshold, 10 s (:1580-1586); one that never had a leader, only
+// once its group is older than lostQuorumInterval, 10 s (:1589-1591, raft.go:333). So the hold
+// stops the leader only once the copy it leaves running has heard it.
+func (c *Cluster) awaitLeaderNamed(t testing.TB, kept, leader int, group string) {
+	t.Helper()
+	what := fmt.Sprintf("member %s, the copy of Raft group %s to be left running, to name member %s its leader", c.Name(kept), group, c.Name(leader))
+	until(t, boundOf(t), what, func() (string, bool) {
+		led, heard := c.raftGroup(leader, group), c.raftGroup(kept, group)
+		switch {
+		case led == nil:
+			return fmt.Sprintf("member %s lists no group %s", c.Name(leader), group), false
+		case heard == nil:
+			return fmt.Sprintf("member %s lists no group %s", c.Name(kept), group), false
+		}
+		return fmt.Sprintf("member %s names leader %q, and member %s is %q", c.Name(kept), heard.Leader, c.Name(leader), led.ID), heard.Leader == led.ID
+	})
 }
 
-func (a leaderlessAttempt) String() string {
-	return fmt.Sprintf("attempt %d: stopped members %v; the copy left running, member %d, names leader %q", a.number, a.stopped, a.kept, a.leader)
+// moveMetaLead moves the lead of the JetStream meta group to a member that stays, when one of the
+// members the hold stops leads it: the copy left running is read as leaderless only once the meta
+// group has a leader again, so a stopped meta leader would make the hold wait for the meta group's
+// next election. The meta leader is asked to step down for that member
+// ($JS.API.META.LEADER.STEPDOWN with a preferred placement, nats-server v2.15.4
+// server/jetstream_api.go:3542-3596), which only the system account may ask, so the request goes
+// as the cluster's system user; the hold then waits until the copy left running names that member
+// its meta leader.
+func (c *Cluster) moveMetaLead(t testing.TB, stopped []int, kept int) {
+	t.Helper()
+	leader := c.MetaLeader()
+	if !slices.Contains(stopped, leader) {
+		return
+	}
+	if c.system == nil {
+		t.Fatalf("member %s leads the JetStream meta group and is to stop, and the cluster has no system user to move that lead", c.Name(leader))
+	}
+	to := kept
+	for i, server := range c.Servers {
+		if i != kept && !slices.Contains(stopped, i) && server.natsServer() != nil {
+			to = i
+			break
+		}
+	}
+	conn, err := natsgo.Connect(c.Servers[leader].URL(), natsgo.UserInfo(c.system.name, c.system.password), natsgo.NoReconnect(), endDial(boundOf(t)))
+	if err != nil {
+		t.Fatalf("connect to member %s, the meta leader, as the system account's user %s: %v", c.Name(leader), c.system.name, err)
+	}
+	defer conn.Close()
+	// The request is built here rather than from natsserver.Placement, whose Preferred field
+	// nats-server 2.10.29 lacks, and testnats also builds against that version (forced-order.sh).
+	type placement struct {
+		Preferred string `json:"preferred"`
+	}
+	request, err := json.Marshal(struct {
+		Placement placement `json:"placement"`
+	}{placement{Preferred: c.Name(to)}})
+	if err != nil {
+		t.Fatalf("encode the meta leader's stepdown request: %v", err)
+	}
+	msg, err := conn.RequestWithContext(Context(t), natsserver.JSApiLeaderStepDown, request)
+	if err != nil {
+		t.Fatalf("ask member %s, the meta leader, to step down for member %s: %v", c.Name(leader), c.Name(to), err)
+	}
+	var answer natsserver.JSApiLeaderStepDownResponse
+	if err := json.Unmarshal(msg.Data, &answer); err != nil || answer.Error != nil || !answer.Success {
+		t.Fatalf("member %s, the meta leader, did not step down for member %s: %s (%v)", c.Name(leader), c.Name(to), msg.Data, err)
+	}
+	heard, err := raftNode(c.Servers[kept].natsServer(), metaGroupName)
+	if err != nil {
+		t.Fatalf("read member %s's JetStream meta group: %v", c.Name(kept), err)
+	}
+	target, err := raftNode(c.Servers[to].natsServer(), metaGroupName)
+	if err != nil {
+		t.Fatalf("read member %s's JetStream meta group: %v", c.Name(to), err)
+	}
+	what := fmt.Sprintf("member %s, the copy left running, to name member %s its JetStream meta leader", c.Name(kept), c.Name(to))
+	until(t, boundOf(t), what, func() (string, bool) {
+		named := heard.GroupLeader()
+		return fmt.Sprintf("member %s names meta leader %q, and member %s is %q", c.Name(kept), named, c.Name(to), target.ID()), named == target.ID()
+	})
+}
+
+// firstStreamInfo is the first stream info that a read of stream on the server at url draws. It
+// sends the read again at each poll without dropping the reads already sent, all answered on one
+// inbox: a copy whose stream has no leader stays silent until it finds the group leaderless, then
+// answers at once (nats-server v2.15.4 server/jetstream_api.go:2105-2138), so a read is never cut
+// off before its answer comes. An error answer is read past. On return the inbox is unsubscribed
+// and the connection closed, which drops the answers to the other reads. It dials without
+// AwaitJetStream, whose account-info read waits a fixed time for the meta leader's answer and spends
+// it whole when a meta handover drops the read; the stream info it waits for shows JetStream
+// answering.
+func firstStreamInfo(t testing.TB, url, stream, what string) *natsgo.StreamInfo {
+	t.Helper()
+	conn := dialAs(t, url, "")
+	defer conn.Close()
+	answers := make(chan *natsgo.Msg, 64)
+	inbox := conn.NewInbox()
+	sub, err := conn.ChanSubscribe(inbox, answers)
+	if err != nil {
+		t.Fatalf("listen for the answers to the reads of %s: %v", stream, err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	subject := "$JS.API.STREAM.INFO." + stream
+	return until(t, boundOf(t), what, func() (infoRead[natsgo.StreamInfo], bool) {
+		read := infoRead[natsgo.StreamInfo]{describe: describeStream}
+		for {
+			select {
+			case msg := <-answers:
+				var answer struct {
+					natsgo.StreamInfo
+					Error *natsgo.APIError `json:"error"`
+				}
+				switch err := json.Unmarshal(msg.Data, &answer); {
+				case err != nil:
+					read.err = fmt.Errorf("decode the answer %q: %w", msg.Data, err)
+				case answer.Error != nil:
+					read.err = answer.Error
+				default:
+					read.info, read.err = &answer.StreamInfo, nil
+					return read, true
+				}
+			default:
+				if err := conn.PublishRequest(subject, inbox, nil); err != nil {
+					read.err = fmt.Errorf("send a read of %s: %w", stream, err)
+				}
+				return read, false
+			}
+		}
+	}).info
 }
 
 func UpdateStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig) *natsgo.StreamInfo {

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
@@ -385,7 +387,16 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	args := websocketArgs(t, keys, adminKey, fallbackKey)
 	machineID := clusteredHubListenerLiveMachineID
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "roll-listener", NKey: listenerKey, ListenerMachineID: &machineID})
+	// testnats proves the routes of members that run an auth callout with two users that skip the
+	// callout (testnats.RouteProbeUsers): its probe user among the hub's users, and its system user
+	// by name in auth_users, which the hub renders from its users' nkeys alone.
+	probe := testnats.NewRouteProbeUsers(t)
+	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "testnats-route-probe", NKey: probe.Probe.NKey, Permissions: &gcp.PermissionsArgs{
+		Publish: nats.RulesArgs{Allow: probe.Probe.Publish}, Subscribe: nats.RulesArgs{Allow: probe.Probe.Subscribe},
+	}})
 	render := renderClusteredHubArgs(t, liveHubKeys{}, args)
+	require.Contains(t, render.authConf, "auth_users: [", "the hub's rendered authorization lists no auth_users to add testnats' system user to")
+	authConf := strings.Replace(render.authConf, "auth_users: [", fmt.Sprintf("auth_users: [%q, ", probe.SystemName), 1)
 	ws := websocketConfig(t, render)
 	require.Equal(t, "nats.internal.example:443", ws["advertise"])
 	certDir, tlsConfig := websocketTLS(t)
@@ -396,7 +407,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	tlsFields["key_file"] = filepath.Join(certDir, "tls.key")
 	wsJSON, err := json.Marshal(ws)
 	require.NoError(t, err)
-	cluster := testnats.StartClusterConfigWithSeed(t, 3, render.authConf+"\nwebsocket: "+string(wsJSON)+"\n", adminSeed)
+	cluster := testnats.StartClusterConfigWithRouteProbe(t, 3, authConf+"\nwebsocket: "+string(wsJSON)+"\n", adminSeed, probe)
 
 	seedDir := t.TempDir()
 	require.NoError(t, keys.WriteSeeds(seedDir))

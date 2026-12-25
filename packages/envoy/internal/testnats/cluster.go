@@ -3,11 +3,15 @@
 package testnats
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +21,7 @@ import (
 	"unsafe"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -26,6 +31,48 @@ type Cluster struct {
 	routes         []*relay
 	readySeed      string
 	fileStoreLimit FileStoreLimit
+	system         *systemUser
+	probe          *routeProbe
+}
+
+// systemUser is a user of nats-server's default system account ($SYS) that only testnats knows,
+// as which the start asks the members for their statistics (askStatistics).
+type systemUser struct{ name, password string }
+
+// ownsAuthorization matches a config that sets up accounts, a system account, an operator or an
+// auth callout of its own: testnats cannot add its system user there without changing that setup.
+var ownsAuthorization = regexp.MustCompile(`(?m)^\s*(accounts|system_account|operator|resolver|trusted|trusted_keys|auth_callout)\b`)
+
+// systemUserFor is a new system user for a cluster whose members run config, or nil where config
+// sets up its own accounts, operator or auth callout; that start then waits for each member's
+// periodic STATSZ.
+func systemUserFor(t testing.TB, config string) *systemUser {
+	t.Helper()
+	if ownsAuthorization.MatchString(config) {
+		return nil
+	}
+	return newSystemUser(t)
+}
+
+func newSystemUser(t testing.TB) *systemUser {
+	t.Helper()
+	secret := make([]byte, 16)
+	if _, err := rand.Read(secret); err != nil {
+		t.Fatalf("make the system user's password: %v", err)
+	}
+	return &systemUser{name: "testnats-system", password: hex.EncodeToString(secret)}
+}
+
+// config puts the user in nats-server's default system account. A config with no account,
+// authorization or operator of its own then gets a no-auth user for $G from nats-server, so a
+// client with no credentials lands in $G as before (nats-server v2.15.4 server/server.go:1569-1590),
+// and $G keeps JetStream, since only the global and system accounts are set up
+// (server/server.go:1902-1922, server/jetstream.go:784-794).
+func (u *systemUser) config() string {
+	if u == nil {
+		return ""
+	}
+	return fmt.Sprintf("accounts { \"$SYS\" { users: [ { user: %q, password: %q } ] } }\n", u.name, u.password)
 }
 
 func StartCluster(t testing.TB, n int) *Cluster {
@@ -36,17 +83,6 @@ func StartCluster(t testing.TB, n int) *Cluster {
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	cluster := noFileStoreLimit.startCluster(t, "", n, config)
-	cluster.awaitInitial(t)
-	return cluster
-}
-
-func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Cluster {
-	t.Helper()
-	if seed == "" {
-		t.Fatal("a readiness user seed is required")
-	}
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
-	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -91,6 +127,11 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
+	return l.startClusterAs(t, parent, n, config, systemUserFor(t, config))
+}
+
+func (l FileStoreLimit) startClusterAs(t testing.TB, parent string, n int, config string, system *systemUser) *Cluster {
+	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
 	}
@@ -121,9 +162,9 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l, system: system}
 	for i := range n {
-		server := newServerIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
+		server := newServerIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+system.config()+config, []string{"-js"}, nil)
 		server.name = memberName(i)
 		cluster.Servers[i] = server
 	}
@@ -131,7 +172,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	defer func() {
 		for _, launch := range launches {
 			if launch != nil {
-				launch.abandon()
+				launch.abandon(t)
 			}
 		}
 	}()
@@ -313,17 +354,56 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	}
 }
 
+// awaitMeta asks for the members' statistics (askStatistics) again at each settled route set it
+// reads that differs from the one it last asked at: a pair that dropped and registered again since
+// that request has had its records cleared again (nats-server v2.15.4 server/route.go:2397-2414),
+// and without a request they fill only at the peers' next periodic STATSZ, up to 10 s later. For
+// members whose routes no round trip can show in time, it also has each settled route set proven by
+// routeProbe. On nats-server 2.10.29 it restarts, up to muteRestarts times, a member that no other
+// member's meta group has heard from within muteAfter (mute): there a member can start with its Raft
+// send queue registered to no account (v2.10.29 server/server.go:1710, :1720, sendq.go:47-48), so
+// every Raft message it sends goes nowhere. The restarted member is a new server, so the route set
+// it is read in is a new one (routeSet), and the statistics and the route probe start again.
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
+	listening := time.Now()
+	restarts := 0
+	var asked string
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
-		err := c.settledMeta(memberRoutes)
-		return err, err == nil
+		err := c.settledMeta(memberRoutes, func(routes string) error {
+			if c.system != nil && routes != asked {
+				if err := c.askStatistics(t); err != nil {
+					return err
+				}
+				asked = routes
+			}
+			if c.probe == nil {
+				return nil
+			}
+			return c.probe.prove(t, c, routes)
+		})
+		if err == nil {
+			return nil, true
+		}
+		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
+			if i := c.mute(time.Since(listening)); i >= 0 {
+				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
+				c.Servers[i].stop(t)
+				c.Servers[i].launch(t)
+				restarts++
+				listening = time.Now()
+			}
+		}
+		return err, false
 	})
 }
 
-func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) error {
+func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error), settled func(routes string) error) error {
 	before, err := c.routeSet(read)
 	if err != nil {
+		return err
+	}
+	if err := settled(before); err != nil {
 		return err
 	}
 	if err := c.metaReady(peerRecords); err != nil {
@@ -339,6 +419,37 @@ func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.Route
 	return nil
 }
 
+const statisticsRequest = "$SYS.REQ.SERVER.PING.STATSZ"
+
+// askStatistics has every running member broadcast its statistics at once. A member's first pool
+// registration with a peer clears its record of that peer (nats-server v2.15.4
+// server/route.go:2397-2414), and the record is filled again only by that peer's STATSZ, whose
+// interval backs off from 250 ms to 10 s from the peer's start (server/events.go:102,
+// :1152-1162, :1178-1183). A request on $SYS.REQ.SERVER.PING.STATSZ with no reply subject makes
+// each member publish its statistics on its own broadcast subject (:2346-2369), which every peer's
+// record takes (:1262-1264, :1850-1890). Only a client of the system account can send it, so the
+// request goes as the cluster's system user, on a connection closed once it is sent.
+func (c *Cluster) askStatistics(t testing.TB) error {
+	for i, server := range c.Servers {
+		if server.natsServer() == nil {
+			continue
+		}
+		conn, err := natsgo.Connect(server.URL(), natsgo.UserInfo(c.system.name, c.system.password), natsgo.NoReconnect(), endDial(boundOf(t)))
+		if err != nil {
+			return fmt.Errorf("connect to member %s as the system account's user %s: %w", c.Name(i), c.system.name, err)
+		}
+		defer conn.Close()
+		if err := conn.Publish(statisticsRequest, nil); err != nil {
+			return fmt.Errorf("ask the members for their statistics through member %s: %w", c.Name(i), err)
+		}
+		if err := conn.FlushWithContext(Context(t)); err != nil {
+			return fmt.Errorf("ask the members for their statistics through member %s: %w", c.Name(i), err)
+		}
+		return nil
+	}
+	return errors.New("no member is running to ask for its statistics")
+}
+
 func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 	routes, err := srv.Routez(&natsserver.RoutezOptions{})
 	if err != nil {
@@ -347,9 +458,207 @@ func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 	return routes.Routes, nil
 }
 
+// routeProbeSubject is the subject at which each member's probe user answers, followed by the
+// member's name.
+const routeProbeSubject = "testnats.route.probe."
+
+// routeProbe proves the routes of members that run one pooled connection with no short first PING
+// (serverOptions), whose round trips cannot show in time, by a request answered across each, each
+// way between each pair. Two members whose dials crossed each list a connection that the other has
+// closed as a duplicate (nats-server v2.15.4 server/route.go:2321-2326, :898-906, :2247-2280). A
+// member sends a subscription's interest to a peer only on its route for the subscription's
+// account: the pooled connection at the account's index, which for $G under a pool of 1 is 0
+// (route.go:545-553, server.go:1061-1066, :2758-2777), or its pinned connection, which $SYS has
+// (opts.go:6273-6292, route.go:2670-2700, :1817-1866). The peer keeps that interest on the
+// connection it arrived on (route.go:1582), and sends a message for it on that connection
+// (client.go:5456-5490, :5646, :5659). So a request between them in $G crosses the pooled
+// connection, its reply crosses it the other way, and a STATSZ request in $SYS
+// ($SYS.REQ.SERVER.<id>.STATSZ, events.go:68, :1541) crosses the pinned one; across a crossed
+// connection, one of the two interests never arrives and the peer never answers. Others can answer
+// in its place: the requester's own member, holding no interest, with a 503 status
+// (client.go:4758-4771), and any responder on that member whose subscription matches the subject,
+// such as a replying wildcard subscriber or a stream that stores the subject and acks it. So an
+// answer counts only when it names the peer's server: the peer's probe responder answers with its
+// server's ID (dial), a STATSZ answer carries it as server.id (events.go:517, :537-543), and prove
+// compares each with the ID of the peer it asked (probeAnswerer, statszAnswerer). The probe user
+// is a static user of $G that skips the callout (callout.go: startClusterWithCallout), so no
+// account is added and $G keeps JetStream (jetstream.go:784-794, server.go:1902-1922). It changes
+// no PING setting: the short first PING stays off (serverOptions).
+type routeProbe struct {
+	seed string
+	// proven is the route set every request was answered at, and asking the one the requests in
+	// asked were sent for: an answer counts only for the route set its request was sent at.
+	proven, asking string
+	members        map[int]*probedMember
+	asked          map[string]*probeRequest
+}
+
+type probedMember struct {
+	srv          *natsserver.Server
+	user, system *natsgo.Conn
+}
+
+type probeRequest struct {
+	inbox    string
+	sub      *natsgo.Subscription
+	answers  chan *natsgo.Msg
+	answered bool
+}
+
+func newRouteProbe(t testing.TB, seed string) *routeProbe {
+	t.Helper()
+	p := &routeProbe{seed: seed, members: map[int]*probedMember{}, asked: map[string]*probeRequest{}}
+	t.Cleanup(p.close)
+	return p
+}
+
+func (p *routeProbe) close() {
+	for _, member := range p.members {
+		member.user.Close()
+		member.system.Close()
+	}
+}
+
+func (p *routeProbe) forget() {
+	for _, request := range p.asked {
+		_ = request.sub.Unsubscribe()
+	}
+	p.asked = map[string]*probeRequest{}
+}
+
+// prove sends, without waiting, the requests across routes that are not answered yet and reads the
+// answers that came since the last call: nil once every request sent at this route set is answered.
+func (p *routeProbe) prove(t testing.TB, c *Cluster, routes string) error {
+	if routes == p.proven {
+		return nil
+	}
+	if routes != p.asking {
+		p.forget()
+		p.asking = routes
+	}
+	var running []int
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		if err := p.dial(t, c, i, srv); err != nil {
+			return err
+		}
+		running = append(running, i)
+	}
+	var waiting []string
+	for _, i := range running {
+		for _, j := range running {
+			if i == j {
+				continue
+			}
+			peer := p.members[j].srv.ID()
+			for _, way := range []struct {
+				conn     *natsgo.Conn
+				subject  string
+				answerer func(*natsgo.Msg) string
+			}{
+				{p.members[i].user, routeProbeSubject + c.Name(j), probeAnswerer},
+				{p.members[i].system, fmt.Sprintf("$SYS.REQ.SERVER.%s.STATSZ", peer), statszAnswerer},
+			} {
+				key := c.Name(i) + " " + way.subject
+				request := p.asked[key]
+				if request == nil {
+					request = &probeRequest{inbox: way.conn.NewRespInbox(), answers: make(chan *natsgo.Msg, 8)}
+					sub, err := way.conn.ChanSubscribe(request.inbox, request.answers)
+					if err != nil {
+						return fmt.Errorf("member %s's route probe: subscribe to its answers: %w", c.Name(i), err)
+					}
+					request.sub = sub
+					p.asked[key] = request
+				}
+			drain:
+				for !request.answered {
+					select {
+					case answer := <-request.answers:
+						request.answered = way.answerer(answer) == peer
+					default:
+						break drain
+					}
+				}
+				if request.answered {
+					continue
+				}
+				if err := way.conn.PublishRequest(way.subject, request.inbox, nil); err != nil {
+					return fmt.Errorf("member %s's route probe: ask %s: %w", c.Name(i), way.subject, err)
+				}
+				waiting = append(waiting, fmt.Sprintf("%s's request on %s", c.Name(i), way.subject))
+			}
+		}
+	}
+	if len(waiting) > 0 {
+		return fmt.Errorf("the route probes are not all answered yet: no answer to %s", strings.Join(waiting, ", "))
+	}
+	p.forget()
+	p.proven = routes
+	return nil
+}
+
+// dial keeps a connection to member i as the probe user, answering at its probe subject with its
+// server's ID, and one as the cluster's system user, dialling again after the member restarts.
+func (p *routeProbe) dial(t testing.TB, c *Cluster, i int, srv *natsserver.Server) error {
+	member := p.members[i]
+	if member != nil && member.srv == srv && !member.user.IsClosed() && !member.system.IsClosed() {
+		return nil
+	}
+	if member != nil {
+		p.forget()
+		member.user.Close()
+		member.system.Close()
+		delete(p.members, i)
+	}
+	end := boundOf(t)
+	user, err := natsgo.Connect(c.Servers[i].URL(), slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, p.seed))...)
+	if err != nil {
+		return fmt.Errorf("member %s's route probe: connect as the probe user: %w", c.Name(i), err)
+	}
+	id := srv.ID()
+	if _, err := user.Subscribe(routeProbeSubject+c.Name(i), func(msg *natsgo.Msg) { _ = msg.Respond([]byte(id)) }); err != nil {
+		user.Close()
+		return fmt.Errorf("member %s's route probe: answer at %s: %w", c.Name(i), routeProbeSubject+c.Name(i), err)
+	}
+	system, err := natsgo.Connect(c.Servers[i].URL(), natsgo.UserInfo(c.system.name, c.system.password), natsgo.NoReconnect(), endDial(end))
+	if err != nil {
+		user.Close()
+		return fmt.Errorf("member %s's route probe: connect as the system user %s: %w", c.Name(i), c.system.name, err)
+	}
+	p.members[i] = &probedMember{srv: srv, user: user, system: system}
+	return nil
+}
+
+// probeAnswerer is the server a probe responder's answer names (dial).
+func probeAnswerer(answer *natsgo.Msg) string { return string(answer.Data) }
+
+// statszAnswerer is the server a STATSZ answer names, its server.id (nats-server v2.15.4
+// server/events.go:152-155, :517, :537-543, :1112).
+func statszAnswerer(answer *natsgo.Msg) string {
+	var stats struct {
+		Server struct {
+			ID string `json:"id"`
+		} `json:"server"`
+	}
+	if json.Unmarshal(answer.Data, &stats) != nil {
+		return ""
+	}
+	return stats.Server.ID
+}
+
+// routeSet is the running members' settled route set, or why it is not settled. A server numbers
+// its connections, route ids among them, from 1 (nats-server v2.15.4 server/client.go:727,
+// monitor.go:895), so after every member restarts the same ids can name new connections. The set
+// therefore also names each member's server by its ID, which each server draws anew
+// (server.go:772-773, :811), so nothing kept for one set (the statistics awaitMeta asked for,
+// routeProbe's proven set) holds for another server.
 func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) (string, error) {
-	var members []string
+	var members, servers, probed, timed []string
 	routes := map[string][]RouteConn{}
+	pools := map[string]int{}
 	for i, server := range c.Servers {
 		srv := server.natsServer()
 		if srv == nil {
@@ -359,47 +668,147 @@ func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInf
 		if err != nil {
 			return "", fmt.Errorf("read member %s's routes: %w", c.Name(i), err)
 		}
+		varz, err := srv.Varz(nil)
+		if err != nil {
+			return "", fmt.Errorf("read member %s's route pool size: %w", c.Name(i), err)
+		}
+		routing := server.routeOptions()
+		if routing.compression != natsserver.CompressionAccept {
+			return "", fmt.Errorf("member %s runs its routes with compression %q, not %q, the only mode under which each route reports a round trip only from a PONG on it (SettledRoutes)", c.Name(i), routing.compression, natsserver.CompressionAccept)
+		}
+		if routing.shortFirstPingOff {
+			probed = append(probed, c.Name(i))
+		} else {
+			timed = append(timed, c.Name(i))
+		}
 		members = append(members, c.Name(i))
+		servers = append(servers, c.Name(i)+"="+srv.ID())
+		pools[c.Name(i)] = varz.Cluster.PoolSize
 		for _, info := range infos {
-			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account})
+			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account, RTT: info.RTT})
 		}
 	}
-	return SettledRoutes(members, routes)
+	switch {
+	case len(probed) > 0 && len(timed) > 0:
+		return "", fmt.Errorf("members %v run with the short first PING off and members %v with it on, so neither settle check covers the cluster", probed, timed)
+	case len(probed) > 0 && c.probe == nil:
+		return "", fmt.Errorf("members %v run with the short first PING off, and the cluster holds no route probe user to prove their routes with (routeProbe): its config sets up an auth callout of its own", probed)
+	}
+	set, err := settledRoutes(members, routes, pools, len(probed) > 0)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(servers, " ") + "; " + set, nil
 }
 
 // RouteConn is one route connection a member reports, as nats-server's route monitor (Routez,
-// /routez) names its fields: rid, remote_name and account.
+// /routez) names its fields: rid, remote_name, account and rtt.
 type RouteConn struct {
 	Rid     uint64
 	Peer    string
 	Account string
+	RTT     string
 }
 
 // SettledRoutes is the route connections of members, each member's from routes, as member, route
 // id and peer, sorted and joined, or an error naming the first member, in members' order, that does
-// not route to every other member over at least one pool connection. A caller reads it twice,
-// around the step that needs the settled routes, and takes the routes as settled only when both
-// answers are the same: AwaitReady reads around the members' records, and a real hub's start around
-// a placement probe. A pool connection that registers between the reads changes the second answer.
-// One still to come leaves its two members with no pool connection until it registers: nats-server
-// v2.15.4 drops both connections of a pair that solicited each other at once and solicits again
-// about 1 s later (server/route.go:2528-2566, :2921-2933). A connection pinned to an account
-// (Account, "$SYS" for the system account's) does not count toward a peer: it stays up while every
-// pool connection to that peer is down, and the pool's next registration, the first again, clears
-// each member's record of the other (server/route.go:2394-2416).
-func SettledRoutes(members []string, routes map[string][]RouteConn) (string, error) {
+// not hold the whole pool of route connections to every other member, or that lists a connection
+// to another member with no measured round trip. The fact it reads is each member's registered
+// route connections (nats-server's /routez), with their round trips, against the larger of the two
+// members' configured pool sizes, each member's from pools (/varz cluster.pool_size). A caller
+// reads it twice, around the step that needs the settled routes, and takes the routes as settled
+// only when both answers are the same: AwaitReady reads around the members' records, and a real
+// hub's start around a placement probe. A pool connection that registers or closes between the
+// reads changes the second answer.
+//
+// Two members whose dials crossed are refused in each member's own read, with no clock. A crossed
+// connection is one that its dialer registered and the other member closed as a duplicate: in pool
+// slot 0 when both dial first at once (nats-server v2.15.4 server/route.go:2292-2302, :2392,
+// :2321-2326, :898-906), in a later slot when both take the same empty slot (:2348-2349,
+// :2322-2326), and on a route pinned to an account when both dial it at once (:2247-2280). Until
+// the close reaches it, the dialer lists that connection, so a crossing in a later slot or on a
+// pinned route can show the whole pool at both members while a connection is closed at both ends.
+// So every connection a member lists to another member, pooled or pinned, must report a measured
+// round trip. /routez's rtt is 0 until the connection's first PONG (monitor.go:668-676,
+// client.go:2903-2904), and a member that closed a connection answers no PING on it
+// (client.go:2846-2849), so a crossed connection never reports one. The dialer of a pool slot
+// before the pool's last sends its PING as it registers the slot (route.go:2461-2468); every other
+// connection end sends its first PING from the ping timer it starts on the first INFO
+// (route.go:789-793), 1.0-1.2 s later (client.go:7383-7409, server.go:57), so the round trips cost
+// up to about 1.2 s after the last connection registers. That holds only under the default cluster
+// compression, accept (opts.go:6297-6302), against accept at the peer, which negotiates no
+// compression and starts each end's ping timer at its first INFO (server.go:632-637): off and
+// not-supported start the timer at connect (route.go:2064), a negotiated compression starts it once
+// compression is on (:963), either of which can answer a PING before the other member's duplicate
+// close, and under s2_auto the round trip is taken from the connection's start with no PONG
+// (route.go:917-921). So routeSet refuses a member whose Options configure any other mode (findings
+// a-e: dispatch://INFRA-8447/artifact/item51d-reader-route-rtt-md). Routez's
+// did_solicit cannot pair the two ends of a connection instead: a member that solicits a peer marks
+// a connection it accepted from that peer solicited too (route.go:2321-2341, :2490-2525,
+// :2548-2556).
+//
+// The whole pool is required as well. A soliciting member opens its pool's next connection only on
+// the PONG to the PING it sends after its INFO (:2369-2372, :2461-2469, client.go:2909-2933), so a
+// member holding the whole pool to a peer holds at least one connection that the peer holds too, and
+// no registration of a first pool connection is still to come. Each registration of a first pool
+// connection, the crossed ones in slot 0 among them, clears the member's record of the peer
+// (route.go:2397-2414), which statisticsHeld refuses until a STATSZ fills it again; the members'
+// statistics cannot show that one is coming, because the STATSZ crosses on the connection pinned to
+// the system account (opts.go:6276-6292), not on the pool. A pool of 1 is whole with the one
+// connection a member holds alone, so a pair whose larger pool size is below 2 is refused. A
+// connection pinned to an account (Account, "$SYS" for the system account's) does not count toward
+// a pool: it stays up while every pool connection to that peer is down.
+func SettledRoutes(members []string, routes map[string][]RouteConn, pools map[string]int) (string, error) {
+	return settledRoutes(members, routes, pools, false)
+}
+
+// settledRoutes is SettledRoutes, or, with probed, the check for members that run one pooled
+// connection with no short first PING (serverOptions), whose round trips cannot show in time: each
+// member holds its one pooled connection and its pinned $SYS connection to every other member, and
+// routeProbe proves both by a request answered across each.
+func settledRoutes(members []string, routes map[string][]RouteConn, pools map[string]int, probed bool) (string, error) {
 	var set []string
 	for _, member := range members {
-		peers := map[string]bool{}
+		held, system := map[string]int{}, map[string]int{}
 		for _, route := range routes[member] {
-			if route.Account == "" {
-				peers[route.Peer] = true
+			switch route.Account {
+			case "":
+				held[route.Peer]++
+			case natsserver.DEFAULT_SYSTEM_ACCOUNT:
+				system[route.Peer]++
 			}
 			set = append(set, fmt.Sprintf("%s/%d/%s", member, route.Rid, route.Peer))
 		}
 		for _, other := range members {
-			if other != member && !peers[other] {
+			if other == member {
+				continue
+			}
+			pool := max(pools[member], pools[other])
+			switch {
+			case probed && pool != 1:
+				return "", fmt.Errorf("member %s and member %s run a route pool of %d, where members with no short first PING run 1 (serverOptions)", member, other, pool)
+			case !probed && pool < 2:
+				return "", fmt.Errorf("member %s and member %s run a route pool of %d, which cannot show a connection both hold", member, other, pool)
+			case held[other] == 0:
 				return "", fmt.Errorf("member %s has no pool route to member %s", member, other)
+			case held[other] < pool:
+				return "", fmt.Errorf("member %s holds %d of the %d pool connections to member %s", member, held[other], pool, other)
+			case probed && system[other] == 0:
+				return "", fmt.Errorf("member %s has no route pinned to account %s to member %s", member, natsserver.DEFAULT_SYSTEM_ACCOUNT, other)
+			case probed:
+				continue
+			}
+			for _, route := range routes[member] {
+				if route.Peer != other {
+					continue
+				}
+				if rtt, err := time.ParseDuration(route.RTT); err != nil || rtt <= 0 {
+					pinned := ""
+					if route.Account != "" {
+						pinned = ", pinned to account " + route.Account + ","
+					}
+					return "", fmt.Errorf("member %s's route %d to member %s%s reports no measured round trip (rtt %q): its first PONG has not come", member, route.Rid, other, pinned, route.RTT)
+				}
 			}
 		}
 	}
@@ -522,7 +931,31 @@ func storedLast(srv *natsserver.Server, account, stream string) (uint64, bool, e
 	return 0, false, nil
 }
 
-const metaGroupName = "_meta_"
+const (
+	muteAfter     = 15 * time.Second
+	muteRestarts  = 3
+	metaGroupName = "_meta_"
+)
+
+var startsMute = map[string]bool{"2.10.29": true}
+
+func (c *Cluster) mute(listened time.Duration) int {
+	if listened < muteAfter {
+		return -1
+	}
+	groups := make([]*natsserver.RaftzGroup, len(c.Servers))
+	for i, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil {
+			groups[i] = metaGroup(srv)
+		}
+	}
+	for i, group := range groups {
+		if group != nil && !heard(groups, i, listened) {
+			return i
+		}
+	}
+	return -1
+}
 
 func heard(groups []*natsserver.RaftzGroup, i int, within time.Duration) bool {
 	for j, group := range groups {
@@ -627,16 +1060,18 @@ func (c *Cluster) campaignMeta(t testing.TB) {
 		return
 	}
 	i := votes.mostVoted()
-	node, err := metaNode(c.Servers[i].natsServer())
+	node, err := raftNode(c.Servers[i].natsServer(), metaGroupName)
 	if err != nil {
 		t.Fatalf("make member %s campaign for the JetStream meta group: %v", c.Name(i), err)
 	}
-	if err := node.CampaignImmediately(); err != nil && !node.Leader() {
+	// A member that wins as it is asked answers errAlreadyLeader once its state is Leader, before
+	// Leader() reports it (nats-server v2.15.4 server/raft.go:2604-2608, :6656-6670, :1648-1661).
+	if err := node.CampaignImmediately(); err != nil && node.State() != natsserver.Leader {
 		t.Fatalf("member %s's JetStream meta group did not campaign: %v (%s)", c.Name(i), err, votes)
 	}
 }
 
-func metaNode(srv *natsserver.Server) (natsserver.RaftNode, error) {
+func raftNode(srv *natsserver.Server, group string) (natsserver.RaftNode, error) {
 	server := reflect.ValueOf(srv).Elem()
 	lock, groups := server.FieldByName("rnMu"), server.FieldByName("raftNodes")
 	if !lock.IsValid() || lock.Type() != reflect.TypeFor[sync.RWMutex]() || !groups.IsValid() || groups.Type() != reflect.TypeFor[map[string]natsserver.RaftNode]() {
@@ -645,9 +1080,9 @@ func metaNode(srv *natsserver.Server) (natsserver.RaftNode, error) {
 	mu := (*sync.RWMutex)(unsafe.Pointer(lock.UnsafeAddr()))
 	mu.RLock()
 	defer mu.RUnlock()
-	node := reflect.NewAt(groups.Type(), unsafe.Pointer(groups.UnsafeAddr())).Elem().Interface().(map[string]natsserver.RaftNode)[metaGroupName]
+	node := reflect.NewAt(groups.Type(), unsafe.Pointer(groups.UnsafeAddr())).Elem().Interface().(map[string]natsserver.RaftNode)[group]
 	if node == nil {
-		return nil, fmt.Errorf("nats-server %s runs no Raft group %s on this member", natsserver.VERSION, metaGroupName)
+		return nil, fmt.Errorf("nats-server %s runs no Raft group %s on this member", natsserver.VERSION, group)
 	}
 	return node, nil
 }

@@ -345,6 +345,7 @@ type route struct {
 	Rid        uint64   `json:"rid"`
 	RemoteName string   `json:"remote_name"`
 	Account    string   `json:"account"`
+	RTT        string   `json:"rtt"`
 	Subjects   []string `json:"subscriptions_list"`
 }
 
@@ -493,17 +494,27 @@ func (h *hub) awaitCluster(t *testing.T) {
 func (h *hub) settledRoutes() (string, error) {
 	members := make([]string, len(h.monitors))
 	conns := map[string][]testnats.RouteConn{}
+	pools := map[string]int{}
 	for i := range h.monitors {
 		members[i] = fmt.Sprintf("n%d", i+1)
 		routes, err := h.routes(i, "")
 		if err != nil {
 			return "", fmt.Errorf("read member %s's routes: %w", members[i], err)
 		}
+		var varz struct {
+			Cluster struct {
+				PoolSize int `json:"pool_size"`
+			} `json:"cluster"`
+		}
+		if err := h.monitor(i, "/varz", &varz); err != nil {
+			return "", fmt.Errorf("read member %s's route pool size: %w", members[i], err)
+		}
+		pools[members[i]] = varz.Cluster.PoolSize
 		for _, route := range routes {
-			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account})
+			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, RTT: route.RTT})
 		}
 	}
-	return testnats.SettledRoutes(members, conns)
+	return testnats.SettledRoutes(members, conns, pools)
 }
 
 func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
