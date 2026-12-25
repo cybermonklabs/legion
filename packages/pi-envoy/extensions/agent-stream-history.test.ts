@@ -1020,6 +1020,43 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   });
+
+  test.each([
+    ["is loaded", "loaded"],
+    ["loads for the page", "loading"],
+  ] as const)(
+    "a history page whose host moves to another session in the settlement before the page resumes, while that session's history %s, places none of its rows",
+    async (_history, path) => {
+      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      const { default: envoyExtension }: EnvoyModule = await import(
+        `./envoy.ts?agent-stream-page-rows-${path}`
+      );
+      const hosts = await switchingHosts(
+        envoyExtension,
+        `ses_page_rows_${path}`,
+        `ses_page_rows_${path}_moved_to`
+      );
+      const { context, first, fixture, second } = hosts;
+      const inbox = `inbox-page-rows-${path}`;
+      try {
+        const replay = await replayAnswer(first.id, `${inbox}-replay`);
+        const before = replay.earlier;
+        if (typeof before !== "string") throw new Error("Expected a cursor before the cut");
+        if (path === "loading") first.unload();
+        hosts.moveAfterNextBranchRead(second);
+        hosts
+          .control(first.id)
+          ?.push(JSON.stringify({ before, type: "history", v: AGENT_STREAM_PROTOCOL }), inbox);
+        await until("the host to move during the page", () => hosts.open() === second);
+        await settle();
+        expect(first.rowsReadAway()).toBe(0);
+        expect(natsState.published.find(({ subject }) => subject === inbox)).toBeUndefined();
+        expect(first.counts.loads).toBe(path === "loading" ? 2 : 1);
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
+  );
 });
 
 async function switchingHosts(
@@ -1029,6 +1066,7 @@ async function switchingHosts(
 ) {
   const base = sessionContext(firstSession);
   const stamp = (at: number) => new Date(Date.now() - 60_000 + at).toISOString();
+  let openID = firstSession;
   const opened = (
     id: string,
     written: (
@@ -1036,9 +1074,17 @@ async function switchingHosts(
     ) => HostEntry[],
     cut?: string
   ) => {
+    const away = { rows: 0 };
     const entries = written((name, parentId, at, role = "assistant") => ({
       id: name,
-      message: { content: [{ text: `${name} turn`, type: "text" }], role, timestamp: at },
+      message: {
+        content: [{ text: `${name} turn`, type: "text" }],
+        get role() {
+          if (openID !== id) away.rows += 1;
+          return role;
+        },
+        timestamp: at,
+      },
       parentId,
       timestamp: stamp(at),
       type: "message",
@@ -1060,6 +1106,10 @@ async function switchingHosts(
     return {
       counts,
       id,
+      rowsReadAway: () => away.rows,
+      unload: () => {
+        loaded = false;
+      },
       manager: {
         getBranch: () => behindCut(path),
         getEntries: () => {
@@ -1124,6 +1174,7 @@ async function switchingHosts(
         afterBranchRead = undefined;
         queueMicrotask(() => {
           open = to;
+          openID = to.id;
         });
       }
       return branch;
@@ -1158,6 +1209,7 @@ async function switchingHosts(
     open: () => open,
     moveTo: (to: Opened) => {
       open = to;
+      openID = to.id;
     },
     moveAfterNextBranchRead: (to: Opened) => {
       afterBranchRead = to;

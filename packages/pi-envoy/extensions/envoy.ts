@@ -3880,6 +3880,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         let handledOnBranch: ReadonlySet<string> | undefined;
         return {
           messages,
+          current: () => sessionOpen(session) && activeSessionContext?.sessionManager === current,
           dispatchMessageIdOf: (message) => {
             if (!sessionOpen(session) || activeSessionContext?.sessionManager !== current) {
               return undefined;
@@ -5824,6 +5825,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (shuttingDown) return false;
     const host = context.sessionManager.getSessionId();
     noteMove(host);
+    if (relay !== undefined && relay.sessionID !== host) closeRelay();
     if (sessionID !== host) {
       const restoring = restoreLocalSessionState(context);
       if (restoring instanceof Promise) await restoring;
@@ -5842,7 +5844,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       unfollow(legacyAgentSubject(other));
       leftSessions.add(other);
     }
-    if (relay !== undefined && relay.sessionID !== host) closeRelay();
     if (agentStreamControlSession !== "" && agentStreamControlSession !== host) {
       agentStreamControl?.unsubscribe();
       agentStreamControl = undefined;

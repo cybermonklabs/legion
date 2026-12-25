@@ -764,7 +764,12 @@ export class AgentStreamPublisher {
       hasEarlier,
       readPage: async (boundary) => {
         const transcript = await source.read();
-        if (transcript === undefined || this.#attachedHistory() !== history || !this.watched) {
+        if (
+          transcript === undefined ||
+          transcript.current?.() === false ||
+          this.#attachedHistory() !== history ||
+          !this.watched
+        ) {
           return undefined;
         }
         return this.#transcriptPage(history, boundary, transcript);

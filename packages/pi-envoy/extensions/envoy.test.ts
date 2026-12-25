@@ -14008,6 +14008,182 @@ describe("envoy OMP extension", () => {
     });
   });
 
+  const relayHosts = async (query: string, left: string) => {
+    let host = left;
+    let movedLoaded = false;
+    const loading = Promise.withResolvers<void>();
+    const loadAsked = Promise.withResolvers<void>();
+    let afterLoadedRead: (() => void) | undefined;
+    const registered: string[] = [];
+    const leftEntries: HostEntry[] = [];
+    const movedEntries: HostEntry[] = [];
+    const history = () => (host === left ? leftEntries : movedEntries);
+    const fenced = <T>(read: () => T): T => {
+      if (host !== left && !movedLoaded) {
+        throw new TestSessionHistoryNotLoadedError("read the moved-to session before its cut");
+      }
+      return read();
+    };
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.pathname === "/v1/interests/subscribe") {
+        const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+          readonly session_id: string;
+          readonly topics: readonly string[];
+        };
+        registered.push(body.session_id);
+        return response({
+          session_id: body.session_id,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: body.topics,
+          delivery: consumerDelivery(body.session_id, { streamID: TEST_STREAM_ID }),
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const fixture = createPi();
+    const intervals: (() => void)[] = [];
+    const base = sessionContext(left);
+    const context: SessionContext = {
+      ...base,
+      setInterval: (callback) => intervals.push(callback),
+      sessionManager: {
+        ...base.sessionManager,
+        getSessionId: () => host,
+        getBranch: () => fenced(history),
+        getEntries: () => fenced(history),
+        isHistoryLoaded: () => host === left || movedLoaded,
+        loadHistory: async () => {
+          loadAsked.resolve();
+          await loading.promise;
+          movedLoaded = true;
+        },
+        readReducer: <State, Answer, Query>(
+          reducer: SessionReducer<State, Answer, Query>,
+          query: Query
+        ): Answer =>
+          fenced(() => {
+            const read = afterLoadedRead;
+            if (host !== left && read !== undefined) {
+              afterLoadedRead = undefined;
+              read();
+            }
+            return fullAnswer(reducer, history(), history(), Date.now(), query);
+          }),
+      },
+    };
+    await envoyExtension({
+      ...fixture.pi,
+      appendEntry: (customType: string, data: unknown) => {
+        history().push({ type: "custom", id: `${host}-${history().length}`, customType, data });
+      },
+    });
+    await fixture.handlers.get("session_start")?.({}, context);
+    return {
+      context,
+      fixture,
+      loadAsked: loadAsked.promise,
+      movedEntries,
+      registered,
+      afterLoadedRead: (act: () => void) => {
+        afterLoadedRead = act;
+      },
+      beat: () => {
+        for (const tick of intervals) tick();
+      },
+      moveTo: (to: string) => {
+        host = to;
+      },
+      releaseLoad: () => loading.resolve(),
+    };
+  };
+  const relayAnswers = (inbox: string) =>
+    natsState.published
+      .filter(({ subject }) => subject === inbox)
+      .map(({ data }) => new TextDecoder().decode(data));
+  const relayHeaders = (session: string, seq: number) => ({
+    [RelayHeader.subject]: `notifications.agent.${session}`,
+    [RelayHeader.streamSeq]: String(seq),
+    [RelayHeader.streamID]: TEST_STREAM_ID,
+    [RelayHeader.delivered]: "1",
+    [RelayHeader.storedAt]: new Date().toISOString(),
+  });
+
+  test("a heartbeat that finds the host on another session closes the left session's relay before the restore, so a left frame is not acked on the new session's ledger and comes to the left session again", async () => {
+    const left = "ses_relay_left";
+    const moved = "ses_relay_moved_to";
+    const eventID = "evt-left-relay-frame";
+    const hosts = await relayHosts("reconcile-closes-left-relay", left);
+    const frame = JSON.stringify({
+      event_id: eventID,
+      source: "agent",
+      source_event_id: "source-left-relay-frame",
+      source_session: "ses_peer",
+      topic: `notifications.agent.${left}`,
+      dedupe_key: "agent.ses_peer.left-relay-frame",
+      issued_at: 1,
+      payload_summary: "a frame for the left session",
+      trace_id: "trace-left-relay-frame",
+    });
+    hosts.movedEntries.push({
+      type: "custom",
+      id: "moved-delivered",
+      customType: REPLAY_DELIVERED_ENTRY,
+      data: { event_id: eventID, at: Date.now() },
+    });
+    const leftRelay = natsState.controls.get(deliverSubject(left));
+    if (leftRelay === undefined) throw new Error("the left session's relay was not subscribed");
+    const inbox = "_INBOX.left-relay-frame";
+    try {
+      hosts.moveTo(moved);
+      hosts.afterLoadedRead(() => leftRelay.push(frame, inbox, relayHeaders(left, 7)));
+      hosts.beat();
+      await settled("the moved-to session's history load", hosts.loadAsked);
+      hosts.releaseLoad();
+      await until("the moved-to session's registration", () => hosts.registered.includes(moved));
+      await settle();
+      expect(relayAnswers(inbox)).toEqual([]);
+
+      hosts.moveTo(left);
+      await hosts.fixture.handlers.get("session_switch")?.({ reason: "resume" }, hosts.context);
+      const again = await until("the left session's relay again", () => {
+        const relay = natsState.controls.get(deliverSubject(left));
+        return relay !== leftRelay && relay?.active() === true && relay;
+      });
+      again.push(frame, `${inbox}.again`, relayHeaders(left, 7));
+      const shown = () =>
+        hosts.fixture.deliveries.filter(({ content }) =>
+          content.includes("a frame for the left session")
+        );
+      await until("the redelivered frame's card in the left session", () => shown().length > 0);
+      expect(shown()).toHaveLength(1);
+    } finally {
+      hosts.releaseLoad();
+      await hosts.fixture.handlers.get("session_shutdown")?.({}, hosts.context);
+    }
+  });
+
+  test("a heartbeat of the session its relay serves keeps that relay open", async () => {
+    const kept = "ses_relay_kept";
+    const hosts = await relayHosts("reconcile-keeps-own-relay", kept);
+    const relay = natsState.controls.get(deliverSubject(kept));
+    if (relay === undefined) throw new Error("the session's relay was not subscribed");
+    try {
+      hosts.beat();
+      await until(
+        "the heartbeat's registration, or its close of the relay",
+        () => hosts.registered.length === 2 || !relay.active()
+      );
+      await settle();
+      expect(relay.active()).toBe(true);
+      expect(natsState.controls.get(deliverSubject(kept))).toBe(relay);
+    } finally {
+      await hosts.fixture.handlers.get("session_shutdown")?.({}, hosts.context);
+    }
+  });
+
   test("claims ENVOY_SESSION_ROLE at every registration of the session ENVOY_SESSION_ROLE_SESSION names", async () => {
     const listener = sessionPodListener();
     const pod = await bootSessionPod("session-role", "ses_pod", listener, {

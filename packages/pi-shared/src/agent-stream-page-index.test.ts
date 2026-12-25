@@ -141,3 +141,45 @@ test("the page index goes with the watch: the first page after a viewer arms a l
   expect(await older(stream, before)).toEqual(page);
   expect(read.size).toBe(messages.length);
 });
+
+for (const answers of ["at once", "after a load"] as const) {
+  test(`a page whose read the host left in the settlement before the page resumes places no row and keeps no index, when the source answers ${answers}`, async () => {
+    const stream = publisher();
+    let read = new Set<object>();
+    const row = (timestamp: number) => countedRow(timestamp, () => read);
+    const messages = Array.from({ length: 50 }, (_, index) => row(index + 1));
+    let current = true;
+    let leaves = true;
+    const transcript: AgentStreamHistoryRead<AssistantMetadata, AssistantMessage> = {
+      messages,
+      current: () => current,
+      withMessageBodies: (use) => use(async (raw) => assistant(raw.timestamp, "a reply")),
+    };
+    const answered = () => {
+      if (leaves) {
+        leaves = false;
+        queueMicrotask(() => {
+          current = false;
+        });
+      }
+      return transcript;
+    };
+    const source = {
+      read: () => (answers === "at once" ? answered() : Promise.resolve().then(answered)),
+    };
+    stream.attachHistory(SESSION, source, () => true);
+    stream.restore([assistant(10_000, "live")]);
+    stream.noteViewer();
+    const before = stream.replay(SESSION).earlier;
+    if (typeof before !== "string") throw new Error("Expected an earlier cursor");
+
+    const left = await stream.history(SESSION, before);
+    expect(read.size).toBe(0);
+    expect(left).toBeUndefined();
+
+    current = true;
+    read = new Set();
+    expect((await older(stream, before)).frames.length).toBeGreaterThan(0);
+    expect(read.size).toBe(messages.length);
+  });
+}
