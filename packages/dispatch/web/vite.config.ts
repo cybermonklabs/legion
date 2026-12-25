@@ -150,6 +150,10 @@ export const importRumSDK = () => import(/* @vite-ignore */ url);`,
   },
 };
 
+const deliveryPage = fileURLToPath(
+  new URL("./src/features/delivery/DeliveryPage.tsx", import.meta.url)
+);
+
 export default defineConfig({
   root: "web",
   plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
@@ -173,7 +177,13 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: "hidden",
-    rollupOptions: { output: sourceMapOutput },
+    rollupOptions: {
+      output: {
+        ...sourceMapOutput,
+        onlyExplicitManualChunks: true,
+        manualChunks: (id) => (id === deliveryPage ? "DeliveryPage" : undefined),
+      },
+    },
     chunkSizeWarningLimit: 600,
     emptyOutDir: true,
   },
