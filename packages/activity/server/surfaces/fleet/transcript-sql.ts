@@ -42,7 +42,6 @@ export const memberRow = z.strictObject({
   startedAt: time,
   endedAt: time.nullable(),
   batch: count,
-  inWindow: flag,
   capped: flag,
   changed: flag,
 });
@@ -120,9 +119,10 @@ FROM (
   GROUP BY host, session_id
 ) WHERE m.6 < ${upper}`;
 
-// The walk follows every recorded child, also through members that ended before the window, so a
-// descendant inside the window is not lost under an older one. With {since} set, a member changed
-// when a batch that touched or reset it committed at or after {since}; without it, every member did.
+// The walk follows every recorded child with no window bound: a session's newest row can end long
+// before its newest records, so its end time does not say whether it was active in the window.
+// With {since} set, a member changed when a batch that touched or reset it committed at or after
+// {since}; without it, every member did.
 const treeCte = `committed AS (${committed}), edges AS (
   SELECT session_id, parent_session AS parent FROM transcripts.sessions
   WHERE notEmpty(ifNull(parent_session, '')) AND started_at < ${upper} AND ${isCommitted}
@@ -162,7 +162,6 @@ SELECT toString(l.host) AS host, l.session_id AS id, p.root AS root, l.m.1 AS ti
   nullIf(l.m.2, '') AS parentId, toUnixTimestamp64Milli(assumeNotNull(l.m.3)) AS startedAt,
   toUnixTimestamp64Milli(if(l.m.4 < ${upper}, l.m.4, NULL)) AS endedAt,
   greatest(l.m.5, ifNull(x.reset_batch, 0)) AS batch,
-  coalesce(l.m.4, l.m.3) >= ${lower} AS inWindow,
   p.depth >= ${maxTreeDepth} AS capped,
   ({since:Int64} = 0 OR (toString(l.host), l.session_id) IN (SELECT host, session_id FROM changed)) AS changed
 FROM latest AS l INNER JOIN placed AS p ON p.session_id = l.session_id
