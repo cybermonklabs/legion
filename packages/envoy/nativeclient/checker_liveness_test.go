@@ -772,3 +772,28 @@ func (r *rig) pairCheck(id, stream string, seq, last uint64) nativeclient.TailAn
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: seq, TailAt: r.now, Registration: tailRegistrationOf(native.ContextRetirementPair{Seq: 6, Stream: registrationStream}, stream, r.now)},
 	}}
 }
+
+// A context a scope change stops keeps no receipt answered input_claimed: it counts such a receipt
+// as refused and drops it, so that it can hand the mailbox over. Receipt 11, answered input_claimed
+// and sent again, is in flight when the scope change stops its context, which breaks no rule; a
+// machine that then keeps it as answered input_claimed breaks the rule. Catches: a checker that
+// sees no claimed receipt in a context a scope change stops, so a machine that never hands such a
+// mailbox over passes.
+func TestTheInvariantCheckerFindsAClaimedReceiptInAContextAScopeChangeStops(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	failures := recordFailures(r.rig)
+	r.items = []stored{roleCopy(11, 10)}
+	s11 := r.wantReceipt(r.connect(), 11)
+	r.wantReceipt(r.fireRole(nativeclient.TimerReceipt, r.armedAt(r.answer(s11, refused(11, native.ReceiptRefusalInputClaimed)), nativeclient.TimerReceipt)), 11)
+	r.step(nativeclient.ChangeScope{Now: r.now, From: r.ctx, To: nativeclient.ContextConfig{
+		ID: r.sibling, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic},
+	}})
+	if v := r.roleView(); v.Pending != 11 {
+		t.Fatalf("precondition: role view %+v, want receipt 11 pending in the context the scope change stops", v)
+	}
+	wantNoFailure(t, failures())
+	nativeclient.ClaimRoleReceipts(r.m, r.ctx)
+	r.inv.live()
+	wantFailure(t, failures(), "keeps a receipt answered input_claimed in a context a scope change stops")
+}

@@ -54,9 +54,10 @@ import (
 //     answer.
 //   - Each handled copy queues its receipt; the receipts go in stored order, one at a time. A
 //     success completes the pending receipt, a retry sends it again after its interval, and no
-//     answer within Periods.RoleAnswer, or a lost connection, leaves its result unknown until a
-//     lease read decides: this session at the same pair sends it again, anything else ends the
-//     pair with every receipt it holds, as a refusal that ends the hold does.
+//     answer within Periods.RoleAnswer, or a lost connection while the receipt holds no
+//     input_claimed answer, leaves its result unknown until a lease read decides: this session at
+//     the same pair sends it again, anything else ends the pair with every receipt it holds, as a
+//     refusal that ends the hold does.
 //   - A copy the host must never see, a family copy of the daemon's agent-input family (which a
 //     role mailbox never holds by right), one whose body is no envelope, or one whose source the
 //     publisher-source table refuses on the send endpoint's subject the role service wrote as its
@@ -70,12 +71,14 @@ import (
 //     handled receipt's success passes its copy, or until a refusal of it that passes the copy.
 //   - A receipt's refusal acts by its reason. other_holder and other_pair
 //     (native.ReceiptRefusalEndsHold) end the pair with every receipt it holds. input_claimed
-//     keeps the receipt pending and sends it again Periods.Retry after each such answer, and
-//     counts each answer with the copy's age from its stored time, which the receipt keeps; the
-//     copy is not passed, so nothing past a refused copy goes to the host, and a handled copy's
-//     later copies go to the host while their receipts wait behind it. not_owed, or a reason the
-//     library does not know, ends that receipt alone and counts it, and the mailbox goes on: a
-//     refused copy whose refusal receipt is refused so passes with no host call.
+//     keeps the receipt pending and sends it again Periods.Retry after each such answer, a lost
+//     connection between them included, or at the reconnect once that period ended while the
+//     connection was down, and counts each answer with the copy's age from its stored time, which
+//     the receipt keeps; the copy is not passed, so nothing past a refused copy goes to the host,
+//     and a handled copy's later copies go to the host while their receipts wait behind it.
+//     not_owed, or a reason the library does not know, ends that receipt alone and counts it, and
+//     the mailbox goes on: a refused copy whose refusal receipt is refused so passes with no host
+//     call.
 //   - A new epoch inherits no receipt and reads each mailbox again from the position its lease
 //     names; a new stream identity is shown as a stream_replaced gap, voids the recorded
 //     descriptors, which are digests of the old identity, and reads the mailbox again from its
@@ -196,11 +199,12 @@ const (
 	receiptSent receiptState = iota
 	// receiptRetry has a retry answer: the same receipt goes again at its timer.
 	receiptRetry
-	// receiptUnknown has no answer within Periods.RoleAnswer, or lost its connection: a lease
-	// read decides it.
+	// receiptUnknown has no answer within Periods.RoleAnswer, or lost its connection while it held
+	// no input_claimed answer: a lease read decides it.
 	receiptUnknown
 	// receiptClaimed has an input_claimed answer: the same receipt goes again at its timer,
-	// Periods.Retry after that answer.
+	// Periods.Retry after that answer, or at the reconnect once the timer fired while the
+	// connection was down. A lost connection keeps the answer and the timer.
 	receiptClaimed
 )
 
@@ -1271,8 +1275,9 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 
 // rolesDisconnected drops what went with the connection: each mailbox's buffered frames, which stay
 // stored, so its next read goes on past them, and its read, and the pending receipt's answer, whose
-// result is now unknown, and the lease read in flight. The item with the host goes on, and so does
-// a refused copy with its refusal receipt.
+// result is now unknown, unless the receipt holds an input_claimed answer, which it keeps with its
+// retry timer, and the lease read in flight. The item with the host goes on, and so does a refused
+// copy with its refusal receipt.
 func (m *Machine) rolesDisconnected(c *contextState) {
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
@@ -1284,7 +1289,7 @@ func (m *Machine) rolesDisconnected(c *contextState) {
 			}
 			mb.clear()
 			m.endRoleRead(c, mb)
-			if rc := mb.receipt; rc != nil {
+			if rc := mb.receipt; rc != nil && rc.state != receiptClaimed {
 				rc.state = receiptUnknown
 				m.disarmTimer(mb.timer(c, TimerReceipt))
 			}
@@ -1294,12 +1299,20 @@ func (m *Machine) rolesDisconnected(c *contextState) {
 	}
 }
 
-// rolesReconnected reads the lease for each receipt whose result the lost connection left unknown.
+// rolesReconnected reads the lease for each receipt whose result the lost connection left unknown,
+// and sends each receipt answered input_claimed whose retry timer fired while the connection was
+// down.
 func (m *Machine) rolesReconnected(c *contextState, now time.Time) {
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
-			if rc := mb.receipt; rc != nil && rc.state == receiptUnknown {
+			switch rc := mb.receipt; {
+			case rc == nil:
+			case rc.state == receiptUnknown:
 				m.readLease(c, mb, now)
+			case rc.state == receiptClaimed:
+				if _, armed := m.armed[mb.timer(c, TimerReceipt)]; !armed {
+					m.sendReceipt(c, mb, now)
+				}
 			}
 		}
 	}
@@ -1327,7 +1340,7 @@ func (m *Machine) roleTimerFired(c *contextState, now time.Time, t Timer) {
 			// No answer: the result is unknown, and a lease read decides it.
 			r.state = receiptUnknown
 			m.readLease(c, mb, now)
-		case r.state == receiptRetry || r.state == receiptClaimed:
+		case (r.state == receiptRetry || r.state == receiptClaimed) && c.subscribed:
 			m.sendReceipt(c, mb, now)
 		}
 	case TimerLease:

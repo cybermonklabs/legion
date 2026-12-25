@@ -177,6 +177,19 @@ func DropRoleReceipts(m *Machine, cid string) {
 	}
 }
 
+// ClaimRoleReceipts marks the pending receipt of each of context cid's role mailboxes answered
+// input_claimed, in memory alone: it stands for a machine that keeps such a receipt in a context a
+// scope change stops.
+func ClaimRoleReceipts(m *Machine, cid string) {
+	for _, r := range m.contexts[cid].roles {
+		for _, mb := range r.mailboxes {
+			if mb.receipt != nil {
+				mb.receipt.state = receiptClaimed
+			}
+		}
+	}
+}
+
 // HostLane is one lane of host calls a machine holds: a context's own (Mailbox "") or one of its
 // role mailboxes, a released one included.
 type HostLane struct {

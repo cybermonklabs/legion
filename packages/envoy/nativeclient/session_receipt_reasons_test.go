@@ -50,6 +50,17 @@ func refusedCopy(c storedRoleCopy) storedRoleCopy {
 	return c
 }
 
+// envelopeRefusalOf is the refusal a refusal receipt of c carries: envelope_refused, with the
+// envelope decoder's error for c's body as its detail.
+func envelopeRefusalOf(t *testing.T, c storedRoleCopy) *native.RoleReceiptRefusal {
+	t.Helper()
+	_, err := listenerwire.DecodeEnvelope(c.body)
+	if err == nil {
+		t.Fatalf("copy %d's body %q decodes as an envelope", c.seq, c.body)
+	}
+	return &native.RoleReceiptRefusal{Reason: nativeclient.CountEnvelopeRefused, Detail: err.Error()}
+}
+
 // hourOld is c stored one hour before the rig's start.
 func hourOld(c storedRoleCopy) storedRoleCopy {
 	c.at = t0.Add(-time.Hour)
@@ -63,8 +74,15 @@ type reasonsRig struct {
 }
 
 // startReasonsRig starts the rig with a as mailbox A's copies and copies 11 and 12 in mailbox B,
-// answers the context's tail and its own read, and serves the first role read of each mailbox.
+// answers the context's tail and its own read, and serves mailbox A's first role read. Mailbox B's
+// first read waits for its page, so a case decides when B's copies come (drainB).
 func startReasonsRig(t *testing.T, a ...storedRoleCopy) *reasonsRig {
+	t.Helper()
+	return startReasonsRigWith(t, nil, a...)
+}
+
+// startReasonsRigWith is startReasonsRig with configure's changes to the session's config.
+func startReasonsRigWith(t *testing.T, configure func(*nativeclient.SessionConfig), a ...storedRoleCopy) *reasonsRig {
 	t.Helper()
 	r := &reasonsRig{stored: map[string][]storedRoleCopy{}}
 	for _, c := range a {
@@ -78,11 +96,13 @@ func startReasonsRig(t *testing.T, a ...storedRoleCopy) *reasonsRig {
 	}
 	r.sessionRig = startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
 		cfg.Roles = []nativeclient.HeldRole{heldTriage(map[string]uint64{projectA: 10, projectB: 10})}
+		if configure != nil {
+			configure(cfg)
+		}
 	})
 	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 2)
 	r.read(r.requestOf(listenerwire.CatchupVerbCatchup, 1), 2)
 	r.serve(r.roleReadFor(r.ctx, projectA, 1))
-	r.serve(r.roleReadFor(r.ctx, projectB, 1))
 	return r
 }
 
@@ -176,11 +196,11 @@ func (r *reasonsRig) linkOf(cid string) *fakeLink {
 	return nil
 }
 
-// push stores c in mailbox A and puts its live role frame on context cid's connection.
-func (r *reasonsRig) push(cid string, c storedRoleCopy) {
+// push stores c in project's mailbox and puts its live role frame on context cid's connection.
+func (r *reasonsRig) push(cid, project string, c storedRoleCopy) {
 	r.t.Helper()
-	c.project = projectA
-	r.stored[projectA] = append(r.stored[projectA], c)
+	c.project = project
+	r.stored[project] = append(r.stored[project], c)
 	r.put(r.linkOf(cid), r.roleFrame(cid, c, "", 0))
 }
 
@@ -334,10 +354,11 @@ func (r *reasonsRig) waitView(cid, project, what string, holds func(nativeclient
 	})
 }
 
-// drainB lets mailbox B's copies reach the host and B's receipts succeed, and serves B's next page,
-// which brings no frame.
+// drainB serves mailbox B's first page, lets B's copies 11 and 12 reach the host and B's receipts
+// succeed, and serves B's next page, which brings no frame.
 func (r *reasonsRig) drainB() {
 	r.t.Helper()
+	r.serve(r.roleReadFor(r.ctx, projectB, 1))
 	for _, seq := range []uint64{11, 12} {
 		r.hostCopy(projectB, seq)
 		r.answerText(r.receiptFor(r.ctx, projectB, seq, 1), success(seq, seq))
@@ -392,8 +413,75 @@ func (r *reasonsRig) claimEachSend(first sentReceipt, at time.Time, each func(n 
 	}
 }
 
-// passesTheRefusedCopy is cases 1 and 2: mailbox A's first copy is refused, and its refusal receipt
-// is refused for reason, which ends no hold.
+// claimFirst answers mailbox A's first send of receipt seq input_claimed, waits for its count and
+// for its retry to be armed, and returns that send.
+func (r *reasonsRig) claimFirst(seq uint64) sentReceipt {
+	r.t.Helper()
+	first := r.receiptFor(r.ctx, projectA, seq, 1)
+	r.answerText(first, refused(seq, native.ReceiptRefusalInputClaimed))
+	r.countOf(nativeclient.CountInputClaimed, 1)
+	r.clock.AwaitArmedAt(r.t, fmt.Sprintf("receipt %d's send after its retry period", seq), r.clock.Now().Add(sessionPeriods.Retry))
+	return first
+}
+
+// changeScope moves the session to the context of scope-n, which holds role triage at (1, 7) with
+// mailbox A at 10 and mailbox B at 12, and answers its tail and its registration; it returns the
+// new context.
+func (r *reasonsRig) changeScope() string {
+	r.t.Helper()
+	n, err := r.s.ChangeScope(testwait.Context(r.t), native.TokenAnswer{Scope: "scope-n", Projects: []string{projectA, projectB}}, []string{originTopic})
+	if err != nil {
+		r.t.Fatalf("ChangeScope: %v", err)
+	}
+	if err := r.s.HoldRole(testwait.Context(r.t), n, reasonsRole, triageClaim(map[string]uint64{projectA: 10, projectB: 12})); err != nil {
+		r.t.Fatalf("HoldRole in the new context: %v", err)
+	}
+	r.answerTail(r.publishedOn(verbSubject(r.t, listenerwire.CatchupVerbTail, n), 1), 2)
+	reg := r.publishedOn(verbSubject(r.t, listenerwire.CatchupVerbRegister, n), 1)
+	answerOn(r.sessionRig, reg, listenerwire.CatchupRegisterResult{Commit: commitOf(r.registerRequest(reg), registrationSeq, 3, t0), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
+	return n
+}
+
+// redial moves the clock wait, the session's reconnect period, past the loss of context cid's
+// connection, with the clock where it stood at the loss, and returns the tail request of the
+// connection the session dials then, once the session has taken that connection's subscription.
+func (r *reasonsRig) redial(cid string, wait time.Duration) published {
+	r.t.Helper()
+	dialled := len(r.links.all())
+	r.clock.AwaitArmedAt(r.t, "the reconnect of context "+cid, r.clock.Now().Add(wait))
+	r.clock.Advance(wait)
+	subject := verbSubject(r.t, listenerwire.CatchupVerbTail, cid)
+	tail := awaitRecorded(r.t, "the tail request on context "+cid+"'s next connection", r.published, func(all []published) (published, bool) {
+		links := r.links.all()
+		for _, p := range all {
+			if p.msg.Subject == subject && slices.Contains(links[dialled:], p.link) {
+				return p, true
+			}
+		}
+		return published{}, false
+	})
+	r.settle()
+	return tail
+}
+
+// leaseReadsBy is how many lease reads context cid published so far.
+func (r *reasonsRig) leaseReadsBy(cid string) int {
+	r.t.Helper()
+	subject, err := native.RoleSessionSubject(native.RoleSessionVerbRead, session, cid)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	n := 0
+	for _, p := range r.published.all() {
+		if p.msg.Subject == subject {
+			n++
+		}
+	}
+	return n
+}
+
+// passesTheRefusedCopy refuses mailbox A's first copy and has its refusal receipt refused for
+// reason, which ends no hold.
 func passesTheRefusedCopy(t *testing.T, reason string) {
 	t.Helper()
 	r := startReasonsRig(t, refusedCopy(roleCopyAt(t, 11)), roleCopyAt(t, 12))
@@ -425,29 +513,27 @@ func passesTheRefusedCopy(t *testing.T, reason string) {
 	}
 }
 
-// go-v-receipt-reasons-hold, case 1: mailbox A's first copy is refused (its body is no envelope)
-// and its refusal receipt is answered not_owed. The library passes that copy with no host call and
-// sends no further receipt for it, counts it with its reason, keeps its hold, gives A's second copy
-// to the host and sends that receipt, which succeeds. Catches: a library that ends its hold on
-// not_owed, keeps the refused copy as A's item, so A's second copy never reaches the host, or sends
-// the refused receipt again.
+// Mailbox A's first copy is refused (its body is no envelope) and its refusal receipt is answered
+// not_owed. The library passes that copy with no host call and sends no further receipt for it,
+// counts it with its reason, keeps its hold, gives A's second copy to the host and sends that
+// receipt, which succeeds. Catches: a library that ends its hold on not_owed, keeps the refused copy
+// as A's item, so A's second copy never reaches the host, or sends the refused receipt again.
 func TestARefusalReceiptAnsweredNotOwedPassesItsCopyAndKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	passesTheRefusedCopy(t, native.ReceiptRefusalNotOwed)
 }
 
-// go-v-receipt-reasons-hold, case 2: case 1 with expired, a reason the library does not know.
-// Catches: a library that ends its hold on a word it does not know, or keeps the refused copy as
-// A's item.
+// A refusal receipt refused for expired, a reason the library does not know, passes its copy as
+// not_owed does. Catches: a library that ends its hold on a word it does not know, or keeps the
+// refused copy as A's item.
 func TestARefusalReceiptRefusedForAnUnknownWordPassesItsCopyAndKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	passesTheRefusedCopy(t, "expired")
 }
 
-// go-v-receipt-reasons-hold, case 3: mailbox A's first copy is handled and its receipt is answered
-// not_owed. The library sends that receipt no more, keeps its hold and sends the second copy's
-// receipt. Catches: a library that sends a receipt answered not_owed again, holds the receipts
-// behind it, or ends its hold.
+// Mailbox A's first copy is handled and its receipt is answered not_owed. The library sends that
+// receipt no more, keeps its hold and sends the second copy's receipt. Catches: a library that sends
+// a receipt answered not_owed again, holds the receipts behind it, or ends its hold.
 func TestAHandledReceiptAnsweredNotOwedGoesNoMore(t *testing.T) {
 	t.Parallel()
 	r := startReasonsRig(t, roleCopyAt(t, 11), roleCopyAt(t, 12))
@@ -470,24 +556,34 @@ func TestAHandledReceiptAnsweredNotOwedGoesNoMore(t *testing.T) {
 	}
 }
 
-// go-v-receipt-reasons-hold, case 4: mailbox A's first copy, stored one hour before the rig's
-// start, is refused, and its refusal receipt is answered input_claimed on each send while the test
-// moves the clock through five retry periods and then past Periods.RoleAnswer. The library keeps
-// its hold, sends the same refusal again after each retry period, never passes the copy or gives
-// A's second copy to the host, and gives one input_claimed count for each answer, whose age,
-// measured from the copy's stored time, grows with the clock, while mailbox B's copies reach the
-// host and B's receipts succeed. Catches: a library that ends its hold on input_claimed, passes the
-// copy at a retry period or once Periods.RoleAnswer has passed, counts the copy once, or measures
-// its age from its first refusal.
+// Mailbox A's first copy, stored one hour before the rig's start, is refused, and its refusal
+// receipt is answered input_claimed on each send while the test moves the clock through five retry
+// periods and then past Periods.RoleAnswer. The library keeps its hold, sends the same refusal again
+// after each retry period, never passes the copy or gives A's second copy to the host, and gives
+// one input_claimed count for each answer, whose age, measured from the copy's stored time, grows
+// with the clock. Mailbox B goes on meanwhile: its first page, held until A's first answer is
+// counted and its retry armed, brings copies 11 and 12, and its live copy 13 comes in the second
+// retry period; each reaches the host and each receipt succeeds while A's refusal receipt is
+// pending. Catches: a library that ends its hold on input_claimed, passes the copy at a retry period
+// or once Periods.RoleAnswer has passed, counts the copy once, measures its age from its first
+// refusal, or stops the role's other mailboxes while one mailbox's input is claimed.
 func TestARefusalReceiptAnsweredInputClaimedStaysPendingAndHoldsItsMailbox(t *testing.T) {
 	t.Parallel()
 	r := startReasonsRig(t, hourOld(refusedCopy(roleCopyAt(t, 11))), roleCopyAt(t, 12))
-	r.drainB()
 	first := r.receiptFor(r.ctx, projectA, 11, 1)
 	if first.req.Refusal == nil {
 		t.Fatalf("receipt %+v, want copy 11's refusal receipt", first.req)
 	}
-	n := r.claimEachSend(first, t0.Add(-time.Hour), func(int) {
+	n := r.claimEachSend(first, t0.Add(-time.Hour), func(n int) {
+		switch n {
+		case 1:
+			r.drainB()
+		case 2:
+			r.push(r.ctx, projectB, roleCopyAt(t, 13))
+			r.hostCopy(projectB, 13)
+			r.answerText(r.receiptFor(r.ctx, projectB, 13, 1), success(13, 13))
+			r.waitView(r.ctx, projectB, "mailbox B's receipt 13 to succeed", func(v nativeclient.RoleView) bool { return v.Committed == 13 && v.Pending == 0 })
+		}
 		if v := r.roleView(r.ctx, projectA); v.Ended || v.Pending != 11 || v.Passed != 10 || v.Committed != 10 {
 			t.Fatalf("role view %+v, want the hold kept with the refusal receipt of 11 pending and nothing passed", v)
 		}
@@ -503,16 +599,17 @@ func TestARefusalReceiptAnsweredInputClaimedStaysPendingAndHoldsItsMailbox(t *te
 	if got := r.countsOf(nativeclient.CountInputClaimed); got != n {
 		t.Fatalf("%d input_claimed counts after %d answers, want one for each", got, n)
 	}
-	if v := r.roleView(r.ctx, projectB); v.Ended || v.Committed != 12 || !slices.Equal(r.hostSeqs(projectB), []uint64{11, 12}) {
-		t.Fatalf("mailbox B's view %+v with host copies %v, want B's copies 11 and 12 handled and committed", v, r.hostSeqs(projectB))
+	if v := r.roleView(r.ctx, projectB); v.Ended || v.Committed != 13 || !slices.Equal(r.hostSeqs(projectB), []uint64{11, 12, 13}) {
+		t.Fatalf("mailbox B's view %+v with host copies %v, want B's copies 11, 12 and 13 handled and committed", v, r.hostSeqs(projectB))
 	}
 }
 
-// endsTheHold is cases 5 and 6: mailbox A's first copy is handled, and its receipt is refused for
-// reason.
+// endsTheHold has mailbox A's first copy handled and its receipt refused for reason, while mailbox
+// B's copies are with the host or owe their receipts.
 func endsTheHold(t *testing.T, reason string) {
 	t.Helper()
 	r := startReasonsRig(t, roleCopyAt(t, 11), roleCopyAt(t, 12))
+	r.serve(r.roleReadFor(r.ctx, projectB, 1))
 	r.hostCopy(projectA, 11)
 	r.answerText(r.receiptFor(r.ctx, projectA, 11, 1), refused(11, reason))
 	if c := r.countOf(nativeclient.CountRoleEnded, 1); c.Detail != reason {
@@ -525,88 +622,115 @@ func endsTheHold(t *testing.T, reason string) {
 	}
 }
 
-// go-v-receipt-reasons-hold, case 5: a receipt answered other_holder ends the library's hold of the
-// role, as before. Catches: a library that keeps its hold on other_holder.
+// A role receipt refused other_holder ends the library's hold of the role. Catches: a library that
+// keeps its hold on other_holder.
 func TestARoleReceiptRefusedOtherHolderEndsTheHold(t *testing.T) {
 	t.Parallel()
 	endsTheHold(t, native.ReceiptRefusalOtherHolder)
 }
 
-// go-v-receipt-reasons-hold, case 6: a receipt answered other_pair ends the library's hold of the
-// role, as before. Catches: a library that keeps its hold on other_pair.
+// A role receipt refused other_pair ends the library's hold of the role. Catches: a library that
+// keeps its hold on other_pair.
 func TestARoleReceiptRefusedOtherPairEndsTheHold(t *testing.T) {
 	t.Parallel()
 	endsTheHold(t, native.ReceiptRefusalOtherPair)
 }
 
-// go-v-receipt-reasons-hold, case 7: case 4's refusal receipt, answered input_claimed, is still
-// pending when a scope change moves mailbox A to a new context. The old context counts it as
-// refused: it sends that refusal no more, hands A over and retires, and the new context's read
-// meets the copy again and sends its refusal. Catches: a library that keeps case 7's refusal as
-// owed, which never hands A over, so its old context never retires.
+// A receipt answered input_claimed, a refused copy's refusal receipt or a handled copy's receipt,
+// counts as refused at a scope change that moves mailbox A to a new context, whether the answer
+// came before the change or comes after it, to a send of the receipt still in flight at the
+// change. Mailbox B's first page waits until A's first answer is counted and its retry armed, and
+// B's copies reach the host and their receipts succeed before the change. The old context sends
+// that receipt no more, hands A over and retires, and the new context's read meets the copy again:
+// it sends the same refusal receipt, or gives the handled copy to the host again and sends its
+// receipt. Catches: a library that keeps the receipt owed in a context the change stops, at the
+// change or at an answer after it, so the old context never hands A over and never retires, that
+// counts only a refusal receipt as refused at the change, or that stops mailbox B while A's input
+// is claimed.
 func TestAnInputClaimedRefusalReceiptCountsAsRefusedAtAScopeChange(t *testing.T) {
 	t.Parallel()
-	r := startReasonsRig(t, hourOld(refusedCopy(roleCopyAt(t, 11))), roleCopyAt(t, 12))
-	r.drainB()
-	r.answerText(r.receiptFor(r.ctx, projectA, 11, 1), refused(11, native.ReceiptRefusalInputClaimed))
-	r.countOf(nativeclient.CountInputClaimed, 1)
-	old := r.link()
-	n, err := r.s.ChangeScope(testwait.Context(t), native.TokenAnswer{Scope: "scope-n", Projects: []string{projectA, projectB}}, []string{originTopic})
-	if err != nil {
-		t.Fatalf("ChangeScope: %v", err)
-	}
-	if err := r.s.HoldRole(testwait.Context(t), n, reasonsRole, triageClaim(map[string]uint64{projectA: 10, projectB: 12})); err != nil {
-		t.Fatalf("HoldRole in the new context: %v", err)
-	}
-	r.answerTail(r.publishedOn(verbSubject(t, listenerwire.CatchupVerbTail, n), 1), 2)
-	reg := r.publishedOn(verbSubject(t, listenerwire.CatchupVerbRegister, n), 1)
-	answerOn(r.sessionRig, reg, listenerwire.CatchupRegisterResult{Commit: commitOf(r.registerRequest(reg), registrationSeq, 3, t0), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: t0}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
-	for range 3 {
-		r.clock.Advance(sessionPeriods.Retry)
-	}
-	r.settle()
-	if got := r.receiptsFor(r.ctx, projectA, 11); got != 1 {
-		t.Fatalf("the old context sent copy 11's refusal receipt %d times, want once: the scope change stops it", got)
-	}
-	retire := r.requestOf(listenerwire.CatchupVerbRetire, 1)
-	answerOn(r.sessionRig, retire, *retiredBy(r.retireRequest(retire)), native.EncodeContextCommitAnswer)
-	testwait.Until(t, "the old context's connection to close", func() (bool, bool) { return old.isClosed(), old.isClosed() })
-	read := r.roleReadFor(n, projectA, 1)
-	if read.req.Position != 10 {
-		t.Fatalf("the new context reads mailbox A from %d, want 10, the claim's handled position", read.req.Position)
-	}
-	r.serve(read)
-	s := r.receiptFor(n, projectA, 11, 1)
-	if want := (native.RoleReceiptRequest{Role: reasonsRole, Project: projectA, ReceiptSeq: 11, HolderGeneration: 1, HolderEpoch: 7, Refusal: s.req.Refusal}); s.req.Refusal == nil || s.req.Refusal.Reason != nativeclient.CountEnvelopeRefused || !s.req.Equal(want) {
-		t.Fatalf("the new context's receipt %+v (refusal %+v), want copy 11's refusal receipt", s.req, s.req.Refusal)
-	}
-	if got := r.hostSeqs(projectA); len(got) != 0 {
-		t.Fatalf("the host was given mailbox A's copies %v, want none", got)
+	for _, tc := range []struct {
+		name           string
+		handled, after bool
+	}{
+		{"a refused copy answered before the change", false, false},
+		{"a refused copy answered after the change", false, true},
+		{"a handled copy answered before the change", true, false},
+		{"a handled copy answered after the change", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			copy11 := hourOld(refusedCopy(roleCopyAt(t, 11)))
+			a := []storedRoleCopy{copy11, roleCopyAt(t, 12)}
+			want := native.RoleReceiptRequest{Role: reasonsRole, Project: projectA, ReceiptSeq: 11, HolderGeneration: 1, HolderEpoch: 7, Refusal: envelopeRefusalOf(t, copy11)}
+			var given []uint64
+			if tc.handled {
+				a, want.Refusal, given = []storedRoleCopy{hourOld(roleCopyAt(t, 11))}, nil, []uint64{11, 11}
+			}
+			r := startReasonsRig(t, a...)
+			r.claimFirst(11)
+			r.drainB()
+			sends := 1
+			if tc.after {
+				r.clock.Advance(sessionPeriods.Retry)
+				sends = 2
+			}
+			sent := r.receiptFor(r.ctx, projectA, 11, sends)
+			old := r.link()
+			n := r.changeScope()
+			if tc.after {
+				r.answerText(sent, refused(11, native.ReceiptRefusalInputClaimed))
+				r.countOf(nativeclient.CountInputClaimed, 2)
+			}
+			for range 3 {
+				r.clock.Advance(sessionPeriods.Retry)
+			}
+			r.settle()
+			if got := r.receiptsFor(r.ctx, projectA, 11); got != sends {
+				t.Fatalf("the old context sent copy 11's receipt %d times, want %d: an input_claimed answer in a context the scope change stops ends it", got, sends)
+			}
+			retire := r.requestOf(listenerwire.CatchupVerbRetire, 1)
+			answerOn(r.sessionRig, retire, *retiredBy(r.retireRequest(retire)), native.EncodeContextCommitAnswer)
+			testwait.Until(t, "the old context's connection to close", func() (bool, bool) { return old.isClosed(), old.isClosed() })
+			read := r.roleReadFor(n, projectA, 1)
+			if read.req.Position != 10 {
+				t.Fatalf("the new context reads mailbox A from %d, want 10, the claim's handled position", read.req.Position)
+			}
+			r.serve(read)
+			if s := r.receiptFor(n, projectA, 11, 1); !s.req.Equal(want) {
+				t.Fatalf("the new context's receipt %+v (refusal %+v), want %+v (refusal %+v)", s.req, s.req.Refusal, want, want.Refusal)
+			}
+			if got := r.hostSeqs(projectA); !slices.Equal(got, given) {
+				t.Fatalf("the host was given mailbox A's copies %v, want %v", got, given)
+			}
+		})
 	}
 }
 
-// go-v-receipt-reasons-hold, case 8: mailbox A's first copy, stored one hour before the rig's
-// start, is handled, and its receipt is answered input_claimed on each send while the test moves
-// the clock through five retry periods and then past Periods.RoleAnswer. The library keeps its
-// hold, sends that receipt again after each retry period, gives one input_claimed count for each
-// answer, whose age, measured from the copy's stored time, grows with the clock, gives A's second
-// copy, which arrives after the first answer, to the host while the first receipt is still pending,
-// and sends that copy's receipt only after the first receipt succeeds. Catches: a library that
-// drops the receipt at a retry period or once Periods.RoleAnswer has passed, ends its hold there,
-// counts the receipt once, measures its age from its first refusal, or holds A's second copy back
-// until the first receipt succeeds.
+// Mailbox A's first copy, stored one hour before the rig's start, is handled, and its receipt is
+// answered input_claimed on each send while the test moves the clock through five retry periods and
+// then past Periods.RoleAnswer. The library keeps its hold, sends that receipt again after each
+// retry period, gives one input_claimed count for each answer, whose age, measured from the copy's
+// stored time, grows with the clock, gives A's second copy, which arrives after the first answer,
+// to the host while the first receipt is still pending, and sends that copy's receipt only after
+// the first receipt succeeds. Mailbox B's first page waits until A's first answer is counted and its
+// retry armed; B's copies then reach the host and their receipts succeed while A's receipt is
+// pending. Catches: a library that drops the receipt at a retry period or once Periods.RoleAnswer
+// has passed, ends its hold there, counts the receipt once, measures its age from its first
+// refusal, holds A's second copy back until the first receipt succeeds, or stops the role's other
+// mailboxes while one mailbox's input is claimed.
 func TestAHandledReceiptAnsweredInputClaimedHoldsOnlyItsMailboxsLaterReceipts(t *testing.T) {
 	t.Parallel()
 	r := startReasonsRig(t, hourOld(roleCopyAt(t, 11)))
-	r.drainB()
 	r.hostCopy(projectA, 11)
 	first := r.receiptFor(r.ctx, projectA, 11, 1)
 	r.serve(r.roleReadFor(r.ctx, projectA, 2))
 	r.waitView(r.ctx, projectA, "mailbox A's read to end", func(v nativeclient.RoleView) bool { return !v.Reading })
 	n := r.claimEachSend(first, t0.Add(-time.Hour), func(n int) {
 		if n == 1 {
-			r.push(r.ctx, roleCopyAt(t, 12))
+			r.push(r.ctx, projectA, roleCopyAt(t, 12))
 			r.hostCopy(projectA, 12)
+			r.drainB()
 		}
 		v := r.roleView(r.ctx, projectA)
 		if v.Ended || v.Pending != 11 || v.Committed != 10 {
@@ -627,5 +751,95 @@ func TestAHandledReceiptAnsweredInputClaimedHoldsOnlyItsMailboxsLaterReceipts(t 
 	}
 	if got := r.hostSeqs(projectA); !slices.Equal(got, []uint64{11, 12}) {
 		t.Fatalf("the host was given mailbox A's copies %v, want 11 and 12 once each", got)
+	}
+	if v := r.roleView(r.ctx, projectB); v.Ended || v.Committed != 12 || !slices.Equal(r.hostSeqs(projectB), []uint64{11, 12}) {
+		t.Fatalf("mailbox B's view %+v with host copies %v, want B's copies 11 and 12 handled and committed", v, r.hostSeqs(projectB))
+	}
+}
+
+// A lost connection keeps a receipt's input_claimed answer and its retry deadline: the context reads
+// no lease for it on its next connection, as it does for a receipt whose answer the lost connection
+// took. A reconnect within the retry period sends nothing, and the same refusal receipt goes once
+// the period ends; a period that ends while the connection is down sends it at the reconnect.
+// Catches: a library that takes a lost connection as leaving the claimed receipt's result unknown,
+// so it reads the lease and sends the receipt again at the reconnect, or that sends the receipt
+// while the connection is down, where it goes nowhere.
+func TestAnInputClaimedReceiptKeepsItsClaimAcrossALostConnection(t *testing.T) {
+	t.Parallel()
+	// claimed starts the rig with the session's reconnect period reconnect, settles mailbox B, and
+	// answers mailbox A's refusal receipt input_claimed; it returns the rig and that send.
+	claimed := func(t *testing.T, reconnect time.Duration) (*reasonsRig, sentReceipt) {
+		t.Helper()
+		r := startReasonsRigWith(t, func(cfg *nativeclient.SessionConfig) { cfg.ReconnectPeriod = reconnect }, hourOld(refusedCopy(roleCopyAt(t, 11))), roleCopyAt(t, 12))
+		r.drainB()
+		return r, r.claimFirst(11)
+	}
+	t.Run("a reconnect within the retry period", func(t *testing.T) {
+		t.Parallel()
+		r, first := claimed(t, sessionPeriods.Retry/2)
+		due := r.clock.Now().Add(sessionPeriods.Retry)
+		r.linkOf(r.ctx).drop()
+		tail := r.redial(r.ctx, sessionPeriods.Retry/2)
+		if leases, sends := r.leaseReadsBy(r.ctx), r.receiptsFor(r.ctx, projectA, 11); leases != 0 || sends != 1 {
+			t.Fatalf("the reconnect within the retry period sent %d lease reads and copy 11's refusal receipt %d times, want no lease read and the one send before the loss", leases, sends)
+		}
+		r.answerTail(tail, 2)
+		r.clock.Set(due)
+		s := r.receiptFor(r.ctx, projectA, 11, 2)
+		if s.p.link != tail.link || !s.req.Equal(first.req) {
+			t.Fatalf("the send at the retry period's end is %+v, want the same request %+v on the new connection", s.req, first.req)
+		}
+		if got := r.leaseReadsBy(r.ctx); got != 0 {
+			t.Fatalf("the context sent %d lease reads, want none", got)
+		}
+	})
+	t.Run("a retry period that ends while the connection is down", func(t *testing.T) {
+		t.Parallel()
+		r, first := claimed(t, rigReconnect)
+		r.linkOf(r.ctx).drop()
+		tail := r.redial(r.ctx, rigReconnect)
+		sent := r.receiptsOf(r.published.all(), r.ctx, projectA, 11)
+		if leases := r.leaseReadsBy(r.ctx); leases != 0 || len(sent) != 2 {
+			t.Fatalf("the reconnect after the retry period ended sent %d lease reads and copy 11's refusal receipt %d times, want no lease read and two sends", leases, len(sent))
+		}
+		if s := sent[1]; s.p.link != tail.link || !s.req.Equal(first.req) {
+			t.Fatalf("the second send is %+v, want the same request %+v on the new connection", s.req, first.req)
+		}
+	})
+}
+
+// A lost connection keeps a receipt's input_claimed answer, so a scope change while the connection
+// is down counts that receipt as refused at once: the old context sends it no more and hands
+// mailbox A over, and the new context reads A before the old context connects again. On its next
+// connection the old context reads no lease and sends no receipt, and it retires; the new
+// context's read meets the copy again and sends its refusal. Catches: a library that takes a lost
+// connection as leaving the claimed receipt's result unknown, so the handover waits for the old
+// context's reconnect, its lease read and its resend.
+func TestAScopeChangeWhileTheConnectionIsDownCountsAnInputClaimedReceiptAsRefused(t *testing.T) {
+	t.Parallel()
+	copy11 := hourOld(refusedCopy(roleCopyAt(t, 11)))
+	r := startReasonsRig(t, copy11, roleCopyAt(t, 12))
+	r.drainB()
+	r.claimFirst(11)
+	r.linkOf(r.ctx).drop()
+	r.clock.AwaitArmedAt(t, "the old context's reconnect", r.clock.Now().Add(rigReconnect))
+	n := r.changeScope()
+	read := r.roleReadFor(n, projectA, 1)
+	if read.req.Position != 10 {
+		t.Fatalf("the new context reads mailbox A from %d, want 10, the claim's handled position", read.req.Position)
+	}
+	r.serve(read)
+	if s, want := r.receiptFor(n, projectA, 11, 1), (native.RoleReceiptRequest{Role: reasonsRole, Project: projectA, ReceiptSeq: 11, HolderGeneration: 1, HolderEpoch: 7, Refusal: envelopeRefusalOf(t, copy11)}); !s.req.Equal(want) {
+		t.Fatalf("the new context's receipt %+v (refusal %+v), want %+v (refusal %+v)", s.req, s.req.Refusal, want, want.Refusal)
+	}
+	r.answerTail(r.redial(r.ctx, rigReconnect), 2)
+	if leases, sends := r.leaseReadsBy(r.ctx), r.receiptsFor(r.ctx, projectA, 11); leases != 0 || sends != 1 {
+		t.Fatalf("the old context's reconnect sent %d lease reads and copy 11's refusal receipt %d times, want no lease read and the one send before the loss", leases, sends)
+	}
+	retire := r.requestOf(listenerwire.CatchupVerbRetire, 1)
+	answerOn(r.sessionRig, retire, *retiredBy(r.retireRequest(retire)), native.EncodeContextCommitAnswer)
+	testwait.Until(t, "the old context's connection to close", func() (bool, bool) { closed := r.linkOf(r.ctx).isClosed(); return closed, closed })
+	if got := r.hostSeqs(projectA); len(got) != 0 {
+		t.Fatalf("the host was given mailbox A's copies %v, want none", got)
 	}
 }
