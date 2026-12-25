@@ -4240,6 +4240,7 @@ type scaledCollection struct {
 	began      time.Time
 	reported   time.Time
 	judge      *scheduleJudge
+	rules      waitRecorder
 
 	mu         sync.Mutex
 	slowest    time.Duration
@@ -4319,6 +4320,7 @@ func (s *scaledCollection) start(name string, member int, config replicaConfig) 
 		}
 		return conditional(ctx, kind, subject, expected)
 	}
+	s.rules.watch(name, &config.hooks)
 	configure := config.configure
 	config.configure = func(c *catchup.Config) {
 		c.Settings.RequestTime, c.Settings.DrainLimit = s.c.requestTime(), s.c.drainLimit()
@@ -4536,8 +4538,9 @@ func (s *scaledCollection) clockHeld(span time.Duration) {
 }
 
 // report logs what the case measured, puts the run off its schedule when a request the case does
-// not hold reached its timeout, and fails it when a hold of the case's clock reached S: the
-// replicas' clock then stood more than S behind the servers'.
+// not hold reached its timeout, and fails it for each way a pass broke R7's rules on its landing
+// waits (waitRecorder.judge) and when a hold of the case's clock reached S: the replicas' clock then
+// stood more than S behind the servers'.
 func (s *scaledCollection) report() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4548,6 +4551,7 @@ func (s *scaledCollection) report() {
 	if len(s.reachedS) > 0 {
 		s.t.Errorf("the case's clock was held %v, each at or past S, %s", s.reachedS, s.c.skew)
 	}
+	s.rules.judge(s.t, s.c.landingWait)
 	s.t.Logf("scaled case at %s an hour, pass limit %s, request timeout %s, landing_wait %s, S %s: ran %s; longest pass %s; most requests in one pass %d; slowest request %s; %d requests reached the timeout, and the held one %v; collector waits %v; clock holds %v, longest %s; %s",
 		s.c.hour, passLimit(s.c.hour, s.c.shortest), s.c.requestTimeout, s.c.landingWait, s.c.skew, time.Since(s.began).Round(time.Millisecond), s.longest.Round(time.Millisecond), s.most, s.slowest.Round(time.Microsecond), len(s.timedOut), s.planted, s.waits, s.clockHolds, slices.Max(append([]time.Duration{0}, s.clockHolds...)), s.judge.verdict())
 }
