@@ -11,7 +11,7 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
-import { fetchPageAt, nextCursorOf } from "../../components/row-paging";
+import { queryContinuation } from "../../components/row-paging";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
@@ -133,9 +133,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       }),
     [events, issueState.last_read_seq, today]
   );
-  const cursor = nextCursorOf(log.data, query.getNextPageParam, String);
-  const cachedCursor = () =>
-    nextCursorOf(queryClient.getQueryData(query.queryKey), query.getNextPageParam, String);
+  const after = queryContinuation(queryClient, query, String, log);
 
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -157,11 +155,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   return (
     <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8">
       <RowWindow
-        after={{
-          cursor,
-          load: (asked) => fetchPageAt(asked, cachedCursor, () => log.fetchNextPage()),
-          query: log.fetchStatus,
-        }}
+        after={after}
         as="ol"
         estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
         gap={4}

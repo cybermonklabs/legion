@@ -61,7 +61,7 @@ const keptAtCc842b86: Rules<Kept> = {
       case "settled":
         if (next.inFlight === undefined) break;
         next = { ...next, inFlight: undefined };
-        latch = !event.ok;
+        latch = event.outcome === "failed";
         break;
     }
     if (
@@ -89,7 +89,9 @@ class Spec {
   refused = false;
   attempt = 0;
   inFlight: string | undefined;
+  inFlightByPress = false;
   pressed: string | undefined;
+  waiting = false;
   readonly asked = new Set<string>();
 
   shown(): Shown {
@@ -118,6 +120,7 @@ class Spec {
         this.cursor = event.cursor;
         this.drawn = event.drawn;
         this.query = event.query;
+        this.waiting = false;
         break;
       case "show-more":
         this.pressed = this.cursor;
@@ -129,8 +132,15 @@ class Spec {
         break;
       case "settled":
         this.inFlight = undefined;
-        this.pressed = undefined;
-        this.refused = !event.ok;
+        if (event.outcome === "skipped") {
+          this.asked.delete(`${this.attempt}:${event.cursor}`);
+          this.pressed = this.inFlightByPress ? event.cursor : undefined;
+          this.waiting = true;
+        } else {
+          this.pressed = undefined;
+          this.refused = event.outcome === "failed";
+        }
+        this.inFlightByPress = false;
         break;
     }
   }
@@ -138,9 +148,10 @@ class Spec {
   wants(): boolean {
     return (
       this.cursor !== undefined &&
-      this.drawn &&
+      (this.drawn || this.pressed === this.cursor) &&
       this.query === "idle" &&
       !this.refused &&
+      !this.waiting &&
       this.inFlight === undefined &&
       !this.asked.has(`${this.attempt}:${this.cursor}`)
     );
@@ -177,6 +188,7 @@ function judge<State>(rules: Rules<State>, events: readonly PagingEvent[]): Verd
       if (
         spec.query !== "idle" ||
         spec.inFlight !== undefined ||
+        spec.waiting ||
         (!spec.drawn && spec.pressed !== request)
       ) {
         return {
@@ -194,6 +206,7 @@ function judge<State>(rules: Rules<State>, events: readonly PagingEvent[]): Verd
       }
       spec.asked.add(`${spec.attempt}:${request}`);
       spec.inFlight = request;
+      spec.inFlightByPress = spec.pressed === request;
       spec.pressed = undefined;
     } else if (spec.wants()) {
       return {
@@ -246,7 +259,11 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
     if (spec.shown() === "more") offered.push({ type: "show-more" });
     if (spec.shown() === "failed") offered.push({ type: "retry" });
     if (spec.inFlight !== undefined) {
-      offered.push({ cursor: spec.inFlight, ok: random() < 0.5, type: "settled" });
+      offered.push({
+        cursor: spec.inFlight,
+        outcome: pick(["landed", "failed", "skipped"] as const),
+        type: "settled",
+      });
     }
     const event = pick(offered);
     events.push(event);
@@ -256,6 +273,7 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
     if (stepped.request !== undefined) {
       spec.asked.add(`${spec.attempt}:${stepped.request}`);
       spec.inFlight = stepped.request;
+      spec.inFlightByPress = spec.pressed === stepped.request;
       spec.pressed = undefined;
     }
   }
@@ -358,10 +376,10 @@ test("the model finds cc842b86's paging asking again after a refused page (I2), 
 test("the review's case: after a failed Retry the reducer asks for nothing until the next Retry", () => {
   const events: PagingEvent[] = [
     { cursor: "1", drawn: true, query: "idle", type: "observed" },
-    { cursor: "1", ok: false, type: "settled" },
+    { cursor: "1", outcome: "failed", type: "settled" },
     { cursor: "3", drawn: true, query: "idle", type: "observed" },
     { type: "retry" },
-    { cursor: "3", ok: false, type: "settled" },
+    { cursor: "3", outcome: "failed", type: "settled" },
     { cursor: "3", drawn: true, query: "idle", type: "observed" },
   ];
   let state = pagingStart(undefined);
@@ -375,4 +393,24 @@ test("the review's case: after a failed Retry the reducer asks for nothing until
   expect(judge(reducer, events)).toBeUndefined();
   const legacy = judge(keptAtCc842b86, events);
   expect(typeof legacy === "object" ? legacy.invariant : legacy).toBe("I2");
+});
+
+test("a load the live check skipped leaves its cursor askable at the next observation, where cc842b86 counted it as landed", () => {
+  const events: PagingEvent[] = [
+    { cursor: "1", drawn: true, query: "idle", type: "observed" },
+    { cursor: "1", outcome: "skipped", type: "settled" },
+    { cursor: "3", drawn: false, query: "idle", type: "observed" },
+    { cursor: "1", drawn: true, query: "idle", type: "observed" },
+  ];
+  let state = pagingStart(undefined);
+  const requests: string[] = [];
+  for (const event of events) {
+    const stepped = pagingStep(state, event);
+    state = stepped.state;
+    if (stepped.request !== undefined) requests.push(stepped.request);
+  }
+  expect(requests).toEqual(["1", "1"]);
+  expect(judge(reducer, events)).toBeUndefined();
+  const legacy = judge(keptAtCc842b86, events);
+  expect(typeof legacy === "object" ? legacy.invariant : legacy).toBe("I5");
 });

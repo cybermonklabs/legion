@@ -4,6 +4,23 @@ import type { ReactNode } from "react";
 
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { type Continuation, RowWindow, useWindowRow } from "./RowWindow";
+import type { PagingQuery } from "./row-paging";
+
+function fixed(
+  cursor: string | undefined,
+  query: PagingQuery,
+  load: (cursor: string) => void
+): Continuation {
+  return {
+    cursor,
+    live: { key: "fixed", read: () => ({ cursor, query }), subscribe: () => () => undefined },
+    load: async (asked) => {
+      load(asked);
+      return "landed";
+    },
+    query,
+  };
+}
 
 const ROW_PX = 20;
 
@@ -62,14 +79,8 @@ const rowsOf = (from: number, to: number) =>
 test("RowWindow requests a page once per cursor, and rows added above it ask for nothing", async () => {
   layOutRows(ROW_PX);
   const load: string[] = [];
-  const continuation = (cursor: string): Continuation => ({
-    cursor,
-    load: async () => {
-      load.push(cursor);
-      return true;
-    },
-    query: "idle",
-  });
+  const continuation = (cursor: string): Continuation =>
+    fixed(cursor, "idle", (asked) => load.push(asked));
   const view = render(<List after={continuation("c1")} rows={rowsOf(0, 10)} />);
   try {
     await afterFrameAndTasks();
@@ -93,17 +104,7 @@ test("RowWindow requests no page while its rows have no layout", async () => {
   layOutRows(0);
   const load: string[] = [];
   const view = render(
-    <List
-      after={{
-        cursor: "c1",
-        load: async () => {
-          load.push("c1");
-          return true;
-        },
-        query: "idle",
-      }}
-      rows={rowsOf(0, 10)}
-    />
+    <List after={fixed("c1", "idle", (asked) => load.push(asked))} rows={rowsOf(0, 10)} />
   );
   try {
     await afterFrameAndTasks();
@@ -117,14 +118,8 @@ test("RowWindow requests no page while its rows have no layout", async () => {
 test("RowWindow asks for no next page when the page that landed moved the end off the screen", async () => {
   layOutRows(ROW_PX);
   const load: string[] = [];
-  const continuation = (cursor: string): Continuation => ({
-    cursor,
-    load: async () => {
-      load.push(cursor);
-      return true;
-    },
-    query: "idle",
-  });
+  const continuation = (cursor: string): Continuation =>
+    fixed(cursor, "idle", (asked) => load.push(asked));
   const view = render(<List after={continuation("c1")} rows={rowsOf(0, 10)} />);
   try {
     await afterFrameAndTasks();
@@ -142,14 +137,8 @@ test("RowWindow asks for no next page when the page that landed moved the end of
 test("RowWindow loads nothing from a commit that draws the end while the query has paused", async () => {
   layOutRows(ROW_PX);
   const load: string[] = [];
-  const continuation = (query: "idle" | "paused"): Continuation => ({
-    cursor: "a",
-    load: async (cursor) => {
-      load.push(cursor);
-      return true;
-    },
-    query,
-  });
+  const continuation = (query: "idle" | "paused"): Continuation =>
+    fixed("a", query, (asked) => load.push(asked));
   const view = render(<List after={continuation("idle")} rows={rowsOf(0, 200)} />);
   try {
     await afterFrameAndTasks();
@@ -171,14 +160,8 @@ test("RowWindow loads nothing from a commit that draws the end while the query h
 test("RowWindow loads the new cursor once from a commit that draws the end while the cursor moves", async () => {
   layOutRows(ROW_PX);
   const load: string[] = [];
-  const continuation = (cursor: string): Continuation => ({
-    cursor,
-    load: async (asked) => {
-      load.push(asked);
-      return true;
-    },
-    query: "idle",
-  });
+  const continuation = (cursor: string): Continuation =>
+    fixed(cursor, "idle", (asked) => load.push(asked));
   const view = render(<List after={continuation("a")} rows={rowsOf(0, 200)} />);
   try {
     await afterFrameAndTasks();

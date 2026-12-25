@@ -1,6 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: the press below must come in the task a refetch starts in, before its notification reaches the window, and user-event presses across tasks
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -472,6 +473,151 @@ test("Load older fetches no page but the one the window asked for, while the dra
     act(() => {
       for (const callback of held.splice(0)) callback();
     });
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+function deferred<Value>(): {
+  readonly promise: Promise<Value>;
+  readonly resolve: (value: Value) => void;
+} {
+  let resolve: (value: Value) => void = () => undefined;
+  const promise = new Promise<Value>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+function holdNotifications(): { readonly release: () => void } {
+  const held: (() => void)[] = [];
+  notifyManager.setScheduler((callback) => {
+    held.push(callback);
+  });
+  return {
+    release: () => {
+      notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+      act(() => {
+        for (const callback of held.splice(0)) callback();
+      });
+    },
+  };
+}
+
+test("Load older waits for a background refetch the list has not drawn yet, then reads the older page once", async () => {
+  const user = userEvent.setup();
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const refetch = deferred<DispatchEvent[]>();
+  let headReads = 0;
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    if (options?.before !== undefined) return [message(0)];
+    headReads += 1;
+    return headReads === 1 ? firstPage : refetch.promise;
+  });
+  const olderReads = () =>
+    getIssueEvents.mock.calls
+      .map(([, options]) => options?.before)
+      .filter((before) => before !== undefined);
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
+  let notifications: { readonly release: () => void } | undefined;
+
+  try {
+    await screen.findByRole("button", { name: "Load older" });
+    notifications = holdNotifications();
+    void queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] });
+    await afterFrameAndTasks();
+    await user.click(screen.getByRole("button", { name: "Load older" }));
+    await afterFrameAndTasks();
+    expect(olderReads(), "Load older read while the refetch was still fetching").toEqual([]);
+
+    refetch.resolve(firstPage);
+    await waitFor(() => expect(olderReads()).toEqual([1]));
+    notifications.release();
+    notifications = undefined;
+    await afterFrameAndTasks();
+    expect(olderReads()).toEqual([1]);
+  } finally {
+    notifications?.release();
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("a refetch that settles back at the drawn cursor reads the older page, after the cache had run ahead of the list", async () => {
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.before === undefined ? firstPage : [message(0)]
+  );
+  const olderReads = () =>
+    getIssueEvents.mock.calls
+      .map(([, options]) => options?.before)
+      .filter((before) => before !== undefined);
+  const layout = installRowLayout();
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
+  let notifications: { readonly release: () => void } | undefined;
+
+  try {
+    const list = await screen.findByRole("list", { name: "Issue activity" });
+    await waitFor(() => expect(list.querySelector("[data-event-seq]")).not.toBeNull());
+    notifications = holdNotifications();
+    act(() => {
+      queryClient.setQueryData(["events", "CORE-1"], {
+        pageParams: [null],
+        pages: [Array.from({ length: 200 }, (_, index) => message(202 - index))],
+      });
+    });
+    act(() => scrollTo(LIST_TOP + firstPage.length * ROW_STEP));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+
+    await act(() => queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+    await waitFor(() =>
+      expect(olderReads(), "no older read after the refetch settled at the drawn cursor").toEqual([
+        1,
+      ])
+    );
+    notifications.release();
+    notifications = undefined;
+    await afterFrameAndTasks();
+    expect(olderReads()).toEqual([1]);
+  } finally {
+    notifications?.release();
+    view.unmount();
+    layout.restore();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("a Load older pressed in the same task a background refetch starts reads nothing until the refetch settles", async () => {
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const refetch = deferred<DispatchEvent[]>();
+  let headReads = 0;
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    if (options?.before !== undefined) return [message(0)];
+    headReads += 1;
+    return headReads === 1 ? firstPage : refetch.promise;
+  });
+  const olderReads = () =>
+    getIssueEvents.mock.calls
+      .map(([, options]) => options?.before)
+      .filter((before) => before !== undefined);
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
+
+  try {
+    const button = await screen.findByRole("button", { name: "Load older" });
+    act(() => {
+      void queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] });
+      fireEvent.click(button);
+    });
+    await afterFrameAndTasks();
+    expect(olderReads(), "Load older read while the refetch was still fetching").toEqual([]);
+
+    await act(async () => refetch.resolve(firstPage));
+    await waitFor(() => expect(olderReads()).toEqual([1]));
+  } finally {
     view.unmount();
     getIssueEvents.mockRestore();
   }

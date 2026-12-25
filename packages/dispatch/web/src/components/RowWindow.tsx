@@ -19,20 +19,16 @@ import { WINDOW_OVERSCAN } from "./DataTable";
 import { focusLost, focusOwnStop } from "./focus-place";
 import {
   type PagingEvent,
-  type PagingQuery,
   type PagingShown,
   pagingShown,
   pagingStart,
   pagingStep,
+  type QueryContinuation,
 } from "./row-paging";
 
 export const WINDOW_ROW_ATTRIBUTE = "data-window-row";
 
-export interface Continuation {
-  readonly cursor: string | undefined;
-  readonly query: PagingQuery;
-  readonly load: (cursor: string) => Promise<boolean | undefined>;
-}
+export type Continuation = QueryContinuation;
 
 export interface Paging {
   readonly shown: PagingShown;
@@ -151,33 +147,59 @@ export function useRowWindow({
   const readAhead = visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
   const paging = useRef(pagingStart(after?.cursor));
   const [, rerender] = useReducer((count: number) => count + 1, 0);
-  const load = useRef(after?.load);
-  load.current = after?.load;
+  const latest = useRef(after);
+  latest.current = after;
+  const committed = useRef<{ drawn: boolean; cursor: string | undefined }>({
+    cursor: undefined,
+    drawn: false,
+  });
   const send = useCallback(function send(event: PagingEvent): void {
     const before = paging.current;
     const stepped = pagingStep(before, event);
     paging.current = stepped.state;
     const { request } = stepped;
     if (request !== undefined) {
-      const read = load.current;
+      const read = latest.current?.load;
       if (read === undefined) {
-        send({ cursor: request, ok: false, type: "settled" });
+        send({ cursor: request, outcome: "failed", type: "settled" });
       } else {
         read(request).then(
-          (landed) => send({ cursor: request, ok: landed !== false, type: "settled" }),
-          () => send({ cursor: request, ok: false, type: "settled" })
+          (outcome) => send({ cursor: request, outcome, type: "settled" }),
+          () => send({ cursor: request, outcome: "failed", type: "settled" })
         );
       }
     }
     if (pagingShown(paging.current) !== pagingShown(before)) rerender();
   }, []);
+  const observe = useCallback(
+    function observe(): void {
+      const live = latest.current?.live.read();
+      if (live === undefined) return;
+      const drawn = committed.current.drawn && committed.current.cursor === live.cursor;
+      const seen = paging.current;
+      if (
+        !seen.waiting &&
+        drawn === seen.drawn &&
+        live.query === seen.query &&
+        live.cursor === seen.cursor
+      ) {
+        return;
+      }
+      send({ cursor: live.cursor, drawn, query: live.query, type: "observed" });
+    },
+    [send]
+  );
+  const liveKey = after?.live.key;
+  useEffect(() => {
+    if (liveKey === undefined) return;
+    return latest.current?.live.subscribe(() => queueMicrotask(observe));
+  }, [liveKey, observe]);
   useEffect(() => {
     if (after === undefined) return;
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
     const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
-    const seen = paging.current;
-    if (drawn === seen.drawn && after.query === seen.query && after.cursor === seen.cursor) return;
-    send({ cursor: after.cursor, drawn, query: after.query, type: "observed" });
+    committed.current = { cursor: after.cursor, drawn };
+    observe();
   });
 
   const items = virtualizer.getVirtualItems();
@@ -190,7 +212,10 @@ export function useRowWindow({
     measure: virtualizer.measureElement,
     mounted: items.map((item) => ({ index: item.index, key: keys[item.index] ?? "" })),
     paging: {
-      press: () => send({ type: paging.current.refused ? "retry" : "show-more" }),
+      press: () => {
+        if (committed.current.cursor !== paging.current.cursor) return;
+        send({ type: paging.current.refused ? "retry" : "show-more" });
+      },
       shown: pagingShown(paging.current),
     },
     paddingBottom: last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin),
