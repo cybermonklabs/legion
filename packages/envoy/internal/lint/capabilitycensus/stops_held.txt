@@ -15,6 +15,8 @@ atcall api.delegatedReplierRefusal	api.delegatedReplierRefusal 403 DELEGATION_ON
 atcall api.findWrittenNode	api.blockIndexOwed 409 BLOCK_INDEX_OWED	1
 atcall api.findWrittenNode	api.findWrittenNode 409 NODE_GONE	1
 atcall api.heldProjectKeyRefusal	api.heldProjectKeyRefusal 409 PROJECT_EXISTS	2
+atcall api.issueSequenceRefusal	api.issueSequenceRefusal 409 ISSUE_CHANGED	2
+atcall api.issueWriteFence.refuseForeignEvents	api.issueWriteFence.refuseForeignEvents 409 ISSUE_CHANGED	1
 atcall api.issuesOpenForResult	api.issuesOpenForResult 404 NOT_FOUND	2
 atcall api.lensKindNamed	api.lensKindNamed 400 INVALID_POINTER	1
 atcall api.nearCopyRefusal	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
