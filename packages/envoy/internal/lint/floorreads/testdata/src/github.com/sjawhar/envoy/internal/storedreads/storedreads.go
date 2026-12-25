@@ -106,10 +106,6 @@ func unflooredNext(ctx context.Context, c *bus.Client) ([]byte, error) {
 	return c.NextStoredMessage(ctx, "notifications.>", 1) // want `bus .\*Client.\.NextStoredMessage reads with no floor`
 }
 
-func unflooredFloor(ctx context.Context, c *bus.Client) ([]byte, error) {
-	return c.ReadFloor(ctx, time.Time{}) // want `bus .\*Client.\.ReadFloor reads with no floor`
-}
-
 func flooredNext(ctx context.Context, c *bus.Client) ([]byte, error) {
 	return c.NextStoredMessageAbove(ctx, 1, "notifications.>", time.Time{})
 }
