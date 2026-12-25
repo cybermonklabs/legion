@@ -46,7 +46,6 @@ func priorityIDRefusal(id string) string {
 	return ""
 }
 
-// refusePriorityTitle refuses a title longer than an issue title may be, counted as an issue
 func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) bool {
 	length := text.Units16(title)
 	if length <= contracts.IssueTitleMax {
@@ -198,8 +197,7 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 }
 
 type createPriorityInput struct {
-	ID string `json:"id"`
-	// contracts.IssueTitleMax UTF-16 units, as an issue title is (refusePriorityTitle).
+	ID          string       `json:"id"`
 	Title       string       `json:"title" required:"true"`
 	Description string       `json:"description"`
 	Owner       string       `json:"owner"`
@@ -621,7 +619,6 @@ func priorityActFrom(tuple prioritystore.Tuple, id string) displaymodel.Priority
 	return act
 }
 
-// refusePriorityWrite is the answer a store refusal gives a caller: an id no row carries and an
 func (s *server) refusePriorityWrite(w http.ResponseWriter, r *http.Request, id string, err error) {
 	switch {
 	case errors.Is(err, prioritystore.ErrNoPriority):
@@ -633,7 +630,6 @@ func (s *server) refusePriorityWrite(w http.ResponseWriter, r *http.Request, id 
 	}
 }
 
-// title refusePriorityTitle allows derives an id, and the title itself is written whole. The
 func priorityIDFromTitle(title string) string {
 	if !strings.ContainsFunc(title, func(character rune) bool {
 		return ('a' <= character && character <= 'z') ||

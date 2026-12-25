@@ -954,7 +954,6 @@ var listIssueRootMessagesQuery = `
 		order by created_at, id
 	`
 
-// answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok || refuseThreadPageAtCut(w, r) {

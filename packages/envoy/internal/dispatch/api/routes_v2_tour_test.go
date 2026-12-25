@@ -552,7 +552,6 @@ func refusalStaleFileUpload(owner string) func(*testing.T, *routeTour, tourReque
 	}
 }
 
-// form's {code, error, changed} (refuseStatusChangeKey).
 func refusalKeyedStatusChange(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.Body = map[string]any{"status": "in_progress", "dry_run": true}
 	request.As = tourCaller{}

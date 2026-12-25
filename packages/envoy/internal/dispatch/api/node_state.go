@@ -1,7 +1,5 @@
 package api
 
-// written (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of
-
 import (
 	"cmp"
 	"context"
@@ -231,7 +229,6 @@ func stateRefusal(target stateTarget, held, asked string) error {
 	return nil
 }
 
-// nothing is written either (refuseDeletedStandingDocument). The node's kind
 func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 	var input nodeStateInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -279,7 +276,6 @@ func maySettle(proving, author model.Actor) bool {
 	return proving.Credential.Holds(model.ScopePerson) || graphstore.SameAuthor(author, proving)
 }
 
-// is 410 ARTIFACT_DELETED, proposed or not (refuseDeletedStandingDocument); the block node of an
 func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {

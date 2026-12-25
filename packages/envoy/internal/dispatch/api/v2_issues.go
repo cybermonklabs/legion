@@ -100,7 +100,6 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,

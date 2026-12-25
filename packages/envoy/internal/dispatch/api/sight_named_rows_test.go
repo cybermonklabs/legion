@@ -707,7 +707,6 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	}
 }
 
-// withinProjectScope), while sightOutsider's token naming
 func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"

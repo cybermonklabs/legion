@@ -61,8 +61,6 @@ func (s *server) retractCheckResultAs(
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
 	person := s.callerHoldsScope(r, model.ScopePerson)
-	// (withinProjectScope, projectOfRetractedCheck), so a check of a private project that the
-	// takes the owner lock of the check's issue (refuseRetractionOfUncoveredCheck).
 	callerProject, _ := s.callerProject(r)
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -135,7 +133,6 @@ func (s *server) retractCheckResultAs(
 	return retraction, true
 }
 
-// refuseRetractionBy refuses every caller but the three a retraction belongs to:
 func (s *server) refuseRetractionBy(
 	ctx context.Context, q queryer, actor model.Actor, person bool, result retractedResult,
 ) error {
@@ -172,7 +169,6 @@ func claimingSession(ctx context.Context, q queryer, key string) (string, error)
 	return holder, nil
 }
 
-// (refuseRetractionOfUncoveredCheck). This read takes no row lock, so it leaves the transaction
 func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedResult, error) {
 	var result retractedResult
 	err := tx.QueryRow(ctx, `
@@ -189,8 +185,6 @@ func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedRe
 	return result, nil
 }
 
-// refuseRetractionOfUncoveredCheck asks again, in the transaction that appends a retraction to
-// does not name already (withinProjectScope, projectOfRetractedCheck), so this one refuses it
 func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue string) error {
 	if caller == "" {
 		return nil
@@ -205,7 +199,6 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, ch
 	return nil
 }
 
-// (scanProjectKey). withinProjectScope asks it of the retraction route beside the result's own
 func projectOfRetractedCheck(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'

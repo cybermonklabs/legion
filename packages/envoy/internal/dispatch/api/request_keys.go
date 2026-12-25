@@ -38,8 +38,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-//     for every other (refuseStatusChangeKey).
-
 const (
 	keyedAnswerKept   = 1 << 20
 	keyedBodyInMemory = 1 << 20
@@ -64,9 +62,8 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
-	// as every route does (refuseKeyed).
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread keyedReread
+	refuse  func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread  keyedReread
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
@@ -88,7 +85,6 @@ func (s *server) statusChangeKeyedRoute() keyedRoute {
 	return keyedRoute{replay: replayRecovered(s, s.replayStatusChange), resumes: true, refuse: s.refuseStatusChangeKey}
 }
 
-// refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one
 func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyedRoute, err error, recovery json.RawMessage) {
 	if route.refuse != nil {
 		route.refuse(w, r, err, recovery)
@@ -202,7 +198,6 @@ type resolvedCaller struct {
 	err   error
 }
 
-// one read of the caller the limited-token gate's three checks share (refuseLimitedToken):
 func resolvedCredential(ctx context.Context) *model.Credential {
 	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
 	if caller.err != nil {
@@ -211,7 +206,6 @@ func resolvedCredential(ctx context.Context) *model.Credential {
 	return caller.actor.Credential
 }
 
-// The read-only gate (refuseLimitedToken) and a results read (newComparisonReader) both read the
 func readOnlyCredential(ctx context.Context) *model.Credential {
 	if credential := resolvedCredential(ctx); credential != nil && credential.ReadOnly {
 		return credential
@@ -237,7 +231,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}
 		if refused, ok := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); ok {
-			// A request whose run withinGoingRun refused, left to its key: answered from the key
 			s.answerRefusedRun(w, r, mounted, wildcards, refused.login, refused.key, route)
 			return
 		}
@@ -478,8 +471,6 @@ func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern strin
 		digest.Write(length[:binary.PutUvarint(length[:], uint64(len(value)))])
 		io.WriteString(digest, value)
 	}
-	// none, is the key reused (spec R4), spelled as withinGoingRun admits it (goingRunNamed) where
-	// it names one, and as sent, its values joined, where it names none withinGoingRun admits. It
 	if runs := r.Header.Values(contracts.GoingRunHeader); len(runs) > 0 {
 		run, ok := goingRunNamed(runs)
 		if !ok {
@@ -735,7 +726,6 @@ func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 	return inFlight, nil
 }
 
-// this layer (withinGoingRun, refuseUploadToAClosedIssue) leaves a repeat to be answered as its
 func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -925,10 +915,6 @@ func (s *server) answerDrainedRepeat(
 	})
 }
 
-// answerRefusedRun answers a keyed request whose run withinGoingRun refused and left to this
-// alone (answerFromKeyAlone) and never by its handler, so no write is made for a run withinGoingRun
-// - released after a 5xx since withinGoingRun looked, its holder dead with nothing committed, on a
-// stops arriving are answered the run's refusal, as withinGoingRun answers a refused run whose key
 func (s *server) answerRefusedRun(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 ) {
@@ -937,7 +923,6 @@ func (s *server) answerRefusedRun(
 	})
 }
 
-// body past it is, in the route's shape (refuseKeyed). Either keeps the read's deadline for
 func (s *server) answerFromKeyAlone(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 	unanswered func(w http.ResponseWriter, stopped bool, freed json.RawMessage),

@@ -33,7 +33,6 @@ const (
 	priorityMemberChildrenCTE  = "CTE " + priorityMemberChildrenTerm
 )
 
-// passes (refuseParentTooDeep), so a descendant the cap cuts off is one no chain could have
 var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
 		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
 	), members_seed as (

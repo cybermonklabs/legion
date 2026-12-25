@@ -22,7 +22,6 @@ const issueRankText = "rank is {before, after}: the issues this one lands direct
 	"serves, that move is 409 RANK_CONTENDED, and so is any move whose place changed three times under it; neither " +
 	"changes anything."
 
-// refuseBoardRank answers a boardrank refusal with the code and the text the issue board's move
 func refuseBoardRank(err error) error {
 	switch {
 	case errors.Is(err, boardrank.ErrSelfNeighbour):

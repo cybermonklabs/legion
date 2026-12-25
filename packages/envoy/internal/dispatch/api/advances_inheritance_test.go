@@ -105,7 +105,6 @@ func TestAdvancesInheritance(t *testing.T) {
 		served.Key: {cutTheQueue + " own", shipTheDaemon + " inherited"},
 	})
 
-	// the deepest chain a write allows (refuseParentTooDeep), under a priority of its own.
 	chain := make([]string, 0, refs.IssueDepthCap+1)
 	for depth := range refs.IssueDepthCap + 1 {
 		body := map[string]any{

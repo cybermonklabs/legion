@@ -246,7 +246,6 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 
 const valuesPastTheCapProject = "DEEPV"
 
-// chain that deep (refuseParentTooDeep), so the rows go in as SQL, as a direct database write
 func seedValuesPastTheCap(t *testing.T, database *store.Store, priority string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -290,7 +289,6 @@ func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []
 	}
 }
 
-// refuseRepoPastTheCap holds the listing to refusing a chain its repository walk cannot finish, as
 func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace, mergeBase, generic *server, chain []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -325,7 +323,6 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 }
 
-// the priority, and `own=true` keeps it. No write builds a chain that deep (refuseParentTooDeep),
 func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) (deepest, parent string) {
 	t.Helper()
 	ctx := context.Background()
