@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"time"
 )
 
@@ -24,9 +25,14 @@ type Limits struct {
 // command last confirmed on it, nil until one has; and Intended, for each limit the largest a held
 // command recorded that it was about to set since, nil when none has. An intent whose write was cut
 // may have landed, so Intended stays until the next confirmed apply.
+//
+// MaxMsgSizeSince is the broker's time once the first `streams lower` that left the store under a
+// MaxMsgSize had completed, nil until one has: every message the store took with no such limit was
+// stored before it. It is set once, and each later hold copies it with the limits.
 type StoreLimits struct {
-	Applied  *Limits `json:"applied,omitempty"`
-	Intended *Limits `json:"intended,omitempty"`
+	Applied         *Limits    `json:"applied,omitempty"`
+	Intended        *Limits    `json:"intended,omitempty"`
+	MaxMsgSizeSince *time.Time `json:"max_msg_size_since,omitempty"`
 }
 
 // Last is, limit by limit, the larger of the applied limits and any intended after them: what the
@@ -86,25 +92,57 @@ func (c *Client) PreviousLimits(ctx context.Context, released Row) (map[string]S
 // IntendLimits records, under command's pending intent, the limits it is about to set on each store
 // of limits. A command records them before it sends the first update that sets one.
 func (c *Client) IntendLimits(ctx context.Context, holdID, command string, limits map[string]Limits) error {
-	return c.recordLimits(ctx, holdID, command, func(store string, was StoreLimits) StoreLimits {
+	return c.recordLimits(ctx, holdID, command, func(store string, was StoreLimits) (StoreLimits, error) {
 		intended := limits[store]
 		if was.Intended != nil {
 			intended = intended.larger(*was.Intended)
 		}
-		return StoreLimits{Applied: was.Applied, Intended: &intended}
+		was.Intended = &intended
+		return was, nil
 	}, limits)
 }
 
 // AppliedLimits records, under command's pending intent, the limits it confirmed on each store of
-// limits, which replace every earlier one of that store.
+// limits, which replace every earlier one of that store. `streams lower` calls it once the hub has
+// taken its updates, so the time it records for a first MaxMsgSize is after that limit stood.
 func (c *Client) AppliedLimits(ctx context.Context, holdID, command string, limits map[string]Limits) error {
-	return c.recordLimits(ctx, holdID, command, func(store string, _ StoreLimits) StoreLimits {
+	var now *time.Time
+	return c.recordLimits(ctx, holdID, command, func(store string, was StoreLimits) (StoreLimits, error) {
 		applied := limits[store]
-		return StoreLimits{Applied: &applied}
+		next := StoreLimits{Applied: &applied, MaxMsgSizeSince: was.MaxMsgSizeSince}
+		if command != commandStreamsLower || next.MaxMsgSizeSince != nil {
+			return next, nil
+		}
+		if now == nil {
+			read, err := c.brokerNow(ctx)
+			if err != nil {
+				return StoreLimits{}, fmt.Errorf("holdrecord: the broker's time of %s's first message size limit: %w", store, err)
+			}
+			now = &read
+		}
+		next.MaxMsgSizeSince = now
+		return next, nil
 	}, limits)
 }
 
-func (c *Client) recordLimits(ctx context.Context, holdID, command string, next func(store string, was StoreLimits) StoreLimits, limits map[string]Limits) error {
+// brokerNow is the broker's clock as its answer to a read of the hold row dates itself. An HTTP date
+// drops the fraction of its second, so it is the second after, never a time before the read.
+func (c *Client) brokerNow(ctx context.Context) (time.Time, error) {
+	status, header, data, err := c.exchange(ctx, http.MethodGet, holdPath, nil, nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if status/100 != 2 {
+		return time.Time{}, c.refusal(http.MethodGet, holdPath, status, header, data)
+	}
+	at, err := http.ParseTime(header.Get("Date"))
+	if err != nil {
+		return time.Time{}, errors.New("the broker's answer has no Date that is an HTTP date")
+	}
+	return at.UTC().Add(time.Second), nil
+}
+
+func (c *Client) recordLimits(ctx context.Context, holdID, command string, next func(store string, was StoreLimits) (StoreLimits, error), limits map[string]Limits) error {
 	if len(limits) == 0 {
 		return nil
 	}
@@ -114,7 +152,11 @@ func (c *Client) recordLimits(ctx context.Context, holdID, command string, next 
 			ledger = make(map[string]StoreLimits, len(limits))
 		}
 		for store := range limits {
-			ledger[store] = next(store, ledger[store])
+			recorded, err := next(store, ledger[store])
+			if err != nil {
+				return err
+			}
+			ledger[store] = recorded
 		}
 		d.Limits = ledger
 		return nil
