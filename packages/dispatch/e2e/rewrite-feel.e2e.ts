@@ -23,12 +23,12 @@ import {
   rewriteRule,
   type Seeded,
   seedProject,
-  seedSurface,
   TESTER,
   tester,
 } from "./ask-card";
 import { indexedBlockAsk } from "./editor";
 import { modelRequests, setModelRules } from "./fake-model-helpers";
+import { inboxPane } from "./inbox-pane";
 import { type FeelLog, recordFeel } from "./rewrite-feel-page";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -56,7 +56,6 @@ const SIDE_ANSWER =
   "A giver is the program that hands an agent its rights: the launcher at sign-in, or the parent agent.";
 
 const SURFACES = ["reading pane", "decision block"] as const;
-type FeelSurface = (typeof SURFACES)[number];
 
 function productionTexts(): Texts {
   const path = process.env.DISPATCH_E2E_REWRITE_FEEL_TEXTS;
@@ -89,10 +88,10 @@ function ownSentence(text: string, others: readonly string[]): string {
   return sentence;
 }
 
-async function seed(surface: FeelSurface, original: Wording): Promise<Seeded> {
-  if (surface === "reading pane") {
-    return seedSurface(surface, { options: original.options, question: original.body });
-  }
+/** Both surfaces show one decision block's ask: production's question is over the 1,000-character
+ *  cap of an ask written through the API, and production's ask was a decision block, which the
+ *  Inbox's reading pane shows in its document. */
+async function seed(original: Wording): Promise<Seeded> {
   const optionLines = original.options.map((option) => `- ${option.label}: ${option.description}`);
   const spec = [
     `# Flip audit\n\n${DEFINING_PARAGRAPH}\n`,
@@ -177,7 +176,7 @@ for (const surface of SURFACES) {
     const originalShown = ownSentence(texts.original.body, [texts.first.body, texts.refined.body]);
 
     await seedProject();
-    const seeded = await seed(surface, texts.original);
+    const seeded = await seed(texts.original);
     await setLiveSessions([TESTER]);
     await setModelRules([
       rewriteRule(await modelReply(seeded.askId, texts.original, texts.refined), {
@@ -201,14 +200,17 @@ for (const surface of SURFACES) {
     const wall: Record<string, number> = {};
     try {
       const hand = await openSurface(page, surface, seeded);
-      await expect(hand.frame).toContainText(originalShown);
+      const region = surface === "reading pane" ? inboxPane(page) : hand.frame;
+      await expect(region).toContainText(originalShown);
       await page.evaluate(
         (card) => window.__feel?.start(card),
         `[data-ask-card="${seeded.askId}"]`
       );
       await page.waitForTimeout(1_000);
 
-      await hand.grab();
+      const option = hand.card.locator("[data-ask-option]").first();
+      await option.focus();
+      await expect(option).toBeFocused();
       const posted = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
@@ -218,9 +220,9 @@ for (const surface of SURFACES) {
       expect((await posted).status()).toBe(202);
       wall.posted = Date.now();
 
-      await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 40_000 });
+      await expect(badgeOf(region)).toHaveText("Rewritten", { timeout: 40_000 });
       wall.rewrittenSeen = Date.now();
-      await expect(hand.frame).toContainText(firstShown);
+      await expect(region).toContainText(firstShown);
       await expect.poll(sideQuestions, { timeout: 20_000 }).toHaveLength(1);
       const [question] = await sideQuestions();
       wall.sideQuestionSeen = Date.now();
@@ -229,7 +231,7 @@ for (const surface of SURFACES) {
       );
       wall.sideAnswered = Date.now();
       await replyToMessageDelivery(question ?? "", { attempt: 1, body: SIDE_ANSWER }, tester);
-      await expect(hand.frame).toContainText(refinedShown, { timeout: 60_000 });
+      await expect(region).toContainText(refinedShown, { timeout: 60_000 });
       wall.refinedSeen = Date.now();
       await page.waitForTimeout(3_000);
 
