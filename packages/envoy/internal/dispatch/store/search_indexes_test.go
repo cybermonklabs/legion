@@ -298,8 +298,6 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	store.locking.Clock = fake
 	ctx := context.Background()
 	own := store.Pool.Config().ConnConfig
-	// The test's own connections are not the store's, so the tracer of the build's backend
-	// (builds) is left off them.
 	own.Tracer = nil
 	own.RuntimeParams["application_name"] = testOwnConnections
 	connectOwn := func() *pgx.Conn {

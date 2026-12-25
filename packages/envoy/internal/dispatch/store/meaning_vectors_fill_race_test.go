@@ -149,10 +149,6 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 				if control {
-					// The fill runs on a connection of its own (singleConnection), and the test commits
-					// the re-embed only once that backend waits on the re-embed's (awaitBlockedBy):
-					// another session waiting on the re-embed's transaction would otherwise let the
-					// commit come before the fill read the uncommitted copy.
 					filling, fillPID := singleConnection(t, db)
 					filled := make(chan error, 1)
 					go func() {

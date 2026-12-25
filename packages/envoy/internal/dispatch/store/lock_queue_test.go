@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Package store's tests cannot import storetest, which imports store, so this file holds their
-// forms of storetest's lock-wait helpers.
-
-// The runner holds the migration key, session-level, on the connection it applies a migration on,
-// for as long as that migration waits for a lock; no other session of a test's database holds it.
 const runnerBackend = "select pid " + migrationKeyRows + " and granted"
 
 func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
@@ -42,9 +37,6 @@ func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
 	return &one, pid
 }
 
-// A second session that asks for a row the holder has locked waits on the first waiter's tuple
-// lock, so its pg_blocking_pids names the first waiter and not the holder: the walk follows the
-// queue past it.
 func waitingBehind(holder string) string {
 	return `
 	with recursive waiting(pid) as (

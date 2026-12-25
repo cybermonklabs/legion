@@ -595,8 +595,6 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			if err := holder.QueryRow(ctx, `select pg_backend_pid() from search_items_fill for update`).Scan(&holderPID); err != nil {
 				t.Fatalf("hold the cursor's row: %v", err)
 			}
-			// The batch runs on a connection of its own, so the wait reads its backend alone
-			// (awaitBlockedBy) and no other session waiting on the cursor's row ends it.
 			batching, batchPID := singleConnection(t, store)
 			ran := make(chan batch, 1)
 			go func() {
