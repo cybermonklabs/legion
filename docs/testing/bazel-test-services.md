@@ -45,6 +45,7 @@ Dispatch Go targets that clone the current `storetest.Open` database select `pos
 The Dispatch event-store proof clones the prepared PostgreSQL database and still checks the ClickHouse migrations that remain when it starts.
 The `PostgresSnapshot` action builds the template from the embedded migrations and the test's PostgreSQL distribution, then archives the stopped cluster.
 It builds on the Bazel host and records GNU libc and PostgreSQL's libc collation version as inputs, so hosts with matching inputs can share the cached archive.
+Tests that restore an archive also run on the Bazel host, so PostgreSQL uses the collation runtime that prepared the template.
 Every shard unpacks the same archive into its own writable directory, and `storetest` refuses an absent or stale template instead of migrating a replacement.
 The Dispatch autovacuum and `pg_stat_statements` variants use the same archive with their own startup settings.
 Tests of an empty cluster and native Go runs do not require the archive; a test that clones `template1` still gets an empty database.
