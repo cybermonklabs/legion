@@ -437,6 +437,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			break
 		}
 	}
+	if entry != nil && entry.Kind == config.NATSOperator {
+		return decideOperator(ctx, deps, *entry, caller.Expiry)
+	}
 	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
 		(entry.Kind.RequiresKubernetes() && !boot.IsPodKind(caller.Account.Kind)) {
 		reason := "service not listed: " + caller.Account.Address
@@ -444,9 +447,6 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			reason += " as user " + req.User
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
-	}
-	if entry.Kind == config.NATSOperator {
-		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
 	scoped, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
