@@ -237,7 +237,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	for _, leg := range phraseLegNames {
 		now, nowFound := presentLegs[leg]
 		cutBlocks, cutFound := cutLegs[leg]
-		if leg != phraseLegDocumentAfter && leg != phraseLegBelow && (!nowFound || !cutFound) {
+		if leg != phraseLegDocumentAfter && leg != phraseLegStatusProjected && leg != phraseLegBelow && (!nowFound || !cutFound) {
 			t.Fatalf("the %s leg is in the present's plan: %t, and in the cut's: %t; want it in both", leg, nowFound, cutFound)
 		}
 		presentSum += now
@@ -303,12 +303,13 @@ func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler 
 }
 
 const (
-	phraseLegIssueNamed    = "issue named by key"
-	phraseLegDocumentAfter = "document after the cut"
-	phraseLegBelow         = "posts below their kind's boundary"
+	phraseLegIssueNamed      = "issue named by key"
+	phraseLegDocumentAfter   = "document after the cut"
+	phraseLegStatusProjected = "status comment projected for its viewer"
+	phraseLegBelow           = "posts below their kind's boundary"
 )
 
-var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
+var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", phraseLegStatusProjected, "ask", "message", phraseLegBelow}
 
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
@@ -347,6 +348,8 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 			if issues++; issues == 2 {
 				name = phraseLegIssueNamed
 			}
+		case name == "comment" && slices.ContainsFunc(subtree, func(at int) bool { return tree.nodes[at].FunctionName == "string_to_table" }):
+			name = phraseLegStatusProjected
 		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return tree.nodes[at].Relation == "artifact_versions" }):
 			name = phraseLegDocumentAfter
 		}
