@@ -135,7 +135,7 @@ native_clock_inputs = repository_rule(
 )
 
 def _native_clock_carry_resources(_os, _inputs):
-    return {"cpu": 5, "memory": 2400}
+    return {"cpu": 2, "memory": 2400}
 
 def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
@@ -195,6 +195,9 @@ native_clock_carried = rule(
     doc = "NativeClockCarry: TestNativeClockCarry run as one build action. In the fixture's own module graph, it applies the scenario's maps with the built legion-carry, writes the trees it makes (.tar) and the results of the checks it runs there (.results.json), which the small tests of nativeclock_test.go read.",
 )
 
+_MEASURE_SALT = ""
+_MEASURE_LEAVE_OUT = ["//packages/envoy/cmd/cipher:cipher_alone_test", "//packages/envoy/cmd/cipher:cipher_backend_count_test", "//packages/envoy/cmd/dispatch:dispatch_alone_test", "//packages/envoy/cmd/listener:listener_group1_test", "//packages/envoy/internal/bus:bus_norace_test", "//packages/envoy/internal/cipher/api:api_backend_count_test", "//packages/envoy/internal/cipher/natscallout:natscallout_alone_test", "//packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test", "//packages/envoy/internal/cistore:cistore_alone_test", "//packages/envoy/internal/dispatch/api:api_alone_test", "//packages/envoy/internal/dispatch/api:api_claim_model_test", "//packages/envoy/internal/dispatch/api:api_group1_test", "//packages/envoy/internal/dispatch/api:api_group2_test", "//packages/envoy/internal/dispatch/api:api_norace_test", "//packages/envoy/internal/dispatch/api:api_pg_stat_test", "//packages/envoy/internal/dispatch/api:api_repository_walk_test", "//packages/envoy/internal/dispatch/api:api_source_guards_test", "//packages/envoy/internal/dispatch/architecture:architecture_alone_test", "//packages/envoy/internal/dispatch/delivery:delivery_alone_test", "//packages/envoy/internal/dispatch/docs:docs_alone_test", "//packages/envoy/internal/dispatch/docs:docs_group1_test", "//packages/envoy/internal/dispatch/docs:docs_group2_test", "//packages/envoy/internal/dispatch/docs:docs_norace_test", "//packages/envoy/internal/dispatch/duty:duty_alone_test", "//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test", "//packages/envoy/internal/dispatch/outbox:outbox_alone_test", "//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test", "//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test", "//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test", "//packages/envoy/internal/dispatch/store:store_group1_test", "//packages/envoy/internal/dispatch/textversions:textversions_alone_test", "//packages/envoy/internal/legionagents:legionagents_alone_test", "//packages/envoy/internal/pglisten:pglisten_alone_test", "//packages/envoy/loadtest:loadtest_alone_test"]
+
 _CARRIED_COMMIT = "06f89965696d51632c898aab68b27afde1503cd6"
 _CARRIED_TREE = "5a89685e78dc3b0c2e44ab9eeca4b18075ef4d27"
 _CARRIED_BASE_TREE = "08584a351dd2aedb6dcf90b0a0d10b9a31056664"
@@ -231,13 +234,18 @@ def _native_clock_carried_tree_impl(rctx):
     for label in rctx.read(Label("//tools/moves/cmd/legion-carry:native_clock_targets.bzl")).split('"'):
         if label.startswith("@native_clock_carried//"):
             package, _, name = label.removeprefix("@native_clock_carried//").partition(":")
-            by_package.setdefault(package, []).append(name)
+            if "//%s:%s" % (package, name) not in _MEASURE_LEAVE_OUT:
+                by_package.setdefault(package, []).append(name)
     for package, names in by_package.items():
         build = rctx.path(package + "/BUILD.bazel" if package else "BUILD.bazel")
         if not build.exists:
             fail("%s: the derived targets name package //%s, which has no BUILD.bazel" % (what, package))
         srcs = "".join(['        ":%s",\n' % name for name in sorted(names)])
         rctx.file(build, rctx.read(build) + '\nfilegroup(\n    name = "%s",\n    testonly = True,\n    srcs = [\n%s    ],\n    output_group = "compilation_outputs",\n    visibility = ["//visibility:public"],\n)\n' % (NATIVE_CLOCK_BUILD, srcs), executable = False)
+    if _MEASURE_SALT:
+        result = rctx.execute(["find", ".", "-name", "*.go", "-type", "f", "-exec", "sed", "-i", "$a // measurement " + _MEASURE_SALT, "{}", "+"], timeout = 1800)
+        if result.return_code != 0:
+            fail("%s: salting the Go files: %s" % (what, result.stderr))
     return rctx.repo_metadata(reproducible = True)
 
 NATIVE_CLOCK_BUILD = "native_clock_build"
