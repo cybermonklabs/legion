@@ -4,7 +4,7 @@ import { type Address, sameAddress } from "./send-request";
 
 export function usePressedReason(
   pressedAt: Address,
-  outlined: boolean,
+  revealOnPress: boolean,
   submitReason: string | undefined,
   outlineReason: string | undefined
 ) {
@@ -15,7 +15,7 @@ export function usePressedReason(
   const pressedReason = stale ? undefined : pressed?.said;
   const pressedReasonId = useId();
   const refusedPress = () => {
-    if (outlined && submitReason !== undefined && submitReason !== outlineReason) {
+    if (revealOnPress && submitReason !== undefined && submitReason !== outlineReason) {
       setPressed({ at: pressedAt, said: submitReason });
     }
   };

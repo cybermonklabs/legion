@@ -14,12 +14,12 @@ import { drawer } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { recordBox, recordEntry, threadsPath } from "./issue-page-threads";
-import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
+import { answerTo, type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
-import { openRefPicker, pickReference } from "./ref-picker";
+import { openRefPicker } from "./ref-picker";
 import { resetDatabase } from "./reset";
 import { spendPageClock } from "./round-trips";
-import { pasteFile } from "./sends";
+import { navigateInApp, pasteFile } from "./sends";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 
@@ -54,7 +54,9 @@ async function seedOpenAsk(question = "Which release path?") {
 }
 
 async function pickPlanner(field: Locator, prefix: string): Promise<void> {
-  await pickReference(field, `${prefix}@`, /^Planner\b/);
+  const list = await openRefPicker(field, `${prefix}@`);
+  const option = list.getByRole("option", { name: /^Planner\b/ }).first();
+  await option.getByRole("img", { name: /^Planner\b/ }).click();
   await expect(field).toHaveValue(`${prefix}${plannerMention}`);
 }
 
@@ -359,12 +361,14 @@ test("an open ask and the reply box under an answered ask in Threads send a pick
     const comments = postedComments(page, issue.key);
     const openCard = await openAskRecord(page, issue.key, ask.id);
     await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");
+    const answer = answerTo(page, "POST", `/api/v1/issues/${issue.key}/comments`);
     await sendAskBack(openCard);
+    expect((await answer).ok()).toBe(true);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
 
-    await page.goto(threadsPath(issue.key, decided.id));
+    await navigateInApp(page, threadsPath(issue.key, decided.id));
     const replyBox = await openAskReply(page, decided.id);
     await pickPlanner(replyBox.getByRole("textbox", { name: "Reply", exact: true }), "Over to ");
     await replyBox.getByRole("button", { exact: true, name: "Send" }).click();
@@ -372,6 +376,7 @@ test("an open ask and the reply box under an answered ask in Threads send a pick
     expect(comments[1]?.input).toEqual({
       ask_id: decided.id,
       body: `Over to ${plannerMention}`,
+      delivery: "steer",
     });
     await expect
       .poll(() => getSentMessages())
@@ -415,7 +420,7 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
     await replyBox.getByRole("button", { exact: true, name: "Send" }).click();
     await expect
       .poll(() => comments.map((write) => write.input))
-      .toEqual([{ ask_id: decided.id, body: `Over to ${plannerMention}` }]);
+      .toEqual([{ ask_id: decided.id, body: `Over to ${plannerMention}`, delivery: "steer" }]);
     await expect
       .poll(() => getSentMessages())
       .toMatchObject([{ target_session: planner.session_id }]);
