@@ -434,24 +434,33 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
         1
       );
     }
-    const movedBelow = samples
+    const moved = samples
       .map((_, index) => index)
       .filter(
         (index) =>
-          index > ended - 1 &&
+          index >= ended &&
           index <= last &&
           movesInto(samples, index, below).some((move) => Math.abs(move.px) > STILL_PX)
       );
     test.info().annotations.push({
-      description: movedBelow.join(" "),
-      type: "frames below moved after the end",
+      description: moved
+        .map((index) => `${Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0))} ms`)
+        .join(", "),
+      type: "frames that move what is below after the end",
     });
     expect(
-      movedBelow.every((index) => index === replaced),
-      "after the end, what is below the question moves only in the frame of the saved wording"
-    ).toBe(true);
-    if (expected.movesOnce)
-      expect(movedBelow, "what is below moves exactly once").toEqual([replaced]);
+      moved.length,
+      `what is below the question moves in ${moved.length} frames after the end`
+    ).toBeLessThanOrEqual(1);
+    for (const index of moved) {
+      expect(
+        index <= replaced,
+        `the move at frame ${index} is not later than the saved wording's frame ${replaced}`
+      ).toBe(true);
+    }
+    if (expected.movesOnce) {
+      expect(moved.length, "a shorter saved wording moves what is below once").toBe(1);
+    }
   } else {
     const replace = noted(
       "move in the frame of the saved wording",

@@ -38,8 +38,18 @@ export function useGrowingBox(
         return undefined;
       }
       box.style.height = `${innerHeight()}px`;
-      const freed = window.setTimeout(free, EASE_MS + 40);
-      return () => window.clearTimeout(freed);
+      let freed = window.setTimeout(free, EASE_MS + 40);
+      const settle = (): void => {
+        window.clearTimeout(freed);
+        box.style.height = `${innerHeight()}px`;
+        freed = window.setTimeout(free, EASE_MS + 40);
+      };
+      const settling = new ResizeObserver(settle);
+      if (inner !== null) settling.observe(inner);
+      return () => {
+        window.clearTimeout(freed);
+        settling.disconnect();
+      };
     }
     floor.current = Math.max(
       box.getBoundingClientRect().height,
