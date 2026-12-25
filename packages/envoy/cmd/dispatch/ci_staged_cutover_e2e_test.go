@@ -199,7 +199,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	const ttl = 8 * time.Second
+	const ttl = 4 * time.Second
 	info, err := s.lane.js.StreamInfo("KV_" + bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("read the legacy CI bucket's stream: %v", err)
@@ -219,8 +219,10 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	key := cistore.Key(bootReadsOwner, bootReadsName, number, pull.head)
 
 	ctx := t.Context()
+	var written time.Time
 	record := func(t *testing.T) {
 		t.Helper()
+		written = time.Now()
 		if err := legacy.Record(ctx, contracts.CIObservation{
 			Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: pull.head,
 			CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), Status: "completed", Conclusion: "success",
@@ -244,6 +246,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return readState(t) == want }) {
 			t.Fatalf("published check state = %q, want %q", readState(t), want)
 		}
+		t.Logf("published check state %q %s after the legacy record was written, which expires after %s", want, time.Since(written).Round(time.Millisecond), ttl)
 	}
 	awaitExpiry := func(t *testing.T) {
 		t.Helper()

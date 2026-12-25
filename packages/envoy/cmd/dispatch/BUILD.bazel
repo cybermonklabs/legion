@@ -806,6 +806,7 @@ go_test_part(
         ]),
     },
     gotags = ["e2e"],
+    services = ["postgres_dispatch"],
     shared_inner = True,
     tags = [
         "cpu:2",
@@ -814,18 +815,27 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "ci_reads_at_boot_approval_check_test",
-    size = "small",
-    timeout = "short",
-    of = "ci_reads_at_boot_test",
-    args = [
-        "-test.run",
-        anchored(["TestTheServerWithTheApprovalCheckAtBootReadsNoCIOfTwoHeadsNoEventReached"]),
-    ],
-    deadline = 60,
-    shared = True,
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "ci_reads_at_boot_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, test in [
+        ("ci_reads_at_boot_approval_check_test", "TestTheServerWithTheApprovalCheckAtBootReadsNoCIOfTwoHeadsNoEventReached"),
+        ("ci_reads_retained_test", "TestTheServerReadsNoCIOfRetainedRunsAMarkedStatusOrTheResultsReads"),
+        ("ci_reads_retained_approval_check_test", "TestTheServerWithTheApprovalCheckReadsNoCIOfRetainedRunsAMarkedStatusOrTheResultsReads"),
+        ("ci_staged_cutover_test", "TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback"),
+        ("ci_keyless_login_expiry_test", "TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires"),
+    ]
+]
 
 # keep
 _FULL_MARGIN_MEMORY = [
