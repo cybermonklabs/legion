@@ -63,6 +63,24 @@ func init() {
 	})
 }
 
+func TestFlowLimitAddsNoWaitingLineKind(t *testing.T) {
+	t.Parallel()
+	for _, at := range []struct {
+		answer  AnswerID
+		keyPath string
+	}{{AnswerState, issueKeyPath + "waitingLine.kind"}, {AnswerIssueRecord, "waitingLine.kind"}} {
+		field, held := fieldAt(EnumeratedFields(), at.answer, at.keyPath)
+		if !held {
+			t.Fatalf("EnumeratedFields holds no row of the %s answer's `%s`", at.answer, at.keyPath)
+		}
+		for _, value := range field.Values {
+			if value.Value == "member_restart" {
+				t.Errorf("the %s answer's `%s` takes %q since contract %d, want no such value", at.answer, at.keyPath, value.Value, value.Since)
+			}
+		}
+	}
+}
+
 func TestFlowLimitIsExactInTheStateResponse(t *testing.T) {
 	t.Parallel()
 	const want = `"41666666666666666666666666666"`
