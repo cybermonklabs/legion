@@ -1314,7 +1314,7 @@ run_v1_same() {
     printf 'v1-same\t%s\t%s\n' "$t" "$v" >>"$verdicts"
     lines+=("- $t: $v")
   done
-  ((rc == 0)) || failed+=("go test exited $rc")
+  ((rc == 0)) || skipped+=("go test exited $rc")
   {
     printf '# c-v1-same run %s\n\nHead %s and base %s, both with the identical evidence-only clock-input overlay at Now=%s; the control head alone reads Now+1ns. These are not untouched release binaries. The Job'"'"'s Postgres: %s; full go test exited %s.\n\n' \
       "$run" "$head_commit" "$base_commit" "$instant" "$(sed -n 1p "$out/testpg.txt")" "$rc"

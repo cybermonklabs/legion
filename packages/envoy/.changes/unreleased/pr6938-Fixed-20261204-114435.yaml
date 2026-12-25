@@ -15,6 +15,8 @@ body: |-
   The module lint no longer needs the router's obsolete platform-order exceptions.
   The issue-list comparison harness compares original response bytes from two evidence builds
   given identical clock inputs, without changing the deployed server's clock or duration timers.
+  Its controlled-clock requirements stay separate from the shared-read comparison's ordinary
+  builds and writes, and startup failures with no test verdict remain harness failures.
 time: 2026-12-04T11:44:35Z
 custom:
     Issue: pr6938

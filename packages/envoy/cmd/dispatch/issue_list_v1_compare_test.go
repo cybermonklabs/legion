@@ -548,8 +548,8 @@ func (tally *v1Tally) add(c v1Comparison) {
 
 func (tally *v1Tally) report(t *testing.T, what string) {
 	t.Helper()
-	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d raw-identical decoded bodies, %d matching status/header/body comparisons (%d of the head's answers and %d of the base's came in gzip; %d head and %d base gone-holder timestamps checked against %s)",
-		what, tally.expected, tally.read, tally.identicalBodies, tally.identical, tally.gzippedHead, tally.gzippedBase, tally.goneHead, tally.goneBase, v1CompareNow)
+	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d raw-identical decoded bodies, %d matching status/header/body comparisons (%d of the head's answers and %d of the base's came in gzip; %d head and %d base gone-holder timestamps observed)",
+		what, tally.expected, tally.read, tally.identicalBodies, tally.identical, tally.gzippedHead, tally.gzippedBase, tally.goneHead, tally.goneBase)
 	if len(tally.differences) == 0 {
 		return
 	}
@@ -566,10 +566,21 @@ type v1Pair struct {
 
 func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster, login string) *v1Pair {
 	t.Helper()
-	options := dispatchOptions{Binary: os.Getenv(v1CompareHeadServerEnv), SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
-	if options.Binary == "" {
+	return startV1PairWithHead(t, databaseURL, "", baseServer, roster, login)
+}
+
+func startV1ListPair(t *testing.T, databaseURL, baseServer string, roster *v1Roster, login string) *v1Pair {
+	t.Helper()
+	headServer := os.Getenv(v1CompareHeadServerEnv)
+	if headServer == "" {
 		t.Fatalf("%s must name the head's evidence build with the same clock-input overlay as %s", v1CompareHeadServerEnv, v1CompareBaseServerEnv)
 	}
+	return startV1PairWithHead(t, databaseURL, headServer, baseServer, roster, login)
+}
+
+func startV1PairWithHead(t *testing.T, databaseURL, headServer, baseServer string, roster *v1Roster, login string) *v1Pair {
+	t.Helper()
+	options := dispatchOptions{Binary: headServer, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
 	pair := &v1Pair{head: startDispatchProcessWith(t, databaseURL, options), reader: newV1Reader(t, login)}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -595,18 +606,24 @@ func (pair *v1Pair) compare(t *testing.T, read v1CompareRead, between func(head 
 		between(c.head)
 	}
 	c.base = pair.reader.read(t, pair.base, read)
+	return c
+}
+
+func (pair *v1Pair) compareList(t *testing.T, read v1CompareRead, between func(head v1Answer)) v1Comparison {
+	t.Helper()
+	c := pair.compare(t, read, between)
 	c.head.requireGoneTakeable(t, read.name+" (head)", v1CompareNow)
 	c.base.requireGoneTakeable(t, read.name+" (base)", v1CompareNow)
 	return c
 }
 
-func (pair *v1Pair) compareAll(t *testing.T, cases []v1CompareCase, tally *v1Tally) {
+func (pair *v1Pair) compareAllLists(t *testing.T, cases []v1CompareCase, tally *v1Tally) {
 	t.Helper()
 	for _, c := range cases {
 		reads := c.reads()
 		tally.expected += len(reads)
 		for _, read := range reads {
-			tally.add(pair.compare(t, read, nil))
+			tally.add(pair.compareList(t, read, nil))
 		}
 	}
 }
@@ -680,11 +697,11 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 	}
 	equal := func(t *testing.T, titleControl bool) {
 		t.Helper()
-		pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
+		pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
 		var tally v1Tally
 		tally.expected = len(reads)
 		for _, read := range reads {
-			comparison := pair.compare(t, read, nil)
+			comparison := pair.compareList(t, read, nil)
 			requireKnownGone(t, read.name+" (head)", comparison.head, v1CompareNow)
 			requireKnownGone(t, read.name+" (base)", comparison.base, v1CompareNow)
 			tally.add(comparison)
@@ -698,9 +715,9 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 		return
 	}
 	if !t.Run("one-sided clock advanced 1ns", func(t *testing.T) {
-		pair := startV1Pair(t, database.Pool.Config().ConnString(), laterServer, roster, corpus.PinnedBy)
+		pair := startV1ListPair(t, database.Pool.Config().ConnString(), laterServer, roster, corpus.PinnedBy)
 		for _, read := range reads {
-			comparison := v1Comparison{read: read, head: pair.reader.read(t, pair.head, read), base: pair.reader.read(t, pair.base, read)}
+			comparison := pair.compare(t, read, nil)
 			requireKnownGone(t, read.name+" (fixed head)", comparison.head, v1CompareNow)
 			requireKnownGone(t, read.name+" (head plus 1ns)", comparison.base, later)
 			comparison.head.requireGoneTakeable(t, read.name+" (fixed head)", v1CompareNow)
@@ -784,7 +801,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	}
 	f := readV1Fixture(t, database, corpus)
 	roster := startV1Roster(t, f.sessionRoutes)
-	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
+	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
 	var tally v1Tally
 	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
 	f.priorityAfter = v1PriorityCursor(t, pair.reader, pair.head, corpus.Priorities[0].ID)
@@ -803,7 +820,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	t.Logf("%s: %d corpus projects, %d issues; head evidence binary %s, base evidence binary %s, fixed Now %s; %d named cases, %d with the roster down, each read 8 ways at the present and at %s",
 		profile, len(corpus.Projects), f.issues, os.Getenv(v1CompareHeadServerEnv), baseServer, v1CompareNow, len(cases), len(down), v1CompareCut)
 
-	pair.compareAll(t, up, &tally)
+	pair.compareAllLists(t, up, &tally)
 	streamed := v1StreamedAnswers(pair.head)
 
 	t.Run("the negative control: a title changed between the two reads", func(t *testing.T) {
@@ -826,7 +843,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 		return fmt.Sprintf("%d %.200s", answer.status, answer.body), answer.status == http.StatusServiceUnavailable
 	})
 	before := v1StreamedAnswers(pair.head)
-	pair.compareAll(t, down, &tally)
+	pair.compareAllLists(t, down, &tally)
 	roster.down.Store(false)
 	t.Logf("%s: the head streamed %d of its comparison answers (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
 	tally.report(t, "c-v1-same over "+profile.String())
@@ -863,7 +880,7 @@ func v1NegativeControl(t *testing.T, pair *v1Pair, database *store.Store, corpus
 	const changed = " (changed between the two reads)"
 	read := v1CompareCase{name: "the negative control, project " + corpus.LargestProject, query: v1Query("project", corpus.LargestProject)}.readsAt("")[0]
 	var key, title string
-	comparison := pair.compare(t, read, func(head v1Answer) {
+	comparison := pair.compareList(t, read, func(head v1Answer) {
 		listed := v1Listed(t, "the head's answer to "+read.name, head.body)
 		if len(listed) == 0 {
 			t.Fatalf("%s listed no issue", read.name)
@@ -992,7 +1009,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 		var tally v1Tally
 		tally.expected = len(reads)
 		for _, read := range reads {
-			c := pair.compare(t, read, nil)
+			c := pair.compareList(t, read, nil)
 			tally.add(c)
 			if c.base.status != http.StatusInternalServerError {
 				t.Errorf("%s: the base answered %d, want its 500 for the row %s", read.name, c.base.status, refused)
@@ -1004,7 +1021,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 
 	var cuts []v1Comparison
 	for _, read := range reads {
-		c := pair.compare(t, read, nil)
+		c := pair.compareList(t, read, nil)
 		if c.base.status != http.StatusInternalServerError || c.base.cut != nil {
 			t.Errorf("%s: the base answered %d (%v), want its 500 for the row %s", read.name, c.base.status, c.base.cut, refused)
 		}
@@ -1078,10 +1095,10 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
-	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
+	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
 	var tally v1Tally
 	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
-	pair.compareAll(t, []v1CompareCase{
+	pair.compareAllLists(t, []v1CompareCase{
 		{name: profile.String() + ": every issue", query: ""},
 		{name: profile.String() + ": project " + corpus.LargestProject, query: v1Query("project", corpus.LargestProject)},
 	}, &tally)
@@ -1142,7 +1159,7 @@ func requireV1ReasonTrees(t *testing.T, pair *v1Pair, database *store.Store, pro
 		name: "the cold final-block reason of project " + project + " (at the present, with Dispatch-Trees: 1, gzip)",
 		path: "/api/v1/issues?" + v1Query("project", project, "order", "rank"), trees: true, gzip: true,
 	}
-	comparison := pair.compare(t, read, nil)
+	comparison := pair.compareList(t, read, nil)
 	tally.expected++
 	tally.add(comparison)
 	for _, build := range []struct {

@@ -4956,6 +4956,9 @@ mode, which the script's header describes in full:
   Before the full corpora, `TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange` runs on AccessTree.
   Its real HTTP responses must give a known omitted gone holder null `last_seen` and exact fixed `takeable_at`.
   It checks the title-mutation control, rejects the one-sided timestamp change and restores equal clock inputs.
+  These clock requirements apply only to the issue-list proof.
+  `TestTheSharedV1ReadsAnswerTheBaseBytes` keeps its ordinary local head build, writes and real-time cut;
+  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build.
 
   The full comparison retains trees/no-trees, identity/gzip, present/cut, filters, roster partitions and refused rows.
   Decoded bodies are compared without rewriting any byte.
@@ -4965,6 +4968,8 @@ mode, which the script's header describes in full:
   `v1-evidence.tgz` records source SHAs, exports, the complete overlay, changed paths, build commands and executable digests.
   `v1-same.txt` gives clock inputs and digests; `v1-small.test.log` and `v1-same.test.log` hold results.
   The Job stops if the small proof fails; full tests use a 3 h 20 min timeout unless `ISSUE_LIST_TEST_TIMEOUT` is set.
+  A failed comparison exits 3; startup without a selected-test verdict exits 4.
+  A nonzero test process exit never passes, even when the selected tests reported passes.
   CI sets no evidence paths, so these opt-in proofs skip there.
   `TestTheV2IssueFiltersAnswerOnABuiltServer` also uses `DISPATCH_BASE_SERVER` for the base's refusal of new filters.
   `ISSUE_LIST_CAPTURE_DIR` records its `changed_after` pages for the client's `testdata/changedafter` fixtures.
