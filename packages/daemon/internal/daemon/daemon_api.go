@@ -43,14 +43,12 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var claimReady func(supervise.Claim)
 	var claimRegistered func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
-	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
 	var unread func(string) bool
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
-	var streamPoint func(context.Context) (intake.StreamPoint, error)
 	var architectStalls architectStallReader
 	var stateRun string
 	var catchUps *catchUpPacing
@@ -69,18 +67,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		handoffCompleted = func(issue, task string) {
 			if workflow.taskIssues != nil && task == "" {
 				workflow.readAdmittedTask(issue)
-				return
 			}
-			workflow.handoffCompleted(issue, task)
 		}
 		if workflow.taskIssues == nil {
 			claimRegistered = workflow.prepareReport
 		}
-		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
-		streamPoint = workflow.streamAt
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission
 		replayRecords := workflow.consumers.Records()
@@ -121,7 +115,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Ready:                   ready.serving,
 		Supervisor:              s.supervisor,
 		AwaitStream:             s.awaitStream,
-		StreamPoint:             streamPoint,
 		PodUpdateRounds:         s.podUpdateRoundsView,
 		RequestPodUpdate:        s.requestPodUpdate,
 		BootTokens:              s.tokens,
@@ -166,7 +159,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ClaimReady:              claimReadyHook(keeper, claimReady),
 		ClaimRegistered:         claimRegistered,
 		HandoffCompleted:        handoffCompleted,
-		ConfirmReportedMerge:    confirmReportedMerge,
 		WorkingCopyArg:          workingCopyArg,
 		PromptAgents:            promptAgents(p.roleReferences),
 		CapabilityReported:      s.capabilityReported,

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -31,8 +32,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	w.log.Info("legion workflow boot stage", "stage", "intake")
 	logIntakeHandlerLimit(ctx, w.log, cfg)
-	heard, err := w.heardAtBoot(ctx)
-	if err != nil {
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return w.refreshCacheRepositories(ctx, tx)
+	}); err != nil {
 		conn.Close()
 		w.conn.Store(nil)
 		return err
@@ -41,11 +43,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	servesNone := len(w.repositories.liveNames()) == 0
 
 	spec := intake.ConsumerSpec{
-		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
-		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
-		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission:  w.reviewerCanWrite,
+		Project:  cfg.Project,
+		AckWait:  cfg.WorkerRPCTimeout,
+		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow},
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
@@ -74,12 +74,6 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		conn.Close()
 		w.conn.Store(nil)
 		return natsauth.WithLastError(err, conn)
-	}
-
-	if err := w.loadLinksAtBoot(ctx); err != nil {
-		conn.Close()
-		w.conn.Store(nil)
-		return err
 	}
 	if w.taskIssues != nil {
 		if err := w.consumers.StartDispatch(w.life, w.consumerHandlers()...); err != nil {
@@ -235,14 +229,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.readDeliveryRank(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		w.readHandedOff(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {

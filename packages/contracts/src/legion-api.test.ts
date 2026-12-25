@@ -145,7 +145,11 @@ test("a completion carries its handoff report as the text of one JSON object wit
     report: JSON.stringify({ head, note: "The next role reads this." }),
   };
   expect(LegionHandoffCompleteRequest.parse(completion)).toEqual(completion);
-  for (const fields of [{ handoffId: "6f1d2c3b" }, { handoffVersion: 2 }]) {
+  for (const fields of [
+    { handoffId: "6f1d2c3b" },
+    { handoffVersion: 2 },
+    { mergedPullRequest: { repo: "acme/widgets", number: 7, mergeCommit: "b".repeat(40) } },
+  ]) {
     expect(
       LegionHandoffCompleteRequest.safeParse({ ...completion, ...fields }).success
     ).toBeFalse();

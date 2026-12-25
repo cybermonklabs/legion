@@ -313,33 +313,6 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	return s, err == nil, err
 }
 
-func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
-	if pr.Task == "" {
-		return scope, issue.Running, false, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return scope, issue.Running, false, err
-	}
-	return e.settlementReachOn(ctx, tx, issue, pr, stored)
-}
-
-func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, stored *record.StoredPlan) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
-	if pr.Task == "" || stored == nil {
-		return scope, issue.Running, false, nil
-	}
-	scope, selected = pullRequestScopeOn(issue, stored, pr)
-	if !selected {
-		return scope, issue.Running, false, nil
-	}
-	steps, err = e.running(ctx, tx, scope)
-	if err != nil {
-		return scope, nil, true, err
-	}
-	steps = slices.DeleteFunc(steps, func(step record.RunningStep) bool { return step.Task != scope.walk.Task })
-	return scope, steps, true, nil
-}
-
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {

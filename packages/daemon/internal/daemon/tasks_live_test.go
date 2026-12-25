@@ -72,53 +72,6 @@ type tasksLive struct {
 	overlapWrong error
 }
 
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTasksLive).
-func TestTasksLive(t *testing.T) {
-	l := newTasksLive(t)
-	if strings.HasPrefix(l.runsControl, joinedControlPrefix) {
-		l.joinedCase()
-		l.fourIssues()
-		return
-	}
-	l.fourIssues()
-	l.joinedCase()
-}
-
-func (l *tasksLive) fourIssues() {
-	t := l.test
-	t.Helper()
-	run := newLiveTasksRun(t, l.proof, l.dispatch, 4, (*tasksRig).boot)
-	run.variable, run.controls, run.control = tasksControlEnv, tasksControls, l.runsControl
-	l.liveTasksRun = run
-	l.reads = &stepRecordsLive{stepRecordsRig: run.stepRecordsRig, root: l.root, cliHome: t.TempDir()}
-	l.reads.mintReader("tasks-reader")
-	example, agents, change, cycle := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
-	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s, %s, %s and %s; daemon at dispatch_url %s",
-		l.dispatch.base, l.cfg.Project, liveRepo, example, agents, change, cycle, l.cfg.DispatchURL)
-	l.announceOnce(run)
-	l.check("tasks-at-one-time", func() {
-		l.startWalk(example, false)
-		l.tasksAtOneTime()
-	})
-	l.check("steps-read", func() {
-		l.on(example)
-		l.stepsRead()
-	})
-	l.check("step-waits-for-agent", func() {
-		l.startWalk(agents, false)
-		l.stepWaitsForAgent()
-	})
-	l.check("later-version", func() {
-		l.startWalk(change, false)
-		l.laterVersion()
-	})
-	l.check("cycle-refused", func() {
-		l.startWalk(cycle, false)
-		l.cycleRefused()
-	})
-	l.d.stop()
-}
-
 func (l *tasksLive) announceOnce(run *liveTasksRun) {
 	if !l.announced {
 		run.announce()
@@ -133,52 +86,6 @@ func newTasksLive(t *testing.T) *tasksLive {
 	control := liveControlOf(t, tasksControlEnv, tasksControls)
 	root := liveCLICheckout(t)
 	return &tasksLive{test: t, proof: proof, dispatch: startHandoffDispatch(t, root).scratchDispatch, root: root, runsControl: control}
-}
-
-func (l *tasksLive) tasksAtOneTime() {
-	l.t.Helper()
-	ref := l.blockRef
-	l.givePlanText(l.controlled("c-needs-nothing", l.planText(examplePlan),
-		`{#c needs="`+ref("b")+`" `, `{#c `, `{#d needs="`+ref("a")+` `+ref("c")+`" `, `{#d needs="`+ref("a")+` `+ref("b")+` `+ref("c")+`" `))
-	if l.control == "rows-deleted" {
-		l.deletePlanRows()
-		l.note("control rows-deleted: deleted %s's rows from plan_steps, plan_tasks and issue_plans", l.key)
-	}
-	l.tasksNow("once its plan was given")
-	l.openGate(phase.Implementing)
-	starts := l.takeStartsOf("a", "b")
-	tasks := l.tasksNow("once the first steps of a and b were both taken")
-	for _, task := range []string{"a", "b"} {
-		if tasks[task].state != string(record.TaskRunning) {
-			l.t.Fatalf("task %s of %s stands %s once its first step was taken, want running", task, l.key, tasks[task].state)
-		}
-	}
-	for _, task := range []string{"c", "d", "e"} {
-		if tasks[task].state != string(record.TaskWaiting) {
-			l.t.Fatalf("task %s of %s stands %s while a and b run and neither has passed its own steps, want waiting: c starts once b has passed its own steps, d once a and c have, e once d has",
-				task, l.key, tasks[task].state)
-		}
-	}
-	a, b := l.told["a"], l.told["b"]
-	if a.dir == "" || b.dir == "" || a.dir == b.dir {
-		l.t.Fatalf("the first steps of a and b were told the working copies %+v and %+v, want two directories", a, b)
-	}
-	l.note("a and b run at one time, neither done, a's agent %s in %s and b's agent %s in %s; c, d and e wait",
-		starts["a"].agent.token, a.dir, starts["b"].agent.token, b.dir)
-	l.readOverlap()
-	for _, task := range []string{"a", "b"} {
-		step, _ := taskStepOf(starts[task].prompt)
-		l.workStep(starts[task].agent, step)
-	}
-	l.walkUntil("the next step of "+l.key, nil)
-	l.tasksNow("once e's pull request merged")
-	l.startedAfter("c", "b")
-	l.startedAfter("d", "a", "c")
-	l.startedAfter("e", "d")
-	l.examplePreparation()
-	l.note("c started once b had passed its own steps, d once a and c had, and e once d had; e's implementer opened its pull request before its tester ran; the pull request merged and %s is done", l.key)
-	launches, creates := l.podLaunches()
-	l.onePodOf(l.key, launches, creates, l.rt.Calls())
 }
 
 func (l *tasksLive) readOverlap() {
@@ -367,43 +274,6 @@ func (l *tasksLive) dropFromPlanNode(task string) {
 var agentsPlan = tasksPlan{order: []string{"x", "y", "z"}, needs: map[string][]string{"z": {"x", "y"}},
 	steps: map[string]string{"x": "implementer:k reviewer", "y": "implementer:k reviewer", "z": "implementer tester"},
 	text:  map[string]string{"z": prepareTaskText}}
-
-func (l *tasksLive) stepWaitsForAgent() {
-	l.t.Helper()
-	l.givePlanText(l.controlled("y-own-agent", l.planText(agentsPlan),
-		`{#y steps="implementer:k reviewer"}`, `{#y steps="implementer reviewer"}`))
-	l.tasksNow("once its plan was given")
-	l.openGate(phase.Implementing)
-	tasks := l.waitTasks("x and y running once its gate opened", func(tasks map[string]liveTask) bool {
-		return tasks["x"].state == string(record.TaskRunning) && tasks["y"].state == string(record.TaskRunning)
-	})
-	l.tasksNow("once its gate opened")
-	l.yWaits(tasks["y"], "once the gate opened")
-	k, x := l.firstStepOf("x")
-	l.note("k's claim %s, session %s, works x's step", k.token, k.session)
-	l.yWaits(l.tasks()["y"], "while k works x's step")
-	l.workStep(k, x)
-	start := l.takeStartsOf("y")["y"]
-	c := start.agent
-	y, _ := taskStepOf(start.prompt)
-	if c.token != k.token {
-		l.t.Fatalf("y's step was given to %s, want k's claim %s, the agent of x's step", c.token, k.token)
-	}
-	if got := l.d.claim(k.token).Session; got != k.session {
-		l.t.Fatalf("k's claim holds the session %q at y's step, want %q, the session of x's step", got, k.session)
-	}
-	if launches := l.roleLaunches(claim.RoleImplementer); !slices.Equal(launches, []string{string(k.token)}) {
-		l.t.Fatalf("the implementers of %s were launched %v, want k's claim %s once: y's step in the session of x's", l.key, launches, k.token)
-	}
-	l.note("y's step started once x's passed, on k's claim in its one session %s; the implementer was launched once", k.session)
-	l.workStep(c, y)
-	_, z := l.walkUntil("z's first step after x's and y's reviews", func(step taskStep) bool { return step.task == "z" })
-	if z.place != 1 || z.phase != string(phase.Implementing) {
-		l.t.Fatalf("z first ran at %s step %d, want its implementer to prepare the branch", z.phase, z.place)
-	}
-	l.startedAfter("z", "x", "y")
-	l.tasksNow("once x and y had both passed their own steps")
-}
 
 func (l *tasksLive) yWaits(y liveTask, when string) {
 	l.t.Helper()
@@ -889,71 +759,7 @@ func (l *liveTasksRun) firstStepOf(task string) (*stepClaimant, taskStep) {
 	return c, step
 }
 
-func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep) {
-	l.t.Helper()
-	for !l.done {
-		c, step := l.nextStepOn(what)
-		if stop != nil && stop(step) {
-			return c, step
-		}
-		l.workStep(c, step)
-	}
-	if stop != nil {
-		l.t.Fatalf("%s reached done before the walk was given %s", l.key, what)
-	}
-	return nil, taskStep{}
-}
-
 var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskAttestationRead)}
-
-func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep, bool) {
-	l.t.Helper()
-	return l.drainUntilOr(what, stop, nil)
-}
-
-func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held func(queued []string)) (*stepClaimant, taskStep, bool) {
-	l.t.Helper()
-	deadline := time.Now().Add(stepRecordsWait)
-	var quiet time.Time
-	for !l.done {
-		if got, ok := l.promptOn(); ok {
-			quiet = time.Time{}
-			step, isStep := taskStepOf(got.prompt)
-			if !isStep {
-				l.passOver(got.agent, got.prompt)
-				continue
-			}
-			l.take(got.agent, got.prompt, step)
-			l.played[l.key][got.agent.token] = true
-			if stop(step) {
-				return got.agent, step, true
-			}
-			l.workStep(got.agent, step)
-			continue
-		}
-		queued := l.queuedWork()
-		switch {
-		case len(queued) > 0:
-			quiet = time.Time{}
-		case quiet.IsZero():
-			quiet = time.Now()
-		case time.Since(quiet) >= liveSettle:
-			l.note("the daemon had no more work for %s while the walk waited for %s: no agent of the issue was given a prompt, and no start, join, launch or delivery of it was on its way, for %s",
-				l.key, what, liveSettle)
-			return nil, taskStep{}, false
-		}
-		if time.Now().After(deadline) {
-			l.tasksNow("when the drain for " + what + " ended")
-			if held != nil {
-				held(queued)
-			}
-			l.t.Fatalf("the daemon still held %v of %s after %s, so its work for the issue never drained while the walk waited for %s",
-				queued, l.key, stepRecordsWait, what)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return nil, taskStep{}, false
-}
 
 func (l *liveTasksRun) queuedWork() []string {
 	l.t.Helper()

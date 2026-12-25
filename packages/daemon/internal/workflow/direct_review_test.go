@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -10,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -52,136 +50,6 @@ func synchronizeTo(t *testing.T, apply func(string, intake.Fact) intake.Result, 
 	t.Helper()
 	mustTake(t, key, apply(key, intake.PullRequestSynchronized{Repo: own.Repo, Number: own.Number,
 		Branch: own.Branch, Before: before, HeadSHA: after, UpdatedAt: when}))
-}
-
-func TestARestoredDecisionKeepsADismissedCopysFence(t *testing.T) {
-	t.Parallel()
-	for _, order := range []string{"Y D WX DX X P Q", "Y D DX X P Q WX", "Y D DX X P Q"} {
-		t.Run(order, func(t *testing.T) {
-			t.Parallel()
-			apply, _, base, pool := dismissalFixture(t, false, false)
-			own := *storedPullRequest(t, pool, base.Repo, 42)
-			seedLinkedPullRequests(t, pool, own, 43, 44)
-			raw := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			x := writerReview(base, 42, 100, headTwo, 2*time.Minute)
-			w := writerReview(base, 44, 200, headOne, 3*time.Minute)
-			y := writerReview(base, 43, 300, headOne, 4*time.Minute)
-			for _, step := range strings.Fields(order) {
-				switch step {
-				case "WX":
-					mustTake(t, step, raw(step, w))
-				case "P":
-					synchronizeTo(t, raw, own, step, headOne, headTwo, base.SubmittedAt.Add(time.Minute))
-				case "Q":
-					synchronizeTo(t, raw, own, step, headTwo, headOne, base.SubmittedAt.Add(5*time.Minute))
-				default:
-					apply(map[string]intake.PullRequestReview{"X": x, "DX": dismissalOf(x), "Y": y, "D": dismissalOf(y)}[step])
-				}
-			}
-			if pr := storedPullRequest(t, pool, base.Repo, own.Number); pr.HeadSHA != headOne {
-				t.Fatalf("setup: final head %s, want %s", pr.HeadSHA, headOne)
-			}
-			if got := decisionWords(reviewerDecision(t, pool)); got != "none" {
-				t.Errorf("after both dismissals and the return to headOne the row holds %s; want no decision", got)
-			}
-		})
-	}
-}
-
-func TestAReopenAtTheKeptReviewsHeadAppliesIt(t *testing.T) {
-	t.Parallel()
-	for _, order := range []string{"Y X P C R", "Y X C R P", "Y P C R X"} {
-		t.Run(order, func(t *testing.T) {
-			t.Parallel()
-			apply, _, base, pool := dismissalFixture(t, false, false)
-			own := *storedPullRequest(t, pool, base.Repo, 42)
-			seedLinkedPullRequests(t, pool, own, 43)
-			raw := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			x := writerReview(base, 42, 200, headTwo, 2*time.Minute)
-			y := writerReview(base, 43, 300, headOne, 3*time.Minute)
-			for _, step := range strings.Fields(order) {
-				switch step {
-				case "P":
-					synchronizeTo(t, raw, own, step, headOne, headTwo, base.SubmittedAt.Add(time.Minute))
-				case "C":
-					at := base.SubmittedAt.Add(4 * time.Minute)
-					mustTake(t, step, raw(step, intake.PullRequestClosed{Repo: own.Repo, Number: own.Number,
-						HeadSHA: headTwo, UpdatedAt: at, ClosedAt: at}))
-				case "R":
-					mustTake(t, step, raw(step, intake.PullRequestOpened{Repo: own.Repo, Number: own.Number,
-						Branch: own.Branch, Base: "main", HeadSHA: headTwo, UpdatedAt: base.SubmittedAt.Add(5 * time.Minute), Reopened: true}))
-				default:
-					apply(map[string]intake.PullRequestReview{"X": x, "Y": y}[step])
-				}
-			}
-			if pr := storedPullRequest(t, pool, base.Repo, own.Number); pr.State != record.PullRequestOpen || pr.HeadSHA != headTwo {
-				t.Fatalf("setup: final state %s head %s, want open at headTwo", pr.State, pr.HeadSHA)
-			}
-			if got, want := decisionWords(reviewerDecision(t, pool)), "approved/200@"+headTwo; got != want {
-				t.Errorf("the reopened pull request's own approval is missing: row %s, want %s", got, want)
-			}
-		})
-	}
-}
-
-func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		pushFirst bool
-	}{{"push-before-lifecycle", true}, {"push-after-lifecycle", false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			apply, _, base, pool := dismissalFixture(t, false, false)
-			own := *storedPullRequest(t, pool, base.Repo, 42)
-			seedLinkedPullRequests(t, pool, own, 43, 44)
-			first := *storedPullRequest(t, pool, base.Repo, 43)
-			second := *storedPullRequest(t, pool, base.Repo, 44)
-			second.Branch, second.Base = first.Branch, "release"
-			seedPR(t, pool, second)
-			raw := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			x := writerReview(base, 43, 100, headTwo, 2*time.Minute)
-			z := writerReview(base, 44, 200, headTwo, 3*time.Minute)
-			y := writerReview(base, 42, 300, headOne, 4*time.Minute)
-			apply(y)
-			apply(x)
-			mustTake(t, "held-back Z", raw("Z", z))
-			mustTake(t, "Z dismissed", raw("DZ", dismissalOf(z)))
-			for _, n := range []int{43, 44} {
-				if p := storedPullRequest(t, pool, base.Repo, n); p.ReviewApplied.ID != y.ID {
-					t.Fatalf("setup: #%d applied %d, want the copy of %d", n, p.ReviewApplied.ID, y.ID)
-				}
-			}
-			push := func() {
-				mustTake(t, "branch push", raw("branch-push", intake.Push{Repo: own.Repo, Branch: first.Branch,
-					Before: headOne, After: headTwo, Pusher: "maintainer", Sender: "maintainer"}))
-			}
-			if tc.pushFirst {
-				push()
-			}
-			for _, p := range []record.PullRequest{first, second} {
-				at := base.SubmittedAt.Add(5 * time.Minute)
-				mustTake(t, "close", raw(fmt.Sprintf("close-%d", p.Number), intake.PullRequestClosed{
-					Repo: p.Repo, Number: p.Number, HeadSHA: headTwo, UpdatedAt: at, ClosedAt: at}))
-				mustTake(t, "reopen", raw(fmt.Sprintf("reopen-%d", p.Number), intake.PullRequestOpened{
-					Repo: p.Repo, Number: p.Number, Branch: p.Branch, Base: p.Base, HeadSHA: headTwo, UpdatedAt: at.Add(time.Minute), Reopened: true}))
-			}
-			if !tc.pushFirst {
-				push()
-			}
-			a := storedPullRequest(t, pool, first.Repo, first.Number)
-			b := storedPullRequest(t, pool, second.Repo, second.Number)
-			if a.State != record.PullRequestOpen || b.State != record.PullRequestOpen || a.HeadSHA != headTwo || b.HeadSHA != headTwo {
-				t.Fatalf("setup: final #43 %s at %s, #44 %s at %s; want both open at headTwo", a.State, a.HeadSHA, b.State, b.HeadSHA)
-			}
-			if got, other := decisionWords(a.ReviewDecision), decisionWords(b.ReviewDecision); got != "approved/100@"+headTwo || other != "none" {
-				t.Errorf("#43 holds %s and #44 %s; want X's approval 100 at headTwo on #43 and no decision on #44", got, other)
-			}
-			if a.ReviewApplied.ID != x.ID || b.ReviewApplied.ID != z.ID {
-				t.Errorf("#43 and #44 applied %d and %d; want their own kept reviews %d and %d", a.ReviewApplied.ID, b.ReviewApplied.ID, x.ID, z.ID)
-			}
-		})
-	}
 }
 
 func TestADismissalBeforeTheGatesReadDecidesInItsSubmissionsPlace(t *testing.T) {

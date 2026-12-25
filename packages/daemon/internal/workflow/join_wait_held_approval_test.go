@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -383,39 +382,6 @@ func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
 			}
 			if decision != "none" || m.Place != stepPlace(2) {
 				t.Errorf("M stands at %+v with row decision %s; want it at its reviewer's step with no decision", m.Place, decision)
-			}
-		})
-	}
-}
-
-func TestADismissedSubmissionDeliveredLateDecidesNothingAtTheGate(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, state, order string }{
-		{"request for changes, dismissal first", "changes_requested", "D A"},
-		{"approval, dismissal first", "approved", "D A"},
-		{"approval, submission first", "approved", "A D"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f, apply, pr, approval := gateWait(t)
-			reportAtTheGate(t, f, apply, pr)
-			if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.StepWait != record.StepWaitAttestation || m.Place != stepPlace(2) {
-				t.Fatalf("setup: M after the report = %+v; want it waiting for attestation at its reviewer's step", m)
-			}
-			newer := approval
-			newer.ID, newer.SubmittedAt, newer.State, newer.Body = 5, stepClock.Add(5*time.Minute), tc.state, "Review 5."
-			dismissal := newer
-			dismissal.State = "dismissed"
-			facts := map[string]intake.PullRequestReview{"A": newer, "D": dismissal}
-			for _, step := range strings.Fields(tc.order) {
-				apply("review-5-"+step, facts[step])
-			}
-			m := answerTheGate(t, f, pr)
-			if d := reviewerRowOf(t, f.pool, f.issue.Key, "m").Decision; d != nil {
-				t.Errorf("row decision %+v after review 5 was dismissed; want none", d)
-			}
-			if m.Place != stepPlace(2) || m.Counts.Pass != 0 {
-				t.Errorf("M = place %+v, pass %d; want it at its reviewer's step, no pass counted", m.Place, m.Counts.Pass)
 			}
 		})
 	}

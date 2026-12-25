@@ -1044,21 +1044,3 @@ func (r *pauseDaemonRig) startRows(issue string, role claim.Role) []string {
 	}
 	return starts
 }
-
-func heldIn(held []api.PauseHeldView, kind string, issue string) []api.PauseHeldView {
-	var of []api.PauseHeldView
-	for _, row := range held {
-		if row.Issue == issue && row.Kind == kind {
-			of = append(of, row)
-		}
-	}
-	return of
-}
-
-func strandedRoles(state api.State) []string {
-	roles := make([]string, 0, len(state.StrandedClaims))
-	for _, c := range state.StrandedClaims {
-		roles = append(roles, c.Issue+" "+string(c.Role))
-	}
-	return roles
-}

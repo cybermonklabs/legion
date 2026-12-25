@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -166,7 +165,7 @@ func (f *dispatchFeed) prepared() []feedStep {
 }
 
 func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
-	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
+	return ConsumerSpec{Project: "ACME", NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
 		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
 		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
@@ -256,8 +255,8 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	}
 	pool := &refusingClearPool{TxPool: testpg.ForProject(raw)}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
-		run: consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
-			remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}}
+		run: consumerRun{spec: spec, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
+			remade: &remadeFailures{}}}
 }
 
 func (r *readBack) message(subject string, data []byte, seq uint64, stored time.Time) *fakeDelivery {
@@ -315,7 +314,7 @@ func (r *readBack) openFailure(seq uint64) (record.IntakeFailure, bool) {
 
 func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.IntakeFailure {
 	r.t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, data, nil)
+	decoded, err := decodeMessage(subject, "ACME", data, nil)
 	if err != nil {
 		r.t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -344,7 +343,7 @@ func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.Intak
 
 func (r *readBack) replay(id int64) ReplayedGiveUp {
 	r.t.Helper()
-	giveUps, err := NewGiveUps(Records{Pool: r.pool, Spec: r.run.spec, Repositories: func() []ghrepo.Repository { return capturedRepositories }}, r.facts)
+	giveUps, err := NewGiveUps(Records{Pool: r.pool, Spec: r.run.spec}, r.facts)
 	if err != nil {
 		r.t.Fatalf("NewGiveUps: %v", err)
 	}
@@ -644,7 +643,7 @@ func sessionActor(id string) map[string]any {
 
 func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 	t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, envelope, nil)
+	decoded, err := decodeMessage(subject, "ACME", envelope, nil)
 	if err != nil {
 		t.Fatalf("decode the envelope on %s: %v", subject, err)
 	}

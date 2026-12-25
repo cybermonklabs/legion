@@ -7,13 +7,11 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -60,48 +58,6 @@ type nextChangeStanding struct {
 	status                 string
 	hold                   *record.Hold
 	gates                  map[record.DesignStep]record.DesignGate
-}
-
-func newNextChangeWriteRig(t *testing.T, tune func(*overrides)) *nextChangeWriteRig {
-	t.Helper()
-	r := &nextChangeWriteRig{rows: newStatusRowGate(), events: newConsumedEventHold(), finishes: &finishFailure{}}
-	r.doneByChecksRig = newDoneByChecksRigWith(t, doneByChecksOptions{tune: func(o *overrides) {
-		o.beforeOutboxStatusWrite, o.dropConsumedEvent, o.failOutboxFinish = r.rows.before, r.events.drops, r.finishes.fails
-		o.controllerTicks = make(chan time.Time)
-		if tune != nil {
-			tune(o)
-		}
-	}, dispatchURL: func(scratch string) string {
-		r.proxy = newDoneByChecksProxy(t, scratch)
-		return r.proxy.url
-	}, issues: []doneByChecksIssueSpec{
-		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
-	}})
-	r.root = r.key
-	t.Cleanup(r.rows.open)
-	t.Cleanup(r.events.open)
-	t.Cleanup(r.proxy.open)
-	r.walkToMerging(doneByChecksPull, stepRecordsHead)
-	merged := r.mergeOf(r.root, doneByChecksPull, doneByChecksMergeCommit)
-	r.awaitCloseRead(r.root, "the root's merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
-	r.awaitIssue(r.root, "the root's merge", inVerifying)
-	r.child = r.childFiled(doneByChecksIssueSpec{title: nextChangeWriteChildTitle, verification: nextChangeWriteVerification,
-		number: nextChangeWriteChildPull, head: nextChangeWriteChildHead})
-	r.stepOf(r.child, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	r.stepOf(r.child, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: nextChangeWriteChildHead}, phase.Testing)
-	r.stepOf(r.child, claim.RoleTester, "test", testCompletion(nextChangeWriteChildHead), r.testedInto(r.child))
-	r.reviewOf(r.child, nextChangeWriteChildPull, nextChangeWriteChildHead, phase.Accepting)
-	r.signOff(r.child)
-	r.stepOf(r.child, claim.RoleImplementer, "", r.retroAt(nextChangeWriteChildHead), phase.Merging)
-	r.workerOf(r.child, claim.RoleMerger)
-	r.on(r.child)
-	merged, status, body := r.mergeAndComplete(nextChangeWriteChildPull, nextChangeWriteChildMerge)
-	if status != http.StatusOK {
-		t.Fatalf("the merger's completion of %s = %d %s, want 200", r.child, status, body)
-	}
-	r.awaitCloseRead(r.child, "the child's merge", merged, namesMerge(nextChangeWriteCheck, nextChangeWriteChildMerge))
-	r.awaitIssue(r.child, "the child's merge", inVerifying)
-	return r
 }
 
 func (r *nextChangeWriteRig) startChange() {
@@ -408,38 +364,6 @@ func (r *nextChangeWriteRig) keptRunningChange(event doneByChecksEvent) {
 	}
 	t.Logf("%s kept its running change through the event of the todo written on PATCH: generation %d in %s with change %d open, and no architect was told of a re-entry",
 		r.child, r.promoted.generation, r.promoted.phase, r.promoted.nextChange)
-}
-
-func TestANextChangesTodoHeldUntilPromotionLeavesItsChangeAgainstScratchDispatch(t *testing.T) {
-	t.Parallel()
-	r := newNextChangeWriteRig(t, nil)
-	r.proxy.watch(r.child, markedForwarded)
-	r.startChange()
-
-	r.change.free()
-
-	id := r.awaitOwnEventApplied("the change's todo let through once admission promoted the change")
-	r.movedNothing("the event of its change's own todo")
-	r.ownEvent(id)
-	r.awaitRowFinished("the marked write landed")
-	r.oneMarkedWrite(id, proxyForwarded)
-	if writes := r.todoWrites(); writes[0].answered != http.StatusOK {
-		t.Fatalf("Dispatch answered the marked write %d, want 200", writes[0].answered)
-	}
-	passed := r.awaitResultFact(r.recordCheck(nextChangeWriteCheck, "pass", r.standIn.commitOnMain(doneByChecksPassCommit)))
-	r.awaitCloseReadApplied(r.child, "the pass", passed, eachPasses(nextChangeWriteCheck))
-	r.awaitIssue(r.child, "the pass: its change's end", func(issue api.Issue) error {
-		if issue.Generation != 2 || issue.Phase != phase.Verifying && issue.Phase != phase.Done {
-			return fmt.Errorf("it stands at generation %d in %s, want its change 2 ended, in verifying or closed on its checks", issue.Generation, issue.Phase)
-		}
-		return nil
-	})
-	if row := r.issueRow(r.child); row.Generation != 2 || row.NextChange != 0 {
-		t.Fatalf("%s after the pass stands at generation %d with change %d open, want its change 2 ended", r.child, row.Generation, row.NextChange)
-	}
-	if told := r.reentryTold(); len(told) != 0 {
-		t.Fatalf("the daemon told %v, want no re-entry of %s", told, r.child)
-	}
 }
 
 func (r *nextChangeWriteRig) handover() *record.Handover {

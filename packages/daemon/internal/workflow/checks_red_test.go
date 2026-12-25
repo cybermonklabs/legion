@@ -251,33 +251,6 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	}
 }
 
-func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
-	applyRefusingNothing(t, pool, mergingEngine(), intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head",
-		CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1}}, Generation: 1, Snapshot: "never-ran",
-		Failing: []string{"pr-checks-result"}})
-
-	if got := issuePhase(t, pool); got != phase.Testing {
-		t.Fatalf("after the settlement the issue is in %s, want testing: nothing classifies a conclusion", got)
-	}
-	if got := noticeKinds(t, pool, "LEGION-208"); len(got) != 0 {
-		t.Fatalf("the architect was told %v, want nothing but the role message", got)
-	}
-	assertOutboxCount(t, pool, "supervise", 0)
-	want := []record.RoleMessage{}
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"pr-checks-result\" failed, \"unit\" succeeded")})
-	}
-	assertRoleMessages(t, pool, "LEGION-208", want)
-}
-
 func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -354,32 +327,6 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestAReopenStartsTheCheckSettlementAfreshAndTellsItAgain(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", HeadUpdatedAt: time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
-	engine := mergingEngine()
-	applyRefusingNothing(t, pool, engine, settledAt("head", 1, "unit"))
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", UpdatedAt: time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)},
-		intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
-			UpdatedAt: time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC), Reopened: true},
-		settledAt("head", 2, "unit"))
-
-	want := []record.RoleMessage{}
-	for range 2 {
-		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-			want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
-		}
-	}
-	assertRoleMessages(t, pool, "LEGION-208", want)
 }
 
 func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {

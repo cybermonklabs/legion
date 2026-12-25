@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -188,152 +185,6 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
-	t.Parallel()
-	submitted := lateApplied
-	for _, tc := range []struct {
-		name    string
-		olderID int64
-		olderAt time.Time
-	}{
-		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour)},
-		{"lower ID breaks a timestamp tie", 11, submitted},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("newest-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-			if got := pullRequestAt(t, pool); got.decision != "approved" {
-				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
-			}
-			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: tc.olderID, SubmittedAt: tc.olderAt,
-				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
-		})
-	}
-}
-
-func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
-	t.Parallel()
-	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
-	before, after := raised.Add(-time.Hour), raised.Add(time.Hour)
-	app := func(state, body string, submitted *record.SubmittedReview, at time.Time) intake.PullRequestReview {
-		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: at, State: state, CommitID: headOne,
-			HeadSHA: headOne, Author: testReviewApp, Body: body, Submitted: submitted}
-	}
-	person := func(at time.Time) intake.PullRequestReview {
-		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: at, State: "changes_requested", CommitID: headOne,
-			Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"}
-	}
-	for _, tc := range []struct {
-		name    string
-		review  intake.PullRequestReview
-		decides string
-	}{
-		{name: "a review-App approval whose record names the earlier entry",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), before)},
-		{name: "a person's changes request submitted before the entry was raised", review: person(before)},
-		{name: "a review-App changes request of the earlier entry whose record names another head",
-			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
-		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after), decides: "approved"},
-		{name: "a review-App approval whose record names no entry",
-			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
-		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},
-		{name: "a person's changes request submitted after the raise", review: person(after), decides: "changes_requested"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer})
-			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
-				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}, raised)
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			if tc.decides == "" {
-				lateChangesNothing(t, pool, apply, "late-review", tc.review)
-				if row := reviewerRow(t, pool); row.Decision != nil {
-					t.Fatalf("round 2's decision after the review of round 1 = %+v, want none", *row.Decision)
-				}
-				return
-			}
-			apply("review", tc.review)
-			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != tc.decides {
-				t.Fatalf("round 2's decision = %+v, want the review's %s", row.Decision, tc.decides)
-			}
-		})
-	}
-}
-
-func TestALateSettlementWithLowerRunsChangesNothing(t *testing.T) {
-	t.Parallel()
-	settlement := func(id, generation int64, snapshot string, failing ...string) intake.PullRequestChecks {
-		return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}},
-			Generation: generation, Snapshot: snapshot, Failing: append([]string{}, failing...), Cancelled: []string{}}
-	}
-	for _, tc := range []struct {
-		name         string
-		newest, late intake.PullRequestChecks
-	}{
-		{"after the listener's newer settlement", settlement(5, 2, "head-2"), settlement(4, 1, "head-1", "ci")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedLateIssue(t, pool, phase.Testing, "testing", &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/LEGION-208", HeadSHA: "head", HeadUpdatedAt: lateApplied, Failing: []string{}})
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("newest-settlement", tc.newest)
-			lateChangesNothing(t, pool, apply, "late-settlement", tc.late)
-			assertPhase(t, pool, phase.Testing)
-		})
-	}
-}
-
-func TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
-	t.Parallel()
-	const dev = "legion-implementer[bot]"
-	settled := func(head string, id, generation int64, failing ...string) intake.PullRequestChecks {
-		return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}},
-			Generation: generation, Snapshot: fmt.Sprintf("%s-%d", head, generation), Failing: append([]string{}, failing...), Cancelled: []string{}}
-	}
-	for _, tc := range []struct {
-		name  string
-		reset func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact))
-	}{
-		{"the branch left the head and came back", func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
-			apply("pushed-head-2", sentPush("head", "head-2", dev))
-			apply("moved-to-head-2", namedSync("head", "head-2", dev, lateApplied.Add(time.Minute)))
-			apply("head-2-settled", settled("head-2", 7, 1))
-			apply("pushed-back", sentPush("head-2", "head", dev))
-			apply("moved-back", namedSync("head-2", "head", dev, lateApplied.Add(2*time.Minute)))
-		}},
-		{"the pull request was closed and reopened", func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
-			apply("closed", closedAt("head", lateApplied.Add(time.Minute)))
-			apply("reopened", readOpened("head", lateApplied.Add(2*time.Minute), true))
-		}},
-		{"a new generation cleared it", func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return clearLateGeneration(t, tx, lateApplied.Add(time.Hour))
-			})
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedLateIssue(t, pool, phase.Testing, "testing", &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/LEGION-208", HeadSHA: "head", HeadUpdatedAt: lateApplied, Failing: []string{}})
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("head-settled", settled("head", 5, 2))
-			tc.reset(t, pool, apply)
-			if pr := latePullRequest(t, pool); pr.State != record.PullRequestOpen || pr.HeadSHA != "head" || pr.CheckedHead == "head" || pr.Run != nil {
-				t.Fatalf("after the reset the pull request is %s at %s, its fence at %q, a head run open %v; want it open at head, its fence elsewhere and no run",
-					pr.State, pr.HeadSHA, pr.CheckedHead, pr.Run != nil)
-			}
-			lateChangesNothing(t, pool, apply, "late-settlement", settled("head", 4, 1, "ci"))
-			assertPhase(t, pool, phase.Testing)
-		})
-	}
-}
-
 func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	t.Helper()
 	var got *record.PullRequest
@@ -346,52 +197,4 @@ func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 		t.Fatal("LEGION-208 has no pull request")
 	}
 	return *got
-}
-
-func latePush(before, after, pusher string) intake.Push {
-	return intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: before, After: after, Pusher: pusher}
-}
-
-func latePushDecidesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), id string, push intake.Push) {
-	t.Helper()
-	others := []string{"issues", "phases", "production_checks", "outbox"}
-	before, prBefore := tablesText(t, pool, others...), latePullRequest(t, pool)
-	apply(id, push)
-	after, prAfter := tablesText(t, pool, others...), latePullRequest(t, pool)
-	if after != before {
-		t.Fatalf("the late push %s..%s changed the records:\nbefore %s\nafter  %s", push.Before, push.After, before, after)
-	}
-	if classify.JudgementChanged(prBefore, prAfter) || !slices.Equal(prAfter.Pushes, prBefore.Pushes) || (prAfter.Run == nil) != (prBefore.Run == nil) {
-		t.Fatalf("the late push %s..%s changed the pull request: judgement or pushes %+v, run open %t; was %+v, run open %t",
-			push.Before, push.After, prAfter.Pushes, prAfter.Run != nil, prBefore.Pushes, prBefore.Run != nil)
-	}
-}
-
-func TestALatePushAfterTheReadRebuiltItsChainDecidesNothing(t *testing.T) {
-	t.Parallel()
-	const implementer = "legion-implementer[bot]"
-	pr := redRecord(record.PullRequestOpen, "code", lateApplied.Add(-2*time.Hour))
-	pr.Moves = []record.Move{{Before: "base", SHA: "code"}}
-	pool := migratedPool(t)
-	seedLateIssue(t, pool, phase.Testing, "testing", pr)
-	apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	tests := latePush("code", "red-tests", testReviewApp)
-	more := latePush("red-tests", "more-red-tests", testReviewApp)
-	apply("push-read:code...red-tests", tests)
-	apply("push-read:red-tests...more-red-tests", more)
-	apply("head-read:more-red-tests", readHead("more-red-tests", lateApplied))
-	if got := latePullRequest(t, pool); got.HeadSHA != "more-red-tests" || got.Run != nil {
-		t.Fatalf("after the read the record is at %q, run %+v; want more-red-tests judged by its pushes, with no head run open", got.HeadSHA, got.Run)
-	}
-	for _, late := range []struct {
-		id   string
-		push intake.Push
-	}{
-		{"the push the chain began from", latePush("base", "code", implementer)},
-		{"the red tests' webhook", tests},
-		{"the second push of red tests' webhook", more},
-	} {
-		latePushDecidesNothing(t, pool, apply, late.id, late.push)
-	}
-	assertPhase(t, pool, phase.Testing)
 }

@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -224,37 +223,6 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 	}
 }
 
-func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnceMore(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	var reset atomic.Int64
-	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", 2*time.Second, &reset))
-	client := &repositoryDispatch{issues: map[string]dispatch.Issue{"LEGION-5": {Key: "LEGION-5", Status: "todo", ResolvedRepo: "zeta/tools"}}}
-	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: client,
-		dispatchProject: "LEGION", installs: &installations{}, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(),
-		setRepositories: hearsNothing}
-	w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
-	w.defaultBranches.onHold = w.heldThroughLimit
-
-	_, _, err := launchedRepository(ctx, w, "LEGION-5")
-	if err == nil || !strings.Contains(err.Error(), "the name and default branch of zeta/tools could not be read") || !strings.Contains(err.Error(), "rate limit") {
-		t.Fatalf("the launch inside the limit = %v, want it refused for now, naming the limit", err)
-	}
-	if entry := w.repositories.entryOf("zeta/tools"); !strings.Contains(entry.readError, "the name and default branch of zeta/tools could not be read") {
-		t.Fatalf("zeta/tools' entry = %+v, want the limit kept as its read error", entry)
-	}
-	if _, kept := w.defaultBranches.Kept("zeta/tools"); kept {
-		t.Fatal("a default branch is held for zeta/tools, want none: no record names it")
-	}
-	repo, branch, err := launchedRepository(ctx, w, "LEGION-5")
-	if err != nil || repo.String() != "zeta/tools" || branch != "trunk" {
-		t.Fatalf("the next launch = %s@%s, %v; want GitHub's zeta/tools@trunk", repo, branch, err)
-	}
-	if reads := github.readsOf("zeta/tools"); len(reads) != 2 {
-		t.Fatalf("GitHub was read for zeta/tools at %v, want the refused read and one more by the next launch", reads)
-	}
-}
-
 func TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	var limiting atomic.Bool
@@ -421,93 +389,6 @@ func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testi
 			}
 			if kept, ok := w.defaultBranches.Kept(tc.read); !ok || kept.Name.String() != tc.held || kept.DefaultBranch != "main" {
 				t.Fatalf("the branch held for %s = %+v, %v; want %s at main", tc.read, kept, ok, tc.held)
-			}
-		})
-	}
-}
-
-func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		refuse func(w http.ResponseWriter)
-	}{
-		{name: "a rate limit asking for a second", refuse: secondaryLimit},
-		{name: "a read GitHub does not answer", refuse: func(w http.ResponseWriter) {
-			w.WriteHeader(http.StatusBadGateway)
-			_, _ = io.WriteString(w, `{"message":"Server Error"}`)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				for _, key := range []string{"LEGION-7", "LEGION-9"} {
-					if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-						values ($1, $1, 'LEGION', $1, 'admitted', 1, 'in_progress', 'A', 1)`, key); err != nil {
-						return err
-					}
-				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			var answering atomic.Bool
-			github := newLimitedGitHub(t, limitedBoth, func(w http.ResponseWriter, repo string, _ int) bool {
-				if repo != "zeta/tools" || answering.Load() {
-					return false
-				}
-				tc.refuse(w)
-				return true
-			})
-			logs := &syncBuffer{}
-			var published [][]ghrepo.Repository
-			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
-				dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}},
-				dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
-				defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
-				setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
-					published = append(published, repos)
-					return nil
-				}}
-			left, err := backfillRepositories(ctx, repositoryBackfill{
-				pool: w.pool, records: w.records, client: w.dispatch, project: "LEGION", stateDir: w.stateDir, acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(), log: w.log,
-			})
-			if err != nil || !left {
-				t.Fatalf("backfill = left %v, %v; want LEGION-7 left and the boot going on", left, err)
-			}
-			if filled := recordedIssue(t, w, "LEGION-9"); filled == nil || filled.GitHubRepo != "acme/widgets" {
-				t.Fatalf("LEGION-9's record = %+v, want it filled on acme/widgets", filled)
-			}
-			if unfilled := unfilledKeys(t, w); !slices.Equal(unfilled, []string{"LEGION-7"}) {
-				t.Fatalf("unfilled after the boot's backfill = %v, want LEGION-7 alone", unfilled)
-			}
-			if got := len(github.readsOf("zeta/tools")); got != 1 {
-				t.Fatalf("the boot's backfill read zeta/tools %d times, want once: it waits on GitHub for no record", got)
-			}
-			leaves := loggedLines(t, logs.String(), "a record is left as it is, without its repository columns")
-			if len(leaves) != 1 || leaves[0]["issue"] != "LEGION-7" || leaves[0]["repo"] != "zeta/tools" || leaves[0]["cause"] == nil {
-				t.Fatalf("leave lines = %v, want one naming LEGION-7, zeta/tools and the cause", leaves)
-			}
-			if _, err := w.heardAtBoot(ctx); err != nil {
-				t.Fatalf("the boot's subscription after the backfill = %v, want what the records name heard", err)
-			}
-
-			answering.Store(true)
-			w.backfillPending.Store(left)
-			w.backfillLater(ctx)
-			if unfilled := unfilledKeys(t, w); len(unfilled) != 0 {
-				t.Fatalf("unfilled after the refresher's backfill = %v, want none", unfilled)
-			}
-			if w.backfillPending.Load() || w.heardPending.Load() || len(w.heardWake) != 0 {
-				t.Fatalf("backfill pending %v, heard set pending %v, its job woken %v; want nothing left and nothing pending: JetStream refused no update",
-					w.backfillPending.Load(), w.heardPending.Load(), len(w.heardWake) != 0)
-			}
-			if heard := repositoryNames(*w.heard.Load()); !slices.Equal(heard, []string{"acme/widgets", "zeta/tools"}) || len(published) != 1 {
-				t.Fatalf("GitHub intake hears %v after %d publications, want zeta/tools added to the boot's acme/widgets by one", heard, len(published))
-			}
-			if len(w.liveWake) != 1 {
-				t.Fatal("the read of the live records was not asked for, want it: the filled record joins the live set and the cache set")
 			}
 		})
 	}

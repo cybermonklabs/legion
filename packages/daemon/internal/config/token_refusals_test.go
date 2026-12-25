@@ -120,9 +120,8 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	pod := func(lines string) string { return kubernetesFile + "    pod:\n" + lines }
 	asName := ghrepo.IsName
 	asOwner := func(token string) bool { return repositoryShape.MatchString(token + "/a") }
-	asFile := func(token string) bool { return workflowFilePattern.MatchString(token + ".yaml") }
 	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
-	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner, "a workflow's file": asFile} {
+	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner} {
 		if !slices.ContainsFunc(fakeTokens(), func(token fakeToken) bool {
 			return token.mixed && takes(token.text) && !holdsFakeRun(token.text) && holdsFakeRun(strings.ToLower(token.text))
 		}) {
@@ -209,30 +208,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			"two commit_issue_trailer_repos repositories a rename makes one": {body: project("commit_issue_trailer_repos: [acme/"+token.text+", acme/gadgets]") +
 				"repository_renames: [{from: acme/" + token.text + ", to: acme/gadgets}]\n",
 				place: "projects.DEMO.commit_issue_trailer_repos[0] and projects.DEMO.commit_issue_trailer_repos[1] (acme/gadgets) name one repository", takes: asName},
-			"watched_workflows that is no list": {body: project("watched_workflows: " + token.text),
-				place: "projects.DEMO.watched_workflows is a string, not a list of entries"},
-			"a watched workflow that is no string": {body: project("watched_workflows: [!x " + token.text + "]"),
-				place: "projects.DEMO.watched_workflows[0] is a scalar of another tag, not a string"},
-			"a watched workflow": {body: project("watched_workflows: [" + token.text + "]"),
-				place: "projects.DEMO.watched_workflows[0]"},
-			"a watched workflow's form": {body: project("watched_workflows: [acme/" + token.text + "]"),
-				place: "projects.DEMO.watched_workflows[0] is not "},
-			"a watched workflow's repository": {body: project("watched_workflows: [acme/" + token.text + ".git/x.yaml]"),
-				place: "projects.DEMO.watched_workflows[0]: the repository must be ", takes: asName},
-			"a watched workflow's repository, the token in its events": {body: project("watched_workflows: ['acme/wid gets/x.yaml@" + token.text + "']"),
-				place: "projects.DEMO.watched_workflows[0]: the repository must be "},
-			"a watched workflow's file, the token in its events": {body: project("watched_workflows: ['acme/widgets/x y.yaml@" + token.text + "']"),
-				place: "projects.DEMO.watched_workflows[0]: the workflow file is not "},
-			"a watched workflow's event": {body: project("watched_workflows: ['acme/widgets/x.yaml@" + token.text + "']"),
-				place: "projects.DEMO.watched_workflows[0] event 1 has no key's shape "},
-			"an empty watched event beside the token": {body: project("watched_workflows: ['acme/widgets/x.yaml@," + token.text + "']"),
-				place: `projects.DEMO.watched_workflows[0]: "@" must be followed `},
-			"one watched event twice beside the token": {body: project("watched_workflows: ['acme/widgets/x.yaml@push,push," + token.text + "']"),
-				place: `projects.DEMO.watched_workflows[0] names the event "push" twice`},
-			"one watched workflow twice": {body: project("watched_workflows: [acme/" + token.text + "/x.yaml, acme/" + token.text + "/x.yaml]"),
-				place: "projects.DEMO.watched_workflows[0] and projects.DEMO.watched_workflows[1] name one workflow", takes: asName},
-			"one watched workflow twice, the token as its file": {body: project("watched_workflows: [acme/widgets/" + token.text + ".yaml, acme/widgets/" + token.text + ".yaml]"),
-				place: "projects.DEMO.watched_workflows[0] and projects.DEMO.watched_workflows[1] name one workflow", takes: asFile},
 			"repository_renames": {body: minimalFile + "repository_renames: [{from: " + token.text + ", to: acme/widgets}]\n",
 				place: "repository_renames[0].from must be "},
 			"repository_renames' to": {body: minimalFile + "repository_renames: [{from: acme/widgets, to: " + token.text + "}]\n",

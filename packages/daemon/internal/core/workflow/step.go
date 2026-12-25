@@ -262,10 +262,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	case Planning, Retro:
 		st.moveOn(ti, carried, ended, worked)
 	case Implementing:
-		switch {
-		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
-		case appliesImplementation(pr):
+		if appliesImplementation(pr) {
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:

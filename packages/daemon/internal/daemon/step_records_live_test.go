@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -91,57 +89,6 @@ type stepRecordsLive struct {
 	root    string
 	cliHome string
 	reader  string
-}
-
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
-func TestStepRecordsLive(t *testing.T) {
-	t.Run("walk", func(t *testing.T) {
-		l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
-		l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
-			l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)
-		l.step("walk-to-the-second-review-with-dispatch-up", l.walkToTheSecondReview)
-		l.step("a-phase-moves-while-dispatch-is-down", l.outage)
-		l.step("walk-to-done-with-one-failed-review", l.readByIssue)
-		l.step("a-write-that-names-another-session-is-refused", l.writerRefused)
-	})
-	t.Run("actual-launch-profiles", func(t *testing.T) {
-		p := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "profile-reader")
-		p.step("a-launch-profile", p.actualLaunchProfiles)
-	})
-}
-
-func newStepRecordsLive(t *testing.T, script string, issues int, reader string) *stepRecordsLive {
-	t.Helper()
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, script)
-	t.Cleanup(func() {
-		ctx := context.Background()
-		stream, err := proof.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
-		if err != nil {
-			t.Errorf("take the notification stream to leave it empty: %v", err)
-			return
-		}
-		listed := stream.ConsumerNames(ctx)
-		var consumers []string
-		for name := range listed.Name() {
-			consumers = append(consumers, name)
-		}
-		if err := listed.Err(); err != nil {
-			t.Errorf("list the notification stream's consumers: %v", err)
-		}
-		for _, name := range consumers {
-			if err := stream.DeleteConsumer(ctx, name); err != nil {
-				t.Errorf("delete the notification stream's consumer %s: %v", name, err)
-			}
-		}
-		if err := stream.Purge(ctx); err != nil {
-			t.Errorf("purge the notification stream: %v", err)
-		}
-	})
-	root := liveCLICheckout(t)
-	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues), root: root, cliHome: t.TempDir()}
-	l.mintReader(reader)
-	return l
 }
 
 func (l *stepRecordsLive) mintReader(name string) {

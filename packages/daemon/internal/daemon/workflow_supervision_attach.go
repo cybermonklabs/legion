@@ -79,10 +79,10 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.completeReport = api.NewReportCompleter(api.Options{
 		Pool: w.pool, Record: w.records, Handlers: w.handlers,
 		Project: w.projectID, Completions: w.runner,
-		Tokens: w.apps, GitHubAPI: w.githubAPI, StreamPoint: w.streamAt, Log: w.log,
+		Tokens: w.apps, GitHubAPI: w.githubAPI, Log: w.log,
 		Stopping:          supervision.stopping,
 		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
-		HandoffCompleted: w.handoffCompleted, WorkingCopyArg: w.engine.WorkingCopyArg,
+		WorkingCopyArg: w.engine.WorkingCopyArg,
 	})
 	w.outbox.readRunReport = w.readRunReport
 	w.outbox.prepareReport = w.prepareReport
@@ -91,12 +91,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
-	w.outbox.mergeStateWait = w.mergeStateWait
 	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
-	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
-	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)

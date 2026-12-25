@@ -104,60 +104,6 @@ func TestAPendingMergingReadOfThePairDoesNotStopTheCarryRead(t *testing.T) {
 	}
 }
 
-func TestACloseAndSameHeadReopenAsksTheCarryReadAgain(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		finished bool
-	}{
-		{name: "the row finished while closed", finished: true},
-		{name: "control: the row is still queued at the reopen"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := approvedAcceptanceFixture(t)
-			f.signOff()
-			f.push("h3")
-			f.answerOwnRead()
-			first, queued := f.queuedForwardRead("d")
-			if !queued || !first.Carry {
-				t.Fatalf("no Carry read of D queued after the push: %+v", first)
-			}
-			pr := f.pulls["d"]
-			mustTake(t, "the close", applyFactsRaw(t, f.pool, f.engine)("close-1", intake.PullRequestClosed{
-				Repo: pr.Repo, Number: pr.Number, HeadSHA: "h3", UpdatedAt: stepClock.Add(10 * time.Minute)}))
-			var owed *record.PullRequest
-			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) (err error) {
-				owed, err = ForwardMergeReadAt(ctx, f.engine.store, tx, f.issue.Key, first)
-				return err
-			})
-			if owed != nil {
-				t.Fatal("the fence still owes the Carry read while the pull request is closed")
-			}
-			if tc.finished {
-				applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, `delete from outbox where issue = $1 and kind = $2 and payload->>'id' = $3`,
-						f.issue.Key, string(record.OutboxKindForwardMergeRead), first.ID)
-					return err
-				})
-			}
-			mustTake(t, "the reopen", applyFactsRaw(t, f.pool, f.engine)("reopen-1", intake.PullRequestOpened{
-				Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: "main", HeadSHA: "h3", Reopened: true,
-				UpdatedAt: stepClock.Add(11 * time.Minute)}))
-			again, queued := f.queuedForwardRead("d")
-			if !tc.finished {
-				if !queued || again.ID != first.ID {
-					t.Fatalf("the read after a same-head reopen with its row still queued = %+v, want the first, %s, and no second read", again, first.ID)
-				}
-				return
-			}
-			if !queued || again.ID == first.ID || !again.Carry || again.From != "head-d" || again.Head != "h3" {
-				t.Fatalf("the read after a same-head reopen = %+v, want a new Carry read of head-d to h3 (the first, %s, finished while closed)", again, first.ID)
-			}
-		})
-	}
-}
-
 func TestRepeatedSettleKeepsOneQueuedForwardRead(t *testing.T) {
 	t.Parallel()
 	f := approvedAcceptanceFixture(t)

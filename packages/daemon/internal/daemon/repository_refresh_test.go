@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"net/http"
-	"net/http/httptest"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -22,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -83,7 +79,7 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	}
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), dispatch: client, dispatchProject: "LEGION", installs: installs, acts: ownActs{},
 		repositories: newRepositories("LEGION", ghrepo.Renames{}), defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: quietLogger(),
-		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1), heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1),
+		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1),
 		followWake: make(chan struct{}, 1)}
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", live: w.wakeLive}
 	w.records = records
@@ -107,11 +103,12 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	for _, opt := range opts {
 		opt(w)
 	}
-	heard, err := w.heardAtBoot(ctx)
-	if err != nil {
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return w.refreshCacheRepositories(ctx, tx)
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{Project: "LEGION", Repositories: heard, Logger: quietLogger(),
+	if w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{Project: "LEGION", Logger: quietLogger(),
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, PrepareRepository: w.prepareRepository,
 		ReadDispatchEvent: w.dispatch.IssueEvent, ReadDispatchProjectEvent: w.dispatch.ProjectEvent}); err != nil {
 		t.Fatal(err)
@@ -262,165 +259,6 @@ func recordedIssue(t *testing.T, w *workflowRuntime, key string) *record.Issue {
 		t.Fatal(err)
 	}
 	return got
-}
-
-func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	w, _, _, stream := repositoryRig(t, map[string]bool{})
-	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Done,
-		Generation: 1, Status: "done", Rank: "A", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "orbit/gadgets"})
-	if err := w.republishHeard(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.orbit.gadgets.pr.>") {
-		t.Fatalf("GitHub filters = %v after the heard set was published again, want orbit/gadgets heard: a closed root is recorded on it", filters)
-	}
-	heard, err := w.heardAtBoot(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := repositoryNames(heard), []string{"acme/widgets", "orbit/gadgets", "zeta/tools"}; !slices.Equal(got, want) {
-		t.Fatalf("a restart hears %v, want %v", got, want)
-	}
-	confirmOutboxNeverMerged(t, w.pool, "LEGION-300")
-	reopened := intake.DispatchIssue{Key: "LEGION-300", Seq: 2, Status: "todo", Title: "root", Rank: "A", HandedOver: true, ResolvedRepo: "orbit/gadgets"}
-	if reopened, err = w.prepareRepository(ctx, reopened); err != nil {
-		t.Fatal(err)
-	}
-	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
-	admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
-	if _, err := intake.ApplyFact(ctx, w.pool, "test", "reopen", reopened, engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	if got := recordedIssue(t, w, "LEGION-300"); got == nil || got.Phase != phase.Admitted || got.Repo != "orbit/gadgets" {
-		t.Fatalf("LEGION-300 = %+v, want it re-admitted on orbit/gadgets", got)
-	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.orbit.gadgets.pr.>") {
-		t.Fatalf("GitHub filters = %v, want orbit/gadgets heard for the re-admitted root", filters)
-	}
-}
-
-func TestGitHubIntakeHearsEachRepositoryAsGitHubSpellsIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	w, _, _, _ := repositoryRig(t, map[string]bool{})
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for index, issue := range []record.Issue{
-			{Key: "LEGION-300", Repo: "ACME/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
-			{Key: "LEGION-301", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "Orbit/Gadgets"},
-		} {
-			issue.Tree, issue.Project, issue.Title, issue.Phase, issue.Generation, issue.Status, issue.Rank = issue.Key, "LEGION", issue.Key, phase.Planning, 1, "in_progress", "A"
-			if _, err := seedIssueAt(ctx, tx, w.records, issue, phase.Planning); err != nil {
-				return err
-			}
-			if err := w.records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: index, AdmittedAt: time.Now()}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	heard, err := w.heardAtBoot(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := repositoryNames(heard), []string{"acme/widgets", "Orbit/Gadgets", "zeta/tools"}; !slices.Equal(got, want) {
-		t.Fatalf("heard %v, want %v", got, want)
-	}
-}
-
-func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	w, client, installs, stream := repositoryRig(t, map[string]bool{"review acme/widgets": true, "review zeta/tools": true})
-	client.issue = dispatch.Issue{Key: "LEGION-301", Status: "todo", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 2}
-	for _, repo := range []string{"acme/widgets", "zeta/tools"} {
-		if entry := w.repositories.entryOf(repo); recordsOn(w, repo) || !slices.Equal(entry.missing(), []appauth.AppRole{appauth.Review}) {
-			t.Fatalf("%s recorded on %v, entry %+v; want nothing recorded on it and its review App named missing", repo, recordsOn(w, repo), entry)
-		}
-	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.acme.widgets.pr.>") || !slices.Contains(filters, "notifications.github.zeta.tools.pr.>") {
-		t.Fatalf("GitHub filters = %v, want both repositories the records name heard", filters)
-	}
-	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
-	admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
-	handOver := func(seq int64) {
-		t.Helper()
-		fact := intake.DispatchIssue{Key: "LEGION-301", Seq: seq, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
-		prepared, err := prepareAsDelivered(t, w, fact)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := intake.ApplyFact(ctx, w.pool, "test", "todo-"+string(rune('0'+seq)), prepared, engine, admission); err != nil {
-			t.Fatal(err)
-		}
-	}
-	handOver(1)
-	if got := recordedIssue(t, w, "LEGION-301"); got != nil {
-		t.Fatalf("LEGION-301 recorded as %+v while the review App is not installed on acme/widgets", got)
-	}
-	if notes := repositoryNotes(t, w, "LEGION-301"); len(notes) != 1 || !strings.Contains(notes[0], "the review App is not installed on acme/widgets") {
-		t.Fatalf("notes on LEGION-301 = %q, want one naming the review App acme/widgets lacks", notes)
-	}
-
-	installs.setMissing(false, "review acme/widgets")
-	handOver(2)
-	if got := recordedIssue(t, w, "LEGION-301"); got == nil || got.Repo != "acme/widgets" {
-		t.Fatalf("LEGION-301 = %+v once the App is installed, want it recorded on acme/widgets", got)
-	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.acme.widgets.pr.>") {
-		t.Fatalf("GitHub filters = %v, want acme/widgets heard", filters)
-	}
-}
-
-func TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt(t *testing.T) {
-	t.Parallel()
-	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name      string
-		now       dispatch.Issue
-		eventDate time.Time
-		wantDate  time.Time
-		wantOn    string
-	}{
-		{name: "still handed over in todo", now: dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "orbit/gadgets", LastSeq: 2, CreatedAt: created}, wantDate: created, wantOn: "orbit/gadgets"},
-		{name: "withdrawn before its event was prepared", now: dispatch.Issue{Key: "LEGION-302", Status: "backlog", ResolvedRepo: "orbit/gadgets", LastSeq: 2}},
-		{name: "on another repository with no event of its own", now: dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}, eventDate: created, wantDate: created, wantOn: "acme/widgets"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			w, client, _, stream := repositoryRig(t, map[string]bool{})
-			client.issue = tc.now
-			fact := intake.DispatchIssue{Key: "LEGION-302", CreatedAt: tc.eventDate, Seq: 1, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "orbit/gadgets"}
-			prepared, err := prepareAsDelivered(t, w, fact)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !prepared.CreatedAt.Equal(tc.wantDate) {
-				t.Fatalf("prepared creation time = %s; want %s", prepared.CreatedAt, tc.wantDate)
-			}
-			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
-			admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
-			if _, err := intake.ApplyFact(ctx, w.pool, "test", "handover", prepared, engine, admission); err != nil {
-				t.Fatal(err)
-			}
-			got := recordedIssue(t, w, "LEGION-302")
-			if tc.wantOn == "" {
-				if got != nil {
-					t.Fatalf("LEGION-302 = %+v, want nothing recorded: the person withdrew it before its event was prepared", got)
-				}
-				return
-			}
-			if got == nil || got.Repo != tc.wantOn {
-				t.Fatalf("LEGION-302 = %+v, want it recorded on %s", got, tc.wantOn)
-			}
-			if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github."+strings.ReplaceAll(tc.wantOn, "/", ".")+".pr.>") {
-				t.Fatalf("GitHub filters = %v, want %s heard", filters, tc.wantOn)
-			}
-		})
-	}
 }
 
 func TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt(t *testing.T) {
@@ -585,91 +423,6 @@ func repositoryNotes(t *testing.T, w *workflowRuntime, key string) []string {
 		notes = append(notes, note)
 	}
 	return notes
-}
-
-func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	installs := &installations{}
-	installs.setFailing(errors.New("read whether the implement App is installed on zeta/tools failed (403)"), "implement zeta/tools")
-	refresher := newRefresherFake()
-	w, client, installs, stream := repositoryRigWith(t, installs, quickInstallReads, refresher.install)
-	if !recordsOn(w, "acme/widgets") {
-		t.Fatal("acme/widgets is not recorded on, want it recorded on beside the repository whose read failed")
-	}
-	if entry := w.repositories.entryOf("zeta/tools"); entry.answered() || !strings.Contains(entry.readError, "the implement App's installation on zeta/tools could not be read") {
-		t.Fatalf("zeta/tools' entry = %+v, want it unanswered for its failed read", entry)
-	}
-	for range 2 {
-		reads := installs.reads("implement zeta/tools")
-		refresher.tick(t)
-		if got := installs.reads("implement zeta/tools"); got <= reads {
-			t.Fatalf("zeta/tools' installation read %d times after a run of the refresher of its own, want more than the %d before it", got, reads)
-		}
-	}
-	if recordsOn(w, "zeta/tools") {
-		t.Fatal("zeta/tools recorded on while its read still fails")
-	}
-
-	engine, admission := rigHandlers(w)
-	client.issue = dispatch.Issue{Key: "LEGION-301", Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "zeta/tools", LastSeq: 1}
-	client.mu.Lock()
-	client.listed = []dispatch.IssueSummary{{Key: "LEGION-301", Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "zeta/tools", LastSeq: 1}}
-	client.mu.Unlock()
-	fact := intake.DispatchIssue{Key: "LEGION-301", Seq: 1, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "zeta/tools"}
-	prepared, err := w.prepareRepository(ctx, fact)
-	if err != nil {
-		t.Fatalf("prepare LEGION-301 on zeta/tools = %v, want it prepared to be applied and acknowledged", err)
-	}
-	if _, err := intake.ApplyFact(ctx, w.pool, "test", "todo-1", prepared, engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	if got := recordedIssue(t, w, "LEGION-301"); got != nil {
-		t.Fatalf("LEGION-301 recorded as %+v while zeta/tools' read fails", got)
-	}
-	if notes := repositoryNotes(t, w, "LEGION-301"); len(notes) != 0 {
-		t.Fatalf("notes on LEGION-301 = %q while it is held, want none", notes)
-	}
-
-	refresher.settle(t)
-	installs.setFailing(nil, "implement zeta/tools")
-	refresher.tick(t)
-	if !recordsOn(w, "zeta/tools") {
-		t.Fatalf("zeta/tools not recorded on after the refresher's next run once GitHub answers (entry %+v)", w.repositories.entryOf("zeta/tools"))
-	}
-	installs.setFailing(errors.New("GitHub answered 502"), "review acme/widgets")
-	if _, err := w.prepareLive(ctx, ghrepo.MustParse("acme/widgets"), w.onceRecordedBranches(ctx)); err == nil {
-		t.Fatal("the preparation of acme/widgets whose review App read failed answered, want its failure")
-	}
-	if !recordsOn(w, "acme/widgets") {
-		t.Fatalf("acme/widgets no longer recorded on once its read failed (entry %+v), want it kept on its last answer", w.repositories.entryOf("acme/widgets"))
-	}
-	if bad := w.badAnswers(); len(bad) != 1 || !strings.HasPrefix(bad[0], "acme/widgets: ") {
-		t.Fatalf("bad answers = %q, want acme/widgets alone", bad)
-	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.zeta.tools.pr.>") || !slices.Contains(filters, "notifications.github.acme.widgets.pr.>") {
-		t.Fatalf("GitHub filters = %v, want acme/widgets and zeta/tools heard", filters)
-	}
-	if got := recordedIssue(t, w, "LEGION-301"); got == nil || got.Repo != "zeta/tools" {
-		t.Fatalf("LEGION-301 = %+v, want it admitted on zeta/tools with no one moving it", got)
-	}
-	if notes := repositoryNotes(t, w, "LEGION-301"); len(notes) != 0 {
-		t.Fatalf("notes on LEGION-301 = %q, want none: it was left, then recovered", notes)
-	}
-
-	installs.setFailing(nil, "review acme/widgets")
-	refresher.tick(t)
-	if bad := w.badAnswers(); len(bad) != 0 {
-		t.Fatalf("bad answers after the refresher read acme/widgets again = %q, want none", bad)
-	}
-	reads := installs.reads("review acme/widgets")
-	refresher.run(t, 10*w.reads().retry.Max)
-	if got := installs.reads("review acme/widgets"); got != reads {
-		t.Fatalf("acme/widgets read %d times more once GitHub answered, want the reads again to stop", got-reads)
-	}
-	if armed := refresher.settle(t); len(armed) != 0 {
-		t.Fatalf("the refresher armed the waits %v once GitHub answered for acme/widgets, want none: nothing is left to read again", armed)
-	}
 }
 
 func TestANotInstalledRepositoryIsReadAgainAtTheNextPreparation(t *testing.T) {
@@ -1541,7 +1294,7 @@ func (h *heldRefresher) hold(w *workflowRuntime) {
 }
 
 func wakesWaiting(w *workflowRuntime) int {
-	return len(w.recoverWake) + len(w.rereadWake) + len(w.liveWake) + len(w.heardWake) + len(w.heldWake) + len(w.followWake)
+	return len(w.recoverWake) + len(w.rereadWake) + len(w.liveWake) + len(w.heldWake) + len(w.followWake)
 }
 
 func (h *heldRefresher) park(t *testing.T, w *workflowRuntime) {
@@ -2114,134 +1867,4 @@ func TestARecoveryWhoseListingFailsPastItsBoundWaitsItsBackoff(t *testing.T) {
 func TestARecoveryWhoseNoticeFailsPastItsBoundWaitsItsBackoff(t *testing.T) {
 	t.Parallel()
 	failPastTheBound(t, func(h *heldRecovery) { h.failNotice.Store(true) }, func(h *heldRecovery) { h.failNotice.Store(false) })
-}
-
-func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(server.Close)
-	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)),
-		dispatchProject: "LEGION", repositories: newRepositories("LEGION", ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets"))), log: quietLogger()}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, issue := range []record.Issue{anchorOn("LEGION-1", "acme/widgets"), doneOn("LEGION-2", "LEGION", "orbit/gadgets", "main")} {
-			if _, err := seedIssueAt(ctx, tx, w.records, issue, issue.Phase); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	heard, err := w.heardAtBoot(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := repositoryNames(heard), []string{"acme/widgets", "cybermonklabs/widgets", "orbit/gadgets"}; !slices.Equal(got, want) {
-		t.Fatalf("the boot hears %v, want %v: the records' repositories and their configured rename partners", got, want)
-	}
-	if got, want := repositoryNames(w.cacheRepositories()), []string{"acme/widgets"}; !slices.Equal(got, want) {
-		t.Fatalf("the boot caches %v, want %v: the live record's repository alone, with no partner", got, want)
-	}
-	if got := slices.Sorted(maps.Keys(w.repositories.liveNames())); !slices.Equal(got, []string{"acme/widgets"}) {
-		t.Fatalf("the live records name %v, want acme/widgets alone", got)
-	}
-}
-
-func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
-	t.Parallel()
-	t.Run("job 1 prepares the repositories the records name as the refresher starts", func(t *testing.T) {
-		installs := &installations{}
-		w, client, _, _ := repositoryRigWith(t, installs)
-		for _, repo := range []string{"acme/widgets", "zeta/tools"} {
-			if !recordsOn(w, repo) {
-				t.Fatalf("%s is not recorded on after the refresher's start (entry %+v), want the first job's preparation of it", repo, w.repositories.entryOf(repo))
-			}
-			for _, role := range []string{"implement ", "review "} {
-				if reads := installs.reads(role + repo); reads != 1 {
-					t.Fatalf("%d reads of %q, want the first job's one", reads, role+repo)
-				}
-			}
-		}
-		if checked := client.webhookChecks(); !slices.Equal(checked, []string{"acme/widgets", "zeta/tools"}) {
-			t.Fatalf("Dispatch was asked of its webhook App on %v, want both repositories the records name", checked)
-		}
-	})
-	t.Run("job 2 checks again the webhook App of a repository only a record names", func(t *testing.T) {
-		w, client, _, _ := repositoryRigWith(t, &installations{}, quickInstallReads, func(w *workflowRuntime) {
-			w.dispatch.(*repositoryDispatch).webhookMissing = map[string]bool{"zeta/tools": true}
-		})
-		if gap := w.repositories.entryOf("zeta/tools").webhookApp; gap != notInstalledWebhookApp("zeta/tools") {
-			t.Fatalf("zeta/tools' webhook App gap = %q, want it named without Dispatch's GitHub App", gap)
-		}
-		client.mu.Lock()
-		client.webhookMissing = nil
-		client.mu.Unlock()
-		testwait.Eventually(t, "zeta/tools' webhook App checked again and found installed", func() bool {
-			return w.repositories.entryOf("zeta/tools").webhookApp == ""
-		})
-	})
-	t.Run("job 3 reads an unread repository again and recovers its issue", func(t *testing.T) {
-		installs := &installations{}
-		installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
-		w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads)
-		deliver(t, w, client, issue("LEGION-1460", "orbit/gadgets", "todo", true, "", 1))
-		if got := recordedIssue(t, w, "LEGION-1460"); got != nil {
-			t.Fatalf("LEGION-1460 recorded as %+v while orbit/gadgets' read fails", got)
-		}
-		installs.setFailing(nil, "implement orbit/gadgets")
-		testwait.Eventually(t, "LEGION-1460 admitted on orbit/gadgets with no one moving it", func() bool {
-			got := recordedIssue(t, w, "LEGION-1460")
-			return got != nil && got.Repo == "orbit/gadgets"
-		})
-	})
-	t.Run("job 4 publishes the heard set again after JetStream refused an update", func(t *testing.T) {
-		var refused atomic.Bool
-		w, client, _, stream := repositoryRigWith(t, &installations{}, func(w *workflowRuntime) {
-			w.setRepositories = func(ctx context.Context, repositories []ghrepo.Repository) error {
-				if !refused.Swap(true) {
-					return errors.New("JetStream refused the consumer update")
-				}
-				return w.consumers.SetRepositories(ctx, repositories)
-			}
-		})
-		deliver(t, w, client, issue("LEGION-1470", "orbit/gadgets", "todo", true, "", 1))
-		if got := recordedIssue(t, w, "LEGION-1470"); got == nil || got.Repo != "orbit/gadgets" {
-			t.Fatalf("LEGION-1470 = %+v, want it recorded on orbit/gadgets", got)
-		}
-		testwait.Eventually(t, "orbit/gadgets heard once the heard set is published again", func() bool {
-			return refused.Load() && !w.heardPending.Load() && slices.Contains(githubFilterSubjects(t, stream), "notifications.github.orbit.gadgets.pr.>")
-		})
-	})
-	t.Run("job 5 reads a default branch held through a rate limit again after the limit", func(t *testing.T) {
-		var reset atomic.Int64
-		github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", 2*time.Second, &reset))
-		w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, &syncBuffer{}))
-		resetAt := time.Unix(reset.Load(), 0)
-		if !recordsOn(w, "zeta/tools") {
-			t.Fatalf("zeta/tools is not recorded on through the limit (entry %+v), want it served on the branch its record holds", w.repositories.entryOf("zeta/tools"))
-		}
-		testwait.Eventually(t, "zeta/tools read from GitHub again after the limit's reset", func() bool {
-			kept, ok := w.defaultBranches.Kept("zeta/tools")
-			return ok && kept.DefaultBranch == "trunk"
-		})
-		if reads := github.readsOf("zeta/tools"); len(reads) != 2 || reads[1].Before(resetAt) {
-			t.Fatalf("GitHub was read for zeta/tools at %v, want the refused read and one more after the reset at %s", reads, resetAt)
-		}
-	})
-	t.Run("job 6 reads the live records again at the commit of a tree's close", func(t *testing.T) {
-		w, _, _, _ := repositoryRigWith(t, &installations{})
-		if got := repositoryNames(w.cacheRepositories()); !slices.Equal(got, []string{"acme/widgets", "zeta/tools"}) {
-			t.Fatalf("the cache set at boot = %v, want both anchors' repositories", got)
-		}
-		closed := anchorOn(anchorTools, "zeta/tools")
-		closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
-		putOutboxIssue(t, w.pool, w.records, closed)
-		testwait.Eventually(t, "zeta/tools out of the cache set once its tree closed", func() bool {
-			return slices.Equal(repositoryNames(w.cacheRepositories()), []string{"acme/widgets"})
-		})
-	})
 }

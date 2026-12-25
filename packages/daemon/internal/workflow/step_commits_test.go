@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -35,27 +34,6 @@ func runRecords(t *testing.T, pool *pgxpool.Pool, place int, starts int64) (star
 		}
 	}
 	return start, end
-}
-
-func reviewEndCommit(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	_, end := runRecords(t, pool, 3, 1)
-	if end == nil {
-		t.Fatalf("LEGION-208's records hold no end of the review step's run")
-	}
-	return commitOf(end.EndCommit)
-}
-
-func reviewingRun(t *testing.T) (*pgxpool.Pool, *Engine) {
-	t.Helper()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	firstStep(t, pool, engine, root.Key)
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	return pool, engine
 }
 
 func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
@@ -85,48 +63,6 @@ func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 	})
 }
 
-func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
-	t.Parallel()
-	pushed := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: claim.IssueBranch("LEGION-208"), Before: "head", HeadSHA: headTwo}
-
-	t.Run("a request for changes that read X after a push moved the head to Y", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := reviewingRun(t)
-		applyRefusingNothing(t, pool, engine, pushed, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1,
-			State: "changes_requested", CommitID: "head", HeadSHA: headTwo, Author: "a-writer", AuthorCanWrite: true,
-			Body: "Rename the widget."})
-		if got := issueOf(t, pool, engine, "LEGION-208").Phase; got != phase.Implementing {
-			t.Fatalf("after the request for changes LEGION-208 stands in %s, want implementing: no review decided the round", got)
-		}
-		if got := reviewEndCommit(t, pool); got != "head" {
-			t.Fatalf("the review step ends at %q, want head, the commit its review read", got)
-		}
-	})
-
-	t.Run("an approval ends the step at its own head", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := reviewingRun(t)
-		seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-			Branch: claim.IssueBranch("LEGION-208"), HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-		applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved",
-			CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne)})
-		if got := reviewEndCommit(t, pool); got != headOne {
-			t.Fatalf("the review step ends at %q, want %s, its own head", got, headOne)
-		}
-	})
-
-	t.Run("a stop of the review after a push ends it at the task's head", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := reviewingRun(t)
-		applyRefusingNothing(t, pool, engine, pushed, ownersStop(t, issueOf(t, pool, engine, "LEGION-208"), "a"))
-		if got := reviewEndCommit(t, pool); got != headTwo {
-			t.Fatalf("the stopped review step ends at %q, want %s, the task's head", got, headTwo)
-		}
-	})
-}
-
 func TestARunNamesItsStepsCommits(t *testing.T) {
 	t.Parallel()
 	const ended = "3333333333333333333333333333333333333333"
@@ -145,30 +81,6 @@ func TestARunNamesItsStepsCommits(t *testing.T) {
 	start, _ := runRecords(t, pool, 2, 1)
 	if start == nil || commitOf(start.StartCommit) != "head" {
 		t.Fatalf("the start of the reviewer's run = %+v, want it at head, the pull request's head", start)
-	}
-}
-
-func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"prober": plan.TypeTesting}, "implementer", "prober")
-	firstStep(t, pool, engine, root.Key)
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-
-	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: claim.IssueBranch(root.Key), Before: "head", HeadSHA: headTwo})
-	reportsAtEntry(t, pool, engine, "probe-1", root.Key, root.Generation, "prober", "pass", "head",
-		roleEntryOf(t, pool, engine, root.Key, "prober").Entry.Entry)
-
-	_, end := runRecords(t, pool, 2, 1)
-	if end == nil {
-		t.Fatalf("LEGION-208's records hold no end of the prober's run")
-	}
-	if got := commitOf(end.EndCommit); got != "head" {
-		t.Fatalf("the prober's step ends at %q, want head, the commit its completion reports, not %s, the pull request's head", got, headTwo)
 	}
 }
 

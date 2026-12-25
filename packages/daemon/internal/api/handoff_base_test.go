@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -126,75 +125,6 @@ func completeImplementing(t *testing.T, h *harness, key string) func() *httptest
 	return func() *httptest.ResponseRecorder {
 		t.Helper()
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
-	}
-}
-
-func TestACompletionOnAPullRequestAgainstAnotherBaseIsAccepted(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, task, key, branch string
-		number                  int
-	}{
-		{"a task with one need", "c", "LEGION-212", "legion/LEGION-212.c", 7},
-		{"a task with several needs", "d", "LEGION-213", "legion/LEGION-213.d", 8},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			github, served := newBaseGitHub(t)
-			h, facts := newHandoffHarness(t, served, nil, nil)
-			seedTasksOfBases(t, h, tc.key, tc.task)
-			seedIssueAt(t, h, tc.key, phase.Implementing)
-			const base = "legion/LEGION-300"
-			complete := completeImplementing(t, h, tc.key)
-
-			github.opens(tc.branch, openPull{number: tc.number, base: base, head: pushedSHA})
-			message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-			if !strings.Contains(message, "at head "+pushedSHA+", not at this completion's commit "+headSHA) {
-				t.Fatalf("wrong-head refusal = %q, want both heads", message)
-			}
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
-			}
-
-			github.opens(tc.branch, openPull{number: tc.number, base: base})
-			completion(t, complete())
-			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer || fact.GitHubUnread {
-				t.Fatalf("the completion applied %+v, want the implementer's completion of task %s with GitHub read", fact, tc.task)
-			}
-			applied := facts.recorded()
-			if len(applied) != 2 {
-				t.Fatalf("the completion applied %#v, want the pull request opened and the completion", applied)
-			}
-			if opened, ok := applied[0].(intake.PullRequestOpened); !ok || opened.Number != tc.number ||
-				opened.Branch != tc.branch || opened.Base != base || opened.HeadSHA != headSHA || !opened.ForCompletion {
-				t.Fatalf("the first fact applied = %#v, want #%d on %s at %s against %s, opened for completion", applied[0], tc.number, tc.branch, headSHA, base)
-			}
-		})
-	}
-}
-
-func TestACompletionPrefersAPullRequestAgainstTheDefaultBranch(t *testing.T) {
-	t.Parallel()
-	const key, branch = "LEGION-219", "legion/LEGION-219.c"
-	h, facts := newHandoffHarness(t, branchGitHub(t, branch,
-		branchOpenPull{number: 19, base: "main"},
-		branchOpenPull{number: 18, base: "legion/LEGION-219.b"}), nil, nil)
-	seedTasksOfBases(t, h, key, "c")
-	seedIssueAt(t, h, key, phase.Implementing)
-
-	completion(t, completeImplementing(t, h, key)())
-	if fact := lastCompletion(t, facts); fact.Task != "c" || fact.Role != claim.RoleImplementer || fact.GitHubUnread {
-		t.Fatalf("the completion applied %+v, want the implementer's completion of task c with GitHub read", fact)
-	}
-	applied := facts.recorded()
-	if len(applied) != 3 {
-		t.Fatalf("the completion applied %#v, want both open pull requests and the completion", applied)
-	}
-	if opened, ok := applied[0].(intake.PullRequestOpened); !ok || opened.Number != 19 || opened.Base != "main" || !opened.ForCompletion {
-		t.Fatalf("the first fact applied = %#v, want #19 against main opened for completion instead of the older #18", applied[0])
-	}
-	if opened, ok := applied[1].(intake.PullRequestOpened); !ok || opened.Number != 18 || opened.ForCompletion {
-		t.Fatalf("the second fact applied = %#v, want #18 opened without selecting it for completion", applied[1])
 	}
 }
 

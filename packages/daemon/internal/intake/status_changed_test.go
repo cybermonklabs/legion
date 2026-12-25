@@ -146,7 +146,7 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 			if strings.Contains(envelope.Payload, `"changed"`) {
 				t.Fatalf("the captured %s carries a changed list, want one from before Dispatch sent it", file)
 			}
-			decoded, err := decodeMessage(envelope.Topic, "CAPTURE", capturedRepositories, nil, data, nil)
+			decoded, err := decodeMessage(envelope.Topic, "CAPTURE", data, nil)
 			if err != nil {
 				t.Fatalf("decode %s: %v", file, err)
 			}

@@ -32,23 +32,10 @@ func ruleWith(name string, change func(*record.SlotRule)) record.SlotRule {
 	return rule
 }
 
-func keepingSlotIn(stands phase.Phase) record.SlotRule {
-	return ruleWith("main with a slot in "+string(stands), func(rule *record.SlotRule) {
-		rule.KeepsSlotIn = append(rule.KeepsSlotIn, stands)
-	})
-}
-
 func keepingNoSlotIn(stands phase.Phase) record.SlotRule {
 	return ruleWith("main with no slot in "+string(stands), func(rule *record.SlotRule) {
 		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, func(kept phase.Phase) bool { return kept == stands })
 	})
-}
-
-func flippingSlotIn(stands phase.Phase) record.SlotRule {
-	if slices.Contains(record.MainRule.KeepsSlotIn, stands) {
-		return keepingNoSlotIn(stands)
-	}
-	return keepingSlotIn(stands)
 }
 
 func silent() *slog.Logger {

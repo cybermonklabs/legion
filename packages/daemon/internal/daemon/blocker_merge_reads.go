@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -261,4 +262,27 @@ func blockerPullOf(pull *githubrest.PullRequest) record.BlockerPull {
 		read.MergedAt = pull.MergedAt.UTC()
 	}
 	return read
+}
+
+const issueRead = 30 * time.Second
+
+type pullRead struct {
+	repo   string
+	number int
+}
+
+func pullReadOf(repo string, number int) pullRead {
+	return pullRead{repo: strings.ToLower(repo), number: number}
+}
+
+func implementClient(ctx context.Context, tokens appauth.Tokens, githubAPI string, repository ghrepo.Repository) (githubrest.Client, error) {
+	lease, err := tokens.Token(ctx, appauth.Implement, repository.Owner())
+	if err != nil {
+		return githubrest.Client{}, err
+	}
+	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(githubAPI, repository), Scope: implementScope(repository)}, nil
+}
+
+func implementScope(repository ghrepo.Repository) string {
+	return "implement write " + strings.ToLower(repository.Owner())
 }

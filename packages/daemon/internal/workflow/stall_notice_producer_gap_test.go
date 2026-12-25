@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -126,90 +125,6 @@ func TestStallProducerPlannerAfterImplementer(t *testing.T) {
 	stallGapNoChecksRedNotice(t, pool)
 	if pr := recordedPR(t, pool, stallGapIssue); pr.ConflictingHead != conflictHead {
 		t.Fatalf("after confirmation, conflict = %q, want %s", pr.ConflictingHead, conflictHead)
-	}
-}
-
-func TestStallProducerAttempt8CurrentPolicy(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	standsIn(t, pool, phase.Implementing, "in_progress")
-	heads := []string{conflictHead, forwardHead, headThree, strings.Repeat("4", 40)}
-	check := func(at phase.Phase, head string, answer record.Mergeability, confirmed bool) {
-		t.Helper()
-		assertPhase(t, pool, at)
-		pr := recordedPR(t, pool, stallGapIssue)
-		if pr.HeadSHA != head || pr.Mergeability != answer || (pr.ConflictingHead == head) != confirmed {
-			t.Fatalf("in %s: head %q, answer %s, conflict %q; want %s, %s, current conflict %t",
-				at, pr.HeadSHA, pr.Mergeability, pr.ConflictingHead, head, answer, confirmed)
-		}
-		if pr.ConflictNotice != nil && (pr.ConflictNotice.Delivered || pr.ConflictNotice.SentLaunch != 0) {
-			t.Fatalf("undrained replay recorded delivery: %+v", pr.ConflictNotice)
-		}
-	}
-	open := intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: claim.IssueBranch(stallGapIssue),
-		Base: "main", HeadSHA: heads[0], UpdatedAt: firstConflictRead.Add(-time.Minute)}
-	applyRefusingNothing(t, pool, readsAfter(0), open)
-	if pr := recordedPR(t, pool, stallGapIssue); pr.HeadSHA != heads[0] || pr.State != record.PullRequestOpen {
-		t.Fatalf("opened pull request = %+v, want open at %s", pr, heads[0])
-	}
-	confirmsConflict(t, pool)
-	check(phase.Implementing, heads[0], record.MergeabilityConflicting, true)
-	completesImplementingAt(t, pool)
-	check(phase.Testing, heads[0], record.MergeabilityConflicting, true)
-	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.ClaimReady{Issue: stallGapIssue, Role: claim.RoleTester, Launch: 1},
-		conflictingRead())
-	implementer := stallGapNotice(t, claim.RoleImplementer, phase.Implementing, heads[0])
-	stallGapAssertNotices(t, pool, implementer, stallGapNotice(t, claim.RoleTester, phase.Testing, heads[0]))
-
-	for i, head := range heads[1:] {
-		elapsed := time.Duration(i+1) * time.Hour
-		applyRefusingNothing(t, pool, readsAfter(elapsed), intake.PullRequestSynchronized{
-			Repo: open.Repo, Number: open.Number, Branch: open.Branch, Base: open.Base,
-			HeadSHA: head, Before: heads[i], Sender: "legion-tester[bot]", UpdatedAt: firstConflictRead.Add(elapsed),
-		})
-		if got := recordedPR(t, pool, stallGapIssue).HeadSHA; got != head {
-			t.Fatalf("synchronize %d recorded head %q, want %s", i+1, got, head)
-		}
-		if i == 0 {
-			read := conflictingRead()
-			read.HeadSHA = head
-			applyRefusingNothing(t, pool, readsAfter(elapsed+time.Second), read)
-			applyRefusingNothing(t, pool, readsAfter(elapsed+time.Second+time.Minute), read)
-			check(phase.Testing, head, record.MergeabilityConflicting, true)
-		} else {
-			applyRefusingNothing(t, pool, readsAfter(elapsed+time.Second), stallGapCleanRead(head, elapsed+time.Second))
-			check(phase.Testing, head, record.MergeabilityMergeable, false)
-		}
-	}
-
-	var baseReads []string
-	engine := readingEngine(&baseReads)
-	engine.cfg.Clock = func() time.Time { return firstConflictRead.Add(4 * time.Hour) }
-	applyRefusingNothing(t, pool, engine, basePushOntoMain)
-	if !reflect.DeepEqual(baseReads, []string{"sjawhar/legion#42"}) {
-		t.Fatalf("base-only push asked for reads of %v, want [sjawhar/legion#42]", baseReads)
-	}
-	read := conflictingRead()
-	read.HeadSHA = heads[3]
-	applyRefusingNothing(t, pool, engine, read)
-	applyRefusingNothing(t, pool, readsAfter(4*time.Hour+time.Minute), read)
-	check(phase.Testing, heads[3], record.MergeabilityConflicting, true)
-	notices := []record.RoleMessage{
-		implementer,
-		stallGapNotice(t, claim.RoleTester, phase.Testing, heads[0]),
-		stallGapNotice(t, claim.RoleTester, phase.Testing, heads[1]),
-		stallGapNotice(t, claim.RoleTester, phase.Testing, heads[3]),
-	}
-	stallGapAssertNotices(t, pool, notices...)
-
-	applyRefusingNothing(t, pool, readsAfter(4*time.Hour+2*time.Minute), stallGapTesterReport(t, heads[3], "fail"))
-	check(phase.Implementing, heads[3], record.MergeabilityConflicting, true)
-	stallGapAssertNotices(t, pool, append(notices, stallGapNotice(t, claim.RoleImplementer, phase.Implementing, heads[3]))...)
-	if got := noticeCount(t, pool, "checks-red"); got != 0 {
-		t.Fatalf("undrained incident queued %d architect checks-red rows, want none", got)
-	}
-	if issue := storedIssue(t, pool, stallGapIssue); issue.Hold != nil {
-		t.Fatalf("after tester failure: issue hold = %+v, want none", issue.Hold)
 	}
 }
 

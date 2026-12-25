@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,10 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -81,63 +78,6 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 	if got := recordedPR(t, pool, "LEGION-208").Statuses; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the pull request keeps %+v, want the newest status of each context, each stamped with the head: %+v", got, want)
 	}
-}
-
-func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
-	t.Parallel()
-	const earlier = "0000000000000000000000000000000000000abc"
-	t.Run("the current head's statuses", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateDraft)
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}),
-			status("deploy", "success", 1), status("ci", "failure", 1)))
-		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
-		}
-	})
-	t.Run("a new head whose settlement names none", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateDraft)
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}), status("ci", "failure", 1)))
-		apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
-		apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
-		if got := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(got.Statuses, []record.CommitStatus{keptStatus("ci", "failure", 1, headOne)}) {
-			t.Fatalf("after the move the record keeps %+v, want ci failed at %s: this test proves nothing without it", got.Statuses, headOne)
-		}
-		apply("settled-new-head", settledRunsAt(headTwo, 1, []record.AttemptRun{{Name: "unit tests", ID: 3}}))
-		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
-			HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
-		apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, headOne)
-		}
-	})
-	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateDraft)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
-			CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
-			Statuses: []record.CommitStatus{keptStatus("ci", "failure", 1, earlier)}})
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, earlier)
-		}
-	})
 }
 
 func TestAFailedStatusMovesNoIssue(t *testing.T) {
@@ -226,133 +166,6 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 				t.Fatalf("after settlement %d the CI line reads %q, want no failed status in it", i+1, line)
 			}
 		}
-	}
-}
-
-func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
-	t.Parallel()
-	checks := func(failing, cancelled []string, statuses ...record.CommitStatus) intake.PullRequestChecks {
-		fact := settlement("head1", failing...)
-		fact.Cancelled, fact.Statuses = cancelled, statuses
-		return fact
-	}
-	for _, shape := range []struct {
-		name   string
-		fact   intake.PullRequestChecks
-		detail string
-	}{
-		{"a failed check run", checks([]string{"build"}, nil, status("deploy", "success", 1), status("ci", "failure", 1)),
-			"head1 failed build; failed commit status ci"},
-		{"a cancelled check run", checks(nil, []string{"build"}, status("sched-suite", "error", 1), status("ci/untested-draft", "failure", 1)),
-			"head1 had build cancelled; failed commit statuses ci/untested-draft, sched-suite"},
-		{"no failed check run", checks(nil, nil, status("ci/untested-draft", "failure", 1)),
-			"head1 passed every check run; failed commit status ci/untested-draft"},
-	} {
-		t.Run(shape.name, func(t *testing.T) {
-			if got := settlementDetail(shape.fact); got != shape.detail {
-				t.Fatalf("settlementDetail = %q, want %q", got, shape.detail)
-			}
-			rig := newWakeRig(t)
-			rig.apply("settled", shape.fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "The wake is a CI settlement on your pull request's head: "+shape.detail)
-		})
-	}
-	t.Run("a list the daemon could not read", func(t *testing.T) {
-		rig := newWakeRig(t)
-		seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}, Cancelled: []string{},
-			CheckedHead: "head1", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
-			Generation: 1, Snapshot: "head1-snapshot",
-			Statuses: []record.CommitStatus{keptStatus("ci", "failure", 1, "head1"), keptStatus("deploy", "success", 1, "head1")}})
-		unread := checks(nil, nil)
-		unread.Generation, unread.Snapshot, unread.StatusesUnread = 2, "head1-2", true
-		rig.apply("settled", unread)
-		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks,
-			"The wake is a CI settlement on your pull request's head: head1 passed every check run; failed commit status ci")
-	})
-	for _, today := range []struct {
-		name   string
-		fact   intake.PullRequestChecks
-		detail string
-	}{
-		{"no failed status", checks(nil, nil, status("deploy", "success", 1)), "head1 passed every check"},
-		{"no status", checks(nil, nil), "head1 passed every check"},
-		{"a failed check run and no failed status", checks([]string{"build"}, nil, status("deploy", "success", 1)), "head1 failed build"},
-		{"a cancelled check run and no status", checks(nil, []string{"build"}), "head1 had build cancelled"},
-	} {
-		if got := settlementDetail(today.fact); got != today.detail {
-			t.Errorf("%s: settlementDetail = %q, want today's %q", today.name, got, today.detail)
-		}
-	}
-}
-
-func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
-	t.Parallel()
-	build1, build2 := []record.AttemptRun{{Name: "build", ID: 1}}, []record.AttemptRun{{Name: "build", ID: 2}}
-	for _, tc := range []struct {
-		name                 string
-		newerRuns, olderRuns []record.AttemptRun
-		newer                []record.CommitStatus
-		told, toldOlder      string
-	}{
-		{"a status created later than the kept one", build2, build1, []record.CommitStatus{status("ci", "success", 1)},
-			`CI settled at head: "build" succeeded, "e2e" cancelled; commit statuses: "ci" success`,
-			`CI settled at head: "build" succeeded, "e2e" cancelled; commit statuses: "ci" failure`},
-		{"a context the newer settlement left out", build2, build1, nil,
-			`CI settled at head: "build" succeeded, "e2e" cancelled`,
-			`CI settled at head: "build" succeeded, "e2e" cancelled; commit statuses: "ci" failure`},
-		{"the same runs as the newer settlement but the check name it added", []record.AttemptRun{{Name: "build", ID: 2}, {Name: "lint", ID: 3}}, build2, nil,
-			`CI settled at head: "build" succeeded, "e2e" cancelled, "lint" succeeded`,
-			`CI settled at head: "build" succeeded, "e2e" cancelled, "lint" succeeded; commit statuses: "ci" failure`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedSettlingRound(t, pool)
-			base := issueRecord(t, pool, "LEGION-208").MovedAt.Add(time.Minute)
-			newer := intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", CheckRuns: tc.newerRuns,
-				Generation: 6, Snapshot: "head-6", Failing: []string{}, Cancelled: []string{"e2e"}, Statuses: tc.newer}
-			older := intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", CheckRuns: tc.olderRuns,
-				Generation: 5, Snapshot: "head-5", Failing: []string{"e2e"}, Cancelled: []string{}, Statuses: []record.CommitStatus{status("ci", "failure", 2)}}
-			fence := make([]record.AttemptRun, 0, len(tc.newerRuns))
-			for _, run := range tc.newerRuns {
-				fence = append(fence, record.AttemptRun{Name: run.Name, ID: run.ID, Head: "head", Conclusion: record.RunSucceeded})
-			}
-			messages := []record.RoleMessage{}
-
-			applyRefusingNothing(t, pool, mergingEngineAt(base), newer)
-			settled := recordedPR(t, pool, "LEGION-208")
-			if !reflect.DeepEqual(settled.CheckRuns, fence) || len(settled.Failing) != 0 || !reflect.DeepEqual(settled.Cancelled, []string{"e2e"}) ||
-				settled.Generation != 6 || settled.Snapshot != "head-6" {
-				t.Fatalf("the newer settlement left %+v; want the runs %+v, e2e cancelled at generation 6, head-6: this test proves nothing without it", settled, fence)
-			}
-			messages = tell(t, messages, tc.told)
-			assertRoleMessages(t, pool, "LEGION-208", messages)
-
-			applyRefusingNothing(t, pool, mergingEngineAt(base.Add(time.Minute)), older)
-			want := settled
-			want.Statuses = []record.CommitStatus{keptStatus("ci", "failure", 2, "head")}
-			want.SettledHeads = slices.Clone(settled.SettledHeads)
-			for i := range want.SettledHeads {
-				if want.SettledHeads[i].Head == "head" {
-					want.SettledHeads[i].Statuses = want.Statuses
-				}
-			}
-			if got := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(got, want) {
-				t.Fatalf("after the older settlement the pull request is\n  %+v\nwant the newer settlement's record with ci's failure its one change:\n  %+v", got, want)
-			}
-			messages = tell(t, messages, tc.toldOlder)
-			assertRoleMessages(t, pool, "LEGION-208", messages)
-			moved := issueRecord(t, pool, "LEGION-208").MovedAt
-
-			applyRefusingNothing(t, pool, mergingEngineAt(base.Add(2*time.Minute)), newer)
-			if got := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(got, want) {
-				t.Fatalf("after the newer settlement delivered again the pull request is\n  %+v\nwant it as it was:\n  %+v", got, want)
-			}
-			assertRoleMessages(t, pool, "LEGION-208", messages)
-			if got := issueRecord(t, pool, "LEGION-208").MovedAt; !got.Equal(moved) {
-				t.Fatalf("the newer settlement delivered again marked the issue moved at %s, want it last moved at %s still", got, moved)
-			}
-		})
 	}
 }
 

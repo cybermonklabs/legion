@@ -162,7 +162,7 @@ func consumerNames(t testing.TB, stream jetstream.Stream) []string {
 }
 
 func fixedNames(project string) []string {
-	return []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
+	return []string{dispatchConsumerName(project), WakeConsumerName(project)}
 }
 
 func isFresh(logical, physical string) bool {

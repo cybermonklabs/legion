@@ -7,13 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -33,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -78,83 +74,6 @@ type retroLive struct {
 	child            string
 	childArchitect   *retroAgent
 	lastMember       string
-}
-
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
-	fixtureenv.Live(t)
-	r := newRetroLive(t)
-	r.run("grandchild-closed", r.grandchildClosed)
-	r.run("child-closed", r.childClosed)
-	r.run("person-closed", r.personClosed)
-	r.run("backlog-then-closed", r.backlogThenClosed)
-	r.run("retro-had", r.retroHad)
-	r.run("never-started", r.neverStarted)
-	r.run("parent-closed", r.parentClosed)
-	r.run("closed-in-retro", r.closedInRetro)
-	r.run("merged-early", r.mergedEarly)
-	r.run("sent-back-then-closed", r.sentBackThenClosed)
-	r.run("retro-task-held-at-close", r.retroTaskHeldAtClose)
-	r.run("todo-ends-retro", r.todoEndsRetro)
-	r.run("todo-drops-held-task", r.todoDropsHeldTask)
-	r.run("member-left-open", r.memberLeftOpen)
-	r.run("root-closed", r.rootClosed)
-	r.run("member-open-at-root-close", r.memberOpenAtRootClose)
-	r.run("todo-ends-lingering-trees-last-retro", r.todoEndsLingeringTreesLastRetro)
-	r.run("root-closed-in-linger", r.rootClosedInLinger)
-	r.run("woken-root-stops", r.wokenRootStops)
-	r.run("expired-root-closed", r.expiredRootClosed)
-	r.run("past-linger-todo-reserves-cleanup", r.pastLingerTodoReservesCleanup)
-	if len(r.failed) > 0 {
-		t.Fatalf("%d steps did not hold: %s", len(r.failed), strings.Join(r.failed, ", "))
-	}
-}
-
-func newRetroLive(t *testing.T) *retroLive {
-	t.Helper()
-	natsURL := os.Getenv(liveNATSURLEnv)
-	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; scripts/e2e/retro-after-close.sh starts a nats-server and sets it", liveNATSURLEnv)
-	}
-	listener := startIdleRigListener(t, natsURL, "retro-proof")
-	cfg := workflowConfig(t, natsURL)
-	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
-	envoyServer := httptest.NewServer(p.notices)
-	t.Cleanup(envoyServer.Close)
-	p.cfg.EnvoyURL = envoyServer.URL
-	var err error
-	if p.project, err = claim.ProjectToken(cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	p.js = workflowJetStream(t, natsURL)
-	ctx := context.Background()
-	if p.st, err = testpg.OpenStore(ctx, p.cfg.PostgresDSN); err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(p.st.Close)
-	migrateTestStore(t, ctx, p.cfg.PostgresDSN, p.st)
-	p.cfg.AdmissionCap = retroCap
-	p.cfg.Linger = retroLinger
-	links := &linkedDispatch{board: p.board, links: map[string][]string{}}
-	front := httptest.NewServer(links)
-	t.Cleanup(front.Close)
-	p.cfg.DispatchURL = front.URL
-	r := &retroLive{liveProof: p, rt: fake.NewRuntime(), built: &built{}, github: newStepRecordsGitHub(t), links: links, listener: listener,
-		natsURL: natsURL, seq: 1, number: 100, issues: 4, agents: map[claim.Token]*retroAgent{}}
-	r.rt.InPod = true
-	key := func(n int) string { return fmt.Sprintf("%s-%d", p.cfg.Project, n) }
-	r.tree, r.r2, r.r3, r.r4 = key(1), key(2), key(3), key(4)
-	r.seedRoot(r.tree, "A")
-	r.seedRoot(r.r2, "B")
-	r.seedRoot(r.r3, "C")
-	r.seedRoot(r.r4, "D")
-	o := fakeRuntime(r.rt, r.built)
-	o.workflowTokens = &workflowTokenRecorder{}
-	o.githubAPI = r.github.url
-	r.d = startDaemonLogging(t, r.cfg, o, r.log())
-	r.root = r.register(r.tree, r.tree, claim.RoleArchitect)
-	r.note("booted the daemon over the proof's nats-server and its own PostgreSQL, with the Envoy listener beside the stand-ins; registered and readied %s's architect as session %s", r.tree, r.root.session)
-	return r
 }
 
 func (r *retroLive) seedRoot(key, rank string) {
@@ -327,27 +246,6 @@ func (r *retroLive) backlogThenClosed() {
 	r.completesRetro(c, agent, mark, 4)
 }
 
-func (r *retroLive) retroHad() {
-	c := r.todoChild(r.tree)
-	r.walkTo(c, phase.Retro)
-	implementer := r.agents[r.token(c, claim.RoleImplementer)]
-	retro := implementer.next()
-	r.note("%s reached its retro: its implementer was given %s", c, firstLine(retro.Message))
-	implementer.completeRetroInPhase(4)
-	r.waitPhase(c, phase.Merging)
-	rows := len(r.retroRows(c))
-	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
-	mark := r.markOf(c, claim.RoleImplementer)
-	r.mergeOf(c)
-	r.waitPhase(c, phase.Done)
-	time.Sleep(liveSettle)
-	r.requireNoRetro(c, mark, "its merge")
-	if got := len(r.retroRows(c)); got != rows {
-		r.fail("%s has %d retro rows after its merge, want the %d its own retro wrote", c, got, rows)
-	}
-	r.note("read back: %s's retro passed, it closed on its checks after its merge, and over %s no task, row or launch followed", c, liveSettle)
-}
-
 func (r *retroLive) neverStarted() {
 	c := r.heldChild(r.tree)
 	mark := r.markOf(c, claim.RoleImplementer)
@@ -420,34 +318,6 @@ func (r *retroLive) closedInRetro() {
 	}
 	r.requireStatusStays(c, "done", mark)
 	r.note("read back: no second retro task came, the retro row ended passed with the plan rating, and %s stays done", c)
-}
-
-func (r *retroLive) mergedEarly() {
-	c := r.todoChild(r.tree)
-	r.walkTo(c, phase.Accepting)
-	number := r.pullRequestOf(c)
-	r.github.merged(number)
-	r.waitProcessed(r.publishMergeOf(number, c, stepRecordsHead, "main"))
-	r.note("%s's pull request #%d merged while the issue stands in accepting: a pr-merged notice, no close", c, number)
-	r.signOff(c)
-	implementer := r.agents[r.token(c, claim.RoleImplementer)]
-	retro := implementer.next()
-	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
-	r.requireTaskHolds(c, retro.Message, "report_defect", "report_defect")
-	if strings.Contains(retro.Message, topic) {
-		r.fail("%s's open retro task names the root architect's role topic %s: %s", c, topic, firstLine(retro.Message))
-	}
-	if strings.Contains(retro.Message, retroClosedClause) {
-		r.fail("the retro task of the open issue %s says %q: %s", c, retroClosedClause, firstLine(retro.Message))
-	}
-	r.note("read back: %s's open retro task names report_defect and omits the root architect's role topic", c)
-	implementer.completeRetroInPhase(4)
-	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
-	r.waitPhase(c, phase.Done)
-	mark := r.markOf(c, claim.RoleImplementer)
-	time.Sleep(liveSettle)
-	r.requireNoRetro(c, mark, "its merge")
-	r.note("read back: the retro passed, %s closed on its checks after its merge, and over %s no retro task followed the close", c, liveSettle)
 }
 
 func (r *retroLive) sentBackThenClosed() {
@@ -1525,15 +1395,6 @@ func (r *retroLive) signOff(issue string) {
 		r.fail("the architect's sign-off of %s = %d %s, want 200", issue, status, strings.TrimSpace(body))
 	}
 	r.waitPhase(issue, phase.Retro)
-}
-
-func (r *retroLive) mergeOf(key string) {
-	r.t.Helper()
-	token := r.token(key, claim.RoleMerger)
-	r.until("the runtime launching "+string(token), retroWait, func() bool { return len(launchesSince(r.rt, token, 0)) > 0 })
-	number := r.pullRequestOf(key)
-	r.github.merged(number)
-	r.publishMergeOf(number, key, stepRecordsHead, "main")
 }
 
 type taskMark struct {

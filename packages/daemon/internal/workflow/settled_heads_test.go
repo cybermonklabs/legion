@@ -71,20 +71,3 @@ func TestAReopenKeepsBothKindsOfStoredFences(t *testing.T) {
 		t.Errorf("the reopen changed the stored settled heads:\nbefore %s\nafter  %s", before, after)
 	}
 }
-
-func TestAnOpenedOfAnotherNumberKeepsTheEarlierRowAndItsFences(t *testing.T) {
-	t.Parallel()
-	pool, apply := twoHeadsSettledAndARunOpen(t)
-	before := settledHeadKinds(t, pool)
-	apply("opened-43", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", HeadSHA: "head-43",
-		URL: "https://github.com/sjawhar/legion/pull/43", UpdatedAt: lateApplied.Add(3 * time.Minute)})
-	if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.HeadSHA != "head-43" || len(pr.SettledHeads) != 0 || pr.Run != nil {
-		t.Fatalf("after #43 opened its row is %+v; want #43 at head-43 remembering nothing, no run", pr)
-	}
-	if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.HeadSHA != "head-3" || len(pr.SettledHeads) != 2 || pr.Run == nil {
-		t.Fatalf("after #43 opened #42's row is %+v; want #42 at head-3 remembering its two settled heads, its run open", pr)
-	}
-	if after := settledHeadKinds(t, pool); fmt.Sprint(after) != fmt.Sprint(before) {
-		t.Fatalf("after #43 opened the store holds the settled heads %v, want %v, #42's as they stood", after, before)
-	}
-}

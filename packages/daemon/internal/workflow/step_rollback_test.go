@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -124,36 +123,6 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 		t.Fatalf("the merge's writes after the roll forward = %+v, want the one end of the record %s this release counted", after, merge)
 	}
 	assertEnd(t, after[0], "merge", 0, 3, "passed", nil)
-}
-
-func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T) {
-	t.Parallel()
-	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	pool := migratedPool(t)
-	seedReview(t, pool, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: "the review", Submitted: reviewerSubmitted(headOne)})
-	if got := issueAt(t, pool, "LEGION-208"); got != phase.Accepting {
-		t.Fatalf("LEGION-208 stands at %s after the approval, want accepting", got)
-	}
-	rollBackStepRecords(t, pool)
-	execSQL(t, pool, `update issues set phase = 'retro' where key = 'LEGION-208'`)
-	execSQL(t, pool, `update plan_tasks set running_kind = 'retro', position = 0, state = 'running'
-		where issue = 'LEGION-208' and generation = 1 and task = 'default'`)
-	execSQL(t, pool, `update phases set entry = entry + 1 where issue = 'LEGION-208' and role = 'implementer'`)
-	rollForwardStepRecords(t, pool)
-	before := len(stepWrites(t, pool, "LEGION-208"))
-	if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
-		t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
-	}
-	after := stepWrites(t, pool, "LEGION-208")[before:]
-	counted := StepID("LEGION-208", 1, placeOf("step", 4), 1)
-	if len(after) != 1 || after[0].ID != counted || after[0].Report == nil || *after[0].Report != report {
-		t.Fatalf("the late completion wrote %+v, want one write of the counted review's record %s naming %s", after, counted, report)
-	}
 }
 
 func execSQL(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {

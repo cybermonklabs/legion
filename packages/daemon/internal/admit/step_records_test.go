@@ -130,19 +130,6 @@ func seedAwaitingPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-var awaitingFirstRead = fixedNow.Add(-2 * time.Minute)
-
-func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: awaiting, Repo: "acme/widgets", Number: 5,
-			Branch: "legion/LEGION-5", Base: "main", HeadSHA: "head-5", Generation: 1, State: record.PullRequestOpen, Failing: []string{},
-			ConflictRead: &record.ConflictRead{Head: "head-5", Base: "main", At: awaitingFirstRead}}); err != nil {
-			t.Fatalf("seed the pull request of %s with its first conflicting read: %v", awaiting, err)
-		}
-	})
-}
-
 func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)

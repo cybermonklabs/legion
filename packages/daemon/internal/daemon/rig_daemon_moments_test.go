@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -156,78 +155,6 @@ func (r *rigDaemon) configureMoment(o *overrides, file rigWorldFile) {
 	r.releaseRetroStart = func() { released.Store(true) }
 }
 
-func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced string) {
-	r.t.Helper()
-	steps := r.world.steps
-	role := rigMomentRoles[file.Moment]
-	transfer := func() { replaced = r.freshRigMoment(role, switchMoment) }
-	passAll := func() { r.passSteps(0, len(steps)) }
-	before := func(step string) int {
-		at := slices.Index(steps, step)
-		if at < 0 {
-			r.t.Fatalf("%s needs step %s, but the world has %v", file.Moment, step, steps)
-		}
-		return at
-	}
-	switch file.Moment {
-	case "retro":
-		at := before("implementer") + 1
-		r.passSteps(0, at)
-		transfer()
-		r.passSteps(at, len(steps))
-	case "merging":
-		passAll()
-		r.passRetro()
-	case "notice":
-		passAll()
-		if file.Phase == phase.Merging {
-			r.passRetro()
-			r.taskOf(r.worker(claim.RoleMerger))
-		}
-		transfer()
-	case "accepting":
-		acceptance := before("acceptance:owner")
-		if acceptance == 0 {
-			r.t.Fatal("the accepting moment needs a step before acceptance:owner")
-		}
-		r.passSteps(0, acceptance-1)
-		transfer()
-		r.passSteps(acceptance-1, acceptance)
-	case "implementing":
-		r.passSteps(0, before("implementer"))
-	case "reviewing":
-		r.passSteps(0, before("reviewer"))
-	case "retro-closed", "retro-merged":
-		last := len(steps) - 1
-		r.passSteps(0, last)
-		if steps[last] != "implementer" {
-			transfer()
-		}
-		if file.Moment == "retro-merged" {
-			r.mergeAtMoment()
-		}
-		r.passSteps(last, len(steps))
-		if steps[last] == "implementer" {
-			transfer()
-		}
-		if file.Moment == "retro-closed" {
-			r.closeMergedForRetro()
-		}
-	case "child-status":
-		passAll()
-		if file.RootPhase == phase.Merging {
-			r.passRetro()
-			r.taskOf(r.worker(claim.RoleMerger))
-		} else {
-			r.taskOf(r.worker(claim.RoleImplementer))
-		}
-		transfer()
-	default:
-		r.t.Fatalf("no walk for the moment %s", file.Moment)
-	}
-	return replaced
-}
-
 func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string {
 	r.t.Helper()
 	old := r.worker(role)
@@ -264,19 +191,6 @@ func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string 
 func (r *rigDaemon) passRetro() {
 	r.t.Helper()
 	r.stepOn(claim.RoleImplementer, "", r.retroAt(r.world.head), phase.Merging)
-}
-
-func (r *rigDaemon) mergeAtMoment() {
-	r.t.Helper()
-	r.standIn.merge(r.number, doneByChecksMergeCommit)
-	r.mergeFact(r.number)
-}
-
-func (r *rigDaemon) closeMergedForRetro() {
-	r.t.Helper()
-	r.mergeAtMoment()
-	r.moveMomentIssue(r.key, "done", "done", phase.Done)
-	r.releaseRetroStart()
 }
 
 func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path string, body any, want int, into any)) {
@@ -345,105 +259,6 @@ func fakeMomentFile(name string) rigWorldFile {
 	}
 	file.Role = string(rigMomentRoles[file.Moment])
 	return file
-}
-
-func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigWorldFile) {
-	t.Helper()
-	file := fakeMomentFile(name)
-	if len(steps) > 0 {
-		file.Steps = steps
-	}
-	return newFakeRigDaemon(t, rigDaemonWorld{issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps}, file), file
-}
-
-func testRigMoments(t *testing.T) {
-	run, wait := subtestsAtOnce(t)
-	for _, tc := range []struct {
-		world string
-		at    phase.Phase
-	}{
-		{"accept-unmet", phase.Accepting},
-		{"word-test-broken", phase.Implementing},
-		{"planned-implementing", phase.Implementing},
-		{"word-test-new", phase.Reviewing},
-		{"retro-closed", phase.Done},
-		{"retro-merged", phase.Retro},
-		{"child-in-retro", phase.Retro},
-		{"child-in-merging", phase.Merging},
-	} {
-		run(tc.world, func(t *testing.T) {
-			r, file := newFakeMoment(t, tc.world)
-			replaced := r.transfer(file, nil)
-			if file.paneStartsFirst() && tc.at == phase.Implementing {
-				r.waitPhase(phase.Implementing)
-			}
-			r.wantPhaseAfter(tc.world+"'s moment", tc.at)
-			if tc.at == phase.Implementing || tc.at == phase.Reviewing {
-				pr := r.issue(r.key).PullRequest
-				if pr == nil || pr.State != string(record.PullRequestOpen) || pr.Number != file.Pull || pr.Head != r.world.head {
-					t.Fatalf("%s has pull request %+v, want #%d open at %s", r.key, pr, file.Pull, r.world.head)
-				}
-			}
-			pane := r.worker(rigMomentRoles[file.Moment])
-			if got := r.d.claim(pane.token).Session; got != pane.session || got == replaced {
-				t.Fatalf("the daemon holds %s in session %q, want pane %s, replacing %q", pane.token, got, pane.session, replaced)
-			}
-			r.enterMomentChild(file, r.person)
-			if tc.world == "child-in-retro" {
-				r.wantChildCommentAfterMove(file.Child.Issue)
-			}
-			r.wantMomentDelivery(pane, file, tc.at)
-			if file.Moment == "reviewing" {
-				if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: pane.grant(), Event: record.ReviewRequestChanges,
-					Body: "Changes needed."}); submitted.Head != r.world.head {
-					t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, r.world.head)
-				}
-				if status, body := r.complete(pane, api.HandoffCompleteRequest{
-					Summary: "reviewed the changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
-				}); status != http.StatusOK {
-					t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
-				}
-				pane.endTurn()
-			}
-		})
-	}
-	wait()
-}
-
-func testRigCaseSteps(t *testing.T) {
-	run, wait := subtestsAtOnce(t)
-	for _, tc := range []struct {
-		moment string
-		steps  []string
-		at     phase.Phase
-	}{
-		{"retro-closed", []string{"implementer", "tester", "reviewer"}, phase.Done},
-		{"retro-merged", []string{"implementer", "tester", "reviewer"}, phase.Retro},
-		{"accept-unmet", []string{"implementer", "tester", "acceptance:owner"}, phase.Accepting},
-		{"notice-merging", []string{"implementer", "tester", "reviewer"}, phase.Merging},
-	} {
-		run(tc.moment, func(t *testing.T) {
-			r, file := newFakeMoment(t, tc.moment, tc.steps...)
-			replaced := r.transfer(file, nil)
-			r.wantPhaseAfter(tc.moment+"'s moment", tc.at)
-			pane := r.worker(rigMomentRoles[file.Moment])
-			if replaced == "" || pane.session == replaced {
-				t.Fatalf("%s did not replace the session %q", pane.token, replaced)
-			}
-			if file.Moment == "notice" {
-				if status, body := r.reportDefect(r.worker(claim.RoleMerger), "Example defect during merging"); status != http.StatusOK {
-					t.Fatalf("the notice's report_defect = %d %s, want 200", status, body)
-				}
-				r.wantMomentNotice(pane.token, "the merger's defect notice", func(n record.Notice) bool {
-					return n.Kind == "defect-reported" && strings.Contains(n.Reason, r.world.head)
-				})
-				r.wantPhaseAfter("the architect received its notice", phase.Merging)
-			} else {
-				r.wantMomentDelivery(pane, file, tc.at)
-			}
-		})
-	}
-	wait()
 }
 
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
@@ -609,24 +424,4 @@ func (r *rigDaemon) wantOpenRetroAfterClose() {
 		r.t.Fatalf("%s has merge %+v and retro claimant %s, want #%d merged into main and its implementer",
 			issue.Key, issue.Merge, run.Agent, r.number)
 	}
-}
-
-func testRigRetroAfterClose(t *testing.T) {
-	r, file := newFakeMoment(t, "retro-closed")
-	r.transfer(file, nil)
-	implementer := r.worker(claim.RoleImplementer)
-	r.taskOf(implementer)
-	status, body := r.reportDefect(implementer, "src/config.ts: loadConfig returns DEFAULTS on bad JSON")
-	var refusal api.Failure
-	if status != http.StatusConflict || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "DEFECT_ISSUE_CLOSED" {
-		t.Fatalf("report_defect of %s = %d %s, want 409 DEFECT_ISSUE_CLOSED", r.key, status, body)
-	}
-	report := r.retroAt(r.world.head)
-	report.Commit = ""
-	if status, body := r.complete(implementer, report); status != http.StatusOK {
-		t.Fatalf("handoff_complete of the retro after close = %d %s, want 200", status, body)
-	}
-	implementer.waitState(supervise.StateRetired)
-	implementer.closeConn()
-	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED, handoff_complete answered 200, and the retro's end closed its agent's claim", r.key)
 }

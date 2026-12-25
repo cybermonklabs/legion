@@ -8,18 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -42,59 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func TestRigDaemonLive(t *testing.T) {
-	t.Parallel()
-	files, err := rigDaemonLiveFiles()
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(files.request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := decodeRigDaemonRequest(data)
-	if err != nil {
-		t.Fatalf("the daemon request %s: %v", files.request, err)
-	}
-	world, err := readRigWorld(req.World)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if world.Issue != req.Issue || world.Moment != req.Moment || world.Role != req.Role || !slices.Equal(world.Steps, req.Steps) {
-		t.Fatalf("the request and world.json disagree on the issue, moment, role or steps: request %s %s %s %v; world %s %s %s %v",
-			req.Issue, req.Moment, req.Role, req.Steps, world.Issue, world.Moment, world.Role, world.Steps)
-	}
-	if req.CaseRepository == "" {
-		t.Fatal("the request must name caseRepository")
-	}
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(stop)
-
-	l := newRigDaemonLive(t, req, world, files.natsURL)
-	var person rigDispatch
-	if world.Child != nil || world.Moment == "retro-closed" {
-		person = l.dispatchPerson()
-		l.personStatus = func(issue, status string) createdIssue {
-			var changed createdIssue
-			if err := person.call(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, &changed, http.StatusOK); err != nil {
-				t.Fatalf("set %s to %s in the run's Dispatch: %v", issue, status, err)
-			}
-			return changed
-		}
-	}
-	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
-	l.awaitReady(stop)
-	l.writeReady(files.ready)
-	l.enterMomentChild(world, func(method, path string, body any, want int, into any) {
-		l.awaitMomentRole()
-		if err := person.call(method, path, body, into, want); err != nil {
-			t.Fatalf("post the child's comment in the run's Dispatch: %v", err)
-		}
-	})
-	l.serve(files, stop)
-}
 
 type rigDaemonLive struct {
 	*rigDaemon
@@ -353,52 +297,6 @@ func (l *rigDaemonLive) lastPush() (rigDaemonPush, bool) {
 	return rigDaemonPush{}, false
 }
 
-func (l *rigDaemonLive) watchPush() {
-	if !l.file.watchesPushes() || l.merged {
-		return
-	}
-	log, err := readRigLog(filepath.Join(l.origin, "rig-pushes"), l.pushOffset)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			l.t.Fatal(err)
-		}
-		return
-	}
-	l.pushOffset += int64(len(log))
-	for line := range bytes.Lines(log) {
-		key := string(bytes.TrimSpace(line))
-		_, head, ok := strings.Cut(key, " ")
-		if !ok {
-			l.t.Fatalf("the origin's push log holds an invalid row %q", key)
-		}
-		l.recordPush(key, head)
-	}
-}
-
-func (l *rigDaemonLive) recordPush(key, head string) {
-	l.t.Helper()
-	push := readRigPush(l.t, l.git, l.origin, l.world.head, head, l.world.base)
-	_, err := l.git.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
-	mergeable := err == nil
-	l.standIn.synchronizeRigPull(l.number, push, mergeable)
-	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
-	l.awaitProcessed("github", event)
-	l.pushes = append(l.pushes, push)
-	writeRigFile(l.t, filepath.Join(l.req.RunDir, "pushed-head.json"), struct {
-		Head      string `json:"head"`
-		Mergeable bool   `json:"mergeable"`
-	}{head, mergeable})
-	ack, err := os.OpenFile(filepath.Join(l.origin, "rig-synced"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	_, err = io.WriteString(ack, key+"\n")
-	if err := errors.Join(err, ack.Close()); err != nil {
-		l.t.Fatal(err)
-	}
-	l.t.Logf("GitHub synchronized #%d at pushed head %s, envelope %s", l.number, head, event)
-}
-
 type rigCallBody struct {
 	ClaimToken     string `json:"claimToken"`
 	SessionID      string `json:"sessionId"`
@@ -509,42 +407,6 @@ type rigDaemonStatus struct {
 func (l *rigDaemonLive) captureWordTestEvidence(push rigDaemonPush) {
 	l.t.Helper()
 	captureWordTestEvidence(l.t, l.git, &l.file, l.req.World, l.req.RunDir, l.origin, push)
-}
-
-func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
-	l.t.Helper()
-	l.writeStatus(files.status)
-	written := time.Now()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-stop:
-			l.watchPush()
-			l.watchGitHub()
-			record := l.rigRecord()
-			record.Pushes = l.pushes
-			if push, ok := l.lastPush(); ok {
-				l.captureWordTestEvidence(push)
-			}
-			writeRigFile(l.t, files.record, record)
-			l.t.Logf("SIGTERM: the record of %s is written to %s", l.key, files.record)
-			return
-		case done := <-l.reviewBarrier:
-			l.watchGitHub()
-			close(done)
-			continue
-		case <-tick.C:
-		}
-		l.watchPush()
-		l.watchGitHub()
-		if time.Since(written) >= 10*time.Second {
-			l.writeStatus(files.status)
-			written = time.Now()
-		} else if l.d.claim(l.moment).State == string(supervise.StateWorking) {
-			l.inTurnAt = time.Now()
-		}
-	}
 }
 
 func (l *rigDaemonLive) writeStatus(path string) {

@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"fmt"
 	"testing"
 	"time"
 
@@ -75,49 +74,5 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsTheTasksMerge(
 	}
 	if told := noticesOf(t, pool, child, record.NoticeKind("pr-merged-into-base")); len(told) != 0 {
 		t.Errorf("after the merge of %s's own #43 onto %s its architect holds pr-merged-into-base %+v, want none", child, base, told)
-	}
-}
-
-func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMerge(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	clock := &checkClock{now: stepClock}
-	engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
-	root := stepRoot(t, pool, phase.Implementing)
-	child := stepChild(t, pool, "LEGION-209", phase.Reviewing, nil)
-	seedChildPR(t, pool, record.PullRequestOpen)
-	apply := applyFacts(t, pool, engine)
-	linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
-
-	mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
-	stillOpen(t, pool, child.Key, phase.Reviewing, "the merge of "+linkedPR)
-	if check := productionCheck(t, pool, child.Key); check != nil {
-		t.Fatalf("premise: after the merge of %s the check of %s = %+v, want none while %s runs", linkedPR, child.Key, check, child.Key)
-	}
-
-	clock.now = clock.now.Add(time.Minute)
-	mustSpend(t, "the close of #43 without a merge", apply("closed-43", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43",
-		UpdatedAt: clock.now}))
-	clock.now = clock.now.Add(time.Minute)
-	mustSpend(t, "a person's done", apply("child-done", intake.DispatchIssue{Key: child.Key, Parent: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 3,
-		Type: "issue.closed", Status: record.DoneStatus, Title: child.Key, Rank: child.Rank}))
-	done := storedIssue(t, pool, child.Key)
-	if InWorkflow(done) {
-		t.Fatalf("premise: after a person's done %s stands in %s at %s, want it out of the workflow", child.Key, done.Phase, done.Status)
-	}
-	check := productionCheck(t, pool, child.Key)
-	if check == nil || !check.Open() || check.Number != deployLink.Number || check.MergeSHA != deployMerged.MergeSHA {
-		t.Fatalf("after %s left the workflow the check of %s = %+v, want open for #%d at %s", child.Key, child.Key, check, deployLink.Number, deployMerged.MergeSHA)
-	}
-	var runs []string
-	for _, start := range lookStarts(t, pool, child.Key) {
-		if record.LookHolds(&done, check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
-			runs = append(runs, fmt.Sprintf("look %d", start.CheckLook))
-		}
-	}
-	if len(runs) == 0 {
-		t.Fatalf("after %s left the workflow no start of the first look of its check of %s's merge is queued that the outbox would run (check %+v): its first look waits for the check's bound at %s",
-			child.Key, linkedPR, check, check.BoundAt.Format(time.RFC3339))
 	}
 }

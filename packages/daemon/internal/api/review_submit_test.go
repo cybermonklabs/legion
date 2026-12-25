@@ -265,22 +265,6 @@ func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
 	assertIssuePhase(t, h, phase.Implementing)
 }
 
-func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
-	t.Parallel()
-	h, engine := newOwedHarness(t)
-	reviewer := inReview(t, h)
-	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`,
-		reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
-
-	applyEntryFact(t, h, engine, "review-with-a-footer", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 77, SubmittedAt: time.Now(),
-		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.\n\n" + footer})
-
-	assertIssuePhase(t, h, phase.Reviewing)
-	if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
-		t.Fatalf("the round holds %+v, want no decision from a review the daemon has no record of", decision)
-	}
-}
-
 func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("the daemon's reply lost", func(t *testing.T) {
@@ -320,29 +304,6 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 		}
 		assertIssuePhase(t, h, phase.Implementing)
 	})
-}
-
-func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
-	t.Parallel()
-	h, engine, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
-	github.posted = func() {
-		result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "test", "pushed", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42,
-			Branch: "legion/LEGION-208", Base: "main", HeadSHA: pushedSHA, Before: headSHA, Sender: "legion-implementer[bot]"}, engine)
-		if err != nil || result.Refusal != nil {
-			t.Errorf("apply the push to %s = %+v, %v", pushedSHA, result.Refusal, err)
-		}
-	}
-
-	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}))
-
-	if answer.Head != headSHA {
-		t.Fatalf("the submission answered head %s, want %s, the head the record held when it posted", answer.Head, headSHA)
-	}
-	if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
-		t.Fatalf("the round holds %+v, want no decision from a review of a head the pull request left", decision)
-	}
-	assertIssuePhase(t, h, phase.Reviewing)
 }
 
 const assignedSideHead = "7777777777777777777777777777777777777777"
@@ -719,126 +680,6 @@ func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.T) {
-	t.Parallel()
-	h, engine, _ := newReviewHarness(t)
-	reviewer := inReview(t, h)
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		var generation, treeGeneration int64
-		if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
-			Scan(&generation, &treeGeneration); err != nil {
-			return err
-		}
-		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: "LEGION-208", Generation: uint64(generation),
-			TreeGeneration: uint64(treeGeneration), OwnPullRequest: 42, Repo: "acme/widgets", Number: 77, Head: assignedSideHead,
-			AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
-	})
-	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "The side change reads well.",
-		"head": assignedSideHead, "pullRequest": map[string]any{"repo": "acme/widgets", "number": 77}}))
-	var recorded record.SubmittedReview
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		owned, err := records.SubmittedReviewOf(ctx, tx, "acme/widgets", answer.ReviewID)
-		if err != nil {
-			return err
-		}
-		if owned == nil {
-			t.Fatal("the route posted no submission record")
-		}
-		recorded = *owned
-		return nil
-	})
-	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 77, ID: answer.ReviewID, SubmittedAt: recorded.SubmittedAt,
-		State: "approved", CommitID: assignedSideHead, HeadSHA: assignedSideHead, Author: owedReviewApp, Body: "The side change reads well."}
-	now := time.Now().UTC()
-	stream := intake.StreamPoint{Created: now.Add(-time.Hour), Seq: 10}
-	ctx := intake.WithStreamPositionForTests(t.Context(), testProject, stream, now)
-	if _, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "side-review-before-recording", review, engine); err != nil {
-		t.Fatal(err)
-	}
-	var kept int
-	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from kept_pull_request_facts where number = 77`).Scan(&kept); err != nil || kept != 1 {
-		t.Fatalf("kept side reviews = %d, %v; want one before its pull request is recorded", kept, err)
-	}
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 77}})
-	})
-	opened := intake.PullRequestLinkReadDone{Issue: "LEGION-208", Repo: "acme/widgets", Number: 77, State: record.PullRequestOpen,
-		HeadSHA: assignedSideHead, Branch: "fix/side", Base: "main", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets",
-		StreamAt: intake.StreamPoint{Created: stream.Created, Seq: 11}}
-	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "record-side-pull-request", opened, engine); err != nil {
-		t.Fatal(err)
-	}
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 77)
-		if err != nil {
-			return err
-		}
-		if pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "approved" || pr.ReviewDecision.Head != assignedSideHead ||
-			pr.ReviewSeen.ID != answer.ReviewID {
-			t.Fatalf("the side pull request after kept replay = %+v; want its submitted approval seen and decided", pr)
-		}
-		return nil
-	})
-	assertSubmittedWebhookDoesNothing(t, h, engine, review)
-}
-
-func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflow.Engine, review intake.PullRequestReview) {
-	t.Helper()
-	var before, after int
-	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
-	var prior *record.PullRequest
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		var err error
-		prior, err = records.PullRequestRowByNumber(ctx, tx, review.Repo, review.Number)
-		return err
-	})
-	review.Body = "A duplicate webhook must not replace the recorded decision."
-	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "github", fmt.Sprintf("duplicate-submitted-review-%d", review.ID), review, engine); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox`).Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if after != before {
-		t.Fatalf("duplicate webhook queued %d rows, want no new row", after-before)
-	}
-	got := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
-	if !reflect.DeepEqual(got.Decision, row.Decision) || got.ReviewedHead != row.ReviewedHead {
-		t.Fatalf("duplicate webhook changed the reviewer from %+v to %+v", row, got)
-	}
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		current, err := records.PullRequestRowByNumber(ctx, tx, review.Repo, review.Number)
-		if err != nil {
-			return err
-		}
-		if current == nil || prior == nil || !reflect.DeepEqual(current.ReviewDecision, prior.ReviewDecision) || current.ReviewSeen != prior.ReviewSeen {
-			t.Fatalf("duplicate webhook changed the pull request's review from %+v to %+v", prior, current)
-		}
-		return nil
-	})
-}
-
-func TestASubmittedReviewsDuplicateWebhookDoesNothing(t *testing.T) {
-	t.Parallel()
-	h, engine, _ := newReviewHarness(t)
-	reviewer := inReview(t, h)
-	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}))
-	var recorded *record.SubmittedReview
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		var err error
-		recorded, err = records.SubmittedReviewOf(ctx, tx, "acme/widgets", answer.ReviewID)
-		return err
-	})
-	if recorded == nil {
-		t.Fatal("no submitted review was recorded")
-	}
-	assertSubmittedWebhookDoesNothing(t, h, engine, intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: answer.ReviewID,
-		SubmittedAt: recorded.SubmittedAt, State: "approved", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "Ship it."})
 }
 
 func TestAReviewRetryAfterADefiniteRefusalPostsAgain(t *testing.T) {

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -278,51 +277,4 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 	}
 	r.quoted(fmt.Sprintf("after %s", liveSettle))
 	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
-}
-
-func (r *parentWaitsLive) rootComesBack() {
-	t := r.t
-	childPullRequest := func(want record.PullRequestState) func(api.State) bool {
-		return func(served api.State) bool {
-			pr := served.Issues[r.child].PullRequest
-			return pr != nil && pr.Number == r.childPR && pr.State == string(want)
-		}
-	}
-	r.publishChildPullRequest("opened")
-	r.waitForState(fmt.Sprintf("%s's pull request #%d recorded open", r.child, r.childPR), childPullRequest(record.PullRequestOpen))
-	r.publishChildPullRequest("closed")
-	r.waitForState(fmt.Sprintf("%s's pull request #%d recorded merged", r.child, r.childPR), childPullRequest(record.PullRequestMerged))
-	r.note("read back: %s's pull request #%d recorded open, then merged", r.child, r.childPR)
-	r.publishIssue(r.child, "done", r.key, false)
-	state := r.waitForState(r.key+" back in implementing with a slot and its implementer given the entry", func(state api.State) bool {
-		root := state.Issues[r.key]
-		return state.Issues[r.child].Phase == phase.Done && root.Phase == phase.Implementing && root.Slot != nil &&
-			root.PhaseEntry > 0 && root.GivenEntry == root.PhaseEntry
-	})
-	root := state.Issues[r.key]
-	if blocked := blockedBy(state, r.key); blocked != nil {
-		t.Fatalf("admission.blocked still names %s waiting on %v, want the wait over", r.key, blocked)
-	}
-	r.note("read back: %s done; %s in %s holding slot %s, out of admission.blocked, its implementer given entry %d",
-		r.child, r.key, root.Phase, slotOf(root), root.GivenEntry)
-	merged := fmt.Sprintf("These Dispatch children of %s merged during the wait: %s (pull request %s#%d).", r.key, r.child, liveRepo, r.childPR)
-	prompt := r.imp.takeTask(merged)
-	for _, unsaid := range []string{"merge the default branch", "full test round"} {
-		if strings.Contains(prompt.Message, unsaid) {
-			t.Fatalf("the implementer was prompted %q, want no %q in it: the return asks for no forward merge", prompt.Message, unsaid)
-		}
-	}
-	r.note("read back: the implementer's connection was sent its start, which it took — %s", prompt.Message)
-}
-
-func (r *parentWaitsLive) publishChildPullRequest(action string) {
-	r.t.Helper()
-	event := livePullRequestEvent{action: action, number: r.childPR, issue: r.child, head: parentWaitsChildHead,
-		base: parentWaitsBase, title: r.child, updated: time.Now().UTC()}
-	if action == "closed" {
-		event.merge = parentWaitsChildMerge
-	}
-	r.publishPullRequest(event, fmt.Sprintf("pr-%d-%s", r.childPR, action))
-	r.note("drove GitHub's %s envelope of %s's pull request #%d, %s into %s at %s", action, r.child, r.childPR,
-		claim.IssueBranch(r.child), parentWaitsBase, parentWaitsChildHead)
 }

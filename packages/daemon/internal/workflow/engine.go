@@ -48,9 +48,7 @@ type Config struct {
 	RepositoryRenames    ghrepo.Renames
 	NoteUnread           func(key, resolved string)
 	HearRepository       func(ctx context.Context, repo string)
-	LinksTaken           func(ctx context.Context, issue string, links []record.PullRequestLink)
 	FollowIssue          func(key string)
-	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
@@ -67,7 +65,6 @@ type Engine struct {
 	store                 record.Store
 	cfg                   Config
 	log                   *slog.Logger
-	droppedSettlements    *intake.RecentKeys[intake.SettlementIdentity]
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
@@ -96,8 +93,7 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	e := &Engine{store: store, cfg: cfg, log: log,
-		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
+	e := &Engine{store: store, cfg: cfg, log: log}
 	e.coreEvents = core(store, e)
 	return e
 }
@@ -157,34 +153,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.defectReport(ctx, tx, fact)
 	case intake.DefectWithdrawal:
 		return e.defectWithdrawal(ctx, tx, fact)
-	case intake.PullRequestOpened:
-		return e.pullRequestOpened(ctx, tx, fact)
-	case intake.PullRequestSynchronized:
-		return e.pullRequestSynchronized(ctx, tx, fact, true)
-	case intake.Push:
-		return e.push(ctx, tx, fact)
-	case intake.PullRequestChecks:
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
-	case intake.PullRequestMergeability:
-		return e.mergeability(ctx, tx, fact)
-	case intake.PullRequestReview:
-		return e.review(ctx, tx, fact)
-	case intake.PullRequestLinkReadDone:
-		return e.pullRequestLinkRead(ctx, tx, fact)
-	case intake.PullRequestClosed:
-		return e.closed(ctx, tx, fact)
-	case intake.PullRequestBranchReadDone:
-		return e.pullRequestBranchRead(ctx, tx, fact)
-	case intake.PullRequestReviewRequests:
-		return intake.Result{}, nil
-	case intake.PullRequestDraft:
-		return e.pullRequestDraft(ctx, tx, fact)
-	case intake.PullRequestMissing:
-		return e.pullRequestMissing(ctx, tx, fact)
 	case intake.ClaimLaunched:
 		if fact.Issue == "" {
 			return intake.Result{}, nil
