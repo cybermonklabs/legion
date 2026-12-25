@@ -114,6 +114,8 @@ func run() error {
 	}
 	settle := func() error {
 		deadline := time.Now().Add(2 * time.Minute)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
 		for {
 			ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
 			if err != nil {
@@ -125,7 +127,11 @@ func run() error {
 			if time.Now().After(deadline) {
 				return errors.New("the events database did not take DDL within 2 minutes of its restart")
 			}
-			time.Sleep(100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+			}
 		}
 		broken, err := admin.Query(ctx, "SELECT name FROM system.databases WHERE name LIKE 'events\\_broken%' FORMAT TabSeparated")
 		if err != nil {
@@ -152,7 +158,10 @@ func serve(launcher string, env []string, log *os.File, url string, work func() 
 		return fmt.Errorf("start ClickHouse: %w", err)
 	}
 	ended := make(chan error, 1)
-	go func() { ended <- server.Wait() }()
+	go func() {
+		ended <- server.Wait()
+		close(ended)
+	}()
 	err := awaitServer(url, ended)
 	if err == nil {
 		err = work()
@@ -181,6 +190,8 @@ func serve(launcher string, env []string, log *os.File, url string, work func() 
 func awaitServer(url string, ended <-chan error) error {
 	client := http.Client{Timeout: time.Second}
 	deadline := time.Now().Add(2 * time.Minute)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-ended:
@@ -193,7 +204,11 @@ func awaitServer(url string, ended <-chan error) error {
 				return nil
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case err := <-ended:
+			return fmt.Errorf("ClickHouse ended before it answered /ping: %v", err)
+		case <-tick.C:
+		}
 	}
 	return errors.New("ClickHouse did not answer /ping within 2 minutes")
 }

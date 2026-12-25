@@ -75,6 +75,9 @@ body: |-
   off a send whose wait timed out after the stop. A send marked `bus.ErrUnsent` stays out of the
   `sent` count and the `first_id` to `last_id` range of the pass's log line. A window's own refusal
   releases it unsent; another pre-write refusal still counts a failure and backs its event off.
+  Behind a lost relay, a later intent that completed without sending no longer inflates that pass's
+  sent count or ID range; its destination still completes. Batch-capability evidence takes its order
+  when the bus reads the server's refusal or successful commit, before later windows can overtake it.
   The next scan sends under the same message id, so the stream drops the repeat within its 72-hour
   duplicate window, except a role forward whose role has a new holder by then: it goes to the new
   holder's subject under a new message id, and the earlier holder's copy, if stored, stays.
@@ -108,6 +111,9 @@ body: |-
   earlier build's process had no registry row when the newer build recorded the row's form. The
   outbox now gives the publisher hold up by letting it lapse, which keeps the row, rather than
   deleting it. The read-only database login must not read `events.message_id_value`.
+
+  The prebuilt ClickHouse store builder observes process exit during its readiness polling and
+  finishes cleanup when that exit was already read, rather than waiting for the same result twice.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586

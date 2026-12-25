@@ -61,12 +61,15 @@ func (s *answerSlot) give(err error) {
 	b.giveLocked(s, err)
 }
 
-func (b *answerBook) refuse(refusal error) <-chan error {
+func (b *answerBook) refuse(refusal error, beforeEnqueue *func()) <-chan error {
 	answer := make(chan error, 1)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopped {
 		refusal = unsentBy(ErrWindowStopped)
+	}
+	if beforeEnqueue != nil {
+		(*beforeEnqueue)()
 	}
 	answer <- refusal
 	return answer

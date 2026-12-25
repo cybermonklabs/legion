@@ -429,6 +429,71 @@ func TestAFastBatchTakesItsCommitsOrderAsItReadsTheCommit(t *testing.T) {
 	}
 }
 
+type heldBatchRefusal struct {
+	jetstreamext.FastPublisher
+	t       *testing.T
+	client  *Client
+	added   int
+	refused chan struct{}
+	release <-chan struct{}
+}
+
+func (p *heldBatchRefusal) AddMsg(msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error) {
+	ack, err := p.FastPublisher.AddMsg(msg, opts...)
+	p.added++
+	switch p.added {
+	case 1:
+		if err == nil {
+			setStreamAllowsBatches(p.t, p.client.Conn, false)
+		}
+	case 2:
+		testwait.Until(p.t, "the asynchronous refusal to close the batch", func() (bool, bool) {
+			closed := p.FastPublisher.IsClosed()
+			return closed, closed
+		})
+		close(p.refused)
+		<-p.release
+	}
+	return ack, err
+}
+
+func TestAFastBatchTakesItsRefusalsOrderAsTheRefusalArrives(t *testing.T) {
+	t.Parallel()
+	client := fenceClient(t)
+	first := client.WindowUntil(nil).(*window)
+	refused, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	first.newFastPublisher = func(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+		publisher, err := jetstreamext.NewFastPublisher(js, opts...)
+		if err != nil {
+			return nil, err
+		}
+		return &heldBatchRefusal{FastPublisher: publisher, t: t, client: client, refused: refused, release: release}, nil
+	}
+	sends := first.PublishBatchAsync(t.Context(), internalBatchItems()[:3])
+	testwait.Receive(t, "the first batch's asynchronous refusal before its outcome", refused)
+	setStreamAllowsBatches(t, client.Conn, true)
+	items := internalBatchItems()[:3]
+	for i := range items {
+		items[i].Item.EventID += "-newer"
+		items[i].Item.DedupeKey = items[i].Item.EventID
+	}
+	committed := testwait.Receive(t, "the newer window's committed batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
+	if committed.Err != nil || committed.Stored != len(items) || committed.Gate == 0 {
+		t.Fatalf("the newer window's batch = %+v, want all %d stored under its commit's order", committed, len(items))
+	}
+	letGo()
+	stale := testwait.Receive(t, "the older window's delayed refusal", sends.Outcome)
+	var stopped *BatchStopError
+	if !errors.As(stale.Err, &stopped) || !stopped.BatchesNotAllowed() || stale.Sent != 2 || stale.Stored != 0 {
+		t.Fatalf("the older window's batch = %+v, want its asynchronous refusal after two hand-offs and no covering answer", stale)
+	}
+	if stale.Gate == 0 || stale.Gate >= committed.Gate {
+		t.Fatalf("the delayed refusal's order = %d, want nonzero and below the newer commit's %d", stale.Gate, committed.Gate)
+	}
+}
+
 func TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent(t *testing.T) {
 	t.Parallel()
 	for _, oversized := range []int{5, 19} {

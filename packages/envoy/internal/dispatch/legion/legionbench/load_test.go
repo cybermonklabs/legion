@@ -53,7 +53,13 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
+		if err := database.MigrateThrough(ctx, before); err != nil {
+			return err
+		}
+		if _, err := database.Pool.Exec(ctx, `alter table events add column message_id_value uuid`); err != nil {
+			return fmt.Errorf("add events.message_id_value for the current event broker: %w", err)
+		}
+		return nil
 	})
 }
 

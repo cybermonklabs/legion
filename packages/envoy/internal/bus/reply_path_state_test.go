@@ -237,6 +237,10 @@ func TestTheReplyPathStateTable(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				h := startReplyHarness(t)
+				h.tick = func() {
+					synctest.Wait()
+					time.Sleep(outboxInboxCheckEvery)
+				}
 				defer h.close()
 				row.run(h)
 			})
@@ -313,6 +317,7 @@ type replyHarness struct {
 	t    *testing.T
 	fake *fakeReplyConn
 	rp   *ReplyPath
+	tick func()
 }
 
 func startReplyHarness(t *testing.T) *replyHarness {
@@ -402,11 +407,6 @@ func (h *replyHarness) subscribe(err error) {
 func (h *replyHarness) flush(err error, refuseProbe bool) {
 	h.t.Helper()
 	h.next("FlushTimeout").answer <- fakeReplyAnswer{err: err, refuseProbe: refuseProbe}
-}
-
-func (h *replyHarness) tick() {
-	synctest.Wait()
-	time.Sleep(outboxInboxCheckEvery)
 }
 
 func (h *replyHarness) lives(want uint64) {

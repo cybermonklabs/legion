@@ -311,17 +311,11 @@ func busHandedOff(err error) bool {
 // transaction at a time, and never while it waits for its turn.
 const chainRelayWindow = 4
 
-// sent reports whether the send counts as one the batch made: a fast batch of the pass handed it to
-// NATS, whatever it settled to, or its answer is in, it is no bus.ErrUnsent - which says the bus
-// never handed the send off, whatever state it settled to - it was neither refused for the hold's
-// deadline nor settled unsent, never made, and the batch did offer it to NATS - which it does not
-// for a role route reached with nothing to send (roleForward.skip), for a copy D4 skipped, or for
-// one waiting on a mention still being sent, none of which delivers anything to anyone.
 func (s *chainSend) sent() bool {
 	if s.handedOff {
 		return true
 	}
-	if !busHandedOff(s.err) {
+	if !busHandedOff(s.err) || errors.Is(s.err, errIntentSettledUnsent) {
 		return false
 	}
 	if s.dest.forward != nil && s.dest.forward.skip != "" {
@@ -389,46 +383,6 @@ type chain struct {
 // refusing a send past the publisher hold's deadline) stops the batch: no further send of any
 // chain is made, and every send already in flight, one launched ahead before the stop (below)
 // among them, is still read and settled in its chain's order.
-//
-// ctx ending stops the pass, and an answer counts only if it came before that stop. Once the loop
-// reads ctx's end it stops the pass (stopPass): it reads, without waiting, the answer of each relay
-// launched ahead and of each chain whose current send is a relay, then stops the window
-// (bus.Sender.Stop), then waits for each window send's answer, which the window holds once its stop
-// returns - bus.ErrWindowStopped for every send it had not answered at its stop, whatever comes
-// after, wrapped in bus.ErrUnsent for a send it never handed to NATS, a send of a fast batch that
-// the stop ended before its turn among them - and which a role forward's or a keep's own wrapper
-// hands on after it (roleForward.forward, roleForward.keep). Each send then settles by what was
-// read: a send the stream acknowledged before the stop, a run's send among them whose
-// acknowledgement the bus read before it, settles reached, a send the bus never handed to NATS
-// stays unsent, and every other send with no answer by then settles lost and is released, whatever
-// comes after, a refusal or a timeout as much as an acknowledgement. An answer that is ctx's own end
-// (lostToContextEnd) came of the stop and counts as none. Each relay launched ahead whose answer was
-// not in is waited for until it ends, and its answer dropped. sendChains stops the window before it
-// returns in any case, a second time where the pass stopped, so no fast batch of the pass outlives
-// it. So the pass's sent count and its first and last id (publishBatch) count each event a send of
-// which the batch offered to NATS, a send the bus refused for good before its write (bus.ErrRefused)
-// among them, and leave out each send never made: one the bus never handed off, and a relay whose
-// answer says it made no send. A relay the stop cut counts as sent, since its answer cannot say
-// whether it sent.
-//
-// A send the bus never handed to NATS (bus.ErrUnsent) settles unsent: a single send or a role
-// forward the window refused before its write, the first send of a run the window refused at its
-// preflight (issueRun), and a send of a run its batch ended before its turn, wherever that batch
-// ended. The cause its answer wraps still has its effect on the pass: the hold's deadline fences
-// it and stops the pass, and a connection that was not connected or a shut fence stops the pass.
-// One the bus never handed off for any other cause than those or the window's stop - a refusal
-// nats.go gives before it buffers the message, such as a server that takes no headers or a reply
-// subscription a draining connection refuses - can come again on every scan, so it settles failed,
-// counts a failure and backs its event off, as a failed send does, and still counts as no send
-// made (sent). A send that settles unsent or lost stops its chain where it is, but the sends of that
-// chain that went out behind it - each later send of its run, handed to the fast batch with it, and
-// each relay launched ahead - are still settled, each by its own answer (settledBehindLoss): reached
-// where it was acknowledged before the stop, unsent where it was never made - a send of the run the
-// bus never handed off, a relay whose answer says it made no listener send (model.ErrRelayUnsent,
-// relayIntentDestination) - and lost and released otherwise, a relay that failed after its send
-// among them. A send of a run that the bus handed off and that goes again alone after its batch
-// stopped (chain.stopRun) counts as sent, and settles lost where the pass stops before it goes
-// again.
 //
 // Each send that did not reach its destination is counted once as it settles, under the reason it
 // came to (deps.countPublishFailure), and a role forward its holder's resolution held pending under
@@ -650,7 +604,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			return false
 		}
 		switch {
-		case err == nil:
+		case err == nil, errors.Is(err, errIntentSettledUnsent):
 			send.state = reached
 		case !busHandedOff(err), errors.Is(err, model.ErrRelayUnsent):
 			send.state = unsent
@@ -675,6 +629,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if settledBehindLoss(c, send, err) {
 			return
 		}
+		if errors.Is(err, errIntentSettledUnsent) {
+			send.err, err = nil, nil
+		}
 		if send.batched && errors.Is(err, bus.ErrBatchStopped) {
 			c.stopRun()
 			issue(c)
@@ -686,7 +643,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		// fence refused.
 		unreachable := errors.Is(err, bus.ErrUnavailable) && !send.fenced && !errors.Is(err, bus.ErrReplyPathShut)
 		windowCause := errors.Is(err, bus.ErrWindowStopped) || errors.Is(err, bus.ErrWindowDeadline) ||
-			errors.Is(err, bus.ErrUnavailable) || errors.Is(err, bus.ErrReplyPathShut)
+			errors.Is(err, bus.ErrUnavailable)
 		switch {
 		case !busHandedOff(err) && windowCause:
 			if unreachable {

@@ -2,6 +2,8 @@ kind: Changed
 body: |-
   The daemon's Go dependency graph carries Envoy's fast-batch publisher dependency, orbit.go's
   `jetstreamext` v0.4.0 and `natsext` v0.1.3, as indirect requirements.
+  Move-back hook validation keeps the testing and reviewing self-moves of already recorded
+  dependent tasks while new plans still require an implementer to prepare their pull requests.
 time: 2026-12-23T20:02:48Z
 custom:
   Issue: INFRA-9586

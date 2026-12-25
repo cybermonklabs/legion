@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+var errIntentSettledUnsent = errors.New("delivery intent relay: settled without a send")
+
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it
 // checks the hold's deadline first, then relays the intent with turn - its turn on its chain
 // (model.SendTurn), nil where no turn applies - in a goroutine (relayWithTurn) answering on a
@@ -19,11 +22,7 @@ import (
 // listener answered (model.Fence.Answered), before the settle writes, and afterIntentSettle once
 // the relay returns a settled outcome, before the answer is sent and so before recordBatch runs. Every path
 // that runs no Relay releases turn as not sent, so the intents behind it on its chain send
-// nothing. An answer of a relay that made no send carries model.ErrRelayUnsent, which sendChains
-// reads as a send never made: a relay its turn stopped (model.ErrSendTurnStopped), one that failed
-// before its send, no relay configured, and a retry or an attempt another sender holds that the
-// relay answered before any send (model.IntentOutcome's Unsent). A relay whose settle found the
-// attempt another sender's after its send answers unmarked.
+// nothing.
 func relayIntentDestination(
 	ctx context.Context,
 	deps Deps,
@@ -53,13 +52,15 @@ func relayIntentDestination(
 			return
 		}
 		if outcome.Settled {
+			if outcome.Unsent {
+				answer <- errIntentSettledUnsent
+				return
+			}
 			answer <- nil
 			return
 		}
 		failure := intentRetryError{text: outcome.Error}
 		if !outcome.Retry {
-			// Another sender holds the attempt's claim; retry on back-off without treating it as a
-			// NATS failure.
 			failure = intentRetryError{text: "delivery intent attempt is held by another sender"}
 		}
 		if outcome.Unsent {

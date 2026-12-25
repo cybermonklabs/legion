@@ -495,9 +495,6 @@ func TestASendToAServerThatTakesNoHeadersAnswersErrUnsent(t *testing.T) {
 	}
 }
 
-// TestARefusalTheStopOvertakesAnswersTheStop refuses a window's single publish or request by its
-// fence or its deadline, and stops the window after the refusal is decided and before it is given.
-// The send answers ErrUnsent wrapping ErrWindowStopped, not the refusal the stop overtook.
 func TestARefusalTheStopOvertakesAnswersTheStop(t *testing.T) {
 	t.Parallel()
 	client := fenceClient(t)
@@ -524,12 +521,50 @@ func TestARefusalTheStopOvertakesAnswersTheStop(t *testing.T) {
 			}},
 		} {
 			t.Run(kind.name+" refused by "+row.name, func(t *testing.T) {
-				w := row.open()
-				stop := w.Stop
-				w.beforeRefusal.Store(&stop)
-				err := answeredAtOnce(t, kind.name, kind.send(w, internalBatchItems()[0].Item))
-				if !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrWindowStopped) || errors.Is(err, row.late) {
-					t.Fatalf("%s refused by %s, whose window stopped before the refusal was given, answered %v, want ErrUnsent wrapping ErrWindowStopped and not %v", kind.name, row.name, err, row.late)
+				for _, afterCheck := range []bool{false, true} {
+					when := "before the final stopped check"
+					if afterCheck {
+						when = "after the final stopped check, before enqueue"
+					}
+					t.Run(when, func(t *testing.T) {
+						w := row.open()
+						stopped := make(chan struct{})
+						stopOvertook := false
+						stop := func() {
+							ids := make(chan uint64, 1)
+							go func() {
+								ids <- goroutinetest.ID()
+								w.Stop()
+								close(stopped)
+							}()
+							id := testwait.Receive(t, "the id of the goroutine stopping the refused send", ids)
+							stopOvertook = testwait.Until(t, "Stop to finish or wait for the refusal's enqueue", func() (bool, bool) {
+								select {
+								case <-stopped:
+									return true, true
+								default:
+								}
+								trace, live := goroutinetest.Trace(id)
+								header, _, _ := strings.Cut(trace, "\n")
+								return false, live && strings.Contains(header, "[sync.Mutex.Lock") && strings.Contains(trace, "bus.(*answerBook).stop(")
+							})
+						}
+						if afterCheck {
+							w.beforeRefusalEnqueue.Store(&stop)
+						} else {
+							w.beforeRefusal.Store(&stop)
+						}
+						answer := kind.send(w, internalBatchItems()[0].Item)
+						testwait.Receive(t, "Stop to finish before reading the refusal's answer", stopped)
+						err := answeredAtOnce(t, kind.name, answer)
+						want, absent := row.late, ErrWindowStopped
+						if stopOvertook {
+							want, absent = ErrWindowStopped, row.late
+						}
+						if !errors.Is(err, ErrUnsent) || !errors.Is(err, want) || errors.Is(err, absent) {
+							t.Fatalf("%s refused by %s, with Stop returning before its enqueue %t, answered %v, want ErrUnsent wrapping %v and not %v", kind.name, row.name, stopOvertook, err, want, absent)
+						}
+					})
 				}
 			})
 		}

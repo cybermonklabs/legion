@@ -105,7 +105,6 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/legionfacts_test.tsv",
     data = [
-        "//packages/envoy/internal/dispatch/legion/metrics:files_testdata_main_6fe28d84_any_sql",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
     ],
     embed = [":legionfacts"],

@@ -165,16 +165,11 @@ A stopped pass counts an answer only if it came before its stop. Once a batch re
 end it stops its window (`bus.Sender.Stop`), which ends each fast batch the pass started. A send
 that went out and had no answer before the stop, a run's send whose acknowledgement the bus had not
 yet read among them, settles lost and is released with no attempt counted, whatever comes after,
-an acknowledgement, a refusal or a timeout alike. A send the bus never handed to NATS, such as the
-rest of a fast batch the stop ended before their turn (`bus.ErrUnsent`), stays unsent and is
-released too. A relay's answer counts if it was in when the stop read it. The pass's sent count
-and its `first_id`/`last_id` log count each event a send of which the batch offered to NATS, a send
-the bus refused for good before its write (`bus.ErrRefused`) among them, and leave out each send
-never made: one the bus never handed off, and a relay whose answer says it made no listener send. A
-relay the stop cut counts as sent, since its answer cannot say whether it sent. Each released send
-goes again under the same message id, so the stream stores it once within its 72-hour duplicate
-window (`contracts.DeliveryDuplicateWindow`), and each event in order, save two resends. One is a
-role forward whose role has a new holder by then: its id takes the new holder's subject
+an acknowledgement, a refusal or a timeout alike. A relay's answer counts if it was in when the
+stop read it. A relay the stop cut counts as sent, since its answer cannot say whether it sent.
+Each released send goes again under the same message id, so the stream stores it once within its
+72-hour duplicate window (`contracts.DeliveryDuplicateWindow`), and each event in order, save two
+resends. One is a role forward whose role has a new holder by then: its id takes the new holder's subject
 (`bus.ForwardMsgID`), so it is stored there too, and the earlier holder's copy, if the stream stored
 it, stays (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
 `TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`). The other is a rollback's: an

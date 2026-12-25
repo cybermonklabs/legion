@@ -391,7 +391,7 @@ func (s *server) deferHeldIntent(
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
-	return model.IntentOutcome{Unsent: true}, nil
+	return model.IntentOutcome{}, nil
 }
 
 func (s *server) settlePastBoundIntent(
