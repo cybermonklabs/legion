@@ -19,6 +19,7 @@ _SERVICE_TESTS = [
 # The first data set's warming state and the data age limit run as their own lane, to keep it and
 # the main lane each inside a small test's 60 seconds.
 _WARMING_TESTS = [
+    "server/first-generation-service.test.ts",
     "server/first-generation.test.ts",
     "server/freshness.test.ts",
     "web/src/data-age.test.ts",
