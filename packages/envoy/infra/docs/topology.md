@@ -83,8 +83,10 @@ envoy-infra topology list --json
 needs for the byte limits of the stores that have one, with a tenth more for Raft logs and
 snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose byte limit is
 owed add nothing); and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
-`replicas`, `consumers` and `maxMsgsPerSubject`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
+`replicas`, `consumers`, `subjects` and `maxMsgsPerSubject`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
 use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
+`subjects` are the subjects the store captures: a stream's declared subjects, a bucket's
+`$KV.<bucket>.>` and an object store's `$O.<bucket>.C.>` and `$O.<bucket>.M.>`.
 `maxMsgsPerSubject` is a bucket's history, 1 where it sets none, and the declared
 `max_msgs_per_subject` of a stream or object store, -1 where it sets none; a bucket with 1 and a
 `maxAge` of `0s` keeps one version of each key forever.
@@ -192,10 +194,14 @@ refused any family. A run that adds no such capture, or whose pod input makes `a
 acting, passes.
 
 `StaticUserCensus` of `github.com/sjawhar/envoy/infra/topology` judges the static users of one
-stack's rendered `auth.conf` by the same rule, over each row of a family table its caller gives:
-it returns each row's capture with each static user that can publish on it, as `static:<name>`, or
-`nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each one the row does not
-name a writer. It refuses an empty table and an `auth.conf` it cannot read.
+stack's rendered `auth.conf` by the same rule, over each row of a family table its caller gives
+whose capture overlaps a subject the stack's streams capture, which the caller also gives, matched
+as the deny read matches a capture with a family, so a wider capture such as `notifications.envoy.>`
+judges a `notifications.envoy.mailbox.>` row.
+It returns each judged row's capture with each static user that can publish on it, as
+`static:<name>`, or `nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each
+one the row does not name a writer; where no row is captured, it returns no row and no error.
+It refuses an empty table, no captured subject and an `auth.conf` it cannot read.
 `ReleasedFamilies` of the same package returns the rows of the release's own family table, the one
 the deny read judges with, to pass it as that table: no rows until `natsgrant` exports them, so the
 census refuses it until then.

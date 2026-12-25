@@ -25,6 +25,7 @@ type listedStore struct {
 	MaxAge            string      `json:"maxAge"`
 	Replicas          int         `json:"replicas"`
 	Consumers         []string    `json:"consumers"`
+	Subjects          []string    `json:"subjects"`
 	MaxMsgsPerSubject int64       `json:"maxMsgsPerSubject"`
 	MaxMsgSizeOwed    *listedOwed `json:"maxMsgSizeOwed,omitempty"`
 }
@@ -95,7 +96,8 @@ func listingJSON(rows []topology.Store) ([]byte, error) {
 		listed := listedStore{
 			Name: row.Name(), Kind: kind, Owner: row.Owner,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
-			Replicas: config.Replicas, Consumers: consumers, MaxMsgsPerSubject: perSubject,
+			Replicas: config.Replicas, Consumers: consumers,
+			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...), MaxMsgsPerSubject: perSubject,
 		}
 		if owed := row.MaxMsgSizeOwed; owed != nil {
 			listed.MaxMsgSizeOwed = &listedOwed{Floor: owed.Floor, OwedBy: owed.OwedBy()}

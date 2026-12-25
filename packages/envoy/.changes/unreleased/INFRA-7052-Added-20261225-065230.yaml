@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `envoy-infra topology list --json` gives every row `subjects`: a stream's declared subjects, a
+  bucket's `$KV.<bucket>.>` and an object store's `$O.<bucket>.C.>` and `$O.<bucket>.M.>`, so a
+  reader of the listing knows which subjects each store captures.
+time: 2026-12-25T06:52:30Z
+custom:
+  Issue: INFRA-7052

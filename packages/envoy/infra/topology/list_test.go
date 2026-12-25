@@ -32,6 +32,7 @@ type listedStore struct {
 	MaxAge            string      `json:"maxAge"`
 	Replicas          int         `json:"replicas"`
 	Consumers         []string    `json:"consumers"`
+	Subjects          *[]string   `json:"subjects"`
 	MaxMsgsPerSubject *int64      `json:"maxMsgsPerSubject"`
 	MaxMsgSizeOwed    *listedOwed `json:"maxMsgSizeOwed"`
 }
@@ -75,6 +76,8 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
 		require.NotNil(t, listed.Stores[i].MaxMsgsPerSubject, "%s lists no maxMsgsPerSubject", store.Name())
+		require.NotNil(t, listed.Stores[i].Subjects, "%s lists no subjects", store.Name())
+		require.Equal(t, store.Config().Subjects, *listed.Stores[i].Subjects, "%s's subjects", store.Name())
 		if listed.Stores[i].Name == "ENVOY_CI_REVISIONS" {
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
 		}
@@ -175,6 +178,35 @@ func TestTopologyListGivesEachRowItsMaxMsgsPerSubject(t *testing.T) {
 		"PER_SUBJECT": "3",
 		"UNLIMITED":   "-1",
 		"OBJ_bodies":  "-1",
+	}, got)
+}
+
+// Each row lists the subjects its configuration captures: a stream's declared subjects, a bucket's
+// $KV.<bucket>.> and an object store's chunk and metadata subjects.
+func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
+	t.Parallel()
+	data, err := command.ListingJSON([]topology.Store{
+		{Stream: &nats.StreamConfig{Name: "TWO", Subjects: []string{"a.>", "b.*"}}},
+		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
+		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
+	})
+	require.NoError(t, err)
+	var listed struct {
+		Stores []struct {
+			Name     string    `json:"name"`
+			Subjects *[]string `json:"subjects"`
+		} `json:"stores"`
+	}
+	require.NoError(t, json.Unmarshal(data, &listed), string(data))
+	got := map[string][]string{}
+	for _, store := range listed.Stores {
+		require.NotNil(t, store.Subjects, "%s lists no subjects", store.Name)
+		got[store.Name] = *store.Subjects
+	}
+	require.Equal(t, map[string][]string{
+		"TWO":        {"a.>", "b.*"},
+		"KV_kept":    {"$KV.kept.>"},
+		"OBJ_bodies": {"$O.bodies.C.>", "$O.bodies.M.>"},
 	}, got)
 }
 
