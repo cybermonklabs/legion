@@ -1681,26 +1681,6 @@ func (m *Machine) owner(recorded *string, enr enrollmentRow) string {
 	return *recorded
 }
 
-// SessionID answers a request row's own optional session_id — an override supplied in the
-// request body at Create time, distinct from the enrollment's own session_id — for
-// wake.Envoy's notification target. main.go's waker reads this only when the request's enrollment
-// names no live session, and discards its error, so a null session_id or a request id that no
-// longer exists both answer ("", nil); only a genuine Postgres failure is a non-nil error.
-func (m *Machine) SessionID(ctx context.Context, id string) (string, error) {
-	var sessionID *string
-	err := m.Store.Pool.QueryRow(ctx, `select session_id from requests where id=$1`, id).Scan(&sessionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if sessionID == nil {
-		return "", nil
-	}
-	return *sessionID, nil
-}
-
 // Grant is a live grant's public summary, for GET /v1/enrollments/self. It follows the same query
 // pattern as OwnerAndState and enrollment above.
 type Grant struct {

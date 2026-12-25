@@ -171,19 +171,18 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 	awaitExpired(fallbackRequest)
 
 	wants := map[string]string{
-		controller:       controllersOwn,
-		otherController:  controllerNamesWorker,
-		planner:          workerNamesController,
-		sessionlessNamed: sessionless,
-		fallback:         fallbackRequest,
+		controller:      controllersOwn,
+		otherController: controllerNamesWorker,
+		planner:         workerNamesController,
+		fallback:        fallbackRequest,
 	}
 	var targets []string
 	for _, send := range seen {
 		targets = append(targets, send.TargetSession)
 	}
 	if len(seen) != len(wants) {
-		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session that made a request: %s (its own), %s (not %s, which its request named), %s (not %s, which its request named), %s (named by a request of an enrollment with no session) and %s; none to the revoked enrollment's %s",
-			targets, controller, otherController, namedWorker, planner, controller, sessionlessNamed, fallback, revoked)
+		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session a requesting enrollment records: %s (its own), %s (not %s, which its request named), %s (not %s, which its request named) and %s; none for the request of the enrollment that records no session, which named %s, and none for the revoked enrollment's %s",
+			targets, controller, otherController, namedWorker, planner, controller, fallback, sessionlessNamed, revoked)
 	}
 	for _, send := range seen {
 		id, ok := wants[send.TargetSession]
@@ -229,5 +228,34 @@ func TestASignInOffBrokerDeniesAControllersOwnRequestAndTellsTheController(t *te
 	})
 	if len(sends) != 1 || sends[0].TargetSession != controller || sends[0].Message != "secret request denied" || sends[0].Payload == nil || *sends[0].Payload != want {
 		t.Fatalf("receipts = %+v, want one Envoy denial notice to the controller %s for its own request %s", sends, controller, requestID)
+	}
+}
+
+func TestAnEnrollmentWithNoSessionReadsTheOutcomeOfItsOwnRequest(t *testing.T) {
+	t.Parallel()
+	receipts := newReceiptListener(t)
+	f := newApprovalFixture(t)
+	f.secrets = signInOffSecrets(t)
+	public := newFront(t)
+	databaseURL := storetest.URL(t)
+	broker := f.start(t, databaseURL, public.URL, append(append(f.signInEnv(), receipts.env...), "BROKER_SWEEP_SECONDS=1")...)
+	public.route(t, broker)
+	pods := f.pods(t, public.URL)
+	launcher := pods.LogIn(approvalLauncherService, approvalLauncherAccount)
+	db := connectToBroker(t, databaseURL)
+	ctx := testwait.Context(t)
+	pod, requestID := askAsPod(t, pods, launcher, public.URL, "sessionless-reader-pod", "", "legion-acme-acme-5-tester", "named-controller-session")
+	if tag, err := db.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 second' where id=$1 and state='pending'`, requestID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("cannot expire pending request %s: %v (%d rows)", requestID, err, tag.RowsAffected())
+	}
+	reply := testwait.UntilPolling(t, 100*time.Millisecond, "the pod to read the outcome of its own request", func() (podclient.RequestReply, bool) {
+		reply := pods.State(pod, requestID)
+		return reply, reply.State != "pending"
+	})
+	if reply.State != "expired" {
+		t.Fatalf("the pod reads its own request as %+v, want expired: an enrollment that records no session gets no receipt, so this read is how it learns the outcome", reply)
+	}
+	if sends := receipts.received(); len(sends) != 0 {
+		t.Fatalf("the broker sent %+v, want no receipt for a request whose enrollment records no session", sends)
 	}
 }
