@@ -65,7 +65,7 @@ func pullRequestFieldsState() State {
 					PullRequests: []CloseWaitPullRequestView{{Repo: "acme/gadgets", Number: 7, Hold: "open", Since: at}},
 					Checks:       []CloseWaitCheckView{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "it failed", Since: at}},
 					Production: &CloseWaitProductionView{State: "open", Generation: 3, Merge: head,
-						OpenedAt: &at, Outcome: "pass", NextLookAt: &at, Since: at},
+						Outcome: "pass", NextLookAt: &at, Since: at},
 					ProductionChecks: []CloseWaitProductionView{{State: "open", Generation: 3, Merge: head,
 						OpenedAt: &at, Outcome: "pass", NextLookAt: &at, Since: at}},
 					Defects: []CloseWaitDefectView{{ID: "7", Kind: "defect", Role: "merger", Text: "the retry never stops",
