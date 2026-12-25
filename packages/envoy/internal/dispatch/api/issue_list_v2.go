@@ -928,15 +928,19 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order 
 		select i.key from filtered i
 		order by %s
 		limit %s offset %s
+	), listed as (
+		select p.key, true as in_page from page p
+		union all
+		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	)`, order.terms(), limit, offset)
-	columns := "(select count(*) from filtered) as total,\n\t       " +
+	columns := "(select count(*) from filtered) as total, listed.in_page,\n\t       " +
 		issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + ",\n\t       " + issueLastEventIDColumn("i")
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
-		select key from page
+		select key from listed
 	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
 	select ` + columns + `
-	from page join issues i on i.key = page.key
+	from listed join issues i on i.key = listed.key
 	` + issueKeyedSummaryJoins + `
 	order by ` + order.terms() + `
 `
@@ -1176,11 +1180,15 @@ func scanIssuePageV2(ctx context.Context, q queryer, listQuery string, arguments
 	actors := make(actorDecodeCache)
 	total := 0
 	var row issueListRowV2
-	targets := row.targets(&total)
+	var inPage bool
+	targets := row.targets(&total, &inPage)
 	for rows.Next() {
 		row = issueListRowV2{}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
+		}
+		if !inPage {
+			continue
 		}
 		issue, err := row.resolve(actors)
 		if err != nil {
