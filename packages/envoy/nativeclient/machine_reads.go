@@ -290,12 +290,13 @@ func (m *Machine) seeServiceTime(c *contextState, at time.Time) {
 // registration is one change: its first attempt draws its change id (changeID), and every retry,
 // after a lost answer, a refusal that asks again, a failed send or a reconnect, carries the same
 // one. No registration goes at the session's end or after, nor for a context a scope change stops,
-// except while its retirement recovers from a retired or unknown refusal; and none goes over a
-// challenge until the host has answered its report with success or its question with new, or the
-// challenge binds the creation record of the context's own acknowledged registration, when the
-// registration acknowledges the challenge's binding.
+// except while its retirement recovers from a retired or unknown refusal; none goes while the
+// answer of the last one waits to be admitted (registrationAnswered), which a reconnect leaves
+// waiting; and none goes over a challenge until the host has answered its report with success or
+// its question with new, or the challenge binds the creation record of the context's own
+// acknowledged registration, when the registration acknowledges the challenge's binding.
 func (m *Machine) register(c *contextState, now time.Time) {
-	if m.ending || (c.leaving() && (c.retiring == nil || !c.retiring.recovering)) {
+	if m.ending || (c.leaving() && (c.retiring == nil || !c.retiring.recovering)) || c.registrationAnswered() {
 		return
 	}
 	ch := c.challenge
@@ -612,7 +613,7 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		return
 	}
 	if ch.acked {
-		if c.leaving() && !c.recheckOwed && !m.isArmed(c, TimerRegistration) && !c.registrationAnswered() {
+		if c.leaving() && !c.recheckOwed && !m.isArmed(c, TimerRegistration) {
 			m.register(c, now)
 		}
 		return

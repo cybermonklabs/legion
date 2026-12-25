@@ -443,6 +443,78 @@ func TestATailCheckSentBeforeRegistrationMovedGoesAgain(t *testing.T) {
 	}
 }
 
+// Catch-up refuses the acknowledged registration registration_moved, and the connection comes back
+// before the tail check the refusal sent answers. Rule 2: the library sends that registration no
+// more, so the reconnect sends none. Catches: a reconnect that sends the refused registration again
+// because its registration state forgets the refusal.
+func TestAReconnectBeforeTheRecheckAnswersSendsTheMovedRegistrationNoMore(t *testing.T) {
+	t.Parallel()
+	r, _, g := challengedRig(t, native.ContextChallengeUnknown)
+	ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+	one[nativeclient.SendTail](t, r.movedRegistration(r.ctx, ack))
+	if regs := all[nativeclient.SendRegistration](r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})); len(regs) != 0 {
+		t.Fatalf("a reconnect after registration_moved sent %d registrations acknowledging %+v, want none", len(regs), regs[0].Request.Acknowledges)
+	}
+}
+
+// waitingBehindAHandle is a context activated at 3 whose copy 4 is with the host when its heartbeat
+// tail check meets a missing head, which the host answers new; it returns the rig, copy 4's
+// delivery and the registration that acknowledges the head.
+func waitingBehindAHandle(t *testing.T) (*rig, nativeclient.Deliver, nativeclient.SendRegistration) {
+	t.Helper()
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	copy4 := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+	r.now = r.now.Add(nativeclient.DefaultHeartbeat)
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now)).Request.RequestID
+	ask := one[nativeclient.AskContextIsNew](t, r.challengeTail(r.ctx, tail, bindingOf(t, r.ctx, native.ContextChallengeUnknown, emptyState, r.now)))
+	return r, copy4, one[nativeclient.SendRegistration](t, r.step(nativeclient.ContextIsNewAnswer{Now: r.now, Context: r.ctx, Ticket: ask.Ticket, New: true}))
+}
+
+// Copy 4's Handle runs while catch-up refuses the acknowledged registration registration_moved, so
+// the registration in force that the recheck answers waits behind the Handle. The connection comes
+// back in that window and sends no registration (rule 2), and the waiting registration is admitted
+// once the Handle returns. Catches: a reconnect that takes a context whose registration waits to be
+// admitted for one with none, and registers again under a new change id with the same acknowledged
+// binding.
+func TestAReconnectWhileTheMovedRegistrationsAnswerWaitsSendsNoRegistration(t *testing.T) {
+	t.Parallel()
+	r, copy4, ack := waitingBehindAHandle(t)
+	recheck := one[nativeclient.SendTail](t, r.movedRegistration(r.ctx, ack.Request)).Request.RequestID
+	none[nativeclient.SendRegistration](t, r.tailOK(recheck, streamA, 4))
+	if r.view().Registered {
+		t.Fatal("precondition: the registration in force was admitted while copy 4's Handle ran")
+	}
+	if regs := all[nativeclient.SendRegistration](r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})); len(regs) != 0 {
+		t.Fatalf("a reconnect while the moved registration's answer waits sent %d registrations, change %s after the refused %s, acknowledging %+v; want none", len(regs), regs[0].Request.Change, ack.Request.Change, regs[0].Request.Acknowledges)
+	}
+	r.written(one[nativeclient.WritePosition](t, r.host(copy4.Ticket, nativeclient.HostApplied)).Write)
+	if v := r.view(); !v.Registered || v.RegistrationSeq != registrationSeq {
+		t.Fatalf("view %+v once copy 4's Handle returned, want the registration in force at %d admitted", v, registrationSeq)
+	}
+}
+
+// Copy 4's Handle runs, so the committed result of the registration that acknowledges the missing
+// head waits behind it. The connection comes back in that window. The registration is answered, so
+// none goes again (rule 5), and the result is admitted once the Handle's write is durable. Catches:
+// a reconnect that sends a second registration acknowledging the same challenge under a new change
+// id while the first one's result waits.
+func TestAReconnectWhileACommittedRegistrationsResultWaitsSendsNoSecondRegistration(t *testing.T) {
+	t.Parallel()
+	r, copy4, reg := waitingBehindAHandle(t)
+	none[nativeclient.SendRegistration](t, r.registered(r.ctx, reg, 9))
+	if r.view().Registered {
+		t.Fatal("precondition: the committed registration was admitted while copy 4's Handle ran")
+	}
+	if regs := all[nativeclient.SendRegistration](r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})); len(regs) != 0 {
+		t.Fatalf("a reconnect while the committed registration's result waits sent %d registrations, change %s after the committed %s, acknowledging %+v; want none", len(regs), regs[0].Request.Change, reg.Request.Change, regs[0].Request.Acknowledges)
+	}
+	effects := r.written(one[nativeclient.WritePosition](t, r.host(copy4.Ticket, nativeclient.HostApplied)).Write)
+	if w := one[nativeclient.WritePosition](t, effects); w.Position.Outcome != native.OutcomeRegistered || w.Position.RegistrationSeq != 9 {
+		t.Fatalf("write %+v, want the registration at 9 admitted once the Handle returned", w.Position)
+	}
+}
+
 // The Machine checker follows the machine through registration_moved. A tail check sent before the
 // refusal and answered with another challenge, which the machine sends again, gives the checker no
 // recovery. The registered answer of the check sent after the refusal ends the reported challenge
