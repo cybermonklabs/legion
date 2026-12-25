@@ -256,9 +256,18 @@ export function useReferenceQuery<
 }
 
 export function answerStillOut(
-  result: { readonly data: unknown; readonly fetchStatus: FetchStatus } | undefined
+  result:
+    | {
+        readonly data: unknown;
+        readonly fetchStatus: FetchStatus;
+        readonly isLoading: boolean;
+        readonly status: QueryStatus;
+      }
+    | undefined
 ): boolean {
-  return result !== undefined && result.data === undefined && result.fetchStatus === "fetching";
+  if (result === undefined || result.data !== undefined) return false;
+  if (result.isLoading) return true;
+  return result.status === "error" && result.fetchStatus === "fetching";
 }
 
 export const issueSummaryQuery = (key: string | undefined) =>
