@@ -118,7 +118,7 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 	return nil, nil, nil
 }
 
-func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
+func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	take := a.standingRead
 	for {
 		read, err := take(ctx, tx)
@@ -156,7 +156,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 				continue
 			}
 			target, ok := recorded[parent.Tree]
-			if !ok || target.Key == issue.Key || respectHolds && (a.held(issue.Key) || a.held(target.Key)) {
+			if !ok || target.Key == issue.Key || a.held(issue.Key) || a.held(target.Key) {
 				continue
 			}
 			if _, ok := live[target.Key]; !ok {

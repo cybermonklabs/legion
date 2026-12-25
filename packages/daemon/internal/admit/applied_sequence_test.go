@@ -34,7 +34,7 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 			before, after func(t *testing.T, pool *pgxpool.Pool, admission *Admission, mirror *blockers.Mirror)
 		}{
 			{name: "a listing the consumer has caught up with", after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, _ *blockers.Mirror) {
-				reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, 10, 10, false)
+				recoverWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, 10, 10, false)
 			}},
 			{name: "a held summary at its release", before: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, _ *blockers.Mirror) {
 				reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, 10, 0, false)
@@ -42,7 +42,7 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 					t.Fatal("Held() = false after a labelled todo summary behind the stream, want it held")
 				}
 			}, after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, mirror *blockers.Mirror) {
-				applyWith(t, pool, "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, mirror, admission)
+				applyWith(t, pool, "position-reached", givenUpSnapshotPosition(t, pool, admission), mirror, admission)
 			}},
 			{name: "a view of an admission event", after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, mirror *blockers.Mirror) {
 				applyWith(t, pool, "the-view", view, mirror, admission)

@@ -99,11 +99,13 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 				if got := maybeIssue(t, pool, bootChild); got != nil {
 					t.Fatalf("%s recorded while the consumer is behind = %#v, want it held for the consumer", bootChild, got)
 				}
-				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+				position := givenUpSnapshotPosition(t, pool, admission)
+				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", position, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact position-reached: %v", err)
 				}
 			} else {
 				reconcileWithPosition(t, pool, admission, bootListing(tc.labelled), 10, 10, true)
+				applyProvedBootListing(t, pool, admission)
 			}
 
 			for key, want := range map[string]record.Issue{bootChild: wantChild, bootGrandchild: wantGrandchild} {
@@ -135,6 +137,7 @@ func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "orphan", Status: "todo", Parent: &parent, Rank: "B", HandedOver: true, LastSeq: 7},
 	}, 10, 10, true)
+	applyProvedBootListing(t, pool, admission)
 	if got := issue(t, pool, bootChild); got.Tree != bootChild || got.Parent == nil || *got.Parent != parent {
 		t.Fatalf("orphan after the boot read = %#v, want a root of its own under parent %s", got, parent)
 	}
@@ -160,6 +163,7 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 				{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: tc.labelled, LastSeq: 7},
 			}, 10, 10, true)
+			applyProvedBootListing(t, pool, admission)
 
 			got := maybeIssue(t, pool, bootChild)
 			if !tc.labelled {
@@ -189,6 +193,7 @@ func TestTheBootReadHoldsATodoChildThatWaitsOnUnfinishedWork(t *testing.T) {
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", BlockedBy: []string{blocker}, LastSeq: 7},
 	}, 10, 10, true)
+	applyProvedBootListing(t, pool, admission)
 
 	got := issue(t, pool, bootChild)
 	if got.Tree != bootRoot || got.Phase != phase.Admitted {

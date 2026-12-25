@@ -162,6 +162,44 @@ func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key stri
 	return seq, nil
 }
 
+type DispatchHoldProgress struct {
+	Seq          int64
+	WorkflowSeq  int64
+	KnownSeq     int64
+	Unrecorded   bool
+	RootParent   string
+	Dependencies []string
+}
+
+func (s *Postgres) DispatchHoldProgress(ctx context.Context, tx pgx.Tx, keys []string) (map[string]DispatchHoldProgress, error) {
+	rows, err := tx.Query(ctx, `select held.key, least(coalesce(i.last_dispatch_seq, 0), coalesce(d.applied_seq, 0)),
+		coalesce(i.last_dispatch_seq, 0),
+		greatest(i.last_dispatch_seq, d.dispatch_seq, c.claim_seq, 0),
+		i.key is null,
+		coalesce(case when i.key = i.tree and i.status = 'todo' and i.handed_over
+			and (coalesce(d.parent_seq, 0) = 0 or d.parent = i.parent)
+			and not coalesce(i.parent = any(d.blockers), false) then i.parent end, ''),
+		array_remove(array[i.parent, i.tree, d.parent] || i.ancestry || d.blockers, null)
+		from unnest($1::text[]) as held(key)
+		left join issues i on i.key = held.key
+		left join dispatch_issues d on d.key = held.key
+		left join dispatch_claims c on c.key = held.key`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	progress := make(map[string]DispatchHoldProgress, len(keys))
+	for rows.Next() {
+		var key string
+		var row DispatchHoldProgress
+		if err := rows.Scan(&key, &row.Seq, &row.WorkflowSeq, &row.KnownSeq, &row.Unrecorded, &row.RootParent, &row.Dependencies); err != nil {
+			return nil, err
+		}
+		progress[key] = row
+	}
+	return progress, rows.Err()
+}
+
 func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error) {
 	var holder string
 	err := tx.QueryRow(ctx, `select claimed_by from dispatch_claims where key = $1`, key).Scan(&holder)

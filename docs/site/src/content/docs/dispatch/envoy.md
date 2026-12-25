@@ -1165,15 +1165,25 @@ The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `gith
 daemon's publish of its GitHub API use, each minute ([Running
 Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
-back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
-consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
-its Dispatch consumer has nothing waiting before admission releases the roots it held for that
-consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
-runs. NATS does not answer a request it refuses, so the daemon's state shows each consumer with
-messages waiting as `unavailable: read the oldest waiting message: context deadline exceeded`, its
-waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
-consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject.
+back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) lets `legion state` find each
+consumer's oldest waiting message and report its age as lag. Admission uses the same read to
+check whether pending events could still change a held issue's admission. The daemon also uses
+the read to confirm that the Dispatch consumer is idle when it reports no waiting messages.
+
+NATS does not answer a refused request. A daemon whose user lacks the grant can still read each
+consumer's waiting count. Its state reports the oldest message as
+`unavailable: read the oldest waiting message: context deadline exceeded`. The daemon treats
+the Dispatch consumer as busy when it cannot confirm idle. Held issues stay held when the daemon
+cannot check their pending messages. Restore `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` for the
+daemon's NATS user so the poller can run those checks again. Once the acknowledgement floor
+reaches the reconcile target, a matching recorded give-up can account for a missing event on that issue.
+At boot, an issue with a missing or behind local record still needs its own Dispatch evidence when the consumer is idle.
+A recorded root can release while its Dispatch parent stays held. The daemon verifies the
+relationship and checks that the top-level parent has no workflow record, handover, claim,
+or pending change affecting admission. The parent must have a known status other than `todo`.
+When a new consumer starts after messages already in the stream, the daemon can use an exact
+retained notification at or before the consumer's starting position. The daemon records its
+receipt when it releases the checked issue. A notification missing from retention cannot supply this evidence.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today

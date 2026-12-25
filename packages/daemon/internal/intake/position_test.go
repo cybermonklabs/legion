@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,8 +19,13 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -84,14 +90,293 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	}
 }
 
+func TestTheHoldReadFindsPendingIssueEventsInBothSubjectForms(t *testing.T) {
+	t.Parallel()
+	js, stream := testJetStream(t)
+	feed := newDispatchFeed()
+	pool := testpg.ForProject(migratedPool(t))
+	consumers := &Consumers{pool: pool, js: js, stream: stream, spec: ConsumerSpec{
+		Project: "CAPTURE", Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()), ReadDispatchEvent: feed.read,
+	}}
+	send := func(subject, event string) uint64 {
+		t.Helper()
+		return publish(t, js, "notifications.dispatch.issue."+subject, feed.published(t, event)).Sequence
+	}
+	floor := send("CAPTURE-11.issue.updated", `{"id":101,"issue_key":"CAPTURE-11","seq":2,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-11","status":"todo","labels":["legion"]}}`)
+	send("CAPTURE.CAPTURE-11.check.state_changed", `{"id":102,"issue_key":"CAPTURE-11","seq":3,"notify":true,"type":"check.state_changed","payload":{"issue":"CAPTURE-11","repo":"acme/widgets","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","check":"smoke","state":"yes"}}`)
+	send("CAPTURE-12.issue.updated", `{"id":103,"issue_key":"CAPTURE-12","seq":3,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-12","status":"todo","labels":[]}}`)
+	send("CAPTURE.CAPTURE-13.issue.closed", `{"id":104,"issue_key":"CAPTURE-13","seq":3,"notify":true,"type":"issue.closed","payload":{"key":"CAPTURE-13","status":"done"}}`)
+	send("CAPTURE.CAPTURE-14.comment.answered", `{"id":105,"issue_key":"CAPTURE-14","seq":3,"notify":true,"type":"comment.answered","payload":{"id":"reply","ask_id":"ask","ask_state":"answered"}}`)
+	target := send("CAPTURE.CAPTURE-15.check.state_changed", `{"id":106,"issue_key":"CAPTURE-15","seq":3,"notify":true,"type":"check.state_changed","payload":{"issue":"CAPTURE-15","repo":"acme/widgets","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","check":"smoke","state":"yes"}}`)
+	feed.store("CAPTURE-15", 106, []byte(`{"id":106,"issue_key":"CAPTURE-15","seq":3,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`))
+	pending := send("CAPTURE.CAPTURE-11.issue.updated", `{"id":107,"issue_key":"CAPTURE-11","seq":4,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-11","status":"backlog","changed":["status"]}}`)
+	send("CAPTURE.CAPTURE-16.check.state_changed", `{"id":108,"issue_key":"CAPTURE-16","seq":3,"notify":true,"type":"check.state_changed","payload":{"issue":"CAPTURE-16","repo":"acme/widgets","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","check":"smoke","state":"yes"}}`)
+	if !(floor < target && target < pending) {
+		t.Fatalf("want the consumer floor below the saved target and the queued mutation past it, got floor %d, target %d, mutation %d", floor, target, pending)
+	}
+	candidates := map[string]DispatchHold{}
+	for _, key := range []string{"CAPTURE-11", "CAPTURE-12", "CAPTURE-13", "CAPTURE-14", "CAPTURE-15", "CAPTURE-16"} {
+		candidates[key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 2}
+	}
+	page := func(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if key != "CAPTURE-16" || after != 2 {
+			return dispatch.EventPage{}, fmt.Errorf("unexpected history read for %s after %d", key, after)
+		}
+		raw, found, err := feed.read(ctx, key, 108)
+		if err != nil || !found {
+			return dispatch.EventPage{}, fmt.Errorf("read the passive check: found %t, error %v", found, err)
+		}
+		return dispatch.EventPage{Last: 3, Events: []json.RawMessage{raw}}, nil
+	}
+	issueRow := func(_ context.Context, key string) (dispatch.Issue, error) {
+		return dispatch.Issue{Key: key, LastSeq: 3}, nil
+	}
+	confirmed, err := consumers.CheckDispatchHolds(testwait.Context(t), int64(floor), int64(target), candidates, page, issueRow, checkFixtureAdmission)
+	if err != nil {
+		t.Fatalf("CheckDispatchHolds: %v", err)
+	}
+	if got := slices.Sorted(maps.Keys(confirmed.Keys)); !slices.Equal(got, []string{"CAPTURE-16"}) {
+		t.Fatalf("confirmed holds = %v, want only CAPTURE-16, whose post-target event is a passive check", got)
+	}
+	if through := confirmed.Keys["CAPTURE-16"].CheckedSeq; through != 3 {
+		t.Fatalf("the proof for CAPTURE-16 checked sequence %d, want 3", through)
+	}
+}
+
+func TestTheHoldHistoryNeedsItsOwnAdmissionEventsThroughTheListing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	pool := testpg.ForProject(migratedPool(t))
+	consumers := &Consumers{pool: pool, js: js, stream: stream, spec: ConsumerSpec{
+		Project: "CAPTURE", Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+	}}
+	const claimed = "CAPTURE-24"
+	const changedDuringProof = "CAPTURE-26"
+	const changedAfterPage = "CAPTURE-27"
+	var revisionMoved atomic.Bool
+	if _, err := ApplyFact(ctx, pool, "dispatch", "dispatch-204", DispatchClaim{Key: claimed, Seq: 3, ClaimedBy: "user:operator"}); err != nil {
+		t.Fatal(err)
+	}
+	target := publish(t, js, "notifications.dispatch.issue.CAPTURE-99.comment.created", []byte("{}")).Sequence
+	history := map[string]dispatch.EventPage{
+		"CAPTURE-21": {Last: 3, Events: []json.RawMessage{
+			json.RawMessage(`{"id":201,"issue_key":"CAPTURE-21","seq":3,"notify":true,"type":"comment.created","payload":{"id":"note"}}`),
+		}},
+		"CAPTURE-22": {Last: 3, Events: []json.RawMessage{
+			json.RawMessage(`{"id":202,"issue_key":"CAPTURE-22","seq":3,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-22","status":"backlog"}}`),
+		}},
+		"CAPTURE-23": {Last: 4, Events: []json.RawMessage{
+			json.RawMessage(`{"id":203,"issue_key":"CAPTURE-23","seq":4,"notify":true,"type":"comment.created","payload":{"id":"note"}}`),
+		}},
+		claimed: {Last: 3, Events: []json.RawMessage{
+			json.RawMessage(`{"id":204,"issue_key":"CAPTURE-24","seq":3,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`),
+		}},
+		"CAPTURE-25": {Last: 3, Events: []json.RawMessage{
+			json.RawMessage(`{"id":205,"issue_key":"CAPTURE-25","seq":3,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`),
+		}},
+		changedDuringProof: {Last: 4, Events: []json.RawMessage{
+			json.RawMessage(`{"id":206,"issue_key":"CAPTURE-26","seq":3,"notify":true,"type":"comment.created","payload":{"id":"note"}}`),
+			json.RawMessage(`{"id":207,"issue_key":"CAPTURE-26","seq":4,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-26","status":"backlog","changed":["status"]}}`),
+		}},
+		changedAfterPage: {Last: 3, Events: []json.RawMessage{
+			json.RawMessage(`{"id":208,"issue_key":"CAPTURE-27","seq":3,"notify":true,"type":"comment.created","payload":{"id":"note"}}`),
+		}},
+	}
+	page := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if events, ok := history[key]; ok {
+			if after == 2 {
+				if key == changedAfterPage {
+					revisionMoved.Store(true)
+				}
+				return events, nil
+			}
+			if key == changedDuringProof && after == 3 {
+				return dispatch.EventPage{Last: 4, Events: events.Events[1:]}, nil
+			}
+		}
+		return dispatch.EventPage{Last: after}, nil
+	}
+	issueRow := func(_ context.Context, key string) (dispatch.Issue, error) {
+		seq := history[key].Last
+		if key == changedAfterPage && revisionMoved.Load() {
+			seq++
+		}
+		return dispatch.Issue{Key: key, LastSeq: seq}, nil
+	}
+	candidates := map[string]DispatchHold{}
+	for key := range history {
+		candidates[key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 3}
+	}
+	confirmed, err := consumers.CheckDispatchHolds(ctx, 0, int64(target), candidates, page, issueRow, checkFixtureAdmission)
+	if err != nil {
+		t.Fatalf("CheckDispatchHolds: %v", err)
+	}
+	if got := slices.Sorted(maps.Keys(confirmed.Keys)); !slices.Equal(got, []string{"CAPTURE-21", claimed}) {
+		t.Fatalf("confirmed holds = %v, want only the passive comment (CAPTURE-21) and recorded claim (%s)", got, claimed)
+	}
+	if !revisionMoved.Load() {
+		t.Fatal("the issue that advances after its history page was never read")
+	}
+}
+
+func TestHoldProofUsesOnlyItsOwnRecordedGiveUpAtTheFloor(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	pool := testpg.ForProject(migratedPool(t))
+	consumers := &Consumers{pool: pool, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
+	records := record.NewStore()
+	history := map[string]json.RawMessage{}
+	candidates := map[string]DispatchHold{}
+	feed := newDispatchFeed()
+	for _, item := range []struct {
+		key      string
+		event    int64
+		failedID int64
+		gaveUp   bool
+	}{
+		{"CAPTURE-41", 401, 401, true},
+		{"CAPTURE-42", 402, 402, false},
+		{"CAPTURE-43", 403, 404, true},
+	} {
+		history[item.key] = json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":3,"notify":true,"type":"issue.updated","payload":{"key":%q,"status":"todo","labels":["legion"]}}`, item.event, item.key, item.key))
+		candidates[item.key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 3}
+		subject := "notifications.dispatch.issue.CAPTURE." + item.key + ".issue.updated"
+		failed := history[item.key]
+		if item.failedID != item.event {
+			failed = json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":1,"notify":true,"type":"issue.updated","payload":{"key":%q,"status":"todo","labels":["legion"]}}`, item.failedID, item.key, item.key))
+		}
+		payload := feed.published(t, string(failed))
+		ack := publish(t, js, subject, payload)
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			at := time.Now()
+			failure, err := records.NoteFailure(ctx, tx, record.IntakeMessage{
+				Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
+				StreamSeq: ack.Sequence, StoredAt: at, Payload: payload, EventSource: "dispatch", EventID: fmt.Sprintf("dispatch-%d", item.failedID),
+			}, 3, "the issue update failed", at)
+			if err != nil || !item.gaveUp {
+				return err
+			}
+			_, gaveUp, err := records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", failure.ID, record.GiveUpBound, "the issue update failed", at)
+			if err != nil || !gaveUp {
+				return fmt.Errorf("record give-up for %s: updated %t, error %v", item.key, gaveUp, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := int64(publish(t, js, "notifications.dispatch.issue.CAPTURE-99.comment.created", []byte("{}")).Sequence)
+	page := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if after != 2 || history[key] == nil {
+			return dispatch.EventPage{}, fmt.Errorf("unexpected history request for %s after %d", key, after)
+		}
+		return dispatch.EventPage{Last: 3, Events: []json.RawMessage{history[key]}}, nil
+	}
+	row := func(_ context.Context, key string) (dispatch.Issue, error) {
+		return dispatch.Issue{Key: key, LastSeq: 3}, nil
+	}
+	before, err := consumers.CheckDispatchHolds(ctx, target-1, target, candidates, page, row, checkFixtureAdmission)
+	if err != nil || len(before.Keys) != 0 {
+		t.Fatalf("confirmed below the floor = %v, error %v, want no proofs", before.Keys, err)
+	}
+	atFloor, err := consumers.CheckDispatchHolds(ctx, target, target, candidates, page, row, checkFixtureAdmission)
+	if keys := slices.Sorted(maps.Keys(atFloor.Keys)); err != nil || !slices.Equal(keys, []string{"CAPTURE-41"}) {
+		t.Fatalf("confirmed at the floor = %v, error %v, want only the key with its own recorded give-up", keys, err)
+	}
+}
+
+func TestHoldReceiptReadersCanOverlapOnTheSupervisionPool(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	js, stream := testJetStream(t)
+	pool := testpg.ForProject(migratedPool(t))
+	overlap := &overlappingHoldReads{BeginPool: pool, firstHeld: make(chan struct{}), secondTried: make(chan struct{})}
+	consumers := &Consumers{pool: overlap, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
+	feed := newDispatchFeed()
+	candidates := map[string]DispatchHold{}
+	history := make(map[string]json.RawMessage)
+	var target uint64
+	for n, key := range []string{"CAPTURE-31", "CAPTURE-32"} {
+		id := int64(n + 301)
+		event := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":3,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`, id, key)
+		if _, err := ApplyFact(ctx, pool, "dispatch", fmt.Sprintf("dispatch-%d", id), DispatchClaim{Key: key, Seq: 3, ClaimedBy: "user:operator"}); err != nil {
+			t.Fatal(err)
+		}
+		published := feed.published(t, event)
+		history[key] = json.RawMessage(event)
+		target = publish(t, js, "notifications.dispatch.issue.CAPTURE."+key+".issue.claimed", published).Sequence
+		candidates[key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 2}
+	}
+	page := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if after != 2 || history[key] == nil {
+			return dispatch.EventPage{}, fmt.Errorf("unexpected history read for %s after %d", key, after)
+		}
+		return dispatch.EventPage{Last: 3, Events: []json.RawMessage{history[key]}}, nil
+	}
+	issueRow := func(_ context.Context, key string) (dispatch.Issue, error) {
+		return dispatch.Issue{Key: key, LastSeq: 3}, nil
+	}
+	confirmed, err := consumers.CheckDispatchHolds(pg.Track(ctx, pg.ClassSupervise), 0, int64(target), candidates, page, issueRow, checkFixtureAdmission)
+	if got, want := slices.Sorted(maps.Keys(confirmed.Keys)), []string{"CAPTURE-31", "CAPTURE-32"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("confirmed holds = %v, error %v, want both issues whose claims already applied", got, err)
+	}
+	if reads := overlap.calls.Load(); reads < 2 {
+		t.Fatalf("receipt transactions = %d, want at least one from each overlapping worker", reads)
+	}
+}
+
+func checkFixtureAdmission(_ context.Context, key string, seq int64) (bool, error) {
+	if seq != 3 {
+		return false, fmt.Errorf("admission check of %s at sequence %d, want 3", key, seq)
+	}
+	return true, nil
+}
+
+type overlappingHoldReads struct {
+	pg.BeginPool
+	calls       atomic.Int32
+	firstHeld   chan struct{}
+	secondTried chan struct{}
+}
+
+func (p *overlappingHoldReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	switch p.calls.Add(1) {
+	case 1:
+		tx, err := p.BeginPool.BeginTx(ctx, options)
+		close(p.firstHeld)
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case <-p.secondTried:
+			return tx, nil
+		case <-ctx.Done():
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, ctx.Err()
+		}
+	case 2:
+		select {
+		case <-p.firstHeld:
+			tx, err := p.BeginPool.BeginTx(ctx, options)
+			close(p.secondTried)
+			return tx, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	default:
+		return p.BeginPool.BeginTx(ctx, options)
+	}
+}
+
 func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	served, _ := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
-	logs := &lockedBuffer{}
 	clock := clocktest.New(time.Now())
-	spec := consumerSpec(logs)
+	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
@@ -145,25 +430,31 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 	for _, failing := range []struct {
 		name   string
 		getMsg func(context.Context) (*jetstream.RawStreamMsg, error)
-		err    string
 		read   func(func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition
 	}{
 		{"refused", func(context.Context) (*jetstream.RawStreamMsg, error) {
 			return nil, errors.New("nats: permissions violation")
-		}, "nats: permissions violation", reading},
-		{"never answered", never, context.DeadlineExceeded.Error(), readingCut},
+		}, reading},
+		{"never answered", never, readingCut},
 	} {
-		standIn.getMsg = failing.getMsg
-		logs.Reset()
-		if got := failing.read(consumers.DispatchPosition); !got.Idle {
-			t.Fatalf("the poller's position with the stored-message get %s = %+v, want the counts' idle", failing.name, got)
+		var reads atomic.Int64
+		standIn.getMsg = func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
+			reads.Add(1)
+			return failing.getMsg(ctx)
 		}
-		if got := failing.read(consumers.ReconcilePosition); got.Idle {
-			t.Fatalf("a reconcile's position with the stored-message get %s = %+v, want not idle", failing.name, got)
-		}
-		for _, wants := range [][]string{{"its idle is its own count alone"}, {"a reconcile reads the consumer as not idle"}} {
-			if line := logLine(logs.String(), append(wants, "level=WARN", "on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", failing.err)...); line == "" {
-				t.Fatalf("logs with the stored-message get %s = %q, want a WARN line saying %q, naming both causes and the error", failing.name, logs.String(), wants[0])
+		for _, method := range []struct {
+			name string
+			read func(context.Context) (DispatchConsumerPosition, error)
+		}{
+			{"DispatchPosition", consumers.DispatchPosition},
+			{"ReconcilePosition", consumers.ReconcilePosition},
+		} {
+			before := reads.Load()
+			if got := failing.read(method.read); got.Idle {
+				t.Errorf("%s with the stored-message get %s = %+v, want busy", method.name, failing.name, got)
+			}
+			if reads.Load() == before {
+				t.Errorf("%s made no stored-message get when the read was %s", method.name, failing.name)
 			}
 		}
 	}
