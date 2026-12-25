@@ -67,7 +67,7 @@ func TestAFirstMessageStartStaysWantedUntilItsFirstTurnEnds(t *testing.T) {
 	}
 }
 
-func TestAFirstMessageStartHoldsTheRolesPhaseStartUntilItFinishes(t *testing.T) {
+func TestAFirstMessageStartHoldsTheRolesPhaseStartUntilItsSessionSaysReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
@@ -75,7 +75,7 @@ func TestAFirstMessageStartHoldsTheRolesPhaseStartUntilItFinishes(t *testing.T) 
 		firstRun        time.Duration
 	}{
 		{name: "the reviewer waits for its pull request", pullRequestWait: true},
-		{name: "the launch waits longer than an hour", firstRun: 2 * time.Hour},
+		{name: "the session says ready after the message's keep, and no message comes", firstRun: 2 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -148,11 +148,23 @@ func TestAFirstMessageStartHoldsTheRolesPhaseStartUntilItFinishes(t *testing.T) 
 						t.Fatalf("apply %T: %v", event, err)
 					}
 				}
+				c := machine.Claim()
+				if _, err := rig.runner.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+					launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_ready) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0, $10)`,
+					string(token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.Session, c.SessionFile, string(c.State), c.LastReady); err != nil {
+					t.Fatalf("store the ready claim as the daemon's claim store does: %v", err)
+				}
 			}
 			at = queued.Add(tc.firstRun + time.Hour + time.Minute)
 			waits("an hour past its run")
+			if !tc.pullRequestWait {
+				if !reviewDue() {
+					t.Fatalf("the reviewer's phase start %d is not due once its session said ready, while the first-message start %d waits for a turn", review.ID, first.ID)
+				}
+				return
+			}
 			if reviewDue() {
-				t.Fatalf("the reviewer's phase start %d is due while the first-message start %d waits", review.ID, first.ID)
+				t.Fatalf("the reviewer's phase start %d is due while its claim waits for its pull request and the first-message start %d waits", review.ID, first.ID)
 			}
 
 			if _, err := rig.runner.pool.Exec(ctx, `delete from outbox where id = $1`, first.ID); err != nil {
