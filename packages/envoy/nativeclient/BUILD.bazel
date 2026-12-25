@@ -180,10 +180,10 @@ go_test(
 
 # The tests of nativeclient_test's //go:build natslive files, in its build with that tag. Each starts
 # an in-process catch-up cluster, whose stores are under /dev/shm (StartCatchupCluster), and dials
-# it. A test's waits end 30 s before the binary's deadline (testwait), so every test of a shard must
-# end within the first half of its 60 s: on a CI leg's four CPUs, running four tests at a time, each
-# of twenty shards of about nine tests ends inside that half, and cpu:4 keeps the leg's other
-# tests from taking those CPUs.
+# it. A test's waits end a quarter of the binary's timeout before its deadline (testwait.Margin), so
+# every test of a shard must end within the other three quarters of its 60 s: on a CI leg's four
+# CPUs, running four tests at a time, each of twenty shards of about nine tests ends inside them,
+# and cpu:4 keeps the leg's other tests from taking those CPUs.
 # keep
 go_tagged_test(
     name = "nativeclient_natslive_test",
