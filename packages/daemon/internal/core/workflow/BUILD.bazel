@@ -108,6 +108,6 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
-        "//packages/daemon/internal/reviewround",
+        "//packages/envoy/commitid",
     ],
 )

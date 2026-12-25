@@ -4,8 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 const (
@@ -27,12 +28,13 @@ func TestStepReviewReports(t *testing.T) {
 	}
 }
 
-func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
+func TestIsHeadIsTheCommitIDRule(t *testing.T) {
 	t.Parallel()
 	for _, commit := range []string{"", "c0ffee", trHeadOne, strings.Repeat("a", 39), strings.Repeat("a", 41),
-		strings.Repeat("A", 40), strings.Repeat("g", 40), "0123456789abcdef0123456789abcdef01234567"} {
-		if got, want := isHead(commit), reviewround.IsHead(commit); got != want {
-			t.Errorf("isHead(%q) = %v, reviewround.IsHead says %v", commit, got, want)
+		strings.Repeat("A", 40), strings.Repeat("g", 40), "0123456789abcdef0123456789abcdef01234567",
+		strings.Repeat("b2", 32), strings.Repeat("b", 63), strings.Repeat("b", 65), strings.Repeat("B", 64)} {
+		if got, want := isHead(commit), commitid.Valid(commit); got != want {
+			t.Errorf("isHead(%q) = %v, commitid.Valid says %v", commit, got, want)
 		}
 	}
 }
