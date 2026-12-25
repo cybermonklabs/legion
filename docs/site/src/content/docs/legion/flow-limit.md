@@ -40,7 +40,8 @@ The daemon reads it at its next boot.
 If you omit a repository from the map, its flow limit is off.
 
 Before you configure a target, deploy the continuation permits and the five-signal admission gate.
-Use a daemon with force start and no automatic P0 exemption.
+Use a daemon with force start and no automatic P0 exemption, and one that records a run for each active issue when its project changes to continuation permits.
+On a daemon without all of these, keep every target unset.
 
 The limit is `floor(delivered × T / 24)`, with a minimum of one.
 For example, with 6 deliveries and a target of 85.5 hours, the limit is 21.
@@ -56,6 +57,7 @@ Priority does not exempt a new run from the flow limit, even at Dispatch's highe
 A run with no repository is not held by flow.
 The flow limit never stops an active run, takes its slot away, or holds its return from a wait.
 A force start, where available, is not an ordinary start and can exceed the flow limit.
+On this release, when a tree is admitted again, its members and a root that start a new run start without the flow check, in the order the daemon returned them before the flow limit existed; each such run counts in flight from its start.
 
 The configured `admission_cap` is the safety ceiling across the project's repositories and counts slots, not runs.
 The five measured admission signals are also separate and can hold new starts across the project when enabled.
