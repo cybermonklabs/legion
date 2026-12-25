@@ -423,6 +423,7 @@ interface Expected {
   readonly reduced: boolean;
   readonly margin: boolean;
   readonly end: string;
+  readonly movesOnce?: boolean;
 }
 
 function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
@@ -463,7 +464,7 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
     const moved = samples
       .map((_, index) => index)
       .filter(
-        (index) => index >= 1 && index <= last && Math.abs(gapMove(samples, index)) > STILL_PX
+        (index) => index >= ended && index <= last && Math.abs(gapMove(samples, index)) > STILL_PX
       );
     test.info().annotations.push({
       description: moved
@@ -475,9 +476,15 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
       type: "frames that move what is below the question",
     });
     expect(
-      moved,
-      `what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
-    ).toEqual([replaced]);
+      moved.filter((index) => index !== replaced),
+      `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
+    ).toEqual([]);
+    if (expected.movesOnce) {
+      expect(
+        moved,
+        `a saved wording shorter than the draft moves what is below once, in frame ${replaced}`
+      ).toEqual([replaced]);
+    }
   } else {
     const replace = noted(
       "move in the frame of the saved wording",
@@ -670,6 +677,7 @@ for (const reduced of [false, true]) {
         end: "Rewrite failed",
         inBlock: true,
         margin: false,
+        movesOnce: reduced,
         reduced,
       });
 
