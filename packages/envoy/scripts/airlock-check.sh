@@ -347,8 +347,6 @@ release_values() {
 	PROXY_PASSWORD="$(printf '%s' "$RELEASE_JSON" | jq -r '.airlock.proxy_password // ""')"
 }
 
-# grant_read NAME REQUEST fails while the request for NAME waits. Otherwise it sets GRANT_ID, or
-# leaves it empty and sets GRANT_WHY to why there is none.
 grant_read() {
 	local read_exit=0 status state
 	status="$(agent-secrets status "$2" --json 2>"$WORK_DIR/status.err")" || read_exit=$?

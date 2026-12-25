@@ -1,6 +1,5 @@
 # shellcheck shell=bash
 
-# await_within WHAT SECONDS LOG PID TEST...
 await_within() {
 	local i what="$1" seconds="$2" log="$3" pid="$4" who="${CHECK_NAME:-${0##*/}}"
 	shift 4

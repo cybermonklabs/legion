@@ -232,9 +232,6 @@ echo "dev-airlock: starting dev-broker.sh (Postgres, dev-oidc-issuer, its broker
 : >"$DEV_BROKER_LOG"
 bash "$SCRIPT_DIR/dev-broker.sh" >>"$DEV_BROKER_OUT" 2>&1 &
 DEV_BROKER_PID=$!
-# tee writes its standard output before its file, so a line in $DEV_BROKER_LOG is already in this
-# script's output. tail ends once dev-broker.sh has, whatever process dev-broker.sh leaves behind, so
-# cleanup can wait for the copy, and a caller then finds dev-broker.sh's last lines in this output.
 (trap '' TERM INT; tail -n +1 -s 0.2 -f --pid="$DEV_BROKER_PID" "$DEV_BROKER_OUT" | tee -a "$DEV_BROKER_LOG" >&2) &
 DEV_BROKER_COPIER=$!
 
