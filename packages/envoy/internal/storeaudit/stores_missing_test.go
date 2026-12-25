@@ -91,8 +91,8 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 }
 
 // startRetry is how often a listener's start that waits for a store it lacks tries it again
-// (cmd/listener's bucketWaitInterval). A start of Dispatch or of the reach-back Job that lacks a
-// store it opens ends instead, and tries it no more.
+// (cmd/listener's bucketWaitInterval). A start of Dispatch that lacks a store it opens ends
+// instead, and tries it no more.
 const startRetry = 2 * time.Second
 
 // loopRetry is how often each periodic task that opens a store opens it again, under the rig's

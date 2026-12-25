@@ -203,7 +203,7 @@ The three share one module, which pins their dependency versions, and one image;
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
 
-- `ENVOY_PERIOD_CAP` (the listeners) and `DISPATCH_PERIOD_CAP` (Dispatch's server and its reach-back Job) are test settings that the production binaries read with no test hook, so the store audit can drive a release's periodic work within one small test target.
+- `ENVOY_PERIOD_CAP` (the listeners) and `DISPATCH_PERIOD_CAP` (Dispatch's server) are test settings that the production binaries read with no test hook, so the store audit can drive a release's periodic work within one small test target.
   A process started with one logs a warning naming it, and refuses one below 1 s.
   Each binary keeps one table of its periods, and a cap shortens only a loop's or a retry's period that is longer than itself; it never moves a deadline, a timeout, a window, a TTL or a lookback, which each keep the uncapped period.
 

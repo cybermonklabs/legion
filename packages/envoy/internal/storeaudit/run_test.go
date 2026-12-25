@@ -298,16 +298,14 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		if r.until != nil {
 			until = func() bool { return r.until(s.Output.String()) }
 		}
+		var servingUntil func() bool
+		if r.unread {
+			servingUntil = until
+		}
 		var served time.Time
-		if r.process.ServingPoint != "" {
-			var named func() bool
-			if r.unread {
-				named = until
-			}
-			if after, ok := l.servingPoint(s, r.serving, named); ok {
-				served = s.began.Add(after)
-				report.ServedAfter = after.Round(time.Millisecond).String()
-			}
+		if after, ok := l.servingPoint(s, r.serving, servingUntil); ok {
+			served = s.began.Add(after)
+			report.ServedAfter = after.Round(time.Millisecond).String()
 		}
 		from := s.began
 		if !served.IsZero() {
@@ -325,110 +323,103 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			driven, remade, sessions, recreating = c.drive(t, list, acc, r, l, s, retries, recordPath)
 			res.Events, res.remade, res.Sessions = append(res.Events, driven...), remade, sessions
 		}
-		if r.process.ServingPoint == "" {
+		end := time.Now().Add(r.window(list))
+		if served.IsZero() {
+			// A start that served no point within r.serving has run since it began: it runs on
+			// to one window from its start, and no further.
+			end = s.began.Add(r.window(list))
+		}
+		if floored := from.Add(r.floor - lasted); i == starts-1 && r.floor > 0 && floored.After(end) {
+			end = floored
+		}
+		wait := time.NewTimer(time.Until(end))
+		samples := time.NewTicker(sampleEvery)
+		var check *time.Ticker
+		var checks <-chan time.Time
+		if until != nil {
+			check = time.NewTicker(100 * time.Millisecond)
+			checks = check.C
+		}
+		exited := s.Exited
+		var namedAt time.Time
+		var proof []retryProgress
+		var holdEnded bool
+		pollRetries := func() bool {
+			if retries == nil || namedAt.IsZero() {
+				return retries == nil
+			}
+			proof = retries.read(t, proof, s.Output.String())
+			return len(proof) > 0 && !slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() })
+		}
+	window:
+		for {
 			select {
-			case <-s.Exited:
-			case <-time.After(3 * time.Minute):
-			}
-		} else {
-			end := time.Now().Add(r.window(list))
-			if served.IsZero() {
-				// A start that served no point within r.serving has run since it began: it runs on
-				// to one window from its start, and no further.
-				end = s.began.Add(r.window(list))
-			}
-			if floored := from.Add(r.floor - lasted); i == starts-1 && r.floor > 0 && floored.After(end) {
-				end = floored
-			}
-			wait := time.NewTimer(time.Until(end))
-			samples := time.NewTicker(sampleEvery)
-			var check *time.Ticker
-			var checks <-chan time.Time
-			if until != nil {
-				check = time.NewTicker(100 * time.Millisecond)
-				checks = check.C
-			}
-			exited := s.Exited
-			var namedAt time.Time
-			var proof []retryProgress
-			var holdEnded bool
-			pollRetries := func() bool {
-				if retries == nil || namedAt.IsZero() {
-					return retries == nil
+			case <-wait.C:
+				holdEnded = true
+				if retries != nil && !namedAt.IsZero() {
+					pollRetries()
 				}
-				proof = retries.read(t, proof, s.Output.String())
-				return len(proof) > 0 && !slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() })
-			}
-		window:
-			for {
-				select {
-				case <-wait.C:
-					holdEnded = true
-					if retries != nil && !namedAt.IsZero() {
-						pollRetries()
-					}
+				break window
+			case <-exited:
+				if reads == nil && retries == nil {
 					break window
-				case <-exited:
-					if reads == nil && retries == nil {
-						break window
-					}
-					exited = nil
-				case <-samples.C:
-					if r.sample != nil && !s.exited() {
-						r.sample(t)
-					}
-					if retries == nil {
-						continue
-					}
-					if !namedAt.IsZero() && pollRetries() && time.Since(namedAt) >= r.untilHold {
-						break window
-					}
-					if until, ok := retries.holdUntil(t, proof, namedAt); ok && until.After(end) {
-						end = until
-						wait.Reset(time.Until(end))
-					}
-				case <-checks:
-					if !until() {
-						continue
-					}
-					report.NamedAfter = time.Since(s.began).Round(time.Millisecond).String()
-					namedAt = time.Now()
-					if retries != nil {
-						proof = retries.baseline(t, s.Output.String())
-						namedAt, _ = time.Parse(time.RFC3339Nano, proof[0].NamedAt)
-						check.Stop()
-						checks = nil
-						continue
-					}
-					if r.untilHold <= 0 {
-						break window
-					}
-					wait.Reset(r.untilHold)
+				}
+				exited = nil
+			case <-samples.C:
+				if r.sample != nil && !s.exited() {
+					r.sample(t)
+				}
+				if retries == nil {
+					continue
+				}
+				if !namedAt.IsZero() && pollRetries() && time.Since(namedAt) >= r.untilHold {
+					break window
+				}
+				if until, ok := retries.holdUntil(t, proof, namedAt); ok && until.After(end) {
+					end = until
+					wait.Reset(time.Until(end))
+				}
+			case <-checks:
+				if !until() {
+					continue
+				}
+				report.NamedAfter = time.Since(s.began).Round(time.Millisecond).String()
+				namedAt = time.Now()
+				if retries != nil {
+					proof = retries.baseline(t, s.Output.String())
+					namedAt, _ = time.Parse(time.RFC3339Nano, proof[0].NamedAt)
 					check.Stop()
 					checks = nil
+					continue
 				}
-			}
-			samples.Stop()
-			wait.Stop()
-			if check != nil {
+				if r.untilHold <= 0 {
+					break window
+				}
+				wait.Reset(r.untilHold)
 				check.Stop()
+				checks = nil
 			}
-			if retries != nil {
-				if namedAt.IsZero() {
-					proof = retries.read(t, []retryProgress{{}}, s.Output.String())
-					report.Retries = proof
-					t.Errorf("%s start %d never named %s before its observation deadline: initial/final event attempts %+v", r.process.Name, i+1, r.retryStore, proof)
-				} else {
-					pollRetries()
-					report.Retries = proof
-					if len(proof) == 0 || slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() }) {
-						t.Errorf("%s start %d ended its observation window before two retries of %s: initial/final event attempts %+v (deadline reached %t)", r.process.Name, i+1, r.retryStore, proof, holdEnded)
-					}
+		}
+		samples.Stop()
+		wait.Stop()
+		if check != nil {
+			check.Stop()
+		}
+		if retries != nil {
+			if namedAt.IsZero() {
+				proof = retries.read(t, []retryProgress{{}}, s.Output.String())
+				report.Retries = proof
+				t.Errorf("%s start %d never named %s before its observation deadline: initial/final event attempts %+v", r.process.Name, i+1, r.retryStore, proof)
+			} else {
+				pollRetries()
+				report.Retries = proof
+				if len(proof) == 0 || slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() }) {
+					t.Errorf("%s start %d ended its observation window before two retries of %s: initial/final event attempts %+v (deadline reached %t)", r.process.Name, i+1, r.retryStore, proof, holdEnded)
 				}
 			}
-			if !namedAt.IsZero() {
-				report.NamingHold = time.Since(namedAt).Round(time.Millisecond).String()
-			}
+		}
+		if !namedAt.IsZero() {
+			report.NamingHold = time.Since(namedAt).Round(time.Millisecond).String()
 		}
 		if recreating != nil {
 			res.Events = append(res.Events, "ci-state-recreated: "+recreating.join(t))
@@ -529,7 +520,7 @@ func periodicTasks(list storesites.List, p string, run storesites.Settings, b bu
 // process in another account, or one in the account that is neither the process's nor of the
 // target's own user, the account's admin, fails the run. Where the process connected at all, the read
 // must hold a connection of each of its starts (startedAt, by when each began): a start that exits by
-// itself, as the reach-back Job does, and the first start before a restart are read too.
+// itself and the first start before a restart are read too.
 func (c *cluster) readAccount(t testing.TB, res *result, acc *runAccount, id identity, since time.Time, startedAt []time.Time) {
 	t.Helper()
 	var processStarts []time.Time

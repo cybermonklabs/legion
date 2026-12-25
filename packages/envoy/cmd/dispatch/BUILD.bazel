@@ -479,9 +479,6 @@ _DISPATCH_TEST_PARTS = [
             "TestDispatchPeriodCapRefusesADurationUnderOneSecond",
             "TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter",
             "TestTheCapShortensATestHooksPeriodOnlyWhereItIsLonger",
-            "TestTheReachBackJobRefusesAPeriodCapUnderOneSecond",
-            "TestTheReachBackJobWarnsOfItsPeriodCapBeforeItConnects",
-            "TestTheReachBackJobsBusRereadsTheStreamAtItsPeriodCap",
         ],
         rule = dict(
             name = "dispatch_period_cap_test",

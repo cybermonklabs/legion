@@ -36,13 +36,12 @@ import (
 //go:embed sites.json release-r.json
 var files embed.FS
 
-// The processes of the register. The first four are the processes that may run with
+// The processes of the register. The first three are the processes that may run with
 // ENVOY_STREAMS_OPERATOR_MADE; the session listener is in the register as a maker only.
 const (
 	WebhookListener  = "webhook-listener"
 	DispatchListener = "dispatch-listener"
 	Dispatch         = "dispatch"
-	ReachBack        = "reach-back"
 	SessionListener  = "session-listener"
 )
 
@@ -196,7 +195,7 @@ type Process struct {
 	Identity string `json:"identity"`
 	// Machine is the workload production runs the process in, namespace/name.
 	Machine string `json:"machine"`
-	// ServingPoint is the path whose answer marks the process serving, "" for the Job.
+	// ServingPoint is the path whose answer marks the process serving.
 	ServingPoint string     `json:"serving_point"`
 	Readiness    *Readiness `json:"readiness,omitempty"`
 	MakerOnly    bool       `json:"maker_only,omitempty"`

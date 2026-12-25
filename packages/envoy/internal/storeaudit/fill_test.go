@@ -29,7 +29,7 @@ import (
 
 // switched are the processes the variable, ENVOY_STREAMS_OPERATOR_MADE, switches: those that may
 // run with it, in the order of the register's constants.
-var switched = []string{storesites.WebhookListener, storesites.DispatchListener, storesites.Dispatch, storesites.ReachBack}
+var switched = []string{storesites.WebhookListener, storesites.DispatchListener, storesites.Dispatch}
 
 // makerOf is the register's maker of store.
 func makerOf(list storesites.List, store string) (storesites.Maker, bool) {
@@ -235,10 +235,9 @@ func (c *cluster) apply(t testing.TB, acc *runAccount, named []string) ([]reconc
 // own in that account, and stops them all at once, and their calloutd, once they have made what
 // they were run for: with wants, once the account holds each store wants names (a maker on a hub
 // that lacks the buckets it copies makes its own stores and then waits for those, never serving);
-// without, once each reaches its serving point (or exits, where it has none). The run's own
-// calloutd then starts with none of their connections in its read. It answers each maker's
-// command, arguments and settings, what each did, and each line of its output that names a store
-// (the session listener's own line among them).
+// without, once each reaches its serving point. The run's own calloutd then starts with none of
+// their connections in its read. It answers each maker's command, arguments and settings, what each
+// did, and each line of its output that names a store (the session listener's own line among them).
 func (c *cluster) runMakers(t testing.TB, list storesites.List, acc *runAccount, runs []run, wants []string) []string {
 	t.Helper()
 	tokens := filepath.Join(t.TempDir(), "tokens")
@@ -290,23 +289,12 @@ func (c *cluster) runMakers(t testing.TB, list storesites.List, acc *runAccount,
 		})
 		conn.Close()
 		did = append(did, fmt.Sprintf("%v made", wants))
-	}
-	for i, l := range launches {
-		s := starts[i]
-		switch {
-		case len(wants) > 0:
-		case l.process.ServingPoint == "":
-			select {
-			case <-s.Exited:
-				did = append(did, fmt.Sprintf("%s ran to its exit", l.name))
-			case <-time.After(3 * time.Minute):
-				t.Errorf("the maker %s did not exit within 3 minutes on %s:\n%s", l.name, acc.name, s.Output.String())
-			}
-		default:
-			if after, ok := l.servingPoint(s, 3*time.Minute, nil); ok {
+	} else {
+		for i, l := range launches {
+			if after, ok := l.servingPoint(starts[i], 3*time.Minute, nil); ok {
 				did = append(did, fmt.Sprintf("%s served after %s", l.name, after.Round(time.Millisecond)))
 			} else {
-				t.Errorf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, s.Output.String())
+				t.Errorf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, starts[i].Output.String())
 			}
 		}
 	}

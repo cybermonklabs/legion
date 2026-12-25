@@ -83,14 +83,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
-	var limit time.Duration
-	if err := periodCap(env, &limit); err != nil {
-		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
-		return 2
-	}
-	logger := slog.New(slog.NewTextHandler(out, nil))
-	logPeriodCap(logger, limit)
-	periods := (&bootConfig{PeriodCap: limit}).loopPeriods()
 	hook, err := redeliveryHook(env)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
@@ -124,7 +116,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := connectReachBack(envoyConfig.Envoy.NatsURLs, env, periods)
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
@@ -149,7 +141,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with")
 		return 1
 	}
-	sweeper.Logger = logger
+	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
 	report, err := sweeper.Sweep(ctx, redeliver.Options{Since: time.Now().Add(-*since), DryRun: *dryRun})
 	writeRedeliveryReport(out, report)
 	if err != nil {
@@ -161,10 +153,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	return 0
-}
-
-func connectReachBack(urls []string, env settingValues, periods dispatchPeriods) (*bus.Client, error) {
-	return bus.Connect(urls, bus.WithEnvironment(env.lookup), bus.WithStreamSubjectsRefresh(periods.streamSubjects))
 }
 
 func writeRedeliveryReport(out io.Writer, report redeliver.Report) {
