@@ -156,7 +156,7 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	}
 
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, in.host, in.image, in.kubeconfig, in.kubecontext,
-		firstMessagePodBroker(t, in.broker)+issueCreateResources,
+		kindBrokerMembers(t, in.broker, map[string]any{})+issueCreateResources,
 		kindLivePlacement{controller: config.ControllerLaunchDaemon, namespace: arm.namespace})
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {

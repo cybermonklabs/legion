@@ -236,7 +236,7 @@ func firstMessageRecordedClaim(t *testing.T, r *rig, token claim.Token) (supervi
 func firstMessageAwaitBlockedStart(t *testing.T, r *rig, token claim.Token) {
 	t.Helper()
 	r.await("taskless worker to reach its held role registration", 3*time.Minute, func() bool {
-		view, found := r.heldClaim(token)
+		view, found := r.d.heldClaim(token)
 		pane := r.rt.current(token)
 		if !found || pane == nil || !r.front.heldRole(token) {
 			return false
@@ -251,7 +251,7 @@ func firstMessageAwaitBlockedStart(t *testing.T, r *rig, token claim.Token) {
 func firstMessageAwaitInput(t *testing.T, r *rig, token claim.Token, text string) {
 	t.Helper()
 	r.await("the original first message in the worker's transcript", 3*time.Minute, func() bool {
-		view, found := r.heldClaim(token)
+		view, found := r.d.heldClaim(token)
 		if !found || view.SessionFile == "" {
 			return false
 		}
@@ -273,7 +273,7 @@ func firstMessageAwaitInput(t *testing.T, r *rig, token claim.Token, text string
 
 func firstMessageInputCount(t *testing.T, r *rig, token claim.Token, text string) int {
 	t.Helper()
-	view, found := r.heldClaim(token)
+	view, found := r.d.heldClaim(token)
 	if !found || view.SessionFile == "" {
 		t.Fatalf("read %s's transcript: no claim with a session file", token)
 	}

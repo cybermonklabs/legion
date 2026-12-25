@@ -104,6 +104,7 @@ func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackTher
 	h.m.deps.PluginContract = refreshContract
 	replaced := h.locator()
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "boot")
 
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -134,6 +135,7 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgain
 	h.m.deps.PluginContract = refreshContract
 	kept := h.locator()
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
@@ -176,6 +178,7 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	acked := h.wantPrompts(1)[0].DeliveryID
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
@@ -216,6 +219,7 @@ func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 		{"the lagged second admission, over a wake of this claim's that already waits", func(h *harness, gate *fakeAdmitter) {
 			h.reach(StateIdle)
 			h.m.deps.PluginContract = refreshContract
+			h.reportActivity()
 			h.mustRefreshPass(gate, "boot")
 			h.wantWaitingWake(WakePluginRefresh)
 		}, func(h *harness) {
@@ -257,6 +261,7 @@ func TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull(t *test
 	h.m.deps.PluginContract = refreshContract
 	starts := h.starts(h.token)
 
+	h.reportActivity()
 	gate.refusing(true)
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -307,6 +312,7 @@ func TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd(t *testing.T) {
 	}
 	gate.wantAsks(t, "the relaunch held for the turn", refreshAsks{asked: 1, granted: 1, released: 1})
 
+	h.reportActivity()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -333,6 +339,7 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 	}
 
 	gate.refusing(true)
+	h.reportActivity()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
@@ -365,6 +372,7 @@ func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testi
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	h.wantWaitingWake(WakePluginRefresh)
 
@@ -385,6 +393,7 @@ func TestARefreshWhoseTurnEndsAHeldSuspensionGivesItsCreditBack(t *testing.T) {
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
 
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
@@ -428,6 +437,7 @@ func TestARefreshTheLaunchPathRefusesGivesItsCreditBack(t *testing.T) {
 	kept := h.locator()
 	h.m.deps.Store = &cleanupReservedAfterFirstCheckStore{memStore: h.store}
 
+	h.reportActivity()
 	credit := gate.Admit()
 	if credit == nil {
 		t.Fatal("the sweep pass was refused its credit, want it granted")
@@ -503,6 +513,7 @@ func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.
 	sent := h.taskTheAgentTook()
 
 	h.m.deps.PluginContract = refreshContract
+	h.reportActivity()
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	h.turnEndsWithItsResultToCome(sent)
@@ -522,6 +533,7 @@ func TestATakeBackTheStoreRefusesAtTheRelaunchsOwnDecisionGivesTheCreditBack(t *
 	h.turnEndsWithItsResultToCome(sent)
 	h.m.deps.PluginContract = refreshContract
 
+	h.reportActivity()
 	h.store.fail("PutDelivery", errBoom)
 	credit2 := gate.Admit()
 	if credit2 == nil {

@@ -36,7 +36,7 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 			firstMessageAwaitInput(t, r, tester, initial)
 			waitFirstMessageStartSettled(t, r, issue, tester)
 			r.awaitReady(tester)
-			before, found := r.heldClaim(tester)
+			before, found := r.d.heldClaim(tester)
 			if !found || before.Session == "" {
 				t.Fatal("the tester has no session before suspension")
 			}
@@ -50,7 +50,7 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 			}
 			firstMessageSuspendAction(t, r, controller, source, issue, tester, "suspend")
 			r.await("the tester to be suspended by "+source, 3*time.Minute, func() bool {
-				view, exists := r.heldClaim(tester)
+				view, exists := r.d.heldClaim(tester)
 				return exists && view.State == string(supervise.StateSuspended) && view.SuspendedBy == source && !pane.running()
 			})
 			starts := firstMessageLaunchCount(r, tester)
@@ -81,7 +81,7 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 			firstMessageSuspendAction(t, r, controller, source, issue, tester, "resume")
 			r.awaitReady(tester)
 			r.await("the held message in the resumed tester session", 3*time.Minute, func() bool {
-				view, exists := r.heldClaim(tester)
+				view, exists := r.d.heldClaim(tester)
 				if !exists || view.Session != before.Session || view.SessionFile == "" {
 					return false
 				}

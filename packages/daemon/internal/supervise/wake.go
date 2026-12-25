@@ -54,6 +54,7 @@ type wake struct {
 	run           func(context.Context) error
 	again         func(context.Context) error
 	pluginMark    *pluginIntent
+	readsHold     bool
 	pause         int64
 	deathRelaunch bool
 	asked         bool
@@ -70,7 +71,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	kind := m.pluginRelaunch.waitsUnder()
 	if pause, holds := m.pauseHolds(); holds {
 		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, run: run, again: again,
-			pluginMark: m.takePluginRelaunch()}, pause)
+			pluginMark: m.takePluginRelaunch(), readsHold: m.reregistering}, pause)
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if exempt || !gatePaces(&m.deps, controller) {
@@ -91,7 +92,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		return run(ctx)
 	}
 	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true, run: run, again: again,
-		pluginMark: m.takePluginRelaunch()}
+		pluginMark: m.takePluginRelaunch(), readsHold: m.reregistering}
 	m.wakeQueued(waiting, "the wake gate parked this launch")
 	return m.waitOnMachine(ctx, waiting)
 }
@@ -222,9 +223,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	if !paced {
 		let = m.spendKeptPlace()
 	}
-	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
-		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
-			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+	if (waiting.kind == WakePluginRefresh || waiting.readsHold) && m.staleReplacementOverturned(ctx) {
 		m.watchAgain()
 		if m.spendStart() {
 			return m.persistSpentStart(ctx)
