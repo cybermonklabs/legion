@@ -1,4 +1,4 @@
-# c-senders-skip coverage map against the pending-row audit, at c6fbda69
+# c-senders-skip coverage map against the pending-row audit, at c6fbda69 (version 2: rulings recorded)
 
 Head `c6fbda69d2d1b9c48e77da0e13e2e27306f037cf` (PR cybermonklabs/legion#11323). Audit: dispatch://INFRA-9372/artifact/pending-row-audit-md version 3, whose pointers are at 57e7ed01; the pointers below are at c6fbda69. Check rows and controls: dispatch://INFRA-9372/artifact/row-map-md version 7 (c-senders-skip), against Verification version 36. Written by this issue's tester and reviewer at the architect's request (14:31Z), before the implementer's push for the two defects of dispatch://INFRA-9372/comment/d705e962-8f59-44f7-82b5-3c2e6d4efa90.
 
@@ -9,6 +9,46 @@ Scope:
 - (c) each decision that a skip changes (a classification, a lane, a cursor, a timer, a batch fill), with the row that shows it.
 
 Method: the tester's part was read in the code, and where a predicate had no control, the tester ran a probe. A probe is the mutation applied alone at c6fbda69's tree (scratch ref 7913ff23, which adds only main's .github/ci-images.yaml) on a build Job, with the check's named tests run at -count=1, then reversed. Probe runs: 20261225T143449Z-7913ff239db8-1e9a, -a4da, -8ca0 and 20261225T144515Z-7913ff239db8-7ed5. Patches: scratch/INFRA-9372-tester, h13/muts. A finding marked "found by reading" was not run. The reviewer wrote the api part of (b).
+
+## Rulings (version 2)
+
+This issue's architect ruled on version 1 in dispatch://INFRA-9372/comment/0e566811-9773-452a-83da-3a115c348395 (15:09Z). Spec version 41 and Verification version 38 state these rulings after this push's control runs. Each gap below keeps its number.
+
+**Fixed in this push, each with a row and its control**
+
+- **T11** (gap 7c). `mentionDeliveryQuery` and `settleAbandoned`'s re-read apply the later-release attempt predicate, beside defect 1's classification fix, which stays. Row: release 1's mirror `comment.created`, unpublished, with its attempt a pair, is published, and no fallback copy is kept. Control: drop the new skip.
+
+- **T8 and T10** (gaps 8 and 7b). `decidePostIntentCopy` reads no attempt that the later-release predicate names, so it never waits on one. For a target whose attempt is release 1's, the base sends no copy, because release 1 delivers that post when it relays the attempt (spec line 135). The rest of the chain goes on. The older intent stays held behind a newer release-1 intent under main's `newerPendingIntentOf`. Rows: a pair at attempt 2 that a base comment Retry made, and an attempt-1 intent behind a newer pending release-1 intent of the same key. In each, the chain is not held, the target gets no base copy, and the release-1 rows read as before. Control: drop the skip, and the chain waits.
+
+**Rows for skips that exist today (test only)**
+
+- T2 (gap 2), T3 (gap 3), T4 (gap 4), T9, adoption's claim race (gap 7a), and the lane after a `laterRelease` answer (gap 6, T5).
+
+- The due read's ordinary-arm batch fill (gap 7, T6) gets a row only if removing its skip passes every row. Otherwise the map names the control that fails.
+
+- p01, p02, p07 and p09 (gap 14) are named as the controls of R10a, R15, TS/sup and R29/R30.
+
+**Recorded reasons, with no row**
+
+- **T1's other variants** (P3, P4, P5, A2, P8). Each branches on the event's classification before any mention read. That classification is what the publisher row (`TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt`, Verification version 37) and its control break, so another row adds nothing.
+
+- **T7, the relay's settle fallback** (`api/relay_intent.go:249-262`). It is reached only after the locked re-read and the claim, in the Retry race that spec version 40 leaves to release 1. Settling the base's own intent to the attempt's outcome is the result that spec already accepts for the message relay.
+
+- **`laterReleaseThenDone`'s order** (gap 11; spec line 133: "No check row holds that order").
+
+- **The delete's two-statement race** (gap 12). It refuses the delete once with Retry-After 1 s and writes nothing.
+
+**Sent to INFRA-187's architect**
+
+These concern the contract between this guard, INFRA-9881 and INFRA-9373. The push waits for the answer only if it asks for code.
+
+- R-G1, the reply and error callbacks that settle release-1 rows (gap 9).
+
+- R-G2, the final 403 to a release-1 attempt's addressee (gap 10).
+
+- T12, `keptMessageAttempts` (gap 9b).
+
+- P6, a possible second delivery for a mixed event (gap 13).
 
 ## Gaps this push must carry (each as a row with its control in Verification v37, or as a recorded reason)
 
