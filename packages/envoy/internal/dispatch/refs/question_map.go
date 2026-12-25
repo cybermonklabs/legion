@@ -152,7 +152,7 @@ func QuestionMapCopies(ctx context.Context, q store.Queryer, who model.Actor, me
 }
 
 func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta) {
-	read, send := documentQuestionsStatement(ctx, &who, doc, cache)
+	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache)
 	if !send {
 		*meta = QuestionMapMeta{}
 		return
@@ -165,11 +165,11 @@ func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc st
 }
 
 func QueueQuestionMapCopies(b *pgx.Batch, who model.Actor, meta *QuestionMapMeta) {
-	sql, args, read := copiedQuestionsStatement(&who, *meta)
-	if !read {
+	read, send := copiedQuestionsStatement(nil, nil, &who, *meta)
+	if !send {
 		return
 	}
-	b.Queue(sql, args...).Query(func(rows pgx.Rows) error {
+	b.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
 		var err error
 		*meta, err = enterCopiedQuestions(*meta, rows, nil)
 		return err
@@ -185,11 +185,11 @@ func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc str
 }
 
 func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
-	read, send := documentQuestionsStatement(ctx, who, doc, cache)
+	read, send := documentQuestionsStatement(ctx, q, who, doc, cache)
 	if !send {
 		return QuestionMapMeta{}, nil
 	}
-	return read.scan(q.QueryRow(ctx, read.sql, read.args...))
+	return read.scan(read.row)
 }
 
 type documentQuestionsRead struct {
@@ -202,9 +202,17 @@ type documentQuestionsRead struct {
 	cachedByNum   map[int32]cachedVersionBlocks
 	sql           string
 	args          []any
+	row           pgx.Row
 }
 
-func documentQuestionsStatement(ctx context.Context, who *model.Actor, doc string, cache *QuestionBlocksCache) (documentQuestionsRead, bool) {
+func (r *documentQuestionsRead) query(ctx context.Context, q store.Queryer, sql string, args []any) {
+	r.sql, r.args = sql, args
+	if q != nil {
+		r.row = q.QueryRow(ctx, sql, args...)
+	}
+}
+
+func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (documentQuestionsRead, bool) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
 	}
@@ -265,34 +273,33 @@ func documentQuestionsStatement(ctx context.Context, who *model.Actor, doc strin
 	}
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
-	query := `
+	read.query(ctx, q, `
 		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
 		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
-		       ` + documentRevisionSQL(`d.id`) + `,
-		       ` + ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`) + `,
-		       ` + projectRevisionSQL(`a.project_key`) + `,
-		       ` + latestSelect + `,
+		       `+documentRevisionSQL(`d.id`)+`,
+		       `+ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`)+`,
+		       `+projectRevisionSQL(`a.project_key`)+`,
+		       `+latestSelect+`,
 		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}'),
 		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
-		from (values (` + key + `::uuid)) d (id)
+		from (values (`+key+`::uuid)) d (id)
 		left join artifacts a on a.id = d.id
 		left join artifact_deletions a_deletion on a_deletion.artifact_id = a.id
-		cross join lateral (select ` + docVisible + ` as visible) dv` + latestJoin + `
+		cross join lateral (select `+docVisible+` as visible) dv`+latestJoin+`
 		cross join lateral (
 			select array_agg(k.block_id order by k.block_id) as block_ids,
 			       array_agg(k.id::text order by k.block_id) as ids,
 			       array_agg(k.issue_key order by k.block_id) as issue_keys
 			from asks k
-			where k.block_artifact_id = d.id and k.block_id is not null` + askVisible + `
+			where k.block_artifact_id = d.id and k.block_id is not null`+askVisible+`
 		) b
 		cross join lateral (
 			select array_agg(db.block_id order by db.block_id, c.to_id) as block_ids,
 			       array_agg(c.to_id order by db.block_id, c.to_id) as ask_ids
 			from document_blocks db
-			` + copiedFromTupleJoin("db") + `
+			`+copiedFromTupleJoin("db")+`
 			where db.artifact_id = d.id and db.node_address is not null and c.asserted
-		) cp`
-	read.sql, read.args = query, args.values
+		) cp`, args.values)
 	return read, true
 }
 
@@ -421,17 +428,30 @@ func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
 var copySourceDocument = `coalesce(` + askDocuments("k") + `)`
 
 func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
-	sql, args, read := copiedQuestionsStatement(who, meta)
-	if !read {
+	read, send := copiedQuestionsStatement(ctx, q, who, meta)
+	if !send {
 		return meta, nil
 	}
-	rows, err := q.Query(ctx, sql, args...)
-	return enterCopiedQuestions(meta, rows, err)
+	return enterCopiedQuestions(meta, read.rows, read.err)
 }
 
-func copiedQuestionsStatement(who *model.Actor, meta QuestionMapMeta) (string, []any, bool) {
+type copiedQuestionsRead struct {
+	sql  string
+	args []any
+	rows pgx.Rows
+	err  error
+}
+
+func (r *copiedQuestionsRead) query(ctx context.Context, q store.Queryer, sql string, args []any) {
+	r.sql, r.args = sql, args
+	if q != nil {
+		r.rows, r.err = q.Query(ctx, sql, args...)
+	}
+}
+
+func copiedQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, meta QuestionMapMeta) (copiedQuestionsRead, bool) {
 	if len(meta.pendingCopies) == 0 {
-		return "", nil, false
+		return copiedQuestionsRead{}, false
 	}
 	sources := make([]string, len(meta.pendingCopies))
 	for index, copied := range meta.pendingCopies {
@@ -441,19 +461,20 @@ func copiedQuestionsStatement(who *model.Actor, meta QuestionMapMeta) (string, [
 	askVisible := args.visible(who, "ask", `k.id::text`)
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	sourceIDs := args.param(sources)
-	query := `
+	var read copiedQuestionsRead
+	read.query(ctx, q, `
 		select k.id::text,
 		       k.issue_key,
 		       a.id::text,
 		       a.project_key,
 		       coalesce(a.slug, ''),
-		       ` + documentRevisionSQL(`a.id`) + `,
-		       ` + askVisible + `,
-		       ` + docVisible + `
+		       `+documentRevisionSQL(`a.id`)+`,
+		       `+askVisible+`,
+		       `+docVisible+`
 		from asks k
-		left join artifacts a on a.id = ` + copySourceDocument + `
-		where k.id = any(` + sourceIDs + `::uuid[])`
-	return query, args.values, true
+		left join artifacts a on a.id = `+copySourceDocument+`
+		where k.id = any(`+sourceIDs+`::uuid[])`, args.values)
+	return read, true
 }
 
 func enterCopiedQuestions(meta QuestionMapMeta, rows pgx.Rows, err error) (QuestionMapMeta, error) {

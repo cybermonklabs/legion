@@ -301,7 +301,7 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 				ctx = context.Background()
 			}
 			ctx = poolguard.WithTransactionTracking(ctx)
-			before := backendOf(t, pool)
+			before := snapshotBackendPID(t, pool)
 			trips.take()
 			read, err := row.read.run(t, ctx, pool)
 			sent := trips.take()
@@ -376,8 +376,7 @@ func sameTrips(sent, want []string) bool {
 	return true
 }
 
-// backendOf is the process id of the connection pool's next read takes.
-func backendOf(t *testing.T, pool *Pool) uint32 {
+func snapshotBackendPID(t *testing.T, pool *Pool) uint32 {
 	t.Helper()
 	var backend uint32
 	if err := pool.QueryRow(context.Background(), "select pg_backend_pid()").Scan(&backend); err != nil {

@@ -591,7 +591,7 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	}
 	answerAsk := openAsk("ANSWERED_ASK", "Which answer?")
 	f.write(t, "POST /api/v1/asks/{id}/answer", "answer", http.MethodPost, "/api/v1/asks/"+answerAsk+"/answer",
-		map[string]any{"text": "The retained answer."}, false, http.StatusOK)
+		map[string]any{"text": "The retained answer.", "expected_edited_at": readBlockAsk(t, handler, answerAsk).EditedAt}, false, http.StatusOK)
 	resolveAsk := openAsk("RESOLVED_ASK", "Which resolution?")
 	f.write(t, "POST /api/v1/asks/{id}/resolve", "resolve", http.MethodPost, "/api/v1/asks/"+resolveAsk+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "Settled elsewhere.", "actor": sessionActor()}, true, http.StatusOK)

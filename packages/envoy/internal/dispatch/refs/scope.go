@@ -72,15 +72,15 @@ func AskScopeOf(ask model.Ask, spec string) string {
 }
 
 func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
-	statement, scope, read := scopeStatementOf(who, kind, id)
+	statement, scope, read := scopeStatementOf(ctx, q, who, kind, id)
 	if !read {
 		return scope, nil
 	}
-	return statement.scan(q.QueryRow(ctx, statement.sql, statement.args...))
+	return statement.scan(statement.row)
 }
 
 func QueueScopeOf(b *pgx.Batch, who model.Actor, kind, id string, scope *ScopeMeta) bool {
-	statement, known, read := scopeStatementOf(&who, kind, id)
+	statement, known, read := scopeStatementOf(nil, nil, &who, kind, id)
 	if !read {
 		*scope = known
 		return false
@@ -97,46 +97,54 @@ type scopeStatement struct {
 	sql  string
 	args []any
 	scan func(pgx.Row) (ScopeMeta, error)
+	row  pgx.Row
 }
 
-func scopeStatementOf(who *model.Actor, kind, id string) (scopeStatement, ScopeMeta, bool) {
+func (s *scopeStatement) query(ctx context.Context, q store.Queryer, sql string, args []any) {
+	s.sql, s.args = sql, args
+	if q != nil {
+		s.row = q.QueryRow(ctx, sql, args...)
+	}
+}
+
+func scopeStatementOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (scopeStatement, ScopeMeta, bool) {
 	id, ok := canonicalUUID(id)
 	if !ok {
 		return scopeStatement{}, ScopeMeta{}, false
 	}
 	var args queryArgs
 	key := args.param(id)
-	var query string
+	statement := scopeStatement{scan: scanSourceScope}
 	switch kind {
 	case "artifact":
 		return scopeStatement{}, ScopeMeta{Document: id}, false
 	case "ask":
 		askVisible := args.andVisible(who, "ask", `k.id::text`)
 		docVisible := args.andVisible(who, "artifact", `s.ref_key`)
-		query = `
-			select (` + askScope + `)::text,
+		statement.query(ctx, q, `
+			select (`+askScope+`)::text,
 			       k.issue_key,
 			       k.artifact_id::text,
-			       ` + ownerRevisionSQL(`k.issue_key`, `k.artifact_id`) + `
-			from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + askScope + `
-			where k.id = ` + key + askVisible + docVisible
+			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`
+			from asks k `+askScopeJoin+`
+			left join artifacts s on s.id = `+askScope+`
+			where k.id = `+key+askVisible+docVisible, args.values)
 	case "comment":
-		return commentScopeStatement(who, id), ScopeMeta{}, true
+		return commentScopeStatement(ctx, q, who, id), ScopeMeta{}, true
 	case "message":
 		messageVisible := args.andVisible(who, "message", `m.id::text`)
 		docVisible := args.andVisible(who, "artifact", `s.ref_key`)
-		query = `
+		statement.query(ctx, q, `
 			select s.id::text,
 			       m.issue_key,
 			       null::text,
-			       ` + ownerRevisionSQL(`m.issue_key`, `null::uuid`) + `
-			from messages m ` + messageScopeJoin + `
-			where m.id = ` + key + messageVisible + docVisible
+			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
+			from messages m `+messageScopeJoin+`
+			where m.id = `+key+messageVisible+docVisible, args.values)
 	default:
 		return scopeStatement{}, ScopeMeta{}, false
 	}
-	return scopeStatement{sql: query, args: args.values, scan: scanSourceScope}, ScopeMeta{}, true
+	return statement, ScopeMeta{}, true
 }
 
 func scanSourceScope(row pgx.Row) (ScopeMeta, error) {
@@ -169,35 +177,36 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 }
 
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
-	statement := commentScopeStatement(who, id)
-	return statement.scan(q.QueryRow(ctx, statement.sql, statement.args...))
+	statement := commentScopeStatement(ctx, q, who, id)
+	return statement.scan(statement.row)
 }
 
-func commentScopeStatement(who *model.Actor, id string) scopeStatement {
+func commentScopeStatement(ctx context.Context, q store.Queryer, who *model.Actor, id string) scopeStatement {
 	var args queryArgs
 	key := args.param(id)
 	ownVisible := args.visible(who, "artifact", `own.ref_key`)
 	specVisible := args.visible(who, "artifact", `cs.ref_key`)
 	commentVisible := args.andVisible(who, "comment", `c.id::text`)
-	query := `
+	var statement scopeStatement
+	statement.query(ctx, q, `
 		with recursive walk (
 			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
 			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path
 		) as (
-			select 1, c.id, ` + commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
+			select 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
-			from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-			left join artifacts own on own.id = ` + commentOwnScope + `
-			where c.id = ` + key + commentVisible + `
+			from comments c `+commentOwnScopeJoin+` `+commentSpecJoin+`
+			left join artifacts own on own.id = `+commentOwnScope+`
+			where c.id = `+key+commentVisible+`
 			union all
-			select w.depth + 1, c.id, ` + commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
+			select w.depth + 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-			left join artifacts own on own.id = ` + commentOwnScope + `
+			join comments c on c.id = w.reply_to `+commentOwnScopeJoin+` `+commentSpecJoin+`
+			left join artifacts own on own.id = `+commentOwnScope+`
 			where w.own_doc is null
 			  and w.reply_to is not null
-			  and not (w.reply_to = any(w.path))` + commentVisible + `
+			  and not (w.reply_to = any(w.path))`+commentVisible+`
 		),
 		start_row as (
 			select issue_key, artifact_id from walk where depth = 1
@@ -219,7 +228,7 @@ func commentScopeStatement(who *model.Actor, id string) scopeStatement {
 		select r.doc_id::text,
 		       s.issue_key,
 		       s.artifact_id::text,
-		       ` + ownerRevisionSQL(`s.issue_key`, `s.artifact_id`) + `,
+		       `+ownerRevisionSQL(`s.issue_key`, `s.artifact_id`)+`,
 		       exists (
 		           select 1 from walk w
 		           where w.issue_key is distinct from s.issue_key
@@ -227,8 +236,8 @@ func commentScopeStatement(who *model.Actor, id string) scopeStatement {
 		              or (w.ask_present and (w.ask_issue_key is distinct from s.issue_key or w.ask_artifact_id is distinct from s.artifact_id))
 		       )
 		from start_row s
-		cross join resolved r`
-	return scopeStatement{sql: query, args: args.values, scan: func(row pgx.Row) (ScopeMeta, error) {
+		cross join resolved r`, args.values)
+	statement.scan = func(row pgx.Row) (ScopeMeta, error) {
 		var (
 			doc, ownerIssue, ownerArtifact *string
 			ownerRev                       int64
@@ -244,7 +253,8 @@ func commentScopeStatement(who *model.Actor, id string) scopeStatement {
 		meta := scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev)
 		meta.CrossedOwner = crossedOwner
 		return meta, nil
-	}}
+	}
+	return statement
 }
 
 func scopeStep(own, parent, spec *string) (scope, next string, resolved bool) {
