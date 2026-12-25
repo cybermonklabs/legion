@@ -1477,15 +1477,6 @@ func replaced(t *testing.T, s string, pairs ...string) string {
 	return s
 }
 
-func TestPatchOlderBranchBase(t *testing.T) {
-	t.Parallel()
-	f := preparedPatchFixture(t, patchFile).cloneMove(t)
-	f.branch(t, true)
-	f = f.fresh(t)
-	patchCarry(t, 2, "-C", f.dir, "origin/move")
-	requirePatchConflict(t, f.dir, true)
-}
-
 func TestPatchConflictLaterMap(t *testing.T) {
 	t.Parallel()
 	bin := testrepo.LegionCarry(t, ".")
@@ -1625,4 +1616,13 @@ func TestPatchConflictLaterMap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPatchOlderBranchBase(t *testing.T) {
+	t.Parallel()
+	f := preparedPatchFixture(t, patchFile).cloneMove(t)
+	f.branch(t, true)
+	f = f.fresh(t)
+	patchCarry(t, 2, "-C", f.dir, "origin/move")
+	requirePatchConflict(t, f.dir, true)
 }
