@@ -100,6 +100,91 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 	}
 }
 
+// A queue write that waits inside its transaction for a table lock another transaction holds for
+// longer than the queue hold's margin checks the holder with no lock before its work and takes the
+// hold row's share lock only just before it commits, so the hold's renewals carry its deadline on
+// while the write waits, the write commits once the lock is let go, and the hold is never lost.
+//
+//nolint:paralleltest // its verdict rests on 300 ms renewals keeping a 3 s hold deadline moving, a wall-clock bound parallel tests' load could push past.
+func TestAWriteBehindALongTableLockKeepsTheQueuesHold(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	activateTestQueue(t, database)
+	seedIssue(t, database, "TBLK", "TBLK-1", "A title behind a long table lock")
+	enqueueLegacyFixtures(t, database)
+	rows, _, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil, scanStart)
+	if err != nil || len(rows) != 1 || rows[0].id != "TBLK-1" {
+		t.Fatalf("scanPending = %+v, %v, want TBLK-1's queued row", rows, err)
+	}
+
+	holder := uuid.New()
+	const renew = 300 * time.Millisecond
+	hold, err := duty.TryHold(ctx, storetest.RawLeases(t, database.Pool), HoldName, holder, duty.HoldOptions{
+		TTL: 3 * time.Second, Renew: renew, Margin: time.Second,
+	})
+	if err != nil || hold == nil {
+		t.Fatalf("take the queue's hold: %v", err)
+	}
+	t.Cleanup(func() { releaseTestQueue(t, hold) })
+
+	writing := storetest.SingleConnection(t, database)
+	connection, err := writing.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the write's one connection: %v", err)
+	}
+	pid := connection.Conn().PgConn().PID()
+	connection.Release()
+	deps := Deps{Store: writing, Embedder: &fakeEmbedder{}, Holder: holder}
+
+	table, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the table lock's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = table.Rollback(context.Background()) })
+	if _, err := table.Exec(ctx, `lock table embedding_queue in share mode`); err != nil {
+		t.Fatalf("hold embedding_queue's share lock: %v", err)
+	}
+
+	type written struct {
+		succeeded int
+		err       error
+	}
+	committed := make(chan written, 1)
+	go func() {
+		succeeded, _, err := commitEmbeddings(ctx, deps, rows, [][]float32{oneVector()})
+		committed <- written{succeeded, err}
+	}()
+	if got, early := storetest.WaitForQueuedBehind(t, table, pid, committed); early {
+		t.Fatalf("the write answered %+v before it queued behind embedding_queue's share lock; want it waiting inside its transaction", got)
+	}
+	past := hold.Deadline().Add(renew)
+	testwait.Until(t, "the hold's renewals to carry its deadline on while the write waits for the table lock", func() (time.Time, bool) {
+		select {
+		case <-hold.Lost():
+			t.Fatal("the queue's hold was lost while its write waited for the table lock")
+		default:
+		}
+		deadline := hold.Deadline()
+		return deadline, time.Now().After(past) && deadline.After(past)
+	})
+
+	if err := table.Commit(ctx); err != nil {
+		t.Fatalf("let the table lock go: %v", err)
+	}
+	if got := testwait.Receive(t, "the write after the table lock was let go", committed); got.err != nil || got.succeeded != 1 {
+		t.Fatalf("commitEmbeddings = %d, %v, want the one row committed", got.succeeded, got.err)
+	}
+	select {
+	case <-hold.Lost():
+		t.Fatal("the queue's hold was lost by the time its write committed")
+	default:
+	}
+	var stored bool
+	if err := database.Pool.QueryRow(ctx, `select embedding is not null from embeddings where kind = 'issue' and id = 'TBLK-1'`).Scan(&stored); err != nil || !stored {
+		t.Fatalf("TBLK-1's vector stored = %v, %v, want stored", stored, err)
+	}
+}
+
 // A queue write that meets an issue whose owner lock another transaction holds leaves that row
 // queued and commits the others without queuing behind the held lock, so it never holds one
 // issue's owner lock while it waits for another's. While the lock stays held the queue makes no
