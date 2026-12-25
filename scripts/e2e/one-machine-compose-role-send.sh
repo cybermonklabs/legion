@@ -36,11 +36,12 @@ run=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')
 project=onemachine-$run
 image=
 made=
+work=
 check=prerequisites
 started=$(date +%s)
 
 remove_leftovers() {
-  local label user group
+  local label user group parent
   for label in "com.docker.compose.project=$project" "legion-e2e-run=$project"; do
     docker ps -aq --filter "label=$label" | xargs -r docker rm -f -v >/dev/null 2>&1 || :
     docker volume ls -q --filter "label=$label" | xargs -r docker volume rm -f >/dev/null 2>&1 || :
@@ -48,8 +49,12 @@ remove_leftovers() {
   done
   docker image rm "ghcr.io/cybermonklabs/legion/envoy:$project" >/dev/null 2>&1 || :
   [ -n "$made" ] || return 0
-  sudo -n umount "/opt/$project/tmpfs" >/dev/null 2>&1 || :
-  sudo -n rm -rf "/opt/$project" "/var/lib/$project" || :
+  # The parents the test's installParents may choose for its copy of the compose directory.
+  for parent in /srv /var/lib; do
+    sudo -n umount "$parent/$project-setup/tmpfs" >/dev/null 2>&1 || :
+    sudo -n rm -rf "$parent/$project-setup" || :
+  done
+  sudo -n rm -rf "/var/lib/$project" || :
   for user in "${users[@]}"; do
     sudo -n pkill -KILL -u "$user" >/dev/null 2>&1 || :
     sudo -n userdel -r "$user" >/dev/null 2>&1 || :
@@ -63,6 +68,7 @@ cleanup() {
     remove_leftovers
     [ -z "$image" ] || docker image rm -f "$image" >/dev/null 2>&1 || :
   fi
+  [ -z "$work" ] || rm -rf -- "$work"
   run_verdict "$status" "one machine compose role send e2e: PASS in $(($(date +%s) - started))s" \
     "one machine compose role send e2e: FAIL at $check after $(($(date +%s) - started))s; the evidence is in $evidence"
 }
@@ -73,13 +79,15 @@ fail() {
   exit 1
 }
 
-for tool in docker go git bun python3 od sudo getent; do
+for tool in docker go git python3 od sudo getent curl tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+[ "$(uname -m)" = x86_64 ] || fail "this machine is $(uname -m): the Envoy image the setup runs is linux/amd64"
+python3 -c 'import yaml' 2>/dev/null ||
+  fail "python3 has no PyYAML: reading Bun's row of .github/ci-tools.yaml needs python3-yaml; install it"
 sudo -n true 2>/dev/null || fail "sudo asks for a password: the proof makes OS users and runs the install script through sudo"
 docker info >/dev/null 2>&1 || fail "docker info failed: this proof needs a rootful Docker Engine it may start containers on"
 docker compose version >/dev/null 2>&1 || fail "docker compose is not installed: the proof runs the real compose file"
-[ -d "$root/node_modules" ] || fail "this checkout has no node_modules: run bun install --frozen-lockfile --ignore-scripts first, since the session's client is packages/envoy-client's"
 for user in "${users[@]}"; do
   ! getent passwd "$user" >/dev/null || fail "this machine has the user $user: the proof makes and removes the setup's users, so it runs on a disposable machine with no installation"
 done
@@ -87,6 +95,22 @@ for group in "${groups[@]}"; do
   ! getent group "$group" >/dev/null || fail "this machine has the group $group: the proof runs on a disposable machine with no installation"
 done
 made=1
+
+check=bun
+work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-one-machine-work.XXXXXXXX")
+# The session's client is packages/envoy-client's TypeScript, which the test bundles and runs with
+# bun: the Bun .github/ci-tools.yaml pins, chosen by CPU as .github/actions/setup-bun chooses it.
+row=bun-linux-x64
+grep -q avx2 /proc/cpuinfo 2>/dev/null || row=bun-linux-x64-baseline
+mkdir "$work/bin"
+echo "fetching the Bun of .github/ci-tools.yaml's $row row and installing this checkout's node_modules (bun.log)"
+# shellcheck disable=SC2016 # The nested shell expands $0, $1 and $2.
+bash -c '. "$0" && ci_tools_fetch "$1" "$2"' "$root/.github/scripts/ci-tools.sh" "$row" "$work/bin/bun" \
+  >"$evidence/bun.log" 2>&1 || fail "the Bun of the $row row of .github/ci-tools.yaml was not fetched; see bun.log"
+chmod 0755 "$work/bin/bun"
+PATH=$work/bin:$PATH
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >>"$evidence/bun.log" 2>&1 ||
+  fail "bun install --frozen-lockfile --ignore-scripts failed in this checkout; see bun.log"
 
 check=envoy-image
 commit=$(git -C "$root" rev-parse HEAD)

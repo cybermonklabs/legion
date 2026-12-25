@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -54,6 +55,53 @@ const (
 	scanBound          = 20 * time.Minute
 	readyBound         = 5 * time.Minute
 )
+
+// installParents are where the proof may make its copy of the compose directory, in order. The
+// install script refuses a copy that any user other than root can write, itself or through a
+// directory above it, and a hosted runner's /opt is mode 0777. /srv is root's own 0755 directory on
+// Ubuntu; /var/lib holds the state directory, which the install script checks by the same rule.
+// scripts/e2e/one-machine-compose-role-send.sh removes <parent>/<project>-setup under each after a
+// killed test.
+var installParents = []string{"/srv", "/var/lib"}
+
+// onlyRootWrites says why dir, or a directory above it, is no place for the copy: a symlink, an
+// owner other than root, a group or other write bit, or no search bit for the session and the
+// probe, which run bun and the bundle from it.
+func onlyRootWrites(dir string) error {
+	for path := dir; ; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		owner := info.Sys().(*syscall.Stat_t).Uid
+		mode := info.Mode()
+		switch {
+		case !mode.IsDir():
+			return fmt.Errorf("%s is no directory (%s)", path, mode)
+		case owner != 0 || mode.Perm()&0o022 != 0:
+			return fmt.Errorf("%s is owned by uid %d, mode %o", path, owner, mode.Perm())
+		case mode.Perm()&0o001 == 0:
+			return fmt.Errorf("%s, mode %o, cannot be passed by other users", path, mode.Perm())
+		}
+		if path == "/" {
+			return nil
+		}
+	}
+}
+
+func installRoot(t *testing.T, project string) string {
+	t.Helper()
+	var refused []string
+	for _, parent := range installParents {
+		err := onlyRootWrites(parent)
+		if err == nil {
+			return parent + "/" + project + "-setup"
+		}
+		refused = append(refused, err.Error())
+	}
+	t.Fatalf("no parent for the copy of the compose directory that only root can write: %s", strings.Join(refused, "; "))
+	return ""
+}
 
 type scenario struct {
 	project     string
@@ -221,7 +269,7 @@ func bringUp(t *testing.T) *scenario {
 	work := t.TempDir()
 	s := &scenario{
 		project:    project,
-		root:       "/opt/" + project,
+		root:       installRoot(t, project),
 		stateDir:   "/var/lib/" + project,
 		override:   filepath.Join(work, "override.json"),
 		envoyImage: envoyRepository + ":" + project,
@@ -237,18 +285,29 @@ func bringUp(t *testing.T) *scenario {
 	require.NoError(t, os.WriteFile(env, fmt.Appendf(nil, "ENVOY_IMAGE_TAG=%s\nENVOY_MACHINE_ID=%s\n", project, machineID), 0o600))
 
 	t.Cleanup(func() {
-		for _, args := range [][]string{
-			{"sudo", "-n", "rm", "-rf", s.root, s.stateDir},
-			{"sudo", "-n", "userdel", "-r", sessionsUser},
-			{"sudo", "-n", "userdel", "-r", probeUser},
-			{"sudo", "-n", "userdel", "-r", dispatchUser},
-			{"sudo", "-n", "userdel", setupUser},
-			{"sudo", "-n", "groupdel", sessionsGroup},
-			{"sudo", "-n", "groupdel", dispatchGroup},
-			{"docker", "image", "rm", s.envoyImage},
-		} {
-			if stdout, stderr, err := command(nil, commandBound, args[0], args[1:]...); err != nil {
-				t.Logf("%s: %v\n%s%s", strings.Join(args, " "), err, stdout, stderr)
+		// An account is removed only where getent finds it, so a bring-up that stopped before the
+		// install script made the setup's user logs no failure of removing it.
+		type removal struct {
+			database, name string
+			args           []string
+		}
+		removals := []removal{{args: []string{"sudo", "-n", "rm", "-rf", s.root, s.stateDir}}}
+		for _, user := range []string{sessionsUser, probeUser, dispatchUser} {
+			removals = append(removals, removal{"passwd", user, []string{"sudo", "-n", "userdel", "-r", user}})
+		}
+		removals = append(removals,
+			removal{"passwd", setupUser, []string{"sudo", "-n", "userdel", setupUser}},
+			removal{"group", sessionsGroup, []string{"sudo", "-n", "groupdel", sessionsGroup}},
+			removal{"group", dispatchGroup, []string{"sudo", "-n", "groupdel", dispatchGroup}},
+			removal{args: []string{"docker", "image", "rm", s.envoyImage}})
+		for _, r := range removals {
+			if r.database != "" {
+				if _, _, err := command(nil, commandBound, "getent", r.database, r.name); err != nil {
+					continue
+				}
+			}
+			if stdout, stderr, err := command(nil, commandBound, r.args[0], r.args[1:]...); err != nil {
+				t.Logf("%s: %v\n%s%s", strings.Join(r.args, " "), err, stdout, stderr)
 			}
 		}
 	})

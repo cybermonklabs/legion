@@ -5,19 +5,26 @@
   under Docker beside PostgreSQL, the containers that `envoy-infra render` prints for the AWS components, with a fake STS in place of `GetWebIdentityToken`: the cases of INFRA-7055's `roles-v-setups` that the AWS components carry and of `setups-v-running-hub` and `setups-v-renewal`, each written with its outcome to `cases.tsv`; the straight send and the restore skip until the role service exists
 
 ```sh
-bash scripts/e2e/aws-rendered-role-send.sh     # → "aws rendered role send e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=aws-rendered-role-send     # the same, on a GitHub-hosted runner
+AWS_RENDERED_ROLE_SEND_EVIDENCE_DIR=<dir> bash scripts/e2e/aws-rendered-role-send.sh     # → "aws rendered role send e2e: PASS in <n>s", exit 0
+git push origin <commit>:refs/heads/setup-proofs/<commit>     # both setup proofs at <commit> on a GitHub-hosted runner; delete the branch once the run ends
+gh workflow run setup-proofs.yaml --ref <branch> -f script=aws-rendered-role-send     # this proof alone at <branch>'s head, once setup-proofs.yaml is on main
+gh run download <run id> -n setup-proof-aws-rendered-role-send-<run id>-<attempt>     # the run's evidence, cases.tsv among it
 ```
 
-Runs on a Linux host with `docker`, `go`, `git`, `python3` and `od`, and a Docker daemon it may start containers on.
+`.github/workflows/setup-proofs.yaml` runs it on `ubuntu-24.04` at the commit the run starts on: it checks the commit out, sets up the Go that `packages/envoy/infra/go.mod` names, runs the script with `AWS_RENDERED_ROLE_SEND_EVIDENCE_DIR` set to the directory it uploads, and uploads that directory as the artifact `setup-proof-aws-rendered-role-send-<run id>-<attempt>` whatever the outcome.
+A reader downloads that artifact with `gh run download` and reads `cases.tsv` in it.
+The script itself needs a Linux host with `docker`, `go`, `git`, `python3` and `od`, and a Docker daemon it may start containers on, and no file under `.github/`.
 It builds the Envoy image of the checkout's commit once, from `packages/envoy/docker/Dockerfile`, and runs `TestAwsRenderedRoleSend` (`packages/envoy/infra/aws/rendered_role_send_test.go`, behind `//go:build aws_scenario`) with plain `go test -tags aws_scenario -json` in `packages/envoy/infra`, the image named in `AWS_SCENARIO_ENVOY_IMAGE`.
 The hub runs `aws:NatsService`'s default image and PostgreSQL the CI copy of PostgreSQL 16 with pgvector, each pulled by digest; `AWS_SCENARIO_NATS_IMAGE` and `AWS_SCENARIO_POSTGRES_IMAGE` may name another reference at the same digest.
 The test builds the fake STS, `packages/envoy/infra/aws/internal/fakests`, with cgo off, and copies it into a container of the Envoy image.
-`.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`: it proves the head of the branch it runs on, whose Envoy image it builds.
+It proves the head of the checkout it runs in, whose Envoy image it builds.
 
 All the cases share one bring-up.
 The test runs, each from its render: the hub from `nats-start-script` with the auth callout and the static `buckets` user, the auth service from `secrets-broker-containers`, the provisioning job and its token writer from `role-service-provision-containers`, Dispatch and its writer from `dispatch-containers`, and the listener with the environment `webhook-listener-env` prints beside the same writer.
-Before them it runs `aws:SecretsBroker`'s database bootstrap and generation-authority bootstrap as the component registers them, as the cluster's master, which is no superuser.
+Before them it runs `aws:SecretsBroker`'s database bootstrap and generation-authority bootstrap as the component registers them, as the cluster's master.
+That master stands in for an RDS master: a login with `NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION`, the attributes AWS gives it, and a member of a role `rds_superuser`.
+That role holds what AWS documents for it: `rds_password` with its `ADMIN` option, the `ADMIN` option on `rds_replication` and on `rds_iam`, which the master grants to each IAM database user, and membership in `pg_use_reserved_connections`.
+It also holds the `ADMIN` option on `pg_read_all_data`, which AWS documents nowhere: the deployment's own bootstrap, whose SQL `packages/envoy/infra/aws/testdata/oracle/secrets-broker.values.json` records, grants that role as the master, which PostgreSQL 16 and later allow only to a holder of that option, and the component's bootstrap revokes it.
 Each container gets its rendered image, entry point, command, user, environment and mounts; a task's containers start in their `dependsOn` order, each once the container it waits for passes its rendered health check, and the listener and Dispatch start once the provisioning job has exited 0.
 
 The run differs from ECS only where no AWS account is at hand.
@@ -49,5 +56,5 @@ The run passes only when `go test` exits 0 and the test and every named case pas
 Every container and the network carry the label `legion.e2e.aws-scenario=<run>`, and each volume's name holds the run's id; the `EXIT` trap removes what a killed test left, by that label and that name, and the run's image.
 The test sets each container's CPU and memory limits, PostgreSQL's 2 CPUs, 2 GiB and a 1 GiB `/dev/shm`, and runs with Testcontainers' reaper off.
 
-Its wall time has not been measured yet.
-The estimate on a GitHub-hosted runner is about 10 minutes for the image, 5 to 10 for the test's first compile, and about 6 for the run, renewal's wait past the first minute's token included, so `timeout_minutes` is 60.
+One run on a GitHub-hosted runner built the image in 264 s and spent 288 s in `go test`, nearly all of it the test's first compile, before the test stopped at the database bootstrap; the wall time of a whole run is not measured yet.
+The run's own part is estimated at about 6 minutes, renewal's wait past the first minute's token included.

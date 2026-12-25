@@ -6,23 +6,31 @@
 
 ```sh
 bash scripts/e2e/one-machine-compose-role-send.sh     # → "one machine compose role send e2e: PASS in <n>s", exit 0, once every named case passes; until the role service exists, FAIL at cases, naming straight-send and restore as skipped
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=one-machine-compose-role-send     # the same, on a GitHub-hosted runner
+git push origin <commit>:refs/heads/setup-proofs/<commit>     # both setup proofs at <commit>, on a GitHub-hosted ubuntu-24.04 runner, through .github/workflows/setup-proofs.yaml; delete the branch once the run ends
+gh workflow run setup-proofs.yaml -R cybermonklabs/legion --ref <branch> -f script=one-machine-compose-role-send     # the same for this proof alone, once that workflow is on main
+gh run download <run id> -R cybermonklabs/legion -n setup-proof-one-machine-compose-role-send-<run id>-<attempt>     # the run's evidence directory, cases.tsv in it
 ```
 
-Runs on a disposable Linux machine with a rootful Docker Engine and its Compose plugin, passwordless `sudo`, `go`, `git`, `bun` with this checkout's `node_modules` (`bun install --frozen-lockfile --ignore-scripts`), `python3`, `od` and `getent`, whose `net.ipv4.ip_unprivileged_port_start` keeps its default, since the setup publishes its ports below it.
+A reader of a hosted run downloads its artifact `setup-proof-one-machine-compose-role-send-<run id>-<attempt>`, which holds the evidence directory whatever the outcome, and reads each named case's outcome in its `cases.tsv`.
+
+Runs on a disposable x86_64 Linux machine, such as a GitHub-hosted `ubuntu-24.04` runner, with a rootful Docker Engine and its Compose plugin, passwordless `sudo`, the `go` of `packages/envoy/go.mod`, `git`, `python3` with PyYAML (`python3-yaml`), `curl`, `tar`, `od` and `getent`, whose `net.ipv4.ip_unprivileged_port_start` keeps its default, since the setup publishes its ports below it.
+It needs nothing else installed: it fetches the Bun of `.github/ci-tools.yaml`'s `bun-linux-x64` row (`bun-linux-x64-baseline` on a CPU without AVX2) through `.github/scripts/ci-tools.sh`, which holds it to that row's digest, into a scratch directory first on its `PATH`, and runs `bun install --frozen-lockfile --ignore-scripts` in the checkout.
 It makes and removes OS users and groups, so it refuses a machine that already has `envoy-single-node`, `envoy-scenario-session`, `envoy-scenario-probe`, `envoy-scenario-dispatch`, `envoy-sessions` or `envoy-dispatch`.
 It builds the Envoy image of the checkout's commit once, from `packages/envoy/docker/Dockerfile`, and runs `TestOneMachineComposeRoleSend` (`packages/envoy/internal/singlenodetest`, behind `//go:build onemachine`) with plain `go test -tags onemachine -json` in `packages/envoy`, the image named in `ONEMACHINE_ENVOY_IMAGE` and the compose project in `ONEMACHINE_PROJECT`.
 Without `ONEMACHINE_ENVOY_IMAGE` the test skips, and the script counts a skip as a failure.
-`.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`: it proves the head of the branch it runs on, whose Envoy image it builds.
+It proves the head of the checkout it runs in, whose Envoy image it builds.
 
 All the cases share one bring-up, and `restart`, which stops the whole setup, runs last.
 The test makes the sessions' user `envoy-scenario-session`, the user who starts Dispatch `envoy-scenario-dispatch` and another user `envoy-scenario-probe` with `useradd`, each with a home of its own and in no group of the Docker socket's.
-It copies the compose file and the install script into `/opt/<project>/compose`, a directory only root can write, as the guide has the operator do, with a `.env` that sets `ENVOY_IMAGE_TAG` and `ENVOY_MACHINE_ID`, tags the built image as `ghcr.io/cybermonklabs/legion/envoy:<project>`, and runs `sudo single-node-install.sh --sessions-user envoy-scenario-session --dispatch-user envoy-scenario-dispatch --state-dir /var/lib/<project>` there.
+It copies the compose file and the install script into `<parent>/<project>-setup/compose`, as the guide has the operator do, with a `.env` that sets `ENVOY_IMAGE_TAG` and `ENVOY_MACHINE_ID`, tags the built image as `ghcr.io/cybermonklabs/legion/envoy:<project>`, and runs `sudo single-node-install.sh --sessions-user envoy-scenario-session --dispatch-user envoy-scenario-dispatch --state-dir /var/lib/<project>` there.
+The install script refuses a compose directory that any user other than root, the setup's uid and the user who starts Dispatch can write, itself or through a directory above it, and a hosted runner's `/opt` is mode 0777.
+So `<parent>` is the first of `/srv` and `/var/lib` that is, with every directory above it, a directory owned by root that neither the group nor other users can write and other users can pass; the test fails, naming each refusal, where neither is.
+`/srv` is root's own 0755 directory on Ubuntu, for what the machine serves; `/var/lib` already holds the state directory, which the install script checks by the same rule.
 Docker Compose then runs the compose file from that directory with an override file that changes only these: the hub's image becomes `testnats.HubImage`, this repository's copy at the digest the compose file pins, and the test fails where the two digests differ; each service built from the Envoy image is never pulled; each service gets `cpus: 1` and `mem_limit: 1g`, PostgreSQL `cpus: 2` and `mem_limit: 2g`; the issuer runs with `--lifetime=1m`, its shortest token lifetime; and the auth service with `BROKER_ACCESS_TOKEN_SECONDS=60`, so a session's access token lasts one minute.
 That setting's floor is 1 second, a token too short to be presented before it ends, so the proof takes one minute, the issuer's own floor.
 A service image from outside this repository's ghcr.io package fails the test before anything starts.
 
-The session is `session.ts` beside the test, which `bun build` bundles from the checkout's `packages/envoy-client` and `packages/cipher-client` at the head; the bundle and the host's `bun` are copied into `/opt/<project>/bin`, which every user can read and only root can write, and the session and the probe run them from there.
+The session is `session.ts` beside the test, which `bun build` bundles from the checkout's `packages/envoy-client` and `packages/cipher-client` at the head; the bundle and the `bun` the script fetched are copied into `<parent>/<project>-setup/bin`, which every user can read and only root can write, and the session and the probe run them from there.
 The session trades through `brokerCredential` with the guide's session settings (`NATS_AUTH=broker`, `AGENT_SECRETS_MACHINE_IDENTITY=issuer-socket`, the socket the install script made, the auth service's published URL, and `AGENT_SECRETS_KEY_DIR=~/.local/state/envoy-single-node`), so `packages/cipher-client` asks the issuer's socket for a pod token at each trade.
 It runs as `envoy-scenario-session` through `sudo -u`, with an environment of only those settings, for the whole test, across the restart, and holds a person's sign-in record in its state directory with the settings that name a sign-in client for it.
 It takes one JSON request a line on its standard input; the probe is the same program under `envoy-scenario-probe`, holding no credential.
@@ -57,8 +65,8 @@ The script writes `cases.tsv` into the evidence directory: one line for each nam
 It fails unless `go test` exits 0 and every named case passed: a case that is skipped, failed or missing fails the run, and so does a skip of any other test.
 So, until the role service exists, the run fails on `straight-send` and `restore`, and `cases.tsv` shows the outcome of every other case.
 
-`ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR`, a fresh directory under `TMPDIR` when unset, keeps the transcript, `envoy-image.log`, `go-test.json`, `go-test.stderr` and `cases.tsv`; a failed test logs the last 400 lines of each service's output and each process's own output into `go-test.json`.
-The test removes the compose project and its volumes, the users and groups, `/opt/<project>`, `/var/lib/<project>` and its image tag when it ends; the `EXIT` trap removes what a killed test left, by the project's labels and names, and the built image.
+`ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR`, a fresh directory under `TMPDIR` when unset, keeps the transcript, `bun.log`, `envoy-image.log`, `go-test.json`, `go-test.stderr` and `cases.tsv`; a failed test logs the last 400 lines of each service's output and each process's own output into `go-test.json`.
+The test removes the compose project and its volumes, the users and groups, `<parent>/<project>-setup`, `/var/lib/<project>` and its image tag when it ends; the `EXIT` trap removes what a killed test left, by the project's labels and names, under both parents, the built image and the scratch directory that holds the fetched Bun.
 Every `docker run` of the test sets a CPU and a memory limit, and each container it starts is removed when the test ends.
 
 **Controls.**
@@ -78,5 +86,5 @@ Each case fails, naming what it read, when the setup breaks its rule:
 `renewal` with a writer that writes each token once, an issuer that answers without registering again, or a client identity that keeps its first session id;
 `restart` with a long-running service whose restart policy is `no`, a service that reads its token once, or a client identity that asks the socket once.
 
-Its wall time has not been measured yet.
-The estimate on a GitHub-hosted runner is about 15 minutes for the image, 5 for the test's first compile and about 20 for the run, so `timeout_minutes` is 60 and `go test -timeout` 45 minutes.
+The first hosted run (51622907234) measured two parts: the Envoy image built in 291 seconds, and `go test` ran 72 seconds, 30 of them in the test, before the install script's refusal stopped it.
+The rest is an estimate, not measured: about 20 minutes for the bring-up and the cases, so the whole proof takes about 30 minutes; `go test -timeout` is 45 minutes, inside the 120 minutes `setup-proofs.yaml` gives a job.

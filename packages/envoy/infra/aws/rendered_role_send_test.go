@@ -96,7 +96,9 @@ const (
 // containers get what ECS gives them: the region, and its task role's credentials, here access keys the fake maps
 // to that role. Each ECS secret is a variable holding the value the test makes, and no awslogs driver runs. The
 // test's CA replaces the Envoy image's system roots and its RDS bundle, so the services verify the fake and the
-// database server. Aurora signs the IAM database users in by token; here the same users sign in with passwords
+// database server. The bootstraps run as a stand-in for an RDS master: a member of a role rds_superuser that holds
+// what AWS documents for it, and the ADMIN option on pg_read_all_data, which the deployment's own bootstrap needs to
+// grant that role. Aurora signs the IAM database users in by token; here the same users sign in with passwords
 // the test sets after the rendered bootstraps ran. The auth service runs with BROKER_SECRETS_STORE=none in place of
 // Secrets Manager, without its KMS key's variable, which that store refuses. Each container has a network
 // namespace of its own, where a Fargate task's containers share one.
@@ -677,10 +679,18 @@ func (r *scenarioRig) startPostgres(t *testing.T, image string) {
 	cert, key := r.issue(t, scenarioPGHost)
 	tls := "/var/lib/postgresql/tls"
 	init := strings.Join([]string{
-		"CREATE ROLE agent_secrets LOGIN NOSUPERUSER CREATEROLE CREATEDB PASSWORD '" + r.masterPassword + "';",
-		"CREATE DATABASE agent_secrets OWNER agent_secrets;",
+		"CREATE ROLE rds_superuser NOLOGIN;",
+		"CREATE ROLE rds_password NOLOGIN;",
+		"CREATE ROLE rds_replication NOLOGIN;",
 		"CREATE ROLE rds_iam NOLOGIN;",
-		"GRANT rds_iam TO agent_secrets WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;",
+		"GRANT rds_password TO rds_superuser WITH ADMIN TRUE;",
+		"GRANT rds_replication TO rds_superuser WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;",
+		"GRANT pg_use_reserved_connections TO rds_superuser;",
+		"GRANT rds_iam TO rds_superuser WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;",
+		"GRANT pg_read_all_data TO rds_superuser WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;",
+		"CREATE ROLE agent_secrets LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION PASSWORD '" + r.masterPassword + "';",
+		"GRANT rds_superuser TO agent_secrets;",
+		"CREATE DATABASE agent_secrets OWNER agent_secrets;",
 		"CREATE ROLE dispatch LOGIN PASSWORD '" + r.dispatchPassword + "';",
 		"CREATE DATABASE dispatch OWNER dispatch;",
 		`\connect dispatch`,
