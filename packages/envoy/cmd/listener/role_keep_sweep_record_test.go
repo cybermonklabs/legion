@@ -582,6 +582,78 @@ func TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice(t *testing.T) 
 	}
 }
 
+// TestACopyThatLeftTheStreamUnendedGetsAGivenUpNotice keeps a copy on a role's lane, writes the
+// lane's cursor short of it (the control row's cursor passes it), and runs a pass, which names the
+// copy and leaves it waiting for a holder. The stream then removes every message below the cursor,
+// as age removes them, a second pass runs, and a second copy is kept above the read floor, so a
+// drain reads the lane and moves its cursor past the first copy's sequence. The copy that left
+// unended must lie in a given-up notice; the control row's stretch held only a copy its cursor had
+// passed, and is given up with no notice.
+func TestACopyThatLeftTheStreamUnendedGetsAGivenUpNotice(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		unended bool
+	}{
+		{name: "control: the cursor passed the copy before it left"},
+		{name: "the copy left the stream unended", unended: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			cfg, client, ctx := harness.config, harness.client, testwait.Context(t)
+			const role = "given-up-left-unended"
+			fill := func(n int) {
+				t.Helper()
+				for range n {
+					if _, err := client.JS().Publish(sweepBlockFiller, []byte("{}"), natsgo.Context(ctx)); err != nil {
+						t.Fatalf("store a filler message: %v", err)
+					}
+				}
+			}
+			gone := keepUnended(t, client, role)
+			fill(1)
+			passed := gone
+			if row.unended {
+				passed = 0
+			}
+			cursorAt := writeCursor(t, client, role, bus.KeptRoleCursor{Kept: passed}, 0)
+			fill(3)
+			keepEnded(t, client, role+"-other", 0)
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == gone })
+			if named != row.unended {
+				t.Fatalf("UNKNOWN: after the first pass the sweep names role %s's copy at %d: %t, want %t", role, gone, named, row.unended)
+			}
+			if err := client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: cursorAt}, natsgo.Context(ctx)); err != nil {
+				t.Fatalf("remove the messages below %d from the stream, as age removes them: %v", cursorAt, err)
+			}
+			sweepAgain(t, cfg, sweep)
+			newest := keepUnended(t, client, role)
+			if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
+				t.Fatalf("drain role %s: %v", role, err)
+			}
+			notices := givenUpNotices(t, client, role)
+			cursor, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleCursorSubject(role))
+			if err != nil {
+				t.Fatalf("read role %s's cursor: %v", role, err)
+			}
+			t.Logf("role %s's copy at %d, its cursor written at %d, the newest copy at %d; given-up notices %+v; the cursor %+v", role, gone, cursorAt, newest, notices, cursor.Cursor)
+			if cursor.Cursor.Kept < gone {
+				t.Fatalf("UNKNOWN: the drain left the cursor at %d, short of the copy at %d, so nothing passed it", cursor.Cursor.Kept, gone)
+			}
+			covered := slices.ContainsFunc(notices, func(n bus.KeptLaneGivenUp) bool { return n.From <= gone && gone <= n.Through })
+			if row.unended && (len(notices) != 1 || !covered) {
+				t.Fatalf("the drain moved the cursor past the copy at %d, which left the stream unended, and stored %+v, want one given-up notice covering it", gone, notices)
+			}
+			if !row.unended && len(notices) != 0 {
+				t.Fatalf("the drain stored %+v, want none: the stretch it passed held only the copy at %d, which the cursor had passed", notices, gone)
+			}
+		})
+	}
+}
+
 func TestACopyLeftUnendedForLongerThanAFirstWalkWindowStillGetsItsExpiryNotice(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
