@@ -225,6 +225,13 @@ type Case struct {
 	// its write, the read the faulted-read control fails; "" where it makes one, which that
 	// control must then meet.
 	NoRead string
+	// CheckTakes says the case's second writer writes under the transient fault, conditional on
+	// what its reads found, so the expected-last-subject-sequence check must take that fault: the
+	// transient trial of Envoy's code then fails where the second writer answered before its write
+	// reached the seam (Outcome.WroteNothing), as a writer that fails before its write does too.
+	// False where writing nothing is that trial's pass, as for a guarded create that finds the
+	// first record.
+	CheckTakes bool
 	// Expect is what each planted control must show where it is not the default, harm. Harm of
 	// Envoy's code is declared in asks.Declared alone, by row, owner and shape, which Run adds
 	// here; by default Envoy's code and the faulted read show no harm. The judge fails a trial whose
@@ -254,6 +261,8 @@ type Expectation struct {
 	None string
 	// NoRead is, for the faulted read, the case's NoRead.
 	NoRead string
+	// CheckTakes is, for the transient fault's trial of Envoy's code, the case's CheckTakes.
+	CheckTakes bool
 }
 
 // expectations are c's expectations: its own, of its planted controls, and each harm of Envoy's
@@ -311,6 +320,12 @@ func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, 
 	}
 	if c.NoRead != "" {
 		expect[Trial{Transient, "", FaultedRead}] = Expectation{NoRead: c.NoRead}
+	}
+	if c.CheckTakes {
+		trial := Trial{Transient, "", Envoy}
+		want := expect[trial]
+		want.CheckTakes = true
+		expect[trial] = want
 	}
 	trials := c.Trials()
 	for trial, want := range expect {

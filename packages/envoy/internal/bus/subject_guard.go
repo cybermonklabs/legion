@@ -191,11 +191,11 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 		return none, &SubjectExistsError{Stream: stream, Subject: subject, Seq: read.Seq}
 	}
 	written, err := write(ctx, read.Seq)
-	if !errors.Is(err, ErrWrongLastSequence) {
-		return written, err
-	}
 	if refusedAtZero(err) {
 		return none, &UnreadableSubjectError{Stream: stream, Subject: subject}
+	}
+	if !errors.Is(err, ErrWrongLastSequence) {
+		return written, err
 	}
 	again, readErr := ReadSubject(ctx, api, stream, subject, writer)
 	if readErr != nil {

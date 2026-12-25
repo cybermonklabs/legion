@@ -602,7 +602,7 @@ func controlStoresAgeOut(t *testing.T, validation bool, maxAge time.Duration) {
 	logs := &logLines{}
 	b := r.launch("b", 1, replicaConfig{hooks: log.hooks(catchup.Hooks{}), logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	if validation {
-		const lone = "catch-up read a validation record that names a message its stream no longer holds"
+		const lone = "catch-up read a record that leads to a message its stream no longer holds"
 		standing := func(what string) {
 			if _, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, validationSeq); err != nil {
 				t.Fatalf("the lone validation record no longer stands %s (%v), so the run shows nothing of it", what, err)

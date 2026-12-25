@@ -16,6 +16,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // errIncompleteSubjectList is a page of a stream's subject list that cannot be a page of one sorted
@@ -118,7 +120,7 @@ func (c *Client) StreamStatus(ctx context.Context, stream, filter string) (Strea
 	if err != nil {
 		return StreamStatus{}, named(err)
 	}
-	ctx, cancel := c.requestBound(ctx)
+	ctx, cancel := c.requestBoundAs(ctx, TimedRequest{Op: TimedInfo, Subject: stream})
 	defer cancel()
 	status, err := streamStatusOf(filter, func(offset int) (subjectsPage, error) {
 		if err := c.connectionReady(ctx, conn); err != nil {
@@ -262,10 +264,14 @@ type ConsumerSettings struct {
 	FilterSubjects []string
 }
 
-// ConsumerSettingsOf is the ConsumerSettings config sets. ConsumerState reads a durable's settings
-// from its leader's answer through it, so a durable's declaration, mapped here too, compares with
-// what a durable holds field by field (Equal).
-func ConsumerSettingsOf(config nats.ConsumerConfig) ConsumerSettings {
+// DeclaredConsumerSettings is the ConsumerSettings a durable's declaration sets (topology.Consumer),
+// mapped as ConsumerState maps what a durable's leader answers, so a declared durable compares with
+// the one the server holds field by field (Equal).
+func DeclaredConsumerSettings(consumer topology.Consumer) ConsumerSettings {
+	return consumerSettingsOf(consumer.Config)
+}
+
+func consumerSettingsOf(config nats.ConsumerConfig) ConsumerSettings {
 	filters := config.FilterSubjects
 	if config.FilterSubject != "" {
 		filters = []string{config.FilterSubject}
@@ -345,7 +351,7 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 		return ConsumerState{}, named(errors.New("the durable's answer holds no state"))
 	}
 	return ConsumerState{
-		ConsumerSettings: ConsumerSettingsOf(info.Config),
+		ConsumerSettings: consumerSettingsOf(info.Config),
 		Pending:          info.NumPending,
 		Delivered:        info.Delivered.Stream,
 		AckFloor:         info.AckFloor.Stream,

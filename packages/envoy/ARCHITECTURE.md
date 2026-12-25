@@ -19,14 +19,14 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
-- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
+- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts, serves the stored reads and confirms each project that turns private; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
   The stored-read subjects are no NATS Services endpoints: each replica holds one queue subscription to each of them, in the endpoints' queue group, for each leased rate slot it covers, so the servers hand it the share of the stored reads its slots give it, and a replica that covers no slot gets none.
   Beside a session's verbs it serves a Legion daemon's trusted read, Dispatch's removal of a session's follow (`envoy.catchup.v1.unfollow.dispatch.<identity>`) and its read of a topic's native followers (`envoy.catchup.v1.follows.dispatch.<identity>`), each of which `natsgrant.Dispatch` lets Dispatch publish to for its own identity alone, and the operator's replay, and it answers each kind of caller only on a reply subject of that caller's family, the operator's under `natsgrant.OperatorInbox`.
   The followers read finds candidates through the topic's follower and pattern index keys and checks each against its newest head.
   It writes only the registration witness required by the resolver and its replica's shared tail-check sync, and answers `unavailable` rather than omitting an unreadable candidate.
   Each page fits 524,288 encoded bytes, and each replica admits one read per topic in flight within a token bucket whose `ENVOY_CATCHUP_FOLLOWS_RATE` defaults to 40 page requests a second.
   Dispatch reads catch-up's `served` key of `envoy_context_records` through `envoybus.ConnectCatchupServed`, by the one direct get of that key that `natsgrant.Dispatch` grants, and takes only catch-up's own marker as served.
-  It reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains `unavailable`.
+  It reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers `unavailable` to every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains, and to Dispatch's removal of a follow of a session whose transfer key reads `activated`.
   The program serves nothing until Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on and fan-out's readiness, read through `fanoutready`, shows its partitions owned: it reads both at its start and again every 5 seconds until both hold, never after, and its readiness does not wait for them.
   Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
   Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
@@ -38,7 +38,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - `internal/githubevent`: the read of the repository a GitHub event names in its own payload, by the exact keys the session's plugin reads, and the one reader of a frame's top-level fields under that read.
   The edge relay and catch-up read a GitHub event's own repository through it, never from its subject: a subject writes a dot in a name as an underscore, so `acme/a.b` and `acme/a_b` publish on one subject.
 
-- `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's reserve and settle endpoints serve it.
+- `internal/senderbudget`: the sender budget every native path that sends for an agent session draws on, a token bucket kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's charge endpoint serves it.
 
 - `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery: its wire contracts, its presence records and its session positions; Invariants holds their import and write rules.
 
@@ -234,10 +234,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
   A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
   Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
-  The context-record attempts, the dead-letter records, the sender notices, the witnesses and the confirmation records go on the pinned connection.
+  The context-record attempts, the dead-letter records, the sender notices, the witnesses, the confirmation records and the writes of a predecessor's progress go on the pinned connection.
   The witnesses and the confirmation records are stored in ENVOY_CONTROL, beside the leading copies of the pass records.
   Frames, including inherited reads and replay, and stored-read and daemon-read answers go only on separate `catchup-answer` sending connections.
   Each sending connection never reconnects and sends nothing until it has passed its own hub check, read a positive remaining user expiry no longer than `contracts.CatchupSendingLife`, and stored a newly acknowledged witness on its pinned connection.
+  Its user expires at most `contracts.CatchupSendingLife` after its server admitted it: Cipher signs a `catchup-answer` user to the earlier of its token's expiry and the authorization request's `iat` plus that life (`internal/cipher/natscallout`), while the replica's expiry read only checks the life that remains, and sets no limit of its own.
   Its expiry inbox is unsubscribed and flushed before it sends.
   Renewal starts at half `contracts.CatchupSendingLife`, unless the user's earlier expiry has already ended the connection.
   A refused replacement leaves a still-usable sender serving.
@@ -247,6 +248,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A replica applies the copies in stream order under one identity of ENVOY_CONTROL, and starts again from the newest copy when that identity changes, so a witness or a confirmation record names only a copy that the replica has applied.
   The confirmation writer observes a copy only after matching identity reads and application, and ages each read on the process-monotonic clock.
   It stores the newest eligible copy after L + M on the pinned connection, independently of serving and renewals; an unreadable confirmation record permanently stops serving, sending and record stores.
+  The record confirms to Dispatch's switch to private that every replica applies the copy it names: each sending connection that could have sent under an earlier copy has ended, since its user expired within L of its admission and its server stopped reading it within M after that.
 
 - Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
 

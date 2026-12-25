@@ -1324,7 +1324,7 @@ tests:
       - {eval_time: 9m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
       - {eval_time: 10m30s, alertname: envoy_catchup_iat_offset, exp_alerts: []}
-      - {eval_time: 11m, alertname: envoy_catchup_iat_offset, exp_alerts: &iat_rise_alert [{exp_annotations: {owner: catchup, summary: A broker rejected a catch-up answer token for its issued-at offset or exported no counter sample for ten minutes.}}]}
+      - {eval_time: 11m, alertname: envoy_catchup_iat_offset, exp_alerts: &iat_rise_alert [{exp_annotations: {owner: catchup, summary: A broker observed a catch-up answer authentication whose issued-at offset exceeded three seconds or exported no counter sample for ten minutes.}}]}
 
   - name: iat_zero_every_scrape
     interval: 30s
@@ -1340,7 +1340,7 @@ tests:
     interval: 30s
     input_series: []
     alert_rule_test:
-      - {eval_time: 0s, alertname: envoy_catchup_iat_offset, exp_alerts: &iat_absence_alert [{exp_labels: {project_id: test-project, cluster: test-cluster, namespace: test-namespace}, exp_annotations: {owner: catchup, summary: A broker rejected a catch-up answer token for its issued-at offset or exported no counter sample for ten minutes.}}]}
+      - {eval_time: 0s, alertname: envoy_catchup_iat_offset, exp_alerts: &iat_absence_alert [{exp_labels: {project_id: test-project, cluster: test-cluster, namespace: test-namespace}, exp_annotations: {owner: catchup, summary: A broker observed a catch-up answer authentication whose issued-at offset exceeded three seconds or exported no counter sample for ten minutes.}}]}
       - {eval_time: 10m, alertname: envoy_catchup_iat_offset, exp_alerts: *iat_absence_alert}
 
   - name: iat_stops_at_ten_minutes_without_catchup_deployment

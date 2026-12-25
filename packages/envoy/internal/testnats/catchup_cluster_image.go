@@ -35,7 +35,7 @@ func startCatchupImageMembers(t testing.TB, image, authorization string) []catch
 	members := startCatchupImageContainers(t, image, authorization)
 	images := make([]catchupImage, len(members))
 	for i, ctr := range members {
-		images[i] = catchupImage{url: imagePortURL(t, ctr, imageClientPort, "nats"), monitor: imagePortURL(t, ctr, imageMonitorPort, "http")}
+		images[i] = catchupImage{url: imagePortURL(t, ctr, imageClientPort, "nats"), monitor: imagePortURL(t, ctr, imageMonitorPort, "http"), config: catchupImageConfig(i, authorization)}
 	}
 	return images
 }
@@ -43,7 +43,7 @@ func startCatchupImageMembers(t testing.TB, image, authorization string) []catch
 func startCatchupImageContainers(t testing.TB, image, authorization string) []*tcnats.NATSContainer {
 	t.Helper()
 	image = declaredImage(t, image)
-	local, err := localDaemon(context.Background())
+	publishOn, err := imagePublishing(context.Background())
 	if err != nil {
 		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
 	}
@@ -57,14 +57,24 @@ func startCatchupImageContainers(t testing.TB, image, authorization string) []*t
 			t.Errorf("remove the Docker network of the catch-up cluster: %v", err)
 		}
 	})
-	const members = 3
-	routes := make([]string, members)
-	for i := range members {
-		routes[i] = fmt.Sprintf("%q", "nats-route://"+net.JoinHostPort(memberName(i), "6222"))
+	containers := make([]*tcnats.NATSContainer, catchupImageMembers)
+	for i := range catchupImageMembers {
+		containers[i] = startCatchupImageMember(t, image, catchupImageConfig(i, authorization), nw, i, publishOn)
 	}
-	containers := make([]*tcnats.NATSContainer, members)
-	for i := range members {
-		config := fmt.Sprintf(`server_name: %q
+	return containers
+}
+
+const catchupImageMembers = 3
+
+// catchupImageConfig is the configuration file of member i of an image catch-up cluster: its name,
+// its monitoring port, its routes to the other members on the cluster's Docker network, and
+// authorization, the accounts every member takes.
+func catchupImageConfig(i int, authorization string) string {
+	routes := make([]string, catchupImageMembers)
+	for k := range catchupImageMembers {
+		routes[k] = fmt.Sprintf("%q", "nats-route://"+net.JoinHostPort(memberName(k), "6222"))
+	}
+	return fmt.Sprintf(`server_name: %q
 http: %d
 cluster {
   name: "envoy-test"
@@ -73,9 +83,45 @@ cluster {
   routes: [ %s ]
 }
 `, memberName(i), imageMonitorPort.Int(), strings.Join(routes, ", ")) + authorization
-		containers[i] = startCatchupImageMember(t, image, config, nw, i, local)
+}
+
+// imagePublishing is how an image member publishes its ports: on loopback ports of the test's host
+// where the Docker daemon is local, and on the address the test reaches a remote daemon at, each
+// port of Docker's choosing (publishingFor).
+func imagePublishing(ctx context.Context) (func(n int) (string, []int, error), error) {
+	provider, err := testcontainers.NewDockerProvider()
+	if err != nil {
+		return nil, err
 	}
-	return containers
+	defer func() { _ = provider.Close() }()
+	host, err := provider.DaemonHost(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return publishingFor(host)
+}
+
+// publishingFor is how a member publishes its ports where the Docker daemon is at daemonHost:
+// loopback ports of the test's host for a local daemon, and the daemon's own address, of a name the
+// first it resolves to, for a remote one, never every interface, where any host would reach the
+// members' no_auth_user, which may read JetStream's replies.
+func publishingFor(daemonHost string) (func(n int) (string, []int, error), error) {
+	ip := net.ParseIP(daemonHost)
+	if daemonHost == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return testport.LoopbackPorts, nil
+	}
+	if ip == nil {
+		resolved, err := net.LookupIP(daemonHost)
+		if err != nil || len(resolved) == 0 {
+			return nil, fmt.Errorf("resolve the Docker daemon's host %q: %w", daemonHost, errors.Join(err, errors.New("no address")))
+		}
+		ip = resolved[0]
+	}
+	if ip.IsUnspecified() {
+		return nil, fmt.Errorf("the Docker daemon's host %s names every interface, not one address to publish on", daemonHost)
+	}
+	address := ip.String()
+	return func(n int) (string, []int, error) { return address, make([]int, n), nil }, nil
 }
 
 func declaredImage(t testing.TB, image string) string {
@@ -90,12 +136,8 @@ func declaredImage(t testing.TB, image string) string {
 	return tag
 }
 
-func startCatchupImageMember(t testing.TB, image, config string, nw *testcontainers.DockerNetwork, i int, local bool) *tcnats.NATSContainer {
+func startCatchupImageMember(t testing.TB, image, config string, nw *testcontainers.DockerNetwork, i int, publishOn func(n int) (string, []int, error)) *tcnats.NATSContainer {
 	t.Helper()
-	publishOn := testport.LoopbackPorts
-	if !local {
-		publishOn = func(n int) (string, []int, error) { return "", make([]int, n), nil }
-	}
 	var refused []string
 	before := func() string {
 		if len(refused) == 0 {
@@ -108,10 +150,7 @@ func startCatchupImageMember(t testing.TB, image, config string, nw *testcontain
 		if err != nil {
 			t.Fatalf("choose loopback ports to publish catch-up cluster member %s on: %v%s", memberName(i), err, before())
 		}
-		address := "Docker's default binding"
-		if host != "" {
-			address = fmt.Sprintf("%s ports %v", host, ports)
-		}
+		address := fmt.Sprintf("%s ports %v", host, ports)
 		ready := left(t)
 		ctr, err := tcnats.Run(context.Background(), image,
 			testcontainers.WithCmd("-js"),
@@ -120,12 +159,13 @@ func startCatchupImageMember(t testing.TB, image, config string, nw *testcontain
 			testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
 				hostConfig.NanoCPUs = 1_000_000_000
 				hostConfig.Memory = 512 << 20
-				if host == "" {
-					return
-				}
 				hostConfig.PortBindings = nat.PortMap{}
 				for j, port := range catchupImagePorts {
-					hostConfig.PortBindings[port] = []nat.PortBinding{{HostIP: host, HostPort: strconv.Itoa(ports[j])}}
+					hostPort := ""
+					if ports[j] != 0 {
+						hostPort = strconv.Itoa(ports[j])
+					}
+					hostConfig.PortBindings[port] = []nat.PortBinding{{HostIP: host, HostPort: hostPort}}
 				}
 			}),
 			testcontainers.WithWaitStrategyAndDeadline(ready, wait.ForLog("Server is ready").WithStartupTimeout(ready)),

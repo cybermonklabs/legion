@@ -87,7 +87,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:EventStoreBackup",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
-		"envoy-infra:gcp:ClusteredHubCatchup",
+		"envoy-infra:gcp:ClusteredHubCatchup", "envoy-infra:gcp:ClusteredHubCatchupBuild",
 		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchConnectionBudget", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchProcess", "envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
@@ -256,11 +256,13 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	// natsAudience, an audience and no secret, and holds no seed, so no property is a secret; the
 	// image, the replicas, the audience, the identity the deployed grant of catchup-answer names
 	// and the context cap are required, and the hub's resolver holds the replicas to at least two
-	// and the cap from two to 64. Dispatch's health address is an optional string.
+	// and the cap from two to 64. Dispatch's health address is an optional string. The builds are
+	// an array of catch-up builds, each a required digest and commit, optional in the schema so that
+	// the hub's resolver, not the engine, refuses a stack without them.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchup", hub.InputProperties["catchup"].Ref)
 	catchup := s.Types["envoy-infra:gcp:ClusteredHubCatchup"]
 	require.ElementsMatch(t, []string{
-		"image", "replicas", "natsAudience", "identity", "contextCap", "readBound", "maxQueueAge",
+		"image", "builds", "replicas", "natsAudience", "identity", "contextCap", "readBound", "maxQueueAge",
 		"responseThreshold", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst", "landingWait", "dispatchHealthUrl",
 	}, slices.Collect(maps.Keys(catchup.Properties)))
 	require.ElementsMatch(t, []string{"image", "replicas", "natsAudience", "identity", "contextCap"}, catchup.Required)
@@ -272,6 +274,15 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	}
 	for name, in := range catchup.Properties {
 		require.False(t, in.Secret, "catchup.%s is no secret", name)
+	}
+	require.Equal(t, "array", catchup.Properties["builds"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchupBuild", catchup.Properties["builds"].Items.Ref)
+	build := s.Types["envoy-infra:gcp:ClusteredHubCatchupBuild"]
+	require.ElementsMatch(t, []string{"digest", "commit"}, slices.Collect(maps.Keys(build.Properties)))
+	require.ElementsMatch(t, []string{"digest", "commit"}, build.Required)
+	for name, in := range build.Properties {
+		require.Equal(t, "string", in.Type, "catchup.builds[].%s", name)
+		require.False(t, in.Secret, "catchup.builds[].%s is no secret", name)
 	}
 
 	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},

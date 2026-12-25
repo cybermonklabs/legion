@@ -24,8 +24,8 @@ const (
 	PassStartsSeries  = "envoy_catchup_pass_starts_total"
 	passCauseStart    = "start"
 	passCauseIdentity = "identity"
-	// passFollowEvery is how often the follower reads the copies with no publication heard, so a
-	// publication its wait misses, as across a reconnect, waits no longer.
+	// passFollowEvery is how often the follower reads the copies: it holds no subscription to the
+	// pass subject, so a new copy waits at most this long for it.
 	passFollowEvery = time.Second
 )
 
@@ -264,11 +264,14 @@ func (v passView) decide(project, notificationsIdentity string, newest time.Time
 }
 
 // appliedPasses holds a replica's applied position, which its follower (followPasses) and its
-// requests' own reads (learnPass) move, and its newest read of the copies. checked counts the reads
-// of the copies whose closing identity read matched their first (readPassCopies), in that order;
-// read is what the last of those that applied (applyPasses) found, and readChecked its place in
-// that order. A read of an earlier identity of ENVOY_CONTROL closes before a restore that a later
-// read's first identity read follows, so no read of an earlier identity takes a later one's place.
+// requests' own reads (learnPass) move, and its newest read of the copies. checked numbers the
+// reads of the copies in the order of their first identity read (readPassCopies), and readChecked
+// is the number of the read that read holds. A read of an earlier identity of ENVOY_CONTROL draws
+// its number before its closing identity read, which comes before the restore that a later read's
+// first identity read follows, so it draws a lower number than every read of the later identity
+// and never takes such a read's place, also where that read found no copy. Under one identity the
+// stream only grows, so read keeps the highest copy that any read of that identity found, whatever
+// order the reads close in: no read that found an older copy lowers it.
 type appliedPasses struct {
 	mu                   sync.Mutex
 	state                passState
@@ -346,7 +349,6 @@ func (s *Service) learnPass(ctx context.Context, conn *bus.Client) (copyWalk, er
 	if walk.applied, err = s.applyPasses(ctx, conn, walk.stream, walk.from, walk.chain, walk.arrivals); err != nil {
 		return copyWalk{}, err
 	}
-	s.forgetHeldWaits(ctx, conn, s.applied())
 	return walk, nil
 }
 
@@ -360,6 +362,10 @@ func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWal
 	if err != nil {
 		return copyWalk{}, err
 	}
+	s.passes.mu.Lock()
+	s.passes.checked++
+	checked := s.passes.checked
+	s.passes.mu.Unlock()
 	if hook := s.hooks.passReadFails; hook != nil {
 		if err := hook(ctx); err != nil {
 			return copyWalk{}, err
@@ -398,10 +404,6 @@ func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWal
 	if after.identity != before.identity {
 		return copyWalk{}, errPassIdentityChanged
 	}
-	s.passes.mu.Lock()
-	s.passes.checked++
-	checked := s.passes.checked
-	s.passes.mu.Unlock()
 	s.hooks.passReadChecked(ctx, before.identity)
 	if walk.newest.Seq == 0 && s.confirmation != nil {
 		s.passes.mu.Lock()
@@ -489,11 +491,11 @@ func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStre
 // its identity while the position no longer holds from, the identity it held when the read found
 // it, applies nothing and answers errPassIdentityChanged: another read moved the position to another
 // identity meanwhile, and this read, which began before that move, would take it back. Any other
-// read becomes the replica's newest read of the copies (controlRead), its identity and chain's
-// newest copy, none for an empty chain, unless a read that passed its closing identity read after
-// it has applied already. Each start of the position is logged and counted by its cause, each line
-// of a lower revision than its project's highest is logged, and each copy applied is told to the
-// passApplied hook.
+// read raises the replica's newest read of the copies (controlRead) to chain's newest copy where it
+// read the same identity, and else becomes that read, its identity and chain's newest copy, none for
+// an empty chain, where its number is above the number of the read the replica holds (appliedPasses).
+// Each start of the position is logged and counted by its cause, each line of a lower revision than
+// its project's highest is logged, and each copy applied is told to the passApplied hook.
 func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkStream, from string, chain []chainLink[listenerwire.CatchupPassRecord], arrivals map[uint64]time.Time) ([]uint64, error) {
 	type step struct {
 		cause string
@@ -528,7 +530,13 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 		state = next
 		s.confirmCopyRead(read.identity, chain[i], read.identity, arrivals[chain[i].Seq])
 	}
-	if read.checked > s.passes.readChecked {
+	switch {
+	case read.identity == s.passes.read.identity:
+		if len(chain) > 0 {
+			s.passes.read.tip = max(s.passes.read.tip, chain[0].Seq)
+		}
+		s.passes.readChecked = max(s.passes.readChecked, read.checked)
+	case read.checked > s.passes.readChecked:
 		s.passes.readChecked, s.passes.read = read.checked, controlRead{identity: read.identity}
 		if len(chain) > 0 {
 			s.passes.read.tip = chain[0].Seq
@@ -553,7 +561,6 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 				}
 			}
 		}
-		s.forgetHeldWaits(ctx, conn, view)
 		s.hooks.passAppliedTo(view.Identity, view.Seq)
 		applied = append(applied, view.Seq)
 	}
@@ -562,15 +569,13 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 
 // followPasses applies the copies of ENVOY_CONTROL's pass subject as they come (learnPass), on the
 // replica's reconnecting storage client, since it writes no context record and sends no message
-// content: at its start, at each publication on the pass subject that its wait hears, and every
-// passFollowEvery, until ctx ends. A read that fails is logged and made again, and a newest copy
-// that the position holds is logged once.
+// content: at its start and every passFollowEvery, until ctx ends. After each read it forgets the
+// visibility waits that the copy it applied decides (forgetHeldWaits). A read that fails is logged and
+// made again, and a newest copy that the position holds is logged once.
 func (s *Service) followPasses(ctx context.Context) {
 	s.mu.Lock()
 	store := s.store
 	s.mu.Unlock()
-	var wait publicationWait
-	defer wait.end()
 	ticker := time.NewTicker(passFollowEvery)
 	defer ticker.Stop()
 	var held uint64
@@ -579,12 +584,10 @@ func (s *Service) followPasses(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !wait.armed() {
-			if err := wait.arm(ctx, store, native.ControlPassSubject); err != nil && ctx.Err() == nil {
-				s.logger.Warn("catch-up could not wait for the next copy, and reads the copies every second", "error", err)
-			}
-		}
 		walk, err := s.learnPass(ctx, store)
+		if err == nil {
+			s.forgetHeldWaits(ctx, store, s.applied())
+		}
 		switch view := s.applied(); {
 		case err != nil:
 			if ctx.Err() == nil {
@@ -598,8 +601,6 @@ func (s *Service) followPasses(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-		case <-wait.published:
-			wait.end()
 		}
 	}
 }

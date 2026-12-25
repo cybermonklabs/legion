@@ -7,7 +7,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges, and the title becomes the commit's subject.
-  Do not merge directly into `main`; the merge train tests each group before it merges.
+  Merge through a pull request.
+  `ci` is the required check for `main`.
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.

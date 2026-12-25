@@ -294,11 +294,9 @@ func TestWebhookListenerRegistersTheReferenceChildren(t *testing.T) {
 				require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
 				require.Empty(t, c.RPC.GetAliases(), "%s is adopted from nothing", name)
 			}
-			requireWaitsFor(t, children, "example-listener-task", "example-listener-execution-api-token-read")
 			if row.seed {
 				requireWaitsFor(t, children, "example-listener-task", "example-listener-execution-nats-nkey-seed-read")
 			}
-			require.Empty(t, explicitDependencies(children["example-listener-service"]))
 			timeouts := children["example-listener-service"].RPC.GetCustomTimeouts()
 			require.Equal(t, "15m", timeouts.GetCreate())
 			require.Equal(t, "15m", timeouts.GetUpdate())

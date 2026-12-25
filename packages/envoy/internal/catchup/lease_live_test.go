@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -15,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -63,6 +66,13 @@ func newSendingRig(t *testing.T, mode testnats.CatchupAnswerMode, hooks catchup.
 
 func newSendingRigLife(t *testing.T, mode testnats.CatchupAnswerMode, hooks catchup.Hooks, gate bus.HubGateMaker, life time.Duration) *sendingRig {
 	t.Helper()
+	return newSendingRigLogged(t, mode, hooks, gate, life, nil)
+}
+
+// newSendingRigLogged is newSendingRigLife with the replica's lines going to logger, slog.Default()
+// when nil.
+func newSendingRigLogged(t *testing.T, mode testnats.CatchupAnswerMode, hooks catchup.Hooks, gate bus.HubGateMaker, life time.Duration, logger *slog.Logger) *sendingRig {
+	t.Helper()
 	r := newRig(t, rigConfig{daemonTokens: []string{infraToken}})
 	r.cluster.Callout().SetSendingMode(mode)
 	r.cluster.Callout().SetSendingLife(life)
@@ -74,7 +84,7 @@ func newSendingRigLife(t *testing.T, mode testnats.CatchupAnswerMode, hooks catc
 	hooks.SendingURLs = []string{wire.url}
 	chains := catchuptest.NewChains()
 	slotWrites := &recorder[string]{}
-	p := r.launch("lease", 0, replicaConfig{hooks: hooks, hubGate: gate, chain: chains, slots: catchup.SlotHooks{Written: func(_ int, kind, outcome string) { slotWrites.add(kind + ":" + outcome) }}})
+	p := r.launch("lease", 0, replicaConfig{logger: logger, hooks: hooks, hubGate: gate, chain: chains, slots: catchup.SlotHooks{Written: func(_ int, kind, outcome string) { slotWrites.add(kind + ":" + outcome) }}})
 	return &sendingRig{rig: r, p: p, closed: closed, wire: wire, chains: chains, slotWrites: slotWrites}
 }
 
@@ -454,6 +464,67 @@ func TestAFailedFlushEndsTheSendingConnection(t *testing.T) {
 	}
 }
 
+// sendingHubChecks is each run of a sending dial's hub check that logs holds, in order: each line of
+// the hub check that names the sending connection.
+func sendingHubChecks(t *testing.T, logs *logtest.Buffer) []map[string]any {
+	t.Helper()
+	var checks []map[string]any
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if _, sending := line["sending"]; sending && line["msg"] == catchup.HubCheckLine {
+			checks = append(checks, line)
+		}
+	}
+	return checks
+}
+
+// Each run of a sending dial's hub check logs the sending connection's server build, its version
+// and git_commit, and the verdict, as the replica's own hub check logs its connections: the hub
+// seam refuses the first sending dials, each logged with its refusal before the replica closes it,
+// and then admits one, logged as passing.
+func TestEachSendingDialLogsItsServersBuildAndTheVerdict(t *testing.T) {
+	var refuse atomic.Bool
+	refuse.Store(true)
+	gate := func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+		rule := natsversion.HubRule{}
+		if len(clients) == 1 && refuse.Load() {
+			rule = natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{{Version: "0.0.0", GitCommit: "not-this-build"}}}
+		}
+		return bus.NewHubGateForTest(t, service, rule, clients...)
+	}
+	logs := &logtest.Buffer{}
+	r := newSendingRigLogged(t, testnats.AnswerCapped, catchup.Hooks{}, gate, 20*time.Second, slog.New(slog.NewJSONHandler(logs, nil)))
+	line := func(passes bool) map[string]any {
+		for _, check := range sendingHubChecks(t, logs) {
+			if (verdict(check) == catchup.HubCheckPasses) == passes {
+				return check
+			}
+		}
+		return nil
+	}
+	testwait.Until(t, "two refused sending dials, the first logged before the replica closed it and dialed again", func() (int, bool) {
+		n := len(r.dials())
+		return n, n >= 2
+	})
+	refused := line(false)
+	if refused == nil {
+		t.Fatalf("the replica's log holds no hub check of a refused sending dial after %d dials:\n%s", len(r.dials()), logs.String())
+	}
+	refuse.Store(false)
+	r.sender(t)
+	admitted := line(true)
+	if admitted == nil {
+		t.Fatalf("the replica's log holds no hub check of the admitted sending dial that stands:\n%s", logs.String())
+	}
+	for name, check := range map[string]map[string]any{"refused": refused, "admitted": admitted} {
+		build, unreadable, logged := read(check, "sending")
+		group, _ := check["sending"].(map[string]any)
+		_, commit := group["git_commit"]
+		if !logged || unreadable || !commit || build.Version != natsserver.VERSION {
+			t.Errorf("the %s sending dial's hub check logged of its server %+v (unreadable %t, logged %t, git_commit named %t), want version %s and its git_commit: %v", name, build, unreadable, logged, commit, natsserver.VERSION, check)
+		}
+	}
+}
+
 func TestARefusedSendingDialNeverJoinsTheCheck(t *testing.T) {
 	var refuse atomic.Bool
 	refuse.Store(true)
@@ -589,7 +660,7 @@ func TestAPausedSendingClientIsClosedAtItsExpiry(t *testing.T) {
 		t.Errorf("expired sender answered %v", err)
 	}
 	t.Run("the server expires a stopped client", func(t *testing.T) {
-		cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, Callout: &testnats.CatchupCallout{AnswerLife: leaseLife}})
+		cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, Callout: &testnats.CatchupCallout{AnswerLife: leaseLife}})
 		live, err := native.SessionLiveSubject(rigSession, newContext())
 		if err != nil {
 			t.Fatal(err)

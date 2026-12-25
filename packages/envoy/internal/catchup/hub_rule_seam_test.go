@@ -118,7 +118,7 @@ func TestEveryInProcessCatchupPathSetsItsHubRule(t *testing.T) {
 		return
 	}
 	const sid = "ses_hub_rule_seam"
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: time.Minute, SessionIDs: []string{sid}})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: time.Minute, SessionIDs: []string{sid}})
 	catchuptest.CreateStores(t, cluster)
 	t.Run("catchuptest", func(t *testing.T) {
 		run := catchuptest.NewRunClock()

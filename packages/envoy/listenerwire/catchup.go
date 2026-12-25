@@ -283,6 +283,22 @@ func DecodeCatchupTextsAnswer(raw []byte, request CatchupTextsRequest) (CatchupT
 	return answer, nil
 }
 
+// DecodeCatchupDispatchFollowsRequest is the followers read's request that raw holds, as
+// DecodeCatchup reads it, whose forms topicOf, contracts.TopicOfForms, takes as the forms of one
+// topic: it refuses forms of two topics, as the TypeScript twin and the rows of
+// testdata/catchup/CatchupDispatchFollowsRequest.json do. The caller hands in topicOf because the
+// package that holds it imports this one.
+func DecodeCatchupDispatchFollowsRequest(raw []byte, topicOf func(forms []string) (string, bool)) (CatchupDispatchFollowsRequest, error) {
+	request, err := DecodeCatchup[CatchupDispatchFollowsRequest](raw)
+	if err != nil {
+		return CatchupDispatchFollowsRequest{}, err
+	}
+	if _, ok := topicOf(request.Forms); !ok {
+		return CatchupDispatchFollowsRequest{}, catchupFail("CatchupDispatchFollowsRequest", "forms names forms of more than one topic")
+	}
+	return request, nil
+}
+
 // answersEachDigest refuses result unless it answers each of digests exactly once, each list in
 // their order.
 func answersEachDigest(what string, result CatchupTextsResult, digests []string) error {
@@ -548,21 +564,6 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 	return CatchupDeadLetterDedupePrefix + sid + "." + ctx + "." + digest, nil
 }
 
-// CatchupBudgetKeyDigest is the digest a budget record's entry holds for its reservation key, the
-// sending session sid and the logical publication's id, so a long publication id cannot make the
-// record larger: native.TextDigest of CatchupBudgetKeyDigestTag over sid and publicationID. It
-// refuses a session id that is not one of the native path and a publication id that is empty or
-// not UTF-8: the twin of catchupBudgetKeyDigest in src/envoy-catchup.ts.
-func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
-	switch {
-	case !native.ValidNativeSessionID(sid):
-		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
-	case publicationID == "" || !utf8.ValidString(publicationID):
-		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
-	}
-	return native.TextDigest(CatchupBudgetKeyDigestTag, sid, publicationID)
-}
-
 // CatchupDispatchUnfollowChangeID is the change id a context's commit of Dispatch's removal takes,
 // derived from Dispatch's change id change and the context id ctx, so that a retry takes effect once
 // in each context: the first 16 bytes of native.TextDigest of CatchupDispatchUnfollowChangeTag over
@@ -778,7 +779,7 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value,
 			return catchupFail(what, "an answer carries not exactly one of its fields beside request_id")
 		}
 	}
-	return catchupRule(what, v.Addr().Interface())
+	return catchupRule(what, v.Addr().Interface(), fields)
 }
 
 func catchupChallengeBase(raw json.RawMessage, flagged bool) ([]byte, error) {
@@ -1112,8 +1113,10 @@ func firstWatermark(what string, accountedSeq uint64, accountedAt time.Time) err
 }
 
 // catchupRule holds v, a pointer to a decoded value, to its shape's rule beyond its fields' own:
-// the twin of RULES in src/envoy-catchup-codec.ts.
-func catchupRule(what string, v any) error {
+// the twin of RULES in src/envoy-catchup-codec.ts. fields is the object as read, before v's shape
+// read its fields, so a tail arm holds a field of the other arm, which a body drops, to that
+// field's own rule first.
+func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 	switch v := v.(type) {
 	case *CatchupRecoveryRecord:
 		return recoveryIdentities(what, v.PreviousStreamID, v.StreamID)
@@ -1123,6 +1126,21 @@ func catchupRule(what string, v any) error {
 		if v.Progress > v.SentThrough {
 			return catchupFail(what, "progress is past sent_through")
 		}
+		above := v.Progress
+		for i, r := range v.Unsent {
+			switch {
+			case r.First > r.Last:
+				return catchupFail(what, "an unsent range's first is past its last")
+			case i == 0 && r.First <= above:
+				return catchupFail(what, "the first unsent range is not above progress")
+			case r.First <= above:
+				return catchupFail(what, "an unsent range does not start a sequence or more after the one before it")
+			}
+			above = r.Last + 1
+		}
+		if n := len(v.Unsent); n > 0 && v.Unsent[n-1].Last > v.SentThrough {
+			return catchupFail(what, "the last unsent range is past sent_through")
+		}
 	case *CatchupRefusal:
 		retry := slices.Contains(catchupRetryRefusals, string(v.Code))
 		return errors.Join(
@@ -1131,10 +1149,6 @@ func catchupRule(what string, v any) error {
 			onlyWhen(what, "retirement_seq", v.RetirementSeq != nil, v.Code == CatchupRefusalRetired, v.Code == CatchupRefusalRetired),
 			onlyWhen(what, "subject", v.Subject != "", slices.Contains(catchupTopicRefusals, string(v.Code)), false),
 		)
-	case *CatchupReserveResult:
-		return onlyWhen(what, "instance", v.Instance != "", v.Counted, v.Counted)
-	case *CatchupBudgetEntry:
-		return exactlyOne(what, "o, r, and c", []bool{v.OpenMadeMicros != nil}, []bool{v.ReusedMadeMicros != nil}, []bool{v.ChargedMadeMicros != nil})
 	case *CatchupCatchupRequest:
 		return exactlyOne(what, "mailbox_seq, and mailbox_stream_id and read_seq",
 			[]bool{v.MailboxSeq != nil}, []bool{v.MailboxStreamID != "", v.ReadSeq != nil})
@@ -1198,6 +1212,10 @@ func catchupRule(what string, v any) error {
 		if err := onlyWhen(what, "follows", v.Follows != nil, transferred, transferred); err != nil {
 			return err
 		}
+		_, topics := fields["transfer_topics"]
+		if err := onlyWhen(what, "transfer_topics", topics, flagged && v.Transfer == nil && v.SessionTransfer != "", false); err != nil {
+			return err
+		}
 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
 	case *CatchupTailChallenge:
 		if v.RegistrationSet != nil && !*v.RegistrationSet {
@@ -1215,6 +1233,8 @@ func catchupRule(what string, v any) error {
 		if v.TransferTopics != nil && v.SessionTransfer == "" {
 			return catchupFail(what, "transfer_topics requires session_transfer")
 		}
+		_, follows := fields["follows"]
+		return onlyWhen(what, "follows", follows, v.RegistrationSet != nil && (v.Transfer != nil || v.SessionTransfer != ""), false)
 	case *CatchupResolutionResult:
 		pair := v.Outcome == CatchupResolutionPair
 		return onlyWhen(what, "pair", v.Pair != nil, pair, pair)

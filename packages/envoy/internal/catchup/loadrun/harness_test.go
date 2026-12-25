@@ -12,6 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+func artifactDir(t *testing.T) string {
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		return dir
+	}
+	return t.TempDir()
+}
+
 func TestCatchupMemberProcess(t *testing.T) {
 	if !testnats.IsCatchupMemberProcess() {
 		return
@@ -25,7 +32,7 @@ func TestTheHarnessRecordsEachSecondsAdmissionsAndRefusals(t *testing.T) {
 	run := FromFlags(Run{Name: t.Name(), Replicas: 3, Offers: []Offer{{Kind: "session", PerSecond: 120, Contexts: 32}}, Duration: 20 * time.Second, WarmUp: 5 * time.Second})
 	load := newLoad(t, run, options{})
 	load.installRefusalFixtures(t)
-	load.execute(t)
+	load.execute(t, artifactDir(t))
 	dir := t.TempDir()
 	if err := load.Artifact(dir); err != nil {
 		t.Fatal(err)
@@ -58,7 +65,7 @@ func TestTheHarnessRecordsEachSecondsAdmissionsAndRefusals(t *testing.T) {
 
 func TestTheRolloutReplacesEachReplicaAfterItsSuccessorIsReady(t *testing.T) {
 	run := FromFlags(Run{Name: t.Name(), Replicas: 3, Offers: []Offer{{Kind: "session", PerSecond: 120, Contexts: 32}}, Duration: 30 * time.Second, WarmUp: 5 * time.Second, Rollout: true})
-	load := Start(t, run)
+	load := Start(t, run, artifactDir(t))
 	if err := load.Report.CheckRollout(); err != nil {
 		t.Fatal(err)
 	}

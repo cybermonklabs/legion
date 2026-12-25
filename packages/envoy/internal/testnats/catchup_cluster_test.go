@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -43,7 +45,7 @@ func TestACatchupClusterCarriesASessionsRequestThroughItsImportToTheAnsweringUse
 func carriesASessionsRequestThroughItsImport(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_request")
 	const token = "infra"
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+	cluster := startCatchupCluster(t, CatchupClusterConfig{
 		ResponseThreshold: catchupTestThreshold,
 		DaemonTokens:      []string{token},
 		SessionIDs:        []string{sid},
@@ -145,7 +147,7 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	if err != nil {
 		t.Fatalf("the context id of another context of %s: %v", sid, err)
 	}
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+	cluster := startCatchupCluster(t, CatchupClusterConfig{
 		ResponseThreshold: catchupTestThreshold,
 		SessionIDs:        []string{other},
 		SessionContexts:   []SessionContext{{SessionID: sid, ContextID: ctx}},
@@ -286,7 +288,7 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 func holdsEachStoreUserToItsGrant(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_store")
 	const token, identity = "infra", "dispatch%2Eexample%2Einternal"
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+	cluster := startCatchupCluster(t, CatchupClusterConfig{
 		ResponseThreshold:  catchupTestThreshold,
 		DaemonTokens:       []string{token},
 		SessionIDs:         []string{sid},
@@ -416,7 +418,7 @@ func holdsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T, image string)
 	const own, other = "dispatch%2Eexample%2Einternal", "dispatch-b%2Eexample%2Einternal"
 	sid, ctx := catchupSession(t, "ses_catchup_dispatch")
 	const token = "infra"
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+	cluster := startCatchupCluster(t, CatchupClusterConfig{
 		ResponseThreshold:  catchupTestThreshold,
 		DaemonTokens:       []string{token},
 		SessionIDs:         []string{sid},
@@ -531,9 +533,32 @@ func catchupClusterSources(t *testing.T, body func(t *testing.T, image string)) 
 	}
 }
 
+// startCatchupCluster is StartCatchupCluster with catch-up's two kinds given Cipher's own grants,
+// natsgrant.CatchupStore() and natsgrant.CatchupAnswer(CatchupIdentity) (UseCatchupKindGrants), as
+// catchuptest.StartCatchupCluster gives them to the service's tests.
+func startCatchupCluster(t *testing.T, config CatchupClusterConfig) *CatchupCluster {
+	t.Helper()
+	answer, err := natsgrant.CatchupAnswer(CatchupIdentity)
+	if err != nil {
+		t.Fatalf("the answering grant of %s: %v", CatchupIdentity, err)
+	}
+	UseCatchupKindGrants(builtGrant(natsgrant.CatchupStore()), builtGrant(answer))
+	return StartCatchupCluster(t, config)
+}
+
+// builtGrant is p, a grant natsgrant builds, as the catch-up cluster's callout signs it.
+func builtGrant(p natsgrant.Permissions) Grant {
+	return Grant{
+		Publish:   GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
+		Subscribe: GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny},
+	}
+}
+
 // exportThreshold is the response threshold with which member i of cluster holds the store
-// account's service export of subject: as the server in this process holds it, or as an image
-// member's monitoring endpoint lists it (accountz).
+// account's service export of subject: as the server in this process holds it, or, for an image
+// member, whose monitoring endpoint lists the export (accountz) but no threshold of it, as
+// nats-server's own parser reads the configuration the member was started with
+// (configuredExportThreshold).
 func exportThreshold(t *testing.T, cluster *CatchupCluster, i int, subject string) (time.Duration, error) {
 	t.Helper()
 	if cluster.images == nil {
@@ -546,8 +571,7 @@ func exportThreshold(t *testing.T, cluster *CatchupCluster, i int, subject strin
 	var accountz struct {
 		Account *struct {
 			Exports []struct {
-				Subject   string        `json:"subject"`
-				Threshold time.Duration `json:"response_threshold"`
+				Subject string `json:"subject"`
 			} `json:"exports"`
 		} `json:"account_detail"`
 	}
@@ -559,10 +583,45 @@ func exportThreshold(t *testing.T, cluster *CatchupCluster, i int, subject strin
 	}
 	for _, export := range accountz.Account.Exports {
 		if export.Subject == subject {
-			return export.Threshold, nil
+			return configuredExportThreshold(cluster.images[i].config, subject)
 		}
 	}
 	return 0, fmt.Errorf("the account %s lists no export %s", CatchupStoreAccount, subject)
+}
+
+// configuredExportThreshold is the response threshold the store account's service export of
+// subject takes in config, a member's configuration file, as nats-server's own parser reads it: the
+// module's, the version of HubImage.
+func configuredExportThreshold(config, subject string) (time.Duration, error) {
+	opts := &natsserver.Options{}
+	if err := opts.ProcessConfigString(config); err != nil {
+		return 0, err
+	}
+	for _, account := range opts.Accounts {
+		if account.Name == CatchupStoreAccount {
+			return account.ServiceExportResponseThreshold(subject)
+		}
+	}
+	return 0, fmt.Errorf("the configuration holds no account %s", CatchupStoreAccount)
+}
+
+// An image member's response threshold is read from the configuration it was started with, which
+// holds each session export with the cluster's threshold: for a cluster given 47 s, member 0's image
+// configuration (catchupImageConfig) parses to 47 s for each session export, as the same accounts
+// give a member in this process.
+func TestAnImageMembersConfigurationHoldsEachSessionExportsThreshold(t *testing.T) {
+	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
+	config := catchupImageConfig(0, cluster.authorization(t, cluster.config))
+	for _, export := range listenerwire.CatchupSessionExports {
+		configured, err := configuredExportThreshold(config, export.Subject)
+		if err != nil || configured != catchupTestThreshold {
+			t.Errorf("an image member's configuration gives the export %s the response threshold %v (%v), want the cluster's %v", export.Subject, configured, err, catchupTestThreshold)
+		}
+		held, err := exportThreshold(t, cluster, 0, export.Subject)
+		if err != nil || held != configured {
+			t.Errorf("member %s in this process holds the export %s with response threshold %v (%v), want the image configuration's %v", cluster.Name(0), export.Subject, held, err, configured)
+		}
+	}
 }
 
 // A catch-up cluster fails its test, at the test's end and before its members stop, for a running
@@ -656,7 +715,7 @@ func requireCatchupRefusal(t *testing.T, conn *natsgo.Conn, kind, subject string
 // operator's among them, reached it.
 func TestTheCatchupCalloutAdmitsEachKindWithTheTokenAndItsGrant(t *testing.T) {
 	sid, ctx := catchupSession(t, "ses_catchup_callout")
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
+	cluster := startCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
 	token, _ := cluster.token()
 	queue := topology.CatchupRequestsSubjectPrefix + sid + "." + ctx
 	const answer = "_INBOX_envoy.callout.answer"
@@ -770,7 +829,7 @@ func TestEveryStaticUserOfTheCatchupClusterBypassesTheCallout(t *testing.T) {
 // connection, which expires with the token, still stands.
 func TestTheCatchupCalloutCapsTheAnswerUserAtItsIat(t *testing.T) {
 	const answerLife = 3 * time.Second
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, Callout: &CatchupCallout{AnswerLife: answerLife}})
+	cluster := startCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, Callout: &CatchupCallout{AnswerLife: answerLife}})
 	storage := cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
 	closed := make(chan time.Time, 1)
 	// nats.go reports the server's expiry through the error handler, before the closed handler
@@ -821,7 +880,7 @@ func TestTheCatchupCalloutCapsTheAnswerUserAtItsIat(t *testing.T) {
 }
 
 func TestTheCatchupStorageGrantReadsOnlyTheReadinessKeyOfEnvoyFanout(t *testing.T) {
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
+	cluster := startCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
 	store := CatchupFanoutStore()
 	config := store.Config()
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream()

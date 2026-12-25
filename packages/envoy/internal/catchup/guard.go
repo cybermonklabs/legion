@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -40,6 +41,67 @@ var expectEmptyKinds = []writeKind{
 	kindCreation, kindSlotFirst, kindBudget, kindProgress, kindGeneration, kindFallbackSync,
 	kindStagedPart, kindReadFence, kindDeadLetter, kindNotice, kindRateSlot, kindWitness, kindServed,
 	kindHoldFirst, kindBudgetFirst,
+}
+
+const (
+	kindHeadCommit        writeKind = "head-commit"
+	kindHeadConfirmation  writeKind = "head-confirmation"
+	kindHeadWitnessRecord writeKind = "head-witness-record"
+	kindHeadRetirement    writeKind = "head-retirement"
+	kindHeadCollection    writeKind = "head-collection"
+	kindHeadDelete        writeKind = "head-delete"
+	kindFencedText        writeKind = "fenced-text"
+	kindFencedIndexKey    writeKind = "fenced-index-key"
+	kindFencedPart        writeKind = "fenced-part"
+	kindReadFenceAbove    writeKind = "read-fence-above"
+	kindValidationWrite   writeKind = "validation-write"
+	kindSlotWrite         writeKind = "slot-write"
+	kindSlotTake          writeKind = "slot-take"
+	kindSlotRenewal       writeKind = "slot-renewal"
+	kindCollectDelete     writeKind = "collect-delete"
+	kindCollectStoreAgain writeKind = "collect-store-again"
+	kindFallbackSyncAbove writeKind = "fallback-sync-above"
+	kindBudgetWrite       writeKind = "budget-write"
+	kindProgressWrite     writeKind = "progress-write"
+	kindDeadLetterAgain   writeKind = "dead-letter-again"
+	kindNoticeAgain       writeKind = "notice-again"
+	kindSendWitness       writeKind = "send-witness"
+)
+
+var conditionalKinds = []writeKind{
+	kindHeadCommit, kindHeadConfirmation, kindHeadWitnessRecord, kindHeadRetirement, kindHeadCollection,
+	kindHeadDelete, kindFencedText, kindFencedIndexKey, kindFencedPart, kindReadFenceAbove,
+	kindValidationWrite, kindSlotWrite, kindSlotTake, kindSlotRenewal, kindCollectDelete,
+	kindCollectStoreAgain, kindFallbackSyncAbove, kindHoldRenewal, kindHoldDelete, kindBudgetWrite,
+	kindBudgetCharge, kindBudgetRefund, kindProgressWrite, kindDeadLetterAgain, kindNoticeAgain,
+	kindSendWitness,
+}
+
+func writeKindAt(revision uint64, empty, conditional writeKind) writeKind {
+	if revision == 0 {
+		return empty
+	}
+	return conditional
+}
+
+func fencedKind(key string) writeKind {
+	if strings.Split(key, ".")[1] == native.ContextTopicKeyToken {
+		return kindFencedText
+	}
+	return kindFencedPart
+}
+
+func (s *Service) fencedBatchRefused(ctx context.Context, batch []bus.BatchMessage, text string, headRevision uint64) error {
+	for _, msg := range batch {
+		kind := kindFencedIndexKey
+		if msg.Subject == text {
+			kind = kindFencedText
+		}
+		if err := s.hooks.conditional(ctx, kind, msg.Subject, headRevision); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // guardedStreams are the streams whose series of envoy_unreadable_subject_total the start declares

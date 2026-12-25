@@ -226,7 +226,8 @@ func (f *budgetFaultRig) settled(s *catchup.Service) {
 	})
 }
 
-// heldText is the first store of a text's key, which the seam holds from its send until release.
+// heldText is the first store of a text's key, which the replica's pinned proxy holds from its
+// dispatch until release.
 type heldText struct {
 	sent    chan time.Time
 	ends    chan time.Time
@@ -234,14 +235,22 @@ type heldText struct {
 	sends   atomic.Int64
 }
 
-// holdText holds the first store of text at the seam until release, reporting its send on sent.
-// atRequestTime sets the replica's request_time to two seconds and reports on ends that
-// request_time, the head-write deadline of the text's first send.
+// holdText holds the first store of text on the replica's pinned proxy until release, once the
+// replica has handed it to the connection, reporting when the proxy took it on sent. atRequestTime
+// sets the replica's request_time to two seconds and reports on ends that request_time, the
+// head-write deadline of the text's first send.
 func (f *budgetFaultRig) holdText(text string, atRequestTime bool) *heldText {
 	h := &heldText{sent: make(chan time.Time, 1), ends: make(chan time.Time, 1)}
-	gate := make(chan struct{})
-	h.release = sync.OnceFunc(func() { close(gate) })
+	withheld := f.a.pinned.Withhold(text, "")
+	h.release = withheld.Release
 	f.t.Cleanup(h.release)
+	go func() {
+		select {
+		case <-withheld.Held():
+			h.sent <- time.Now()
+		case <-testnats.Context(f.t).Done():
+		}
+	}()
 	if atRequestTime {
 		catchup.SetRequestTimeForTest(f.a.service, 2*time.Second)
 		f.armSending(func(ctx context.Context, subject string) {
@@ -255,18 +264,17 @@ func (f *budgetFaultRig) holdText(text string, atRequestTime bool) *heldText {
 		})
 	}
 	f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
-		if write.Subject == text && h.sends.Add(1) == 1 {
-			h.sent <- time.Now()
-			<-gate
+		if write.Subject == text {
+			h.sends.Add(1)
 		}
 		return real()
 	}, nil)
 	return h
 }
 
-// storeHeld is BF14's 4th row, atStop, and its 5th: the seam holds a change's charged store from its
-// send until the change has answered, and the stop signal comes once the store is sent, or
-// request_time while it is held. The change answers unavailable within a second of it, with the
+// storeHeld is BF14's 4th row, atStop, and its 5th: the pinned proxy holds a change's charged store,
+// sent, until 2 seconds after its send, and the stop signal comes 0.5 seconds after that send, or
+// request_time ends then. The change answers unavailable within a second of it, with the
 // retry of a change whose store is in flight, and sends nothing more; the store then lands and its
 // charge is kept, or a write of the head that landed first refuses it and its charge is refunded, at
 // the stop before Stop returns, with no refund dropped.
@@ -276,31 +284,37 @@ func (f *budgetFaultRig) storeHeld(atStop, landed bool) {
 	body, text, charge := f.textPart()
 	before := budgetValue(t, f.r, f.c)
 	held := f.holdText(text, !atStop)
+	if !atStop {
+		f.sendAhead(text, 500*time.Millisecond)
+	}
 	answers := f.request(listenerwire.CatchupVerbUnfollow, body)
-	testwait.Receive(t, "the text's held store", held.sent)
+	sent := testwait.Receive(t, "the text's held store", held.sent)
+	released := f.releaseAt(held, sent.Add(2*time.Second))
 	stopped := make(chan error, 1)
-	var by time.Time
+	var signal time.Time
 	if atStop {
-		by = time.Now().Add(time.Second)
+		signal = sent.Add(500 * time.Millisecond)
 		go func() {
+			at := time.NewTimer(time.Until(signal))
+			defer at.Stop()
+			<-at.C
 			ctx, cancel := context.WithTimeout(testnats.Context(t), 10*time.Second)
 			defer cancel()
 			stopped <- f.a.service.Stop(ctx)
 		}()
 	} else {
-		by = testwait.Receive(t, "the change's request_time", held.ends).Add(time.Second)
+		signal = testwait.Receive(t, "the change's request_time", held.ends)
 	}
-	got, answered := f.answerBy("the change held at its store", answers, by)
+	got, answered := f.answerBy("the change held at its store", answers, signal.Add(time.Second))
 	if !landed {
 		head := f.r.writer.Head(f.c.sid, f.c.ctx)
 		f.r.writer.WriteHead(f.c.sid, f.c.ctx, *head.Value, head.Revision)
 	}
-	held.release()
 	if !answered {
 		got = testwait.Receive(t, "the change held at its store", answers)
 	}
-	if refusal := f.unavailable("the change held at its store", got); refusal.RetryAfterMs != 4000 {
-		t.Errorf("the change held at its store answered retry_after_ms %d, want 4000 while its store is in flight", refusal.RetryAfterMs)
+	if at := testwait.Receive(t, "the held store's release", released); !got.at.Before(at) {
+		t.Errorf("the change held at its store answered at %s, not before its store's release at %s, 2s after its send", got.at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
 	if atStop {
 		if err := testwait.Receive(t, "the stop", stopped); err != nil {
@@ -322,6 +336,41 @@ func (f *budgetFaultRig) storeHeld(atStop, landed bool) {
 	f.fault("refunded", refunded)
 	f.fault("refund_dropped", 0)
 	f.fault("store_unanswered", 0)
+}
+
+// sendAhead holds the first send of text, after what f's sending hook does there, until ahead
+// before its change's head-write deadline, request_time.
+func (f *budgetFaultRig) sendAhead(text string, ahead time.Duration) {
+	f.mu.Lock()
+	reported := f.sending
+	f.mu.Unlock()
+	var first atomic.Bool
+	f.armSending(func(ctx context.Context, subject string) {
+		if reported != nil {
+			reported(ctx, subject)
+		}
+		if subject != text || !first.CompareAndSwap(false, true) {
+			return
+		}
+		send := time.NewTimer(time.Until(catchup.HeadWriteDeadlineForTest(ctx).Add(-ahead)))
+		defer send.Stop()
+		select {
+		case <-send.C:
+		case <-ctx.Done():
+		}
+	})
+}
+
+// releaseAt releases h's store at at, by a timer, and reports on the channel it returns when it
+// released it.
+func (f *budgetFaultRig) releaseAt(h *heldText, at time.Time) <-chan time.Time {
+	released := make(chan time.Time, 1)
+	timer := time.AfterFunc(time.Until(at), func() {
+		released <- time.Now()
+		h.release()
+	})
+	f.t.Cleanup(func() { timer.Stop() })
+	return released
 }
 
 func budgetReadNames(body []byte, subject string) bool {
@@ -728,6 +777,9 @@ func TestTheBudgetsFaultsBF14StoreUnansweredAtTheStop(t *testing.T) {
 	f.fault("refund_dropped", 0)
 }
 
+// BF14's 7th row: after the 5th row's answer, the same change is retried on a second replica once
+// the retry interval it was answered has passed, while the first replica's store, held from its
+// send, lands 2 seconds after it, before the retry: the key holds one charge.
 func TestTheBudgetsFaultsBF14RetryOnASecondReplica(t *testing.T) {
 	f := newBudgetFaultRig(t)
 	b := f.r.start("b", 1, replicaConfig{hooks: catchup.Hooks{BudgetClock: f.clock.now}})
@@ -735,34 +787,107 @@ func TestTheBudgetsFaultsBF14RetryOnASecondReplica(t *testing.T) {
 	body, text, charge := f.textPart()
 	before := budgetValue(t, f.r, f.c)
 	held := f.holdText(text, true)
+	f.sendAhead(text, 500*time.Millisecond)
 	answers := f.request(listenerwire.CatchupVerbUnfollow, body)
 	sent := testwait.Receive(t, "the text's held store", held.sent)
+	released := f.releaseAt(held, sent.Add(2*time.Second))
 	ends := testwait.Receive(t, "the change's request_time", held.ends)
 	got, answered := f.answerBy("the change held past its request_time", answers, ends.Add(time.Second))
 	if !answered {
-		held.release()
 		got = testwait.Receive(t, "the change held past its request_time", answers)
 	}
 	refusal := f.unavailable("the change held past its request_time", got)
-	retryAt := got.at.Add(time.Duration(refusal.RetryAfterMs) * time.Millisecond)
-	storeAnsweredBy := sent.Add(3 * time.Second)
-	if !retryAt.Before(storeAnsweredBy) {
-		held.release()
-		f.settled(f.a.service)
-	}
 	if err := catchup.ServeContextEndpointsForTest(testnats.Context(t), b.service); err != nil {
 		t.Fatal(err)
 	}
 	catchup.StopContextEndpointsForTest(f.a.service)
+	retryAt := got.at.Add(time.Duration(refusal.RetryAfterMs) * time.Millisecond)
+	testwait.Span(t, max(0, time.Until(retryAt)), "a client retries once the retry interval of its answer has passed, which only real time measures")
+	retried := time.Now()
 	again := testwait.Receive(t, "the retry's answer", f.request(listenerwire.CatchupVerbUnfollow, body))
-	held.release()
 	if _, err := native.DecodeContextPartAnswer(again.body); again.err != nil || err != nil {
 		t.Fatalf("the retry on the second replica was answered %q (%v, %v)", again.body, again.err, err)
 	}
+	if at := testwait.Receive(t, "the held store's release", released); !got.at.Before(at) {
+		t.Errorf("the change held past its request_time answered at %s, not before its store's release at %s, 2s after its send", got.at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
 	f.settled(f.a.service)
 	f.settled(b.service)
+	if msg, stored := collectionKey(t, f.r, strings.TrimPrefix(text, "$KV."+native.ContextRecordsBucket+".")); !stored || !msg.Time.Before(retried) {
+		t.Errorf("the text's key holds its last message (%t) from %s, want the first replica's store landed before the retry at %s", stored, msg.Time.Format(time.RFC3339Nano), retried.Format(time.RFC3339Nano))
+	}
 	if got := budgetValue(t, f.r, f.c).Balance; got != before.Balance-charge {
 		t.Errorf("balance = %d, want %d: one charge for the key", got, before.Balance-charge)
 	}
 	f.fault("refunded", 0)
+}
+
+// A store its change scheduled before its request_time sends nothing when it reaches its dispatch
+// after that request_time (R7: a change "sends no write on the head subject after its
+// request_time"): the seam holds a text's charged store before the replica hands it to its
+// connection, past the change's request_time of two seconds, and releases it once the change has
+// answered unavailable. No connection of the replica publishes the store, the text's key holds no
+// value, and the store's charge is refunded, counted refunded and not store_unanswered.
+func TestTheBudgetsFaultsBF14StoreDispatchedAfterRequestTimeSendsNothing(t *testing.T) {
+	f := newBudgetFaultRig(t)
+	body, text, _ := f.textPart()
+	before := budgetValue(t, f.r, f.c)
+	catchup.SetRequestTimeForTest(f.a.service, 2*time.Second)
+	scheduled := make(chan struct{})
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	var first atomic.Bool
+	f.arm(func(_ *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		if write.Subject == text && first.CompareAndSwap(false, true) {
+			close(scheduled)
+			<-gate
+		}
+		return real()
+	}, nil)
+	answers := f.request(listenerwire.CatchupVerbUnfollow, body)
+	testwait.Receive(t, "the text's store held before its dispatch", scheduled)
+	f.unavailable("the change whose store waits for its dispatch", testwait.Receive(t, "the change's answer", answers))
+	release()
+	f.settled(f.a.service)
+	if n := f.a.count(t, text); n != 0 {
+		t.Errorf("the replica published the text's store %d times after its change answered, want none", n)
+	}
+	if msg, held := collectionKey(t, f.r, strings.TrimPrefix(text, "$KV."+native.ContextRecordsBucket+".")); held {
+		t.Errorf("the text's key holds the message %d, stored after its change answered, want none", msg.Sequence)
+	}
+	if got := budgetValue(t, f.r, f.c).Balance; got != before.Balance {
+		t.Errorf("balance = %d, want %d: the unsent store's charge refunded", got, before.Balance)
+	}
+	f.fault("refunded", 1)
+	f.fault("store_unanswered", 0)
+	f.fault("refund_dropped", 0)
+}
+
+// A store that settles after its change answered starts its refund with the time of that answer,
+// so refund_late counts by the time since the answer alone (R7): with request_time at one second,
+// the pinned proxy holds the text's charged store, sent, so it settles unanswered at its 3-second
+// bound, about two seconds after the change answered unavailable, and the refund it starts lands
+// more than a second after that answer. refund_late counts it beside store_unanswered, and the
+// balance is whole again.
+func TestTheBudgetsFaultsBF14RefundOfAStoreSettledAfterTheAnswerCountsFromTheAnswer(t *testing.T) {
+	f := newBudgetFaultRig(t)
+	body, text, _ := f.textPart()
+	before := budgetValue(t, f.r, f.c)
+	catchup.SetRequestTimeForTest(f.a.service, time.Second)
+	withheld := f.a.pinned.Withhold(text, "")
+	t.Cleanup(withheld.Drop)
+	answers := f.request(listenerwire.CatchupVerbUnfollow, body)
+	testwait.Receive(t, "the text's store at the pinned proxy", withheld.Held())
+	f.unavailable("the change whose store is held", testwait.Receive(t, "the change's answer", answers))
+	testwait.Until(t, "the unanswered store's refund", func() (int64, bool) {
+		n := counter(t, f.a.service, `envoy_catchup_budget_faults_total{kind="refunded"}`)
+		return n, n == 1
+	})
+	f.settled(f.a.service)
+	f.fault("store_unanswered", 1)
+	f.fault("refund_late", 1)
+	if got := budgetValue(t, f.r, f.c).Balance; got != before.Balance {
+		t.Errorf("balance = %d, want %d: the unanswered store's charge refunded", got, before.Balance)
+	}
 }

@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  Catch-up's context changes keep R7's rules for their stores, charges and answers. A charged
+  store of a topic text, an authority part or a staged part, and a text's batch with its index
+  keys, is checked against its change's `request_time` and stop as it is handed to the
+  connection, so one that reaches that point after the change answered is not sent and its charge
+  is refunded; `bus.Client.PublishBatchSentWithin` checks its sending context on the goroutine that
+  sends each message. A refund of a store that settles after its change answered counts
+  `refund_late` from that answer. A part request that names a topic twice stores it and is charged
+  for it once, and its answer still counts every item. Step 2 charges each index key it stores
+  where the key held no value, so a registration at a spent byte budget answers `unavailable`
+  under `context_rate` rather than creating index keys free. A registration over its balance
+  charges and stores its topics in the order its request names them. A registration that would
+  accept more than 256 topics answers `too_many_topics` at once rather than `unavailable` after
+  its `request_time`. A registration manifest equal to the registration in force answers
+  `authority_mismatch` or `authority_missing` where its staged parts do not hash to the context. A
+  retry of a registration whose own record has left the stream, while its confirmation stays, is
+  found nowhere, so over a later registration it answers `registration_moved`. `texts` refuses
+  `bad_request` a head whose registration does not resolve, the classification's fourth row, even
+  where a commit of the last 72 hours names a registration that covers the digest, and holds its
+  context's admission until its answer is published. An acknowledged registration's wait for the
+  sync it writes counts under `envoy_context_landing_waits{path="step2"}`, not `collector`.
+  `envoy_catchup_transfer_latch_written_back_total` counts each write-back batch from that batch's
+  own answer, so a batch the server refuses counts nothing even when the read after it fails.
+time: 2026-12-25T09:00:00Z
+custom:
+    Issue: INFRA-8632

@@ -686,6 +686,9 @@ func (p *collectionPass) generationKey(ctx context.Context) error {
 		s.hooks.bucketWrites(ctx, subject)
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, kindGeneration, subject, expected); err != nil {
+			return 0, err
+		}
 		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, nil, expected)
 	})
 	if err != nil && !errors.Is(err, bus.ErrSubjectExists) {
@@ -1108,6 +1111,9 @@ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a 
 	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 	defer cancel()
 	write := bus.SubjectWrite{Subject: k.subject, Header: map[string][]string{contextHeadHeader: {headKey}}, Data: msg.Data}
+	if err := s.hooks.conditional(attempt, kindCollectStoreAgain, k.subject, msg.Sequence); err != nil {
+		return err
+	}
 	if _, err := conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, write, "", msg.Sequence); err != nil {
 		return err
 	}
@@ -1231,6 +1237,9 @@ func (p *collectionPass) storeIndexKey(ctx context.Context, conn *bus.Client, a 
 	}
 	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 	defer cancel()
+	if err := s.hooks.conditional(attempt, kindCollectStoreAgain, subject, h.revision); err != nil {
+		return fmt.Errorf("store the index key %s: %w", key, err)
+	}
 	if _, err := conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, value, headKey, h.revision); err != nil {
 		return fmt.Errorf("store the index key %s: %w", key, err)
 	}
@@ -1607,7 +1616,9 @@ func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k coll
 		err = p.c.s.beforeBucketSend(ctx, k.subject, false)
 		if err == nil {
 			attempt, cancel := context.WithTimeout(ctx, p.c.s.hooks.recordAttemptWait())
-			_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: p.c.markerHeader()}, "", k.revision)
+			if err = p.c.s.hooks.conditional(attempt, kindCollectDelete, k.subject, k.revision); err == nil {
+				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: p.c.markerHeader()}, "", k.revision)
+			}
 			cancel()
 		}
 		unlock()
@@ -1818,12 +1829,12 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 // the head key, all at the leader, and writes the marker conditional on the collection record's
 // revision R alone, only when no key holds a value and the head key still holds that record at R. A
 // write of any other key between those reads and the marker refuses nothing. A key that holds a
-// value or a moved head keeps the head key for a later pass. A refused marker starts again from new
-// reads, never from the earlier ones; an unacknowledged one is resolved by reading the head key.
-// Once the head key holds a marker, the session's read-fence key and slot record go where no other
-// head of the session holds a value (deleteSessionKeys). A full bucket's refusal of the entry's
-// removal or of the marker is returned, not waited out: the head keeps its collection record, so
-// the next pass deletes it.
+// value or a moved head keeps the head key for a later pass, and so does a refused removal of the
+// context's slot entry. A refused marker starts again from new reads, never from the earlier ones;
+// an unacknowledged one is resolved by reading the head key. Once the head key holds a marker, the
+// session's read-fence key and slot record go where no other head of the session holds a value
+// (deleteSessionKeys). A full bucket's refusal of the entry's removal or of the marker is returned,
+// not waited out: the head keeps its collection record, so the next pass deletes it.
 func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	s := p.c.s
 	a.state = collectionDone
@@ -1852,8 +1863,13 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 			return err
 		}
 		if h.value != nil && h.value.Status == listenerwire.CatchupStatusRetired {
-			if err := p.removeSlotEntry(ctx, conn, a); err != nil {
+			gone, err := p.removeSlotEntry(ctx, conn, a)
+			if err != nil {
 				return err
+			}
+			if !gone {
+				a.state = collectionLeft
+				return nil
 			}
 		}
 		if p.c.collectorDeletes != nil {
@@ -1863,7 +1879,9 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 		err = s.beforeBucketSend(ctx, key, false)
 		if err == nil {
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
-			_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
+			if err = s.hooks.conditional(attempt, kindHeadDelete, key, a.recorded.revision); err == nil {
+				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
+			}
 			cancel()
 		}
 		switch {
@@ -1888,10 +1906,12 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 }
 
 // deleteSessionKeys deletes session sid's read-fence key (native.ContextReadFenceKey) and slot
-// record (native.ContextSlotKey) once the session holds no head: it lists the session's head keys
-// at the leader and reads each one's last message, and only while none holds a value or a creation
-// record does it read each of the two keys and delete it, conditional on its revision (deleteKey).
-// A listed head key whose read answers "no message" keeps both, since the read proves no absence.
+// record (native.ContextSlotKey) once the session holds no head: it reads each of the two keys,
+// then lists the session's head keys at the leader and reads each one's last message, and only
+// while none holds a value or a creation record does it write each key, conditional on the
+// revision it read before that listing (deleteKey). A registration commits its head in the slot
+// record's batch, so one that commits after those reads refuses the slot record's write. A listed
+// head key whose read answers "no message" keeps both, since the read proves no absence.
 func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client, sid string) error {
 	fence, err := native.ContextReadFenceKey(sid)
 	if err != nil {
@@ -1900,6 +1920,20 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 	slot, err := native.ContextSlotKey(sid)
 	if err != nil {
 		return err
+	}
+	type sessionKey struct {
+		key string
+		msg bus.SubjectMessage
+	}
+	var found []sessionKey
+	for _, key := range []string{fence, slot} {
+		msg, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, keyPrefix()+key, ReadMissKey)
+		if err != nil {
+			return err
+		}
+		if read == keyFound {
+			found = append(found, sessionKey{key: key, msg: msg})
+		}
 	}
 	heads, err := conn.StreamStatus(ctx, contextRecordsStream, keyPrefix()+native.ContextHeadKeyToken+"."+sid+".*")
 	if err != nil {
@@ -1917,17 +1951,9 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 			return nil
 		}
 	}
-	for _, key := range []string{fence, slot} {
-		subject := keyPrefix() + key
-		msg, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
-		if err != nil {
-			return err
-		}
-		if read != keyFound {
-			continue
-		}
-		if key == slot {
-			slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](msg.Data)
+	for _, k := range found {
+		if k.key == slot {
+			slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](k.msg.Data)
 			if err != nil {
 				return err
 			}
@@ -1938,8 +1964,13 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 					return err
 				}
 				attempt, cancel := context.WithTimeout(ctx, p.c.s.hooks.recordAttemptWait())
-				_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, slot, body, msg.Sequence)
+				if err = p.c.s.hooks.conditional(attempt, kindSlotWrite, keyPrefix()+slot, k.msg.Sequence); err == nil {
+					_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, slot, body, k.msg.Sequence)
+				}
 				cancel()
+				if errors.Is(err, bus.ErrWrongLastSequence) {
+					return nil
+				}
 				if err != nil {
 					return err
 				}
@@ -1952,14 +1983,14 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 				}
 			}
 		}
-		gone, err := p.deleteKey(ctx, conn, collectedKey{key: key, subject: subject, revision: msg.Sequence})
+		gone, err := p.deleteKey(ctx, conn, collectedKey{key: k.key, subject: keyPrefix() + k.key, revision: k.msg.Sequence})
 		if err != nil {
 			return err
 		}
 		if !gone {
 			return nil
 		}
-		if key == slot {
+		if k.key == slot {
 			p.c.s.collections.mu.Lock()
 			delete(p.c.s.collections.latches, sid)
 			p.c.s.collections.mu.Unlock()
@@ -1968,54 +1999,59 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 	return nil
 }
 
-func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, a *collection) error {
+// removeSlotEntry removes a's entry from its session's slot record, conditional on the revision it
+// read, and reports whether the record lists a no more: false where the stream refused the removal.
+// An unacknowledged removal is resolved by reading the record again.
+func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, a *collection) (bool, error) {
 	s := p.c.s
 	key, err := native.ContextSlotKey(a.sid)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		slots, revision, err := s.readSlots(ctx, conn, a.sid)
 		if err != nil {
-			return err
+			return false, err
 		}
 		h, err := s.readHead(ctx, conn, a.sid, a.cid)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if h.revision != a.recorded.revision {
-			return errHeadMoved
+			return false, errHeadMoved
 		}
 		index := slices.IndexFunc(slots.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == a.cid })
 		if index < 0 {
-			return nil
+			return true, nil
 		}
 		entry := slots.Slots[index]
 		if h.value == nil || h.value.Status != listenerwire.CatchupStatusRetired ||
 			h.value.Registration.ID != entry.Change && registrationRevision(h) <= revision {
-			return errHeadMoved
+			return false, errHeadMoved
 		}
 		slots.Slots = slices.Delete(slots.Slots, index, index+1)
 		body, err := listenerwire.EncodeCatchup(slots)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if p.c.slotWriting != nil {
 			p.c.slotWriting(ctx, keyPrefix()+key)
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
-		_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, revision)
+		if err = s.hooks.conditional(attempt, kindSlotWrite, keyPrefix()+key, revision); err == nil {
+			_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, revision)
+		}
 		cancel()
 		switch {
 		case err == nil:
-			return nil
-		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrUnacknowledged):
-			continue
-		default:
-			return err
+			return true, nil
+		case errors.Is(err, bus.ErrWrongLastSequence):
+			return false, nil
+		case !errors.Is(err, bus.ErrUnacknowledged):
+			return false, err
 		}
 	}
 }
@@ -2123,7 +2159,10 @@ func (c collector) writeCreation(ctx context.Context, conn *bus.Client, h head, 
 	}
 	attempt, cancel := context.WithTimeout(ctx, c.s.hooks.recordAttemptWait())
 	defer cancel()
-	revision, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
+	var revision uint64
+	if err = c.s.hooks.conditional(attempt, kindHeadCollection, keyPrefix()+key, h.revision); err == nil {
+		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
+	}
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		return 0, errHeadMoved
 	}

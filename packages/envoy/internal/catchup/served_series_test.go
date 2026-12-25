@@ -17,6 +17,9 @@ import (
 
 var updateServedSeries = flag.Bool("update", false, "write testdata/served-series.txt from the service's /metrics")
 
+// The service's /metrics serves the # TYPE line of each series of testdata/served-series.txt and
+// of no other, and from its start each sample of a counter or a histogram that the list holds and
+// no other, each at 0: a rule on a counter's increase sees no rise at a first sample of 1.
 func TestTheServiceServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	token := filepath.Join(t.TempDir(), "token")
@@ -42,8 +45,14 @@ func TestTheServiceServesEverySeriesOfItsList(t *testing.T) {
 		t.Fatalf("/metrics answered %d: %s", recorder.Code, recorder.Body.String())
 	}
 	var served []string
+	counted := false
 	for line := range strings.Lines(recorder.Body.String()) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
+		line = strings.TrimSpace(line)
+		switch fields := strings.Fields(line); {
+		case len(fields) == 4 && fields[0] == "#" && fields[1] == "TYPE":
+			served = append(served, line)
+			counted = fields[3] == "counter" || fields[3] == "histogram"
+		case counted && line != "" && !strings.HasPrefix(line, "#"):
 			served = append(served, line)
 		}
 	}
