@@ -94,6 +94,7 @@ go_test(
         "pull_live_test.go",
         "readers_live_test.go",
         "readers_restore_live_test.go",
+        "refresh_retry_live_test.go",
         "renewal_drop_live_test.go",
         "request_wait_live_test.go",
         "restore_live_test.go",

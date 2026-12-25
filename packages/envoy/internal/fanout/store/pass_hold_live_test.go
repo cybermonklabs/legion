@@ -296,16 +296,19 @@ func TestAPassDiscardedUnderAHoldIsFollowedByAStoredPassOneIntervalLater(t *test
 // it discards its pass with the owner running, as the re-read before it does where it finds the
 // connection down, and the next pass is stored in both streams once the connection is back. The
 // connection drops between pass 2's re-read before its copy (readNamesAfterHold), which finds it
-// connected and unheld, and the copy's send: a checkpoint whose commit the proxy holds keeps the
-// owner's lock, on a context the test ends, and the copy waits for that lock in fencedWrite, past
-// its re-read. The proxy cuts the connection, the test ends the checkpoint's context, and the copy
-// goes on to a connection nats.go is reconnecting, with no reconnect buffer.
+// connected and unheld, and the copy's send: a fence refresh whose read of the control fence the
+// proxy holds keeps the owner's fence lock, and the copy waits for that lock in fencedWrite, past
+// its re-read. The proxy cuts the connection; the refresh's read, with no answer, has the refresh
+// let its locks go and wait a retry interval on the owner's clock, and the copy goes on to a
+// connection nats.go is reconnecting, with no reconnect buffer. Once the connection is back the
+// refresh reads the fence again and ends.
 func TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunning(t *testing.T) {
 	w := startWorld(t)
 	cipher := startCipher(t, "P01")
 	cipher.dispatch.answer("P01", "acme/pub")
+	fake := clocktest.New(time.Now())
 	cfg := config(0, holderA)
-	cfg.Clock = clocktest.New(time.Now())
+	cfg.Clock = fake
 	// A deployment's storage connection keeps no reconnect buffer (bus.Connect), so nats.go refuses
 	// a send made while it reconnects rather than sending it once it is back.
 	conn, proxy := w.rig.ConnectFanout(t, 0, append(reconnecting(), natsgo.ReconnectBufSize(-1))...)
@@ -316,25 +319,17 @@ func TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunn
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
 	pass(t, a)
 
-	source := w.operatorSource(t, 0)
-	if err := owner.Advance(testnats.Context(t), w.checkpointAt(t, source), nil); err != nil {
-		t.Fatalf("the owner's progress through %d: %v", source, err)
-	}
-	withheld := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit")
-	// The commit waits for its answer as long as its context runs (commitBatch), so the checkpoint
-	// holds the owner's lock until the test ends that context.
-	commitCtx, endCommit := context.WithCancel(testnats.Context(t))
-	defer endCommit()
-	committed := make(chan error, 1)
-	go func() { committed <- owner.Checkpoint(commitCtx) }()
-	requireHeldBefore(t, "the checkpoint's commit, sent under the owner's lock", withheld.Held(), committed)
+	withheld := proxy.Withhold(fanouttest.MessageGet(topology.ControlStream), fanouttest.LastRead(store.ControlFenceSubject))
+	refreshed := make(chan error, 1)
+	go func() { refreshed <- owner.RefreshFences(noDeadline(t)) }()
+	requireHeldBefore(t, "the refresh's read of the control fence, under the owner's fence lock", withheld.Held(), refreshed)
 	ran, passing := make(chan error, 1), make(chan uint64, 1)
 	go func() {
 		passing <- goroutinetest.ID()
 		ran <- passUndeadlined(a)
 	}()
 	id := testwait.Receive(t, "pass 2 to start", passing)
-	testwait.UntilBeforeAnswer(t, "pass 2's copy past its re-read, waiting for the owner's lock", "pass 2", ran, func() (string, bool) {
+	testwait.UntilBeforeAnswer(t, "pass 2's copy past its re-read, waiting for the owner's fence lock", "pass 2", ran, func() (string, bool) {
 		trace, _ := goroutinetest.Trace(id)
 		return trace, strings.Contains(trace, "store.(*AuthorityWriter).writeCopy(") && strings.Contains(trace, "store.(*Owner).fencedWrite(")
 	})
@@ -344,10 +339,8 @@ func TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunn
 		status := conn.Status()
 		return status, status != natsgo.CONNECTED
 	})
-	// Let go after the cut, the commit held still is dropped with its connection.
+	// Let go after the cut, the read held still is dropped with its connection.
 	withheld.Release()
-	endCommit()
-	testwait.Receive(t, "the checkpoint to end", committed)
 	err = testwait.Receive(t, "pass 2 to end", ran)
 	if !errors.Is(err, bus.ErrReconnecting) || owner.Err() != nil {
 		t.Fatalf("pass 2 = %v, owner's stop %v; want it discarded, its copy refused while the connection reconnects (bus.ErrReconnecting), with the owner running", err, owner.Err())
@@ -357,6 +350,10 @@ func TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunn
 	testwait.Until(t, "the storage connection to come back", func() (uint64, bool) {
 		return conn.Stats().Reconnects, conn.Stats().Reconnects > reconnects && conn.IsConnected()
 	})
+	fake.Set(awaitRefreshWait(t, fake, refreshed))
+	if err := testwait.Receive(t, "the refresh", refreshed); err != nil || owner.Err() != nil {
+		t.Fatalf("the refresh whose read got no answer = %v, owner's stop %v; want it done once the connection is back, with the owner running", err, owner.Err())
+	}
 	lead := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
 	if copies, passes := len(lead.Control.Passes()), len(lead.Notifications.Passes()); copies != 1 || passes != 1 {
 		t.Fatalf("after pass 2 %s holds %d copies and %s %d passes; want pass 1 alone in each", topology.ControlStream, copies, bus.Stream, passes)

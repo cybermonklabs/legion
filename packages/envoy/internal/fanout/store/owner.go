@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -195,6 +196,10 @@ func (o *Owner) CopyFence() Fence {
 func (o *Owner) MailboxFence() Fence {
 	o.fences.RLock()
 	defer o.fences.RUnlock()
+	return o.mailboxFenceLocked()
+}
+
+func (o *Owner) mailboxFenceLocked() Fence {
 	f := mailboxFenceOf(o.cfg.Partition)
 	f.Seq = o.record.MailboxFenceSeq
 	return f
@@ -599,11 +604,16 @@ func (r *recent) add(now time.Time, span time.Duration, n int) {
 // and stops the owner restored (ErrRestored) where it does not, as after a restore of ENVOY_CONTROL
 // from before that version, writing no fence. A store its stream refuses for room waits and is
 // made again (installLocked), and the owner goes on writing under the versions it holds meanwhile.
-// Any other write it cannot make stops the owner (ErrFenceWriteFailed); a fence that holds a
-// higher term's version, or an owner key that moved, stops it superseded; and ENVOY_MAILBOXES
-// under another identity than the owner's (Owner.mailboxes), which a delete of a mailbox-fence
-// version reads first, stops it restored (ErrRestored). While the replica's clock skew holds its
-// writes (ClockSkew.Held) it writes nothing and stops nothing, and answers the hold.
+// A fence store or read whose outcome is unknown, one with no answer, one nats.go refused while it
+// reconnects or lost with its connection, or one no stream answered, is no refusal (R8): the owner
+// lets its writes go, waits a retry interval and reads the fence at its leader, then goes on where
+// it holds the owner's new version, stores again under the same condition where it holds the
+// version the owner held, and stops superseded where it holds another holder's; only the owner's
+// stop or ctx ends that wait. Any other write it cannot make stops the owner (ErrFenceWriteFailed);
+// a fence that holds a higher term's version, or an owner key that moved, stops it superseded; and
+// ENVOY_MAILBOXES under another identity than the owner's (Owner.mailboxes), which a delete of a
+// mailbox-fence version reads first, stops it restored (ErrRestored). While the replica's clock
+// skew holds its writes (ClockSkew.Held) it writes nothing and stops nothing, and answers the hold.
 func (o *Owner) RefreshFences(ctx context.Context) error {
 	o.cleanupMu.Lock()
 	defer o.cleanupMu.Unlock()
@@ -630,8 +640,11 @@ func (o *Owner) refreshStores(ctx context.Context) error {
 		return o.stop(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
 	}
 	if f := o.controlFenceLocked(); f.Subject != "" {
-		current, err := currentVersion(ctx, o.h.client, f)
+		current, err := o.readFenceLocked(ctx, f)
 		if err != nil {
+			if stop := o.stopped.Load(); stop != nil {
+				return stop
+			}
 			return o.stop(ErrFenceWriteFailed, fmt.Errorf("read %s before its refresh: %w", f.Subject, err))
 		}
 		if current == nil || current.seq != f.Seq || current.fence.Term != o.term || current.fence.Holder != o.cfg.Holder {
@@ -644,9 +657,9 @@ func (o *Owner) refreshStores(ctx context.Context) error {
 		f   Fence
 		set func(record *listenerwire.FanoutOwner, seq uint64)
 	}{
-		{copyFenceOf(o.cfg.Partition), func(record *listenerwire.FanoutOwner, seq uint64) { record.CopyFenceSeq = seq }},
-		{mailboxFenceOf(o.cfg.Partition), func(record *listenerwire.FanoutOwner, seq uint64) { record.MailboxFenceSeq = seq }},
-		{controlFenceOf(o.cfg.Partition), func(record *listenerwire.FanoutOwner, seq uint64) { record.ControlFenceSeq = &seq }},
+		{o.copyFenceLocked(), func(record *listenerwire.FanoutOwner, seq uint64) { record.CopyFenceSeq = seq }},
+		{o.mailboxFenceLocked(), func(record *listenerwire.FanoutOwner, seq uint64) { record.MailboxFenceSeq = seq }},
+		{o.controlFenceLocked(), func(record *listenerwire.FanoutOwner, seq uint64) { record.ControlFenceSeq = &seq }},
 	} {
 		if fence.f.Subject == "" {
 			continue
@@ -700,6 +713,26 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
 	alerted := false
 	for {
 		seq, replaced, err := install(ctx, o.h, o.log, o.clock, f, o.mailboxIdentity(), version, budget)
+		if unknownOutcome(err) && ctx.Err() == nil {
+			o.log.Warn("a fence refresh's store drew no answer that decides it; the owner lets its writes go, reads the fence again after a retry interval and stores again only where the fence still holds its version",
+				"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "error", err)
+			if err := o.waitUnlocked(ctx); err != nil {
+				return 0, 0, err
+			}
+			current, err := o.readFenceLocked(ctx, f)
+			switch {
+			case err != nil:
+				return 0, 0, err
+			case current == nil || current.seq == f.Seq:
+				continue
+			case current.fence.Term == version.Term && current.fence.Holder == version.Holder:
+				if f.Stream == native.MailboxStream {
+					return current.seq, f.Seq, nil
+				}
+				return current.seq, 0, nil
+			}
+			return 0, 0, fmt.Errorf("%s holds %s's version of term %d at %d, not the owner's at %d: %w", f.Subject, current.fence.Holder, current.fence.Term, current.seq, f.Seq, ErrSuperseded)
+		}
 		room := refusedForRoom(err)
 		if !room && !errors.Is(err, ErrKeyUnavailable) {
 			return seq, replaced, err
@@ -740,11 +773,41 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
 		}
 		_, found, err := readLast(ctx, o.h, o.log, f.Stream, f.Subject, f.Subject)
 		switch {
-		case errors.Is(err, ErrKeyUnavailable):
+		case errors.Is(err, ErrKeyUnavailable), unknownOutcome(err) && ctx.Err() == nil:
 		case err != nil:
 			return 0, 0, err
 		case !found:
 			return 0, 0, o.stop(ErrFenceWriteFailed, fmt.Errorf("%s's version left %s by age while its refresh waited", f.Subject, f.Stream))
+		}
+	}
+}
+
+func unknownOutcome(err error) bool {
+	return timedOut(err) || storedNothing(err) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrNoResponders)
+}
+
+func (o *Owner) waitUnlocked(ctx context.Context) error {
+	o.fences.Unlock()
+	o.writes.Unlock()
+	slept := o.clock.Sleep(ctx, retryEvery)
+	o.writes.Lock()
+	o.fences.Lock()
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
+	}
+	return slept
+}
+
+func (o *Owner) readFenceLocked(ctx context.Context, f Fence) (*fenceVersion, error) {
+	for {
+		current, err := currentVersion(ctx, o.h.client, f)
+		if !unknownOutcome(err) || ctx.Err() != nil {
+			return current, err
+		}
+		o.log.Warn("a fence refresh's read of its fence drew no answer that decides it; the owner lets its writes go and reads it again after a retry interval",
+			"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "error", err)
+		if err := o.waitUnlocked(ctx); err != nil {
+			return nil, err
 		}
 	}
 }

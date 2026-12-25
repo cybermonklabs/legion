@@ -137,7 +137,10 @@
 // fails for any cause, its answer lost to a writer hold among them, and a control record the stream
 // answers as a wrong last sequence stop the owner only once a read of its condition, the owner key
 // or the copy fence, at its stream's leader finds another writer's record there
-// (ErrWriteUnavailable).
+// (ErrWriteUnavailable). A fence refresh's store or read whose outcome is unknown, with no answer,
+// lost with its connection or answered by no stream, is no refusal (R8) and stops nothing: the
+// refresh reads the fence again after a retry interval with its locks let go
+// (Owner.RefreshFences).
 //
 // # The expect-empty guard
 //

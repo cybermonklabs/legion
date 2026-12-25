@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A fan-out owner no longer stops when a fence refresh's store or read draws no answer that decides
+  it (no answer, a send refused while the connection reconnects, one lost with its connection, or
+  one no stream answers): that is no refusal of the fence. The refresh lets its writes go, waits a
+  retry interval, reads the fence at its leader, and goes on where its new version landed, stores
+  again where the fence still holds the version it held, and stops only where another holder's
+  version is there. Copies held behind the refresh go on meanwhile.
+time: 2026-12-25T13:08:00Z
+custom:
+  Issue: INFRA-8633
