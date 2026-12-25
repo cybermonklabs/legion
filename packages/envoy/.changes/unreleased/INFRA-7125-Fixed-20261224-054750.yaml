@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The airlock's proxy refuses a GitHub App REST call that its secret's kind or profile `allow` refuses with `403 REQUEST_NOT_ALLOWED` before it looks up the owner of any repository the call names, as it already did for GraphQL calls, so GitHub sees nothing of the call and no installation's rate budget is spent on it. Before, such a call was looked up first and could be refused with an account-binding code or `TOKEN_REVOKE_REFUSED`. `broker_airlock_github_calls_total` now also counts each repository owner lookup that GitHub answers, under the installation whose token the lookup carried and the profile of the call it was sent for; a lookup for a `GITHUB_READ` call follows the repeat rule of any `GITHUB_READ` `GET`. A lookup that the owner cache answers sends nothing and counts nothing.
+time: 2026-12-24T05:47:50Z
+custom:
+    Issue: INFRA-7125

@@ -123,8 +123,8 @@ The operate page's "The airlock's value cache" has the rules and how to observe 
 
 The proxy's conditional cache of GitHub API answers keys each entry by the grant, the token after the swap, the escaped path and the raw query, so two grants that hold the same token share no validator and no body.
 It stores no GraphQL answer.
-`broker_airlock_github_calls_total` on the metrics port counts each call the proxy forwards to the GitHub API host and GitHub answers, by `installation`, `profile` and `repeat`.
-A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a URL that a `GITHUB_READ` REST `GET` of the same grant, one GitHub answered, already sent from that pod in the same UTC hour.
+`broker_airlock_github_calls_total` on the metrics port counts each call the proxy forwards to the GitHub API host, and each repository owner lookup it sends there to forward one, once GitHub answers it, by `installation`, `profile` and `repeat`; a lookup counts under the profile of the call it was sent for.
+A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a URL that GitHub already answered a `GITHUB_READ` REST `GET` of the same grant for on that pod in the same UTC hour, the hour each answer arrived in.
 The operate page's "GitHub calls and repeats" has the rules.
 
 `envoy-broker` with no argument serves.
@@ -664,7 +664,8 @@ tests.
 `TestARevocationStopsEveryHolderWithinTenSeconds` revokes an access token and an airlock grant while a `ciphertoken.Verifier`, a batch renewer and the airlock admit them, each probed every 100 ms.
 It holds the verifier's and the renewer's answers, written before the token's revocation commits, on their way past the commit.
 It fails when a holder admits a revoked credential more than 10 s after the revocation was sent.
-It runs serially, since it holds a wall-clock bound.
+It runs serially, since it holds a wall-clock bound, and in a test target of its own, `//packages/envoy/cmd/cipherd:cipherd_holder_bound_test`, which `cipherd_test` skips it for: Go starts no parallel test of a binary until its serial tests have run, so in a shard of `cipherd_test` it would hold every parallel test past the waits a 60 s test binary allows.
+`TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds` runs in `//packages/envoy/cmd/cipherd:cipherd_websocket_bound_test` for the same reason.
 `TestEveryIndependentHolderHasARevocationRow` reads registered routes through `api.TokenAnswerRoutes` and fails when a route requiring token introspection has no holder in that test.
 The inventory inspects evaluated power masks, including variable and combined powers.
 `TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass` drives the compiled broker through each kind of credential it accepts: no credential, a missing proof, a service's token login, its launcher credential, a pod's session proof, Dispatch's listed account, an edge listener's token and a person signed in to the approval page.
