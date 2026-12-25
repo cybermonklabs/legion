@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -183,9 +184,8 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	}
 	var reached, routes atomic.Int64
 	t.Run("each route", func(t *testing.T) {
-		for _, route := range projectWriteRoutes() {
+		runRoute := func(route string) {
 			t.Run(route, func(t *testing.T) {
-				t.Parallel()
 				method, pattern, _ := strings.Cut(route, " ")
 				kind := sweepKind(pattern)
 				if kind == "" {
@@ -207,6 +207,17 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				routes.Add(1)
 			})
 		}
+		subjects := projectWriteRoutes()
+		const workers = 2
+		var running sync.WaitGroup
+		for first := range workers {
+			running.Go(func() {
+				for index := first; index < len(subjects); index += workers {
+					runRoute(subjects[index])
+				}
+			})
+		}
+		running.Wait()
 	})
 	t.Logf("the walk reached the project check of %d routes, at %d objects", routes.Load(), reached.Load())
 	if reached.Load() == 0 {
