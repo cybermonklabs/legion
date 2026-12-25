@@ -39,3 +39,5 @@
 - c-messages unit-test labels to run (LABELS_EXTRA of fullrun.sh): private-projects refresh, stream presence, session relays; labels from the PR body.
 
 # To verify at the next head: T9-T20 (comments 61d4a43b, a91435c1). Also at that head, from the report lines: zero readiness reads, floors (began/ended per start), KV_envoy_merge_state and KV_envoy_webhook_redelivery present before the first hub's Apply, SKIPs of reduced-grant runs and their reason.
+- Architect's rulings (10:51): T9-T17 and T19 stand (T17: use the uncapped interval). T18 needs no fix (accepted gap, INFRA-8494's architect in ad9fbf80); reopen only with a call shown held in that gap for longer. T20: a test that each of the two binaries logs its cap at start; no per-call-site period test (the reviewer reads those in the diff).
+- Controls to run for these at the next head: T10 (storeaudit binary exits 1 at start -> tagged applied/empty targets fail), T11 (no readiness reads -> fail), T12 (floor lines deleted -> fail), T9 (first hub's before-set lacks merge_state -> fail), T13 (violations reader blind -> fail), T15/T16 cap tests, T20 (logPeriodCap call deleted -> fail).
