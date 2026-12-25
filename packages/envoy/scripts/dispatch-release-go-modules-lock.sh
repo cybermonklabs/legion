@@ -54,13 +54,41 @@ for commit in "$@"; do
   done < "$work/files"
 done
 
+(cd "$work/trees" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 | xargs -0 -r cat) > "$work/sums-before-download"
+
+# shellcheck disable=SC2016 # the inner shell expands its own arguments
 env -i PATH=/usr/bin:/bin LC_ALL=C TMPDIR="$work/tmp" ${GOCACHE:+GOCACHE="$GOCACHE"} \
-  bash "$root/bazel/go/module-proxy.sh" "$go" "$root/bazel/tools/go-module-pinned.sh" "$work/trees" "$work/goproxy" \
-  dispatch-release-go-modules-lock releases
+  GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \
+  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path" \
+  bash -euo pipefail -c '
+    go=$1 trees=$2
+    for dir in "$trees"/*/; do
+      (
+        cd "$dir"
+        if [ -f go.work ]; then "$go" mod download; fi
+        "$go" list -m -f "{{.Dir}}" | while IFS= read -r mod; do
+          (cd "$mod" && GOWORK=off "$go" mod download)
+        done
+      )
+    done' dispatch-release-go-modules-lock "$go" "$work/trees"
+
+download=$work/cache/cache/download
+(cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
+if ! bash "$root/bazel/tools/go-module-pinned.sh" "$work/sums-before-download" "$work/zips" > "$work/unpinned"; then
+  [ -s "$work/unpinned" ] || {
+    echo "dispatch-release-go-modules-lock: go-module-pinned.sh failed and named no zip" >&2
+    exit 1
+  }
+  while IFS= read -r zip; do
+    rm -f -- "$download/$zip"
+  done < "$work/unpinned"
+  echo "dispatch-release-go-modules-lock: dropped $(wc -l < "$work/unpinned") zips of modules no release commit's sums pin" >&2
+fi
 
 {
   printf 'commit %s\n' "$@" | LC_ALL=C sort -u
-  (cd "$work/goproxy" && find . -type f \( -name '*.zip' -o -name '*.mod' \) -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) |
+  (cd "$download" && find . -path ./sumdb -prune -o -type f \( -name '*.zip' -o -name '*.mod' \) -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) |
     awk '{ sub("^[.]/", "", $2); print "file " $1 " " $2 }'
 } > "$work/body"
 {
