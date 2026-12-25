@@ -39,7 +39,7 @@ func (r *registeredInstance) get() string {
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch,
-	writerOpts ...cistore.WriterOption) (*cireconcile.Reconciler, error) {
+	recordClock clock.Clock) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -53,7 +53,10 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if app.ID > 0 {
 		windowApp = strconv.FormatInt(app.ID, 10)
 	}
-	opts := append([]cistore.WriterOption{cistore.WithWriterMergeApps(windowApp, strconv.FormatInt(mergewindow.MergeBotApp, 10))}, writerOpts...)
+	opts := []cistore.WriterOption{
+		cistore.WithWriterMergeApps(windowApp, strconv.FormatInt(mergewindow.MergeBotApp, 10)),
+		cistore.WithWriterClock(recordClock),
+	}
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
