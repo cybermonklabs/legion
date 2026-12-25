@@ -954,7 +954,7 @@ describe("with no /proc and a ps that never answers, a SIGTERM to a standby the 
       "ps-standby-early",
       `if [ "$4" = ${owner.pid} ]; then ${recordsCall(pids)}; fi\n` +
         `while [ -e ${shellWord(ownerAsked)} ] && [ ! -e ${shellWord(signalled)} ]; do sleep 0.01; done\n` +
-        `if [ "$4" != ${process.pid} ]; then echo "Sun Nov 22 22:00:00 2026"; exit; fi\n` +
+        `if [ "$4" != ${process.pid} ]; then exit; fi\n` +
         ANSWERS,
     )
     const standbyReads =
