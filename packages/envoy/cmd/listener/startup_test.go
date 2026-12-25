@@ -759,7 +759,7 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	env := []string{"NATS_NKEY_SEED=" + seed}
 	listenertest.Provision(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
-	listener := startListenerProcessAsIs(t, shortGrantHeldRequestWaitListenerBinary(t), grant.URL, "test-machine", env...)
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
