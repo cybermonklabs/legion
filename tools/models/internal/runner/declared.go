@@ -158,11 +158,18 @@ func (s *session) bindLibrary(m manifest.Model, l verdict.LakeLibrary) error {
 		return errors.New("the Lean build verdict's inputs do not give its inputs sha256")
 	case !verdict.Known(l.Build.Status):
 		return fmt.Errorf("the Lean build verdict holds the build status %q, which is no verdict status", l.Build.Status)
+	case l.Build.Status != verdict.Pass:
+		return fmt.Errorf("the Lean build verdict's whole build is %s, so no theorem row of it decides anything: %s", l.Build.Status, manifest.OneLine(l.Build.Detail))
 	}
+	rows := map[string]bool{}
 	for _, t := range l.Theorems {
 		if !verdict.Known(t.Build.Status) || !verdict.Known(t.Axioms.Status) {
 			return fmt.Errorf("the Lean build verdict holds the statuses %q and %q of %s, which are no build and axioms verdict statuses", t.Build.Status, t.Axioms.Status, t.Theorem)
 		}
+		if rows[t.Theorem] {
+			return fmt.Errorf("the Lean build verdict holds more than one row of %s, so it does not say which result is that theorem's", t.Theorem)
+		}
+		rows[t.Theorem] = true
 	}
 	expected, err := s.leanSources(m)
 	if err != nil {
