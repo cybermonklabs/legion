@@ -299,7 +299,7 @@ async function server(root: string, label: string, env: Env, args: string[], mar
   });
   append("launches.jsonl", { label, argv, pid: child.pid, codexHome: env.CODEX_HOME });
   async function close() {
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode === null) child.kill(managedDir ? "SIGQUIT" : "SIGTERM");
     await child.exited;
   }
   try {
