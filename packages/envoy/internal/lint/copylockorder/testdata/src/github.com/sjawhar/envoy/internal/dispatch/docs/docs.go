@@ -98,3 +98,12 @@ func (s *Service) restoreDecidedWording() error {
 	}
 	return markSettlementPending()
 }
+
+type settlement struct{}
+
+func (st *settlement) run() error {
+	if err := lockProjectCopies(); err != nil {
+		return err
+	}
+	return markSettlementPending()
+}

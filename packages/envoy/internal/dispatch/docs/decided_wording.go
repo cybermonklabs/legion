@@ -197,21 +197,29 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, wording restoredW
 	return owed, len(copies), nil
 }
 
-func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string]model.Ask) ([]model.Ask, error) {
+func planDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string]model.Ask) ([]restoredWording, error) {
 	var decided []string
-	blocks := map[string]string{}
-	for blockID, ask := range rows {
+	for _, ask := range rows {
 		if ask.State != "open" {
 			decided = append(decided, ask.ID)
-			blocks[ask.ID] = blockID
 		}
 	}
 	if len(decided) == 0 {
 		return nil, nil
 	}
-	restored, err := s.restoreWordings(ctx, tx, decided)
-	if err != nil {
+	return planRestoredWordings(ctx, tx, decided)
+}
+
+func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string]model.Ask, restored []restoredWording) ([]model.Ask, error) {
+	if len(restored) == 0 {
+		return nil, nil
+	}
+	if err := s.writeRestoredWordings(ctx, tx, restored); err != nil {
 		return nil, err
+	}
+	blocks := make(map[string]string, len(rows))
+	for blockID, ask := range rows {
+		blocks[ask.ID] = blockID
 	}
 	asks := make([]model.Ask, 0, len(restored))
 	for _, wording := range restored {
@@ -232,6 +240,14 @@ func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx,
 }
 
 func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) ([]restoredWording, error) {
+	restored, err := planRestoredWordings(ctx, tx, ids)
+	if err != nil || len(restored) == 0 {
+		return nil, err
+	}
+	return restored, s.writeRestoredWordings(ctx, tx, restored)
+}
+
+func planRestoredWordings(ctx context.Context, tx pgx.Tx, ids []string) ([]restoredWording, error) {
 	rows, err := tx.Query(ctx, decidedWordingPlan, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the decided asks' wordings to restore: %w", err)
@@ -261,12 +277,13 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 	if err != nil {
 		return nil, fmt.Errorf("read the decided asks' wordings to restore: %w", err)
 	}
-	if len(restored) == 0 {
-		return nil, nil
-	}
+	return restored, nil
+}
+
+func (s *Service) writeRestoredWordings(ctx context.Context, tx pgx.Tx, restored []restoredWording) error {
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	slices.SortFunc(restored, func(first, second restoredWording) int {
 		return cmp.Compare(first.ask, second.ask)
@@ -295,18 +312,18 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 		}
 		held, err := refs.AskBlockHeld(ctx, tx, ask)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		indexed := refs.AskIndexedText(ask, held)
 		reader := refs.NewReader(ctx, tx, wording.author, "ask", wording.ask, s.origins)
 		_, step, err := planAskReferences(ctx, tx, reader, ask, indexed)
 		if err != nil {
-			return nil, fmt.Errorf("index the restored question of ask %s: %w", wording.ask, err)
+			return fmt.Errorf("index the restored question of ask %s: %w", wording.ask, err)
 		}
 		steps = append(steps, step)
 		indexing, _, err := planAskPartIndex(ctx, tx, reader, ask, indexed, at)
 		if err != nil {
-			return nil, fmt.Errorf("index the parts of the restored ask %s: %w", wording.ask, err)
+			return fmt.Errorf("index the parts of the restored ask %s: %w", wording.ask, err)
 		}
 		indexing = indexing.SettlingForms()
 		steps = append(steps, func(b *store.WriteBatch) error {
@@ -314,7 +331,7 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 			return nil
 		})
 	}
-	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+	return write(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("restore decided asks' wordings", decidedWordingRestore, planned, answers).Query(func(rows pgx.Rows) error {
 			written, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			if err != nil {
@@ -332,10 +349,7 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 			}
 		}
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return restored, nil
+	})
 }
 
 func logRestoredWordings(logger *slog.Logger, restored []restoredWording) {

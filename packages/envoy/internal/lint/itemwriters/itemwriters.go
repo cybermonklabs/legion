@@ -154,8 +154,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
-		"restoreWordings": "the ask's owner lock, taken by the leased pass (restoreDecidedWording) " +
-			"or held by the document settlement (restoreDocumentDecidedWordings, lockArtifactOwner)",
+		"writeRestoredWordings": "the ask's owner lock, taken by the leased pass " +
+			"(restoreDecidedWording, restoreWordings) or held by the document settlement " +
+			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decision_restore.go": {
 		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +

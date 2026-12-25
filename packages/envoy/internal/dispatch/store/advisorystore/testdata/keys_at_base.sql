@@ -643,4 +643,12 @@ select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' ||
 \echo '# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_events.go:117)'
 select 'merge-window-readiness-check', 'exclusive', 'transaction', 'repo=' || :'repo' || ';sha=' || :'sha', * from fixture_advisory_locks;
 rollback;
+
+-- e2000570 internal/dispatch/docs/copied_asks.go:193, the try of a project's copied asks that a
+-- settlement makes while it holds the document's room
+begin;
+select pg_try_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null
+\echo '# captured at e2000570 (internal/dispatch/docs/copied_asks.go:193)'
+select 'project-copies', 'tried', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
 \endif

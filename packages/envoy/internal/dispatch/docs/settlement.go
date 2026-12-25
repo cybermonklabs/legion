@@ -32,7 +32,6 @@ type settleRunEnd int
 const (
 	settleRunEnded settleRunEnd = iota
 	settleRunCopyLockBusy
-	settleRunStampedAlone
 )
 
 type settlement struct {
@@ -67,7 +66,6 @@ type settlement struct {
 	snapshotCursor int64
 	published      []model.Event
 	copyLockFirst  bool
-	stampedAlone   bool
 }
 
 func (st *settlement) savedNothing(versioning bool) bool {
@@ -140,25 +138,17 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
-	stampsAlone := 0
-	for {
-		outcome, end := settle.run(parent)
-		switch end {
-		case settleRunCopyLockBusy:
-			settle = settle.again(true)
-		case settleRunStampedAlone:
-			stampsAlone++
-			settle = settle.again(stampsAlone > 1)
-		default:
-			return outcome
-		}
+	outcome, end := settle.run(parent)
+	if end == settleRunCopyLockBusy {
+		outcome, _ = settle.again().run(parent)
 	}
+	return outcome
 }
 
-func (st *settlement) again(copyLockFirst bool) *settlement {
+func (st *settlement) again() *settlement {
 	return &settlement{
 		service: st.service, room: st.room, state: st.state, doc: st.doc, generation: st.generation,
-		stoppedShort: st.stoppedShort, copyLockFirst: copyLockFirst,
+		stoppedShort: st.stoppedShort, copyLockFirst: true,
 	}
 }
 
@@ -202,10 +192,7 @@ func (st *settlement) run(parent context.Context) (settleOutcome, settleRunEnd) 
 	}
 	switch step, outcome := st.applyStamp(ctx); step {
 	case settleStampOnly:
-		committed, stamped := st.commitStamp(ctx)
-		if committed == settleOn && st.stampedAlone {
-			return stamped, settleRunStampedAlone
-		}
+		_, stamped := st.commitStamp(ctx)
 		return stamped, settleRunEnded
 	case settleDone:
 		return outcome, settleRunEnded
@@ -381,11 +368,6 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		}
 		return settleStampOnly, settleOutcome{}
 	}
-	if len(st.slots) > 0 && !st.copyLockFirst && st.owner.IssueKey == nil && st.owner.Project != "" {
-		s.unlockState(room, state)
-		st.stampedAlone = true
-		return settleStampOnly, settleOutcome{}
-	}
 	st.credit.askSources = state.askSources()
 	state.mu.Unlock()
 	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.carried); err != nil {
@@ -410,7 +392,7 @@ func (st *settlement) stampRead(ctx context.Context, read settlementRead, render
 func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, tx := st.service, st.room, st.tx
 	if err := st.ledger.storeRepair(ctx, tx, room, st.cursor, st.stamp); err != nil {
-		return settleDone, st.abandon(fmt.Errorf("store superseded document identity update: %w", err))
+		return settleDone, st.abandon(fmt.Errorf("store the document identity update alone: %w", err))
 	}
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
@@ -420,7 +402,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 		return settleDone, st.abandon(err)
 	}
 	if err := s.srv.BroadcastUpdate(ctx, room, identityUpdate); err != nil {
-		return settleDone, st.abandon(fmt.Errorf("broadcast superseded document identity update: %w", err))
+		return settleDone, st.abandon(fmt.Errorf("broadcast the document identity update alone: %w", err))
 	}
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
@@ -429,7 +411,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 		return settleDone, st.abandon(err)
 	}
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {
-		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit superseded document identity update: %w", err))
+		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit the document identity update alone: %w", err))
 	}
 	st.finishSlots()
 	return settleOn, settleOutcome{}
@@ -437,9 +419,10 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s := st.service
+	queued := len(st.ledger.queue)
 	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit, st.issueClosed)
-	if errors.Is(err, errCopyLockBusy) && len(st.slots) == 0 {
-		return settleCopyLockBusy, settleOutcome{}
+	if errors.Is(err, errCopyLockBusy) {
+		return st.copyLockBusy(ctx, queued)
 	}
 	if err != nil {
 		return settleDone, st.abandon(err)
@@ -462,6 +445,19 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 		s.afterSettleReconcile(st.room)
 	}
 	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) copyLockBusy(ctx context.Context, queued int) (settleStep, settleOutcome) {
+	switch {
+	case len(st.slots) == 0:
+		return settleCopyLockBusy, settleOutcome{}
+	case len(st.ledger.queue) != queued:
+		return settleDone, st.abandon(errCopyLockBusy)
+	}
+	if step, outcome := st.commitStamp(ctx); step != settleOn {
+		return settleDone, outcome
+	}
+	return settleCopyLockBusy, settleOutcome{}
 }
 
 func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutcome) {

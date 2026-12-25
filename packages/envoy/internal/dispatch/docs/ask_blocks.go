@@ -549,7 +549,16 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	restoredDecided, err := s.restoreDocumentDecidedWordings(ctx, tx, rows)
+	restoring, err := planDocumentDecidedWordings(ctx, tx, rows)
+	if err != nil {
+		return settlementReconciliation{}, err
+	}
+	if len(restoring) > 0 || retractsAnAsk(rows, blocks, invalidBlocks, issueClosed) {
+		if err := lockProjectCopies(ctx, tx, owner); err != nil {
+			return settlementReconciliation{}, err
+		}
+	}
+	restoredDecided, err := s.restoreDocumentDecidedWordings(ctx, tx, rows, restoring)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -821,6 +830,25 @@ func (s *Service) reconcileAskBlocks(
 		}
 	}
 	return reconciled, nil
+}
+
+func retractsAnAsk(rows map[string]model.Ask, blocks []askBlock, invalid []invalidAskBlock, issueClosed bool) bool {
+	if issueClosed {
+		return false
+	}
+	held := make(map[string]bool, len(blocks)+len(invalid))
+	for _, block := range blocks {
+		held[block.id] = true
+	}
+	for _, block := range invalid {
+		held[block.id] = true
+	}
+	for id, ask := range rows {
+		if ask.State == "open" && !held[id] {
+			return true
+		}
+	}
+	return false
 }
 
 type invalidAskBlock struct {
