@@ -473,10 +473,14 @@ func (l *logLines) unanswered(subject string) (string, bool) {
 	return "", false
 }
 
-// requireDropped waits until logs holds the refusal of each of drops, or until mark's replica has
-// sent, since mark, a request that taken reports as one that serving a request of drops would
-// send; then fails t unless every refusal is logged and the replica sent no such request. A
-// refusal never logged fails the wait at the test's bound.
+// dropWait bounds the wait for a replica's log of the requests it drops: it logs one as it receives
+// it, so a build that neither logs nor serves a request fails here and not at the binary's deadline.
+const dropWait = 10 * time.Second
+
+// requireDropped waits, at most dropWait, until logs holds the refusal of each of drops, or until
+// mark's replica has sent, since mark, a request that taken reports as one that serving a request of
+// drops would send; then fails t unless every refusal is logged and the replica sent no such
+// request.
 func requireDropped(t *testing.T, logs *logLines, mark replicaMark, taken func(subject string) bool, drops ...sent) {
 	t.Helper()
 	a := mark.p
@@ -493,9 +497,9 @@ func requireDropped(t *testing.T, logs *logLines, mark replicaMark, taken func(s
 		}
 		return missing, sentSince
 	}
-	testwait.Until(t, "each refusal to be logged, or a request to be served", func() (string, bool) {
+	testwait.Holds(dropWait, testwait.Poll, func() bool {
 		missing, sentSince := read()
-		return fmt.Sprintf("refusals not logged %v, requests sent %v", missing, sentSince), len(missing) == 0 || len(sentSince) > 0
+		return len(missing) == 0 || len(sentSince) > 0
 	})
 	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 		t.Fatalf("flush the replica's connections: %v", err)
