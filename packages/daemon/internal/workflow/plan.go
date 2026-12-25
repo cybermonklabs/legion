@@ -255,8 +255,11 @@ func (e *Engine) prepareRestated(ctx context.Context, tx pgx.Tx, stored *record.
 			continue
 		}
 		if slices.ContainsFunc(stored.Steps[task.ID], func(s record.PlanStep) bool { return isImplementer(s.Role) }) {
-			next.Tasks[i].Steps = slices.Insert(slices.Clone(task.Steps), plan.PreparationAt(task.Steps, samePlanStep)-1,
+			restored := slices.Insert(slices.Clone(task.Steps), plan.PreparationAt(task.Steps, samePlanStep)-1,
 				plan.Step{Role: string(claim.RoleImplementer)})
+			if slices.Equal(restored, record.NamedSteps(stored.Steps[task.ID])) {
+				next.Tasks[i].Steps = restored
+			}
 			continue
 		}
 		if row.State != record.TaskWaiting {

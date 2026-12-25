@@ -16,7 +16,17 @@
 -- preceding release already understands task_attestation_read.
 --
 -- begin;
--- insert into outbox select * from task_branch_rows_removed;
+-- do $$
+-- declare
+--   kept_columns text;
+-- begin
+--   select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into kept_columns
+--   from information_schema.columns
+--   where table_schema = current_schema() and table_name = 'outbox' and is_generated = 'NEVER'
+--     and not (is_identity = 'YES' and identity_generation = 'ALWAYS');
+--   execute format('insert into outbox (%s) select %s from task_branch_rows_removed', kept_columns, kept_columns);
+-- end;
+-- $$;
 -- drop table task_branch_rows_removed;
 -- drop index outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
