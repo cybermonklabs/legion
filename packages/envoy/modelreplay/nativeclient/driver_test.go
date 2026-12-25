@@ -815,6 +815,7 @@ func (r *replay) arrive(c string, q int) error {
 	}
 	// The model's full window discards every frame it held: whatever the machine still buffers,
 	// where its buffer had room, is beyond the model's list.
+	r.endStale(c)
 	v, _ := r.view(c)
 	r.dropped[c] = nil
 	r.extra[c] = slices.Clone(v.Live[min(r.staleLive[c], len(v.Live)):])
@@ -969,14 +970,19 @@ func (r *replay) sendFrame(c string, a *readAttempt, q int) error {
 	return r.input(r.sessions[sessionOf(c)], client.LiveMessage{Now: r.clock, Context: r.ids[c], Header: h, Data: body})
 }
 
-// noteViews takes what each context's view shows after a step: the frames of a replaced stream
-// the machine still buffers are gone once it holds the new identity or lost its connection, and a
-// completed read ends a voided watermark.
+// endStale ends c's count of a replaced stream's frames once the machine holds the new identity or
+// lost its connection, since it buffers none of them then.
+func (r *replay) endStale(c string) {
+	if v, ok := r.view(c); ok && (v.Held == streamName(r.post.sid) || !v.Subscribed) {
+		r.staleLive[c] = 0
+	}
+}
+
+// noteViews takes what each context's view shows after a step: a replaced stream's frames may be
+// gone (endStale), and a completed read ends a voided watermark.
 func (r *replay) noteViews() {
 	for _, c := range contexts {
-		if v, ok := r.view(c); ok && (v.Held == streamName(r.post.sid) || !v.Subscribed) {
-			r.staleLive[c] = 0
-		}
+		r.endStale(c)
 	}
 	if r.post.action == "readNext" {
 		c, err := r.post.pickedContext()
