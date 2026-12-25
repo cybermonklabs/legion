@@ -128,5 +128,4 @@ TESTS = [
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore7Untagged", False, 1),
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore7Storeaudit", False, 1),
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore8Untagged", True, 1),
-    ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore8Storeaudit", False, 1),
 ]

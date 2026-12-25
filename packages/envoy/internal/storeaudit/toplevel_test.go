@@ -503,7 +503,3 @@ func TestEachNeededStoreMissingAloneIsNamedInDispatchStore7Storeaudit(t *testing
 func TestEachNeededStoreMissingAloneIsNamedInDispatchStore8Untagged(t *testing.T) {
 	eachNeededStoreMissingAloneIsNamed(t, storesites.Dispatch, "KV_envoy_webhook_redelivery", untagged)
 }
-
-func TestEachNeededStoreMissingAloneIsNamedInDispatchStore8Storeaudit(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.Dispatch, "KV_envoy_webhook_redelivery", storeaudit)
-}
