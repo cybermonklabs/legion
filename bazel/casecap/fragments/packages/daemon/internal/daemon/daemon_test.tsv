@@ -1201,7 +1201,7 @@
 ["TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain"]	120
 ["TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened"]	120
 ["TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt"]	120
-["TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry"]	120
+["TestAFactsPassSendsAMissingRootArchitectTheWorkOfItsEntry"]	120
 ["TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository"]	120
 ["TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest"]	120
 ["TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones"]	120

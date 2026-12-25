@@ -58,7 +58,7 @@ func applyFactPass(t *testing.T, pool store.TxPool, issue, eventID string, handl
 	applyFact(t, pool, "catch-up", eventID, intake.CatchUpApplied{Issue: issue}, handlers...)
 }
 
-func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
+func TestAFactsPassStartsAMissingRoleBehindItsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)

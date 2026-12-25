@@ -20,8 +20,6 @@ Run one checks three stages:
    Entry 2's task then reaches the same tester connection and its completion is accepted.
    The driver rejects the obsolete delivery ID.
 
-Run two deletes a start row before any lane runs it.
-With no further project fact, the daemon's entry sweep sends that entry's task to the implementer's live connection.
 The final check reads the issue's `phaseEntry` and `givenEntry` from `GET /legion/v1/state`.
 
 ```sh
@@ -35,7 +33,7 @@ Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot r
 the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 The broker is the run's own: the `nats-server` `LEGION_E2E_NATS_BIN` names, or the `v2.15.4` that `packages/envoy` pins, which the script builds into a directory of its own, started with JetStream on a port the kernel picks for it (`-p -1`, read back from its log) and stopped on any exit.
-The proof itself waits out one paced launch, one outbox retry backoff and one entry sweep.
+The proof itself waits out one paced launch and one outbox retry backoff.
 The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `conflict-no-takeover.sh` and `child-adoption.sh` make too.
 
 | check | what it holds |
@@ -81,20 +79,12 @@ Both lock-held scenarios retain rollback cleanup on every exit.
 This checks completion attribution to a held task and the dropping of obsolete work.
 The separate [`behind-entry-fence.sh`](./behind-entry-fence.md) proof retains the already-served stale-head and backward-move refusal cases.
 
-The entry sweep's period is a Go constant with a test override the driver sets (`convergeEntrySweep`, two seconds), since the minute the shipped binary keeps (`entrySweepInterval`) would be most of the run;
-nothing else of the sweep is changed.
-
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `run1-the-testers-start-waits-for-the-launch-the-pace-holds` | the implementer taking and confirming its initial task over the worker stream, then completing at the first head while keeping that task's turn open, which hands testing to the tester and queues entry 1's task while the pace holds its launch | the same initial implementing delivery durably confirmed on the working claim, the tester's launch still waiting (`GET /legion/v1/state`'s `wakesWaiting`), no tester process started, its claim holding entry 1's task, and the state reading `phaseEntry` 1 and `givenEntry` 1 |
 | `run1-the-testers-backward-move-queues-the-implementing-entry` | the paced launch, the tester's registration and readiness, and its own turn's `POST /legion/v1/phase/backward` to `implementing` | no tester prompt over three seconds, entry 1's task held unsent, and the pending implementing task matching the entry and generation raised by the move, with the correct phase and reason; the state reads matching `phaseEntry` and `givenEntry`, and the start row is consumed before the lock |
 | `run1-the-held-entry-is-refused-and-dropped-unsent-before-entry-2-is-worked` | the issue-lane lock, the implementer's second push and completion, the tester's old-head completion, both turn ends under the lock, then release and entry 2's completion | `phaseEntry=2` and `givenEntry=1`, the original tester task unconfirmed and undelivered with `ServingGeneration=0`, exact `409 HANDOFF_STALE_ENTRY` naming both entries and heads, no tester verdict or handoff recorded, and the issue still in testing on entry 2; both obsolete tasks retire unsent before release; entry 2's task reaches the same connection, never with the old delivery ID, the state reads 2 and 2, and its completion moves the issue to reviewing |
-| `run2-a-start-row-deleted-before-any-lane-ran-it-loses-no-work` | the driver holding the advisory lock a lane takes before it claims a lifecycle row of the issue (`record.Postgres.ClaimRow`) and driving the reviewer's `POST /legion/v1/phase/backward` to `implementing` from its review task's turn, which raises the implementer's entry and writes that entry's start row; then deleting that row, letting the lock go, and nothing at all | the daemon's own entry sweep sending that entry's task, with the reviewer's reason behind its `Reason:` label, to the implementer's live connection, with no fact of the project arriving after the delete |
 | `the-state-carries-the-phase-entry-and-the-entry-the-role-was-given` | one `GET /legion/v1/state` | the issue carrying `phaseEntry` and `givenEntry`, the two numbers a reader tells a role holding its work from one the daemon has still to reach by |
-
-Run two drains unread implementer prompts while the issue-lane lock is held.
-The recovered task must name an `outbox:<id>` row above the deleted row and include the reviewer's reason.
-These controls reject an older prompt that could otherwise be mistaken for the sweep's delivery.
 
 What the proof stands in for lies outside the rule:
 the broker is a native `nats-server`, GitHub is `liveGitHub` (in `internal/daemon/live_issue_proof_test.go`), a REST stand-in for the one pull request the proof drives, which answers that pull request's state, head, base and `mergeable`, the last mergeable throughout, its reviews as none and any repository with `main` as its default branch, and serves no branch rule at all, Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which holds the handoff record each completion names and takes the reason each backward move posts, the two Apps' tokens are placeholders, and no agent runs:
