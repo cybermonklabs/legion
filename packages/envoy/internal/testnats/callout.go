@@ -235,9 +235,10 @@ func (l FileStoreLimit) startClusterWithCallout(t testing.TB, parent string, n i
 	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	system := newSystemUser(t)
-	cluster := l.startClusterAs(t, parent, n, calloutAuthorization(keys, append(slices.Clone(static), ready), []string{system.name}), system)
+	users := NewRouteProbeUsers(t)
+	cluster := l.startClusterAs(t, parent, n, calloutAuthorization(keys, append(slices.Clone(static), ready, users.Probe), []string{users.SystemName}), users.system)
 	cluster.readySeed = readySeed
+	cluster.probe = newRouteProbe(t, users.seed)
 	cluster.awaitInitial(t)
 	for _, server := range cluster.Servers {
 		began := observeBegin()
@@ -246,6 +247,45 @@ func (l FileStoreLimit) startClusterWithCallout(t testing.TB, parent string, n i
 			writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
 		}
 	}
+	return cluster
+}
+
+// RouteProbeUsers are the two users a cluster whose members run an auth callout lists beside its
+// own users, both skipping the callout, so that testnats can prove the cluster's routes
+// (routeProbe): Probe, a static user of $G, goes in the config's users and its auth_users, and the
+// system user, named SystemName in auth_users, is added to $SYS by the cluster's start.
+type RouteProbeUsers struct {
+	Probe      StaticUser
+	SystemName string
+	system     *systemUser
+	seed       string
+}
+
+func NewRouteProbeUsers(t testing.TB) RouteProbeUsers {
+	t.Helper()
+	seed, key := User(t)
+	system := newSystemUser(t)
+	return RouteProbeUsers{
+		Probe:      StaticUser{NKey: key, Publish: []string{routeProbeSubject + ">", "_INBOX.>"}, Subscribe: []string{routeProbeSubject + ">", "_INBOX.>"}},
+		SystemName: system.name,
+		system:     system,
+		seed:       seed,
+	}
+}
+
+// StartClusterConfigWithRouteProbe starts a cluster on a config that sets up an auth callout of its
+// own and lists users' Probe and SystemName as RouteProbeUsers says, and waits until it is ready, its
+// routes proven by routeProbe. seed is a user's the config admits, as which AwaitReady connects to
+// each member.
+func StartClusterConfigWithRouteProbe(t testing.TB, n int, config, seed string, users RouteProbeUsers) *Cluster {
+	t.Helper()
+	if seed == "" {
+		t.Fatal("a readiness user seed is required")
+	}
+	cluster := noFileStoreLimit.startClusterAs(t, "", n, config, users.system)
+	cluster.readySeed = seed
+	cluster.probe = newRouteProbe(t, users.seed)
+	cluster.awaitInitial(t)
 	return cluster
 }
 

@@ -345,6 +345,7 @@ type route struct {
 	Rid        uint64   `json:"rid"`
 	RemoteName string   `json:"remote_name"`
 	Account    string   `json:"account"`
+	RTT        string   `json:"rtt"`
 	Subjects   []string `json:"subscriptions_list"`
 }
 
@@ -510,7 +511,7 @@ func (h *hub) settledRoutes() (string, error) {
 		}
 		pools[members[i]] = varz.Cluster.PoolSize
 		for _, route := range routes {
-			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account})
+			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, RTT: route.RTT})
 		}
 	}
 	return testnats.SettledRoutes(members, conns, pools)
