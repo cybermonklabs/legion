@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -630,33 +631,53 @@ func serveCheckPodLauncher(ctx context.Context, rt *sandbox.Runtime, hello shimw
 	}
 }
 
+type checkPodChange uint8
+
+const (
+	checkPodUnchanged checkPodChange = iota
+	checkPodNewLookID
+	checkPodCorrectiveMerge
+)
+
 func TestATaskMergeCheckStartsBesideAKeptPodWithOnlyTheOrdinaryTesterSlot(t *testing.T) {
 	t.Parallel()
-	checkPodReplacement(t, "", false)
+	checkPodReplacement(t, "", checkPodUnchanged)
 }
 
 func TestATaskMergeCheckKeepsAnUnownedPodWhoseWorkspaceCannotBeReleased(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{pods.DeclineUnpushedWork, pods.DeclineWorkspaceUnread} {
 		t.Run(reason, func(t *testing.T) {
-			checkPodReplacement(t, reason, false)
+			checkPodReplacement(t, reason, checkPodUnchanged)
 		})
 	}
 }
 
 func TestATaskMergeCheckCancelsPodReplacementWhenItsLookChanges(t *testing.T) {
 	t.Parallel()
-	checkPodReplacement(t, "", true)
+	checkPodReplacement(t, "", checkPodNewLookID)
 }
 
-func checkPodReplacement(t *testing.T, decline string, stale bool) {
+func TestATaskMergeCheckCancelsPodReplacementWhenACorrectiveMergeSupersedesItsAssessment(t *testing.T) {
+	t.Parallel()
+	checkPodReplacement(t, "", checkPodCorrectiveMerge)
+}
+
+func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
 	t.Helper()
 	r := newBuilderRig(t)
 	issue := checkRoot()
 	issue.Repo, issue.GitHubRepo = "legion/legion", "legion/legion"
-	r.put(issue)
+	check := openCheck(issue, "a1b2c3d4")
+	var correction intake.PullRequestMerged
+	if change == checkPodCorrectiveMerge {
+		issue, correction = seedCheckPodCorrectiveMerge(t, r, issue, check)
+	} else {
+		r.put(issue)
+	}
 	r.openTree(issue.Key)
 	r.sup.store = r.st
+	r.st.ReadReleaseCheckLookWith(r.runner.readReleaseCheckLook)
 	ordinary := mustClaimToken(t, issue.Key, claim.RoleTester)
 	name := sandbox.SandboxName(ordinary)
 	object := keptIssueSandbox(name, "sandbox-uid", issue.Tree, issue.Key, "Running")
@@ -731,12 +752,14 @@ func checkPodReplacement(t *testing.T, decline string, stale bool) {
 		PodUID: old.uid, LauncherID: "old-tester", ReadsWorkspace: true}, workspace, ready)
 	testwait.Receive(t, "the original pod's launcher to be ready to read its workspace", ready)
 
-	check := openCheck(issue, "a1b2c3d4")
 	check.OpenedAt = time.Now().UTC().Truncate(time.Microsecond)
 	check.BoundAt, check.LookIDOpenedAt = check.OpenedAt.Add(6*time.Hour), check.OpenedAt
 	check.LookWakeAt, check.LastWakeAt = &check.OpenedAt, &check.OpenedAt
 	check.Task, check.Role = "deliver", claim.RoleTester
 	check.Generation, check.OpenedGeneration = issue.Generation, issue.Generation
+	if change == checkPodCorrectiveMerge {
+		check.Repo, check.RelookSeq = issue.Repo, 1
+	}
 	putProductionCheck(t, r.pool, r.records, check)
 	slot := string(check.FreshWorkerSlot())
 	api.onPodReady = func(name, uid string, roles map[string]string) {
@@ -783,10 +806,16 @@ func checkPodReplacement(t *testing.T, decline string, stale bool) {
 	if pod := testwait.Receive(t, "the workspace read of the old pod", reads); pod != old.uid {
 		t.Fatalf("the workspace was read in pod %s, want %s", pod, old.uid)
 	}
-	if stale {
+	switch change {
+	case checkPodNewLookID:
 		changed := readCheckOpenedAt(t, r.pool, r.records, check)
 		changed.LookID = "replacement-look"
 		putProductionCheck(t, r.pool, r.records, changed)
+	case checkPodCorrectiveMerge:
+		correction.MergedAt = now
+		requireCheckPodCorrectionPullRequest(t, r, issue, correction)
+		r.apply("corrective-merge-during-pod-release", correction)
+		requireSupersededCheckPodAssessment(t, r, issue, check, correction)
 	}
 	if decline != "" {
 		var marked bool
@@ -803,7 +832,7 @@ func checkPodReplacement(t *testing.T, decline string, stale bool) {
 			t.Fatalf("after retrying the start on the declined pod the check = %+v, want its original open look", got)
 		}
 	}
-	if decline != "" || stale {
+	if decline != "" || change != checkPodUnchanged {
 		if pod, present := api.controllerSandboxPodOf(name); !present || pod.uid != old.uid {
 			t.Fatalf("the pod after refusing release = %q, present=%t, want the original pod %s", pod.uid, present, old.uid)
 		}
@@ -838,6 +867,137 @@ func checkPodReplacement(t *testing.T, decline string, stale bool) {
 	if held.Token == ordinary || held.Role != claim.RoleTester || held.Pending == nil || held.Pending.CheckLook.Look != check.Looks ||
 		!held.Pending.CheckLook.OpenedAt.Equal(check.OpenedAt) || !got.Open() || !got.LookOpen {
 		t.Fatalf("the new tester %s holds %+v, want the original open look of the production check", held.Token, held.Pending)
+	}
+}
+
+func seedCheckPodCorrectiveMerge(t *testing.T, r *builderRig, issue record.Issue, check record.ProductionCheck) (record.Issue, intake.PullRequestMerged) {
+	t.Helper()
+	issue.Phase, issue.Status, issue.LingerUntil = phase.Merging, "retro", nil
+	issue.Generation = 2
+	issue.NextChange, issue.NextChangeFollows, issue.NextChangeFollowsRepo = issue.Generation, check.Number, issue.Repo
+	issue.Merge = record.Merge{Repo: issue.Repo, Number: check.Number, SHA: check.MergeSHA,
+		Head: stepRecordsHead, Base: issue.DefaultBranch, MergedAt: check.OpenedAt.Add(-time.Hour)}
+	wait, err := json.Marshal(record.StoredWait{NextChange: &record.WaitChange{
+		Generation: issue.Generation, Reasons: []record.WaitReason{{ID: 1, Kind: record.DefectKindProduction, Head: check.MergeSHA}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue.CloseWait = wait
+	r.put(issue)
+	correction := intake.PullRequestMerged{Repo: issue.Repo, Number: check.Number + 1, HeadSHA: stepRecordsHead,
+		MergeSHA: "b2c3d4e5", Base: issue.DefaultBranch}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := r.records.PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge); err != nil {
+			return err
+		}
+		given := check.OpenedAt.Add(-time.Minute)
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+			ArtifactID: "corrective-delivery", Source: record.PlanSourceOwner, GivenAt: given}
+		tasks := []record.PlanTask{
+			{Issue: issue.Key, Generation: issue.Generation, Task: "deliver", PlanVersion: 1, Merges: true,
+				State: record.TaskWaiting},
+			{Issue: issue.Key, Generation: issue.Generation, Task: "independent", PlanVersion: 1, DoesNotMerge: true,
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		}
+		steps := []record.PlanStep{
+			{Issue: issue.Key, Generation: issue.Generation, Task: "deliver", Position: 1,
+				Role: "implementer", Agent: "implementer", Type: "implementation"},
+			{Issue: issue.Key, Generation: issue.Generation, Task: "independent", Position: 1,
+				Role: "implementer", Agent: "implementer-2", Type: "implementation"},
+		}
+		entries := map[string]record.RunEntry{
+			"independent": {Entry: 1, Task: "Continue the independent task."},
+		}
+		if err := seedRunningPlan(ctx, tx, r.records, version, tasks, steps, entries, nil); err != nil {
+			return err
+		}
+		delivery := storedTaskID(t, tx, r.records, issue.Key, issue.Generation, "deliver")
+		branch, err := r.records.AssignTaskBranch(ctx, tx, delivery)
+		if err != nil {
+			return err
+		}
+		pr := record.PullRequest{Issue: issue.Key, Task: "deliver", Generation: int64(issue.Generation), Repo: correction.Repo,
+			Number: correction.Number, Branch: branch, Base: correction.Base, HeadSHA: correction.HeadSHA,
+			State: record.PullRequestOpen, Failing: []string{}}
+		if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
+			return err
+		}
+		pull, err := r.records.PullRequestRowOfTask(ctx, tx, delivery)
+		if err != nil {
+			return err
+		}
+		if pull == nil || pull.Repo != correction.Repo || pull.Number != correction.Number {
+			return fmt.Errorf("the delivery task selects %+v, want %s#%d on %s", pull, correction.Repo, correction.Number, branch)
+		}
+		place := record.TaskPlace{Kind: record.PlaceMerge}
+		if err := r.records.MoveTask(ctx, tx, delivery, place, record.TaskRunning); err != nil {
+			return err
+		}
+		merger := mustClaimToken(t, issue.Key, claim.RoleMerger)
+		if _, err := r.records.StartRun(ctx, tx, delivery, place, record.RunStart{Claim: merger, StartedAt: given,
+			PullRequestRead: true, PullRequest: pull, Entry: record.RunEntry{Entry: 1, Task: "Merge the correction."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()),
+					Task: "deliver", Kind: place.Kind, Role: string(claim.RoleMerger), Agent: string(merger),
+					Generation: issue.Generation, StartedAt: &given}
+			}}); err != nil {
+			return err
+		}
+		if err := r.records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, "deliver", correction.HeadSHA); err != nil {
+			return err
+		}
+		return r.records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, given, true)
+	}); err != nil {
+		t.Fatalf("record the retained merge and the two corrective-generation tasks: %v", err)
+	}
+	return issue, correction
+}
+
+func requireCheckPodCorrectionPullRequest(t *testing.T, r *builderRig, issue record.Issue, correction intake.PullRequestMerged) {
+	t.Helper()
+	pr, err := store.ReadOnly(r.ctx, r.pool, "read the open corrective merge run's pull request row", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
+		deliver := record.StepPlace{Task: "deliver", Kind: record.PlaceMerge}
+		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, deliver)
+		if err != nil {
+			return nil, err
+		}
+		if !found || run.Ref.Generation() != issue.Generation || run.Mark != record.RunOpen {
+			return nil, fmt.Errorf("delivery's latest merge run is %+v, found=%t, want an open run in generation %d", run, found, issue.Generation)
+		}
+		return r.records.PullRequestRowOfRun(ctx, tx, run.Ref)
+	})
+	if err != nil || pr == nil || pr.Issue != issue.Key || pr.Task != "deliver" || pr.Generation != int64(issue.Generation) ||
+		pr.Repo != correction.Repo || pr.Number != correction.Number || pr.HeadSHA != correction.HeadSHA ||
+		pr.Base != correction.Base || pr.State != record.PullRequestOpen {
+		t.Fatalf("the open merger run selects %+v, %v; want open %s#%d for delivery at head %s onto %s",
+			pr, err, correction.Repo, correction.Number, correction.HeadSHA, correction.Base)
+	}
+}
+
+func requireSupersededCheckPodAssessment(t *testing.T, r *builderRig, issue record.Issue, check record.ProductionCheck, correction intake.PullRequestMerged) {
+	t.Helper()
+	current, err := r.runner.issue(r.ctx, issue.Key)
+	if err != nil || current.Generation != issue.Generation || current.NextChange != issue.Generation ||
+		current.Merge.Number != correction.Number || current.Merge.SHA != correction.MergeSHA {
+		t.Fatalf("issue after the correction = %+v, %v, want that merge in the same active change", current, err)
+	}
+	prior := readCheckOpenedAt(t, r.pool, r.records, check)
+	if !prior.Open() || !prior.LookOpen || prior.Looks != check.Looks || prior.CurrentLookID() != check.CurrentLookID() {
+		t.Fatalf("the prior assessment after the correction = %+v, want the original open look and ID", prior)
+	}
+	look := supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}
+	if !prior.ReplacedAssessment(current) || record.LookHolds(&current, &prior, check.Role, look, check.CurrentLookID()) {
+		t.Fatalf("the canonical eligibility fence still accepts the prior assessment after the corrective merge: %+v", prior)
+	}
+	var independent, waiting bool
+	if err := r.pool.QueryRow(r.ctx, `select
+		exists (select 1 from plan_tasks where issue = $1 and generation = $2 and task = 'independent' and state = 'running'),
+		exists (select 1 from issue_releases m join outbox o on o.id = m.check_start_row
+			where m.issue = $1 and o.issue = $1 and o.kind = 'supervise' and o.payload->>'op' = 'start'
+			and o.awaits_pod_since is not null and o.payload->>'lookId' = $3)`,
+		issue.Key, int64(issue.Generation), check.CurrentLookID()).Scan(&independent, &waiting); err != nil || !independent || !waiting {
+		t.Fatalf("after the correction independent work stands=%t, the marked start still waits=%t, %v; want both", independent, waiting, err)
 	}
 }
 

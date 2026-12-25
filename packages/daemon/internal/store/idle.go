@@ -230,7 +230,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	var wrote bool
 	if err := TransactScoped(ctx, s.pool, "release an idle pod", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
+		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide, s.releaseCheckLook.Load()); err != nil || !wrote || marked == nil {
 			return err
 		}
 		return marked(ctx)
@@ -254,14 +254,14 @@ func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issu
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
-	marked, err := releaseIdleIssueTx(ctx, tx, project, issue, s.idleRecordsOf(), decide)
+	marked, err := releaseIdleIssueTx(ctx, tx, project, issue, s.idleRecordsOf(), decide, s.releaseCheckLook.Load())
 	if err != nil {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
 	}
 	return marked, nil
 }
 
-func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, decide IdleReleaseDecide) (bool, error) {
+func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, decide IdleReleaseDecide, readCheckLook *ReleaseCheckLook) (bool, error) {
 	if err := treelock.Ensure(ctx, tx); err != nil {
 		return false, err
 	}
@@ -284,7 +284,7 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 		if !mark.SuspendsNoRole || mark.Close {
 			return false, fmt.Errorf("the production check's release of %s must suspend no role", issue)
 		}
-		stands, err := checkStartNeedsRelease(ctx, tx, project, issue, mark.CheckStartRow)
+		stands, err := checkStartNeedsRelease(ctx, tx, project, issue, mark.CheckStartRow, readCheckLook)
 		if err != nil || !stands {
 			return false, err
 		}

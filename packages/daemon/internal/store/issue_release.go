@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -148,10 +149,20 @@ func (m releaseMark) suspendedTokens() []string {
 
 func (m releaseMark) suspendsNoRole() bool { return m.kind == releaseKindUnowned }
 
-func checkStartNeedsRelease(ctx context.Context, tx pgx.Tx, project, issue string, start int64) (bool, error) {
-	var stands bool
-	err := tx.QueryRow(ctx, `select exists (
-		select 1 from outbox o
+type ReleaseCheckLook func(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
+
+func (s *Store) ReadReleaseCheckLookWith(read ReleaseCheckLook) {
+	s.releaseCheckLook.Store(&read)
+}
+
+func checkStartNeedsRelease(ctx context.Context, tx pgx.Tx, project, issue string, start int64, read *ReleaseCheckLook) (bool, error) {
+	if read == nil || *read == nil {
+		return false, nil
+	}
+	var role, lookID string
+	var look supervise.CheckLook
+	err := tx.QueryRow(ctx, `select c.role, c.looks, c.opened_at, c.look_id
+		from outbox o
 		join issues i on i.key = o.issue
 		join production_checks c on c.issue = i.key and c.generation = i.generation and c.tree = i.tree
 		where o.id = $3 and i.key = $2 and lower(i.project) = $1 and `+pods.StartWaitsForPodSQL("o")+`
@@ -163,12 +174,19 @@ func checkStartNeedsRelease(ctx context.Context, tx pgx.Tx, project, issue strin
 		and not exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null)
 		and not exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null)
 		and not exists (select 1 from claims where project = $1 and issue = $2
-			and (`+claimMayRun+` or (state = 'suspended' and suspended_by in ('operator', 'controller')))))`,
-		project, issue, start).Scan(&stands)
+			and (`+claimMayRun+` or (state = 'suspended' and suspended_by in ('operator', 'controller'))))`,
+		project, issue, start).Scan(&role, &look.Look, &look.OpenedAt, &lookID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("read the production check that needs the pod of %s replaced: %w", issue, err)
 	}
-	return stands, nil
+	holds, err := (*read)(ctx, tx, issue, claim.Role(role), look, lookID)
+	if err != nil {
+		return false, fmt.Errorf("read whether the production check still needs the pod of %s replaced: %w", issue, err)
+	}
+	return holds, nil
 }
 
 func releaseOvertaken(ctx context.Context, tx pgx.Tx, project, issue string, mark releaseMark) (bool, error) {
@@ -271,7 +289,7 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 			return nil
 		}
 		if mark.checkStart != 0 {
-			stands, err := checkStartNeedsRelease(ctx, tx, project, issue, mark.checkStart)
+			stands, err := checkStartNeedsRelease(ctx, tx, project, issue, mark.checkStart, s.releaseCheckLook.Load())
 			if err != nil {
 				return err
 			}
@@ -379,7 +397,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 			return nil
 		}
 		if mark.checkStart != 0 {
-			stands, err := checkStartNeedsRelease(ctx, tx, project, release.Issue, mark.checkStart)
+			stands, err := checkStartNeedsRelease(ctx, tx, project, release.Issue, mark.checkStart, s.releaseCheckLook.Load())
 			if err != nil {
 				return err
 			}

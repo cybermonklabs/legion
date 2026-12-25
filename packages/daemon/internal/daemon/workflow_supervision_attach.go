@@ -70,6 +70,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+	if st := supervision.supervisor.store; st != nil && w.records != nil {
+		st.ReadReleaseCheckLookWith(w.outbox.readReleaseCheckLook)
+	}
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.coreClock = supervision.plan.clock

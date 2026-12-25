@@ -774,7 +774,7 @@ func (r *outbox) replacePodForCheck(ctx context.Context, row record.OutboxRow, i
 			return nil
 		}
 		look := supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}
-		holds, err := record.ReadLookHolds(ctx, r.records, tx, issue.Key, check.Role, look, check.CurrentLookID())
+		holds, err := r.readReleaseCheckLook(ctx, tx, issue.Key, check.Role, look, check.CurrentLookID())
 		if err != nil || !holds {
 			return err
 		}
@@ -793,4 +793,8 @@ func (r *outbox) replacePodForCheck(ctx context.Context, row record.OutboxRow, i
 		return err
 	})
 	return true, err
+}
+
+func (r *outbox) readReleaseCheckLook(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
+	return record.ReadLookHolds(ctx, r.records, tx, issue, role, look, lookID)
 }
