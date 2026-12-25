@@ -164,6 +164,7 @@ state='provider-no-sums'
 : > "$work/calls"
 run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
 cmp "$work/held/SHA256SUMS" "$work/copied-sums"
+# A failed archive upload must leave no public checksum for an archive that never arrived.
 mapfile -t uploads < <(grep '^release upload ' "$work/calls")
 [ "${#uploads[@]}" -eq 2 ]
 [ "${uploads[0]}" = "release upload --repo example/project $provider $work/new.tar.gz" ]
@@ -333,10 +334,13 @@ esac
 
 
 def writer_archive():
-    """Each Listener arch builds merge-bot-check, and the legion-envoy release checksums its archive."""
+    """Each Listener arch builds merge-bot-check, and the legion-envoy release publishes and checksums its archive."""
     job = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]["envoy_image_build"]
-    arches = sorted(row["arch"] for row in job["strategy"]["matrix"]["include"])
+    rows = job["strategy"]["matrix"]["include"]
+    arches = sorted(row["arch"] for row in rows)
     assert arches == ["amd64", "arm64"], arches
+    for row in rows:
+        assert row["runner"].endswith("-arm") == (row["arch"] == "arm64"), row
     steps = job["steps"]
     [build] = [step for step in steps if "./cmd/merge-bot-check" in step.get("run", "")]
     assert build.get("working-directory") == "packages/envoy", build
@@ -345,6 +349,7 @@ def writer_archive():
     [upload] = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
                 and "merge-bot-check" in step["with"]["path"]]
     assert upload["with"].get("if-no-files-found") == "error", upload
+    assert "if" not in build and "if" not in upload, (build, upload)
     assert steps.index(build) < steps.index(upload)
     listener = publish_steps("release-envoy-listener.yaml")
     [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
@@ -352,14 +357,13 @@ def writer_archive():
     assert download["with"].get("merge-multiple") is True, download
     [publish] = [step["run"] for step in listener
                  if step.get("name") == "Publish the Listener archives and Dispatch grant"]
-    [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
 
     root = work / "writer"
     envoy = root / "packages/envoy"
     envoy.mkdir(parents=True)
     notices = root / "scripts/go-third-party-notices.sh"
     notices.parent.mkdir()
-    notices.write_text('#!/bin/sh\nset -eu\n[ "$#" -eq 2 ] && [ "$2" = ./cmd/merge-bot-check ]\n'
+    notices.write_text('#!/bin/sh\nset -eu\n[ "$#" -eq 2 ] || exit 3\n[ "$2" = ./cmd/merge-bot-check ] || exit 3\n'
                        'printf "notices of %s\\n" "$2" > "$1"\n')
     notices.chmod(0o755)
     go = root / "bin/go"
@@ -375,49 +379,76 @@ case "$1" in
       last=$1
       shift
     done
-    [ "$last" = ./cmd/merge-bot-check ] && [ -n "$out" ]
-    printf '#!/bin/sh\necho "merge-bot-check for %s" >&2\n' "$GOARCH" > "$out"
+    [ "$last" = ./cmd/merge-bot-check ] || exit 3
+    [ -n "$out" ] || exit 3
+    cat > "$out" <<EOF
+#!/bin/sh
+printf '%s %s\n' $GOARCH "\$*" >> "\$SMOKE_CALLS"
+case "\$*" in
+  'failed-targets --help'|'executed-inputs --help') echo usage >&2 ;;
+  *) exit 2 ;;
+esac
+EOF
     chmod +x "$out"
     printf '%s\n' "$ldflags" > "$out.ldflags" ;;
   version)
-    [ "$2" = -m ]
+    [ "$2" = -m ] || exit 3
     printf '%s: go1\n\tbuild\t-ldflags="%s"\n' "$3" "$(cat "$3.ldflags")" ;;
   *) exit 2 ;;
 esac
 """)
     go.chmod(0o755)
-    calls = root / "go-calls"
+    calls, smoke = root / "go-calls", root / "smoke-calls"
     sha = "0123456789abcdef" * 2 + "01234567"
-    archives = {}
+    archives, names = {}, set()
     for arch in arches:
         env = dict(os.environ, PATH=f"{go.parent}:{os.environ['PATH']}", GO_CALLS=str(calls),
-                   SHA=sha, GOOS="linux", GOARCH=arch, CGO_ENABLED="0")
+                   SMOKE_CALLS=str(smoke), SHA=sha, GOOS="linux", GOARCH=arch, CGO_ENABLED="0")
         subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", build["run"]],
                        cwd=envoy, env=env, check=True)
         name = upload["with"]["name"].replace("${{ matrix.arch }}", arch)
         path = upload["with"]["path"].replace("${{ matrix.arch }}", arch)
         assert "${{" not in name + path, (name, path)
         assert fnmatch.fnmatchcase(name, download["with"]["pattern"]), (name, download["with"])
+        names.add(name)
         archive = root / path
         assert archive.name == f"merge-bot-check-{arch}.tar.gz", archive
         with tarfile.open(archive) as tar:
             members = {member.name: member for member in tar.getmembers()}
             assert set(members) == {"merge-bot-check", "THIRD_PARTY_NOTICES"}, sorted(members)
             assert members["merge-bot-check"].mode & 0o111, oct(members["merge-bot-check"].mode)
-            assert f"for {arch}" in tar.extractfile("merge-bot-check").read().decode()
+            assert f"'%s %s\\n' {arch} " in tar.extractfile("merge-bot-check").read().decode()
+            notice = tar.extractfile("THIRD_PARTY_NOTICES").read()
+            assert notice == b"notices of ./cmd/merge-bot-check\n", notice
         archives[arch] = archive
+    assert len(names) == len(arches), names
     built = calls.read_text().splitlines()
     assert len(built) == len(arches), built
     for arch, line in zip(arches, built):
         assert line.startswith(f"linux {arch} 0 build ") and f"buildversion.commit={sha}" in line, line
+    ran = smoke.read_text().splitlines()
+    assert ran == [f"{arch} {command} --help" for arch in arches
+                   for command in ("failed-targets", "executed-inputs")], ran
 
-    assets = root / "publish/assets"
+    published = root / "publish"
+    assets = published / "assets"
     assets.mkdir(parents=True)
     for archive in archives.values():
         shutil.copy(archive, assets)
     for other in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
         (assets / other).write_text(other)
-    subprocess.run(["bash", "-e", "-c", checksum], cwd=assets.parent, check=True)
+    create = published / ".github/scripts/release-create.sh"
+    create.parent.mkdir(parents=True)
+    create.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CREATE_CALLS"\n')
+    create.chmod(0o755)
+    created = root / "create-calls"
+    env = dict(os.environ, GITHUB_WORKSPACE=str(published), VERSION="1.2.3", CREATE_CALLS=str(created))
+    subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", publish],
+                   cwd=published, env=env, check=True)
+    args = created.read_text().splitlines()
+    assert args[:2] == ["legion-envoy-v1.2.3", f"{published}/notes/release-notes.md"], args
+    for asset in ("SHA256SUMS", *(archive.name for archive in archives.values())):
+        assert f"assets/{asset}" in args[2:], (asset, args)
     rows = {name: digest for digest, name in
             (row.split(maxsplit=1) for row in (assets / "SHA256SUMS").read_text().splitlines())}
     for archive in archives.values():

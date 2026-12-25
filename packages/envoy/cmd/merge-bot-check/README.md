@@ -595,9 +595,9 @@ replays a reading.
 Each `legion-envoy-vX.Y.Z` release holds `merge-bot-check-amd64.tar.gz` and
 `merge-bot-check-arm64.tar.gz`. Each holds the static binary `merge-bot-check` and its
 `THIRD_PARTY_NOTICES`, and the release's `SHA256SUMS` lists its SHA-256. The archive is for
-Dispatch's build-service part Jobs: they download it by that digest and run the writer from it,
-so a staging commit that breaks the writer's own build still gets its failed-target file. To
-check an archive by hand:
+Dispatch's build-service part Jobs to download by that digest and run the writer from, so that a
+staging commit that breaks the writer's own build still gets its failed-target file. To check an
+archive by hand:
 
 ```sh
 gh release download legion-envoy-vX.Y.Z --repo cybermonklabs/legion \
@@ -607,7 +607,9 @@ grep ' merge-bot-check-amd64.tar.gz$' SHA256SUMS | sha256sum --check
 
 `executed-inputs` writes `ci-executed.json`, the `--executed` input of `failed-targets`. It lists
 the checkout's files that the part's command runs outside Bazel: each `--entry`, and each
-script that those files run. A change to one of them reaches every failed target of the part.
+script that those files name. A change to one of them reaches every failed target of the part.
+The scan reads text, so it can list a script that a run skips; `failed-targets` adds the
+checkout root's Bazel files (`MODULE.bazel`, `.bazelrc` and the like) on its own.
 
 ```sh
 merge-bot-check executed-inputs --workspace "$PWD" --entry bazel/stage-change-base.py \

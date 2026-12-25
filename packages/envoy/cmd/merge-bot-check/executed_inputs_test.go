@@ -26,6 +26,17 @@ func writeCheckout(t *testing.T, files map[string]string) string {
 	return root
 }
 
+func linkOut(t *testing.T, root, name string) {
+	t.Helper()
+	target := filepath.Join(t.TempDir(), "outside.sh")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(name))); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func runExecuted(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -51,13 +62,24 @@ here=$(dirname "$0")
 echo "bazel/message-only.sh is not run"
 bazel run //tools/digest:digest -- "$1"
 bash "$here/change-base-archive.sh" "$2"
+bash ./dot-sibling.sh
+bash /elsewhere/bazel/outside.sh
+bash scripts/root-helper.sh
+"$(dirname "$0")/subst.sh"
+"$BAZEL" run @tools_repo//pkg:tool
+bash bazel/link.sh
 `,
 		"bazel/change-base-archive.sh": "#!/usr/bin/env bash\ntar -cf \"$1.tar\" \"$1\"\n",
 		"bazel/commented.sh":           "#!/bin/sh\n",
 		"bazel/message-only.sh":        "#!/bin/sh\n",
 		"bazel/unrelated.sh":           "#!/bin/sh\n",
+		"bazel/dot-sibling.sh":         "#!/bin/sh\n",
+		"bazel/outside.sh":             "#!/bin/sh\n",
+		"bazel/subst.sh":               "#!/bin/sh\n",
+		"scripts/root-helper.sh":       "#!/bin/sh\n",
 		".github/data/table.json":      "{}\n",
 	})
+	linkOut(t, root, "bazel/link.sh")
 	out := filepath.Join(t.TempDir(), "ci-executed.json")
 	code, text := runExecuted(t, "--workspace", root, "--entry", "bazel/stage.py", "--out", out)
 	if code != 0 {
@@ -72,9 +94,12 @@ bash "$here/change-base-archive.sh" "$2"
 		t.Fatalf("ci-executed.json is not JSON: %v\n%s", err, b)
 	}
 	want := struct{ Files, Data, Tools []string }{
-		Files: []string{"bazel/change-base-archive.sh", "bazel/change-base.sh", "bazel/helper.py", "bazel/stage.py"},
+		Files: []string{
+			"bazel/change-base-archive.sh", "bazel/change-base.sh", "bazel/dot-sibling.sh", "bazel/helper.py",
+			"bazel/link.sh", "bazel/stage.py", "bazel/subst.sh", "scripts/root-helper.sh",
+		},
 		Data:  []string{".github/data/table.json"},
-		Tools: []string{"//tools/digest:digest"},
+		Tools: []string{"//tools/digest:digest", "@tools_repo//pkg:tool"},
 	}
 	if !slices.Equal(got.Files, want.Files) || !slices.Equal(got.Data, want.Data) || !slices.Equal(got.Tools, want.Tools) {
 		t.Fatalf("ci-executed.json = %+v, want %+v", got, want)
@@ -105,6 +130,7 @@ bash "$here/change-base-archive.sh" "$2"
 
 func TestExecutedInputsRefusesWhatItCannotInventory(t *testing.T) {
 	root := writeCheckout(t, map[string]string{"bazel/stage.py": "print(1)\n"})
+	linkOut(t, root, "bazel/link.sh")
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -116,6 +142,7 @@ func TestExecutedInputsRefusesWhatItCannotInventory(t *testing.T) {
 		{"unclean_entry", []string{"--workspace", root, "--entry", "bazel/../bazel/stage.py"}, 2},
 		{"missing_entry", []string{"--workspace", root, "--entry", "bazel/gone.py"}, 1},
 		{"directory_entry", []string{"--workspace", root, "--entry", "bazel"}, 1},
+		{"entry_links_out", []string{"--workspace", root, "--entry", "bazel/link.sh"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "ci-executed.json")

@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Each legion-envoy release publishes `merge-bot-check` for Linux, as `merge-bot-check-amd64.tar.gz` and `merge-bot-check-arm64.tar.gz`, each holding the static binary and its `THIRD_PARTY_NOTICES`, with its SHA-256 on the release's `SHA256SUMS`. It is the failed-target writer that Dispatch's build-service part Jobs download by that digest, so that a staging commit that breaks the writer's own build still gets its failed-target file.
+  Each legion-envoy release publishes `merge-bot-check` for Linux, as `merge-bot-check-amd64.tar.gz` and `merge-bot-check-arm64.tar.gz`, each holding the static binary and its `THIRD_PARTY_NOTICES`, with its SHA-256 on the release's `SHA256SUMS`. It is the failed-target writer for Dispatch's build-service part Jobs to download by that digest, so that a staging commit that breaks the writer's own build still gets its failed-target file. Its new `executed-inputs` command writes `ci-executed.json`, the list of the checkout's files that a part's command runs outside Bazel, which `failed-targets --executed` reads.
 time: 2026-12-25T11:41:01Z
 custom:
   Issue: INFRA-7964

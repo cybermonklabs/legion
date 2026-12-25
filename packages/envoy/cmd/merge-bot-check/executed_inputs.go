@@ -24,12 +24,17 @@ const executedInputsDescription = executedInputsSummary + `
 failed-targets reads the file as --executed: a change to one of these files reaches each failed
 target of the part, since the command ran it outside Bazel's sandbox.
 Each --entry is a file of the checkout that the command runs. From each one the command follows
-the scripts it runs: a path under .github/ or bazel/ that names a script, a script named beside
-the file, and a Python module imported beside the file. Files lists each entry and each script
-it reached. Data lists the other files under .github/ that a reached file names. Tools lists
-each label that a reached file passes to bazel run; failed-targets then needs --tools, the
-query of their inputs. Comment lines and message lines are not read. A named file that is
-missing is left out; a missing entry is an error.
+the scripts it names by text: a path from the checkout's root under .github/, bazel/, scripts/,
+tools/ or packages/, a script named beside the file (also as ./name, $dir/name or
+$(...)/name), and a Python module imported beside the file. A path that continues another path,
+such as /elsewhere/bazel/x.sh, is not the checkout's. Files lists each entry and each script it
+reached; a link that leaves the checkout is listed and not read. Data lists the other files
+under .github/ that a reached file names. Tools lists each label, with its repository, that a
+reached file passes to bazel run; failed-targets then needs --tools, the query of their inputs.
+Comment lines and message lines are not read. A named file that is missing is left out; a
+missing entry is an error. The scan reads text, not a run, so it can list a script that a run
+skips; failed-targets reads the Bazel files of the checkout's root (MODULE.bazel, .bazelrc and
+the like) on its own.
 Exit status: 0 the file is written, 1 a file could not be read or written, 2 invalid arguments.`
 
 type executedInventory struct {
@@ -41,11 +46,11 @@ type executedInventory struct {
 var (
 	executedRepoPath      = regexp.MustCompile(`(?:\.github|bazel|scripts|tools|packages)/[\w./@-]*[\w-]`)
 	executedSibling       = regexp.MustCompile(`[\w-]+(?:\.[\w-]+)*\.(?:sh|bash|py|js|mjs|ts)`)
-	executedVariableEnd   = regexp.MustCompile(`(?:\$\{?\w+\}?|\}\})/$`)
+	executedVariableEnd   = regexp.MustCompile(`(?:\$\{?\w+\}?|\}\}|\))/$`)
 	executedMessageLine   = regexp.MustCompile(`^\s*(?:(?:\|\||&&|then|else|do)\s+)?(?:echo|printf|fail|die|error|warn|note|log)\b|::(?:error|warning|notice)`)
 	executedInlineComment = regexp.MustCompile(`\s#\s.*$`)
-	executedBazelRun      = regexp.MustCompile(`(?:^|[^\w/.-])(?:bazel|\$\{?BAZEL\}?)(?:\s+[^\s;|&]+)*?\s+run\s+([^;|&\n]*)`)
-	executedBazelLabel    = regexp.MustCompile(`//(?:[\w./+~-]+(?::[\w.+~/-]+)?|:[\w.+~/-]+)`)
+	executedBazelRun      = regexp.MustCompile(`(?:^|[^\w/.-])(?:bazel|\$\{?BAZEL\}?)["']?(?:\s+[^\s;|&]+)*?\s+run\s+([^;|&\n]*)`)
+	executedBazelLabel    = regexp.MustCompile(`(?:@@?[\w.~+-]*)?//(?:[\w./+~-]+(?::[\w.+~/-]+)?|:[\w.+~/-]+)`)
 )
 
 func runExecutedInputs(args []string, stdout, stderr io.Writer) int {
@@ -120,6 +125,10 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 			continue
 		}
 		if err != nil {
+			if executedLinkOut(root, file) {
+				files[file] = true
+				continue
+			}
 			return executedInventory{}, fmt.Errorf("stat %s: %w", file, err)
 		}
 		if !info.Mode().IsRegular() {
@@ -137,16 +146,16 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 		}
 		for _, line := range lines {
 			for _, loc := range executedRepoPath.FindAllStringIndex(line, -1) {
-				if !executedNameEnd(line, loc[1]) {
+				if !executedNameEnd(line, loc[1]) || !executedPathStart(line, loc[0]) {
 					continue
 				}
 				candidate := path.Clean(line[loc[0]:loc[1]])
-				if executedScript(candidate) && (strings.HasPrefix(candidate, ".github/") || strings.HasPrefix(candidate, "bazel/")) {
+				if executedScript(candidate) {
 					queue = append(queue, candidate)
 				}
 				if strings.HasPrefix(candidate, ".github/") && !strings.HasPrefix(candidate, ".github/workflows/") && !executedScript(candidate) && !executedTest(candidate) {
 					info, err := root.Stat(candidate)
-					if err == nil && info.Mode().IsRegular() {
+					if err == nil && info.Mode().IsRegular() || err != nil && !errors.Is(err, fs.ErrNotExist) && executedLinkOut(root, candidate) {
 						data[candidate] = true
 					} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 						return executedInventory{}, fmt.Errorf("stat %s: %w", candidate, err)
@@ -154,7 +163,7 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 				}
 			}
 			for _, loc := range executedSibling.FindAllStringIndex(line, -1) {
-				if !executedNameEnd(line, loc[1]) || !executedSiblingStart(line, loc[0]) {
+				if !executedNameEnd(line, loc[1]) || !executedPathStart(line, loc[0]) {
 					continue
 				}
 				if candidate := path.Join(here, line[loc[0]:loc[1]]); executedScript(candidate) {
@@ -214,12 +223,21 @@ func executedWord(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-func executedSiblingStart(line string, start int) bool {
-	if start == 0 {
-		return true
+func executedPathStart(line string, start int) bool {
+	before := line[:start]
+	if rest, ok := strings.CutSuffix(before, "./"); ok {
+		return rest == "" || executedBoundary(rest[len(rest)-1])
 	}
-	c := line[start-1]
-	return !executedWord(c) && !strings.ContainsRune("/.$-", rune(c)) || executedVariableEnd.MatchString(line[:start])
+	return before == "" || executedBoundary(before[len(before)-1]) || executedVariableEnd.MatchString(before)
+}
+
+func executedBoundary(c byte) bool {
+	return !executedWord(c) && !strings.ContainsRune("/.$-", rune(c))
+}
+
+func executedLinkOut(root *os.Root, name string) bool {
+	info, err := root.Lstat(name)
+	return err == nil && info.Mode()&fs.ModeSymlink != 0
 }
 
 func executedShellCode(text string) []string {
