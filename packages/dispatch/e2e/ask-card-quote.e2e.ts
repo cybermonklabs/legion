@@ -1458,7 +1458,7 @@ for (const change of ["shifted", "replaced", "edited"] as const) {
                 { block, op: "delete" },
                 { after: "end", markdown: selected, op: "insert" },
               ]
-            : [{ block, find: "The", op: "replace", with: "The new" }],
+            : [{ find: "The", op: "replace", with: "The new" }],
     });
     const sent = page.waitForResponse(
       (response) =>
@@ -1503,7 +1503,9 @@ for (const surface of ["Verification tab", "Inbox approval reader"] as const) {
       source = "spec";
     }
     const editor =
-      surface === "Inbox approval reader" ? inboxPane(page).getByTestId("version-view") : page;
+      surface === "Inbox approval reader"
+        ? page.getByRole("region", { name: "Document version 1", exact: true })
+        : page;
     const paragraph = editor.locator(".ProseMirror:visible p", {
       hasText: "The ledger confirms the write.",
     });

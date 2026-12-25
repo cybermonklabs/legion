@@ -14,6 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const blockRangeAnchorDescription = "A comment may set anchor.block_range to a block ID, an exact range within that block, and the quote at that range. If the live document no longer holds that quote at that range in that block, the server refuses the comment with 409 ANCHOR_ORPHANED. "
+
+var anchorBlockChangedRefusal = apicode.Refusal{Condition: apicode.AnchorBlockChanged, Code: apicode.AnchorOrphaned}
+
 func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
 	if input == nil {
 		return nil, "", nil, nil
