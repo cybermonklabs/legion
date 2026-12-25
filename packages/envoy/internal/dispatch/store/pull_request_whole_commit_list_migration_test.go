@@ -63,7 +63,9 @@ func TestTheWholeCommitListMigrationsLockOneTableEach(t *testing.T) {
 // its rule, and owes its issue's check states; a row of a safe source stays complete and, judged
 // by rule 16 or 18, reads rule 20, and judged by an older rule keeps it; a closed row stays as it was.
 // After them, the release before's writes, which name no marker, leave an at-risk attribution
-// untrusted, and this build's writes, which write the marker, keep it. The delivery row's and the
+// untrusted, and this build's writes, which write the marker, keep it; a write of the release
+// before that changes the title alone takes the marker, since a key the edit moved from the title
+// to the body keeps the issue and the source a cut list gives. The delivery row's and the
 // commit-pulls row's markers go with a write of the release before. The stored commit keys never
 // outlive the head and base they were read at, and the check constraint refuses a set the writers
 // cannot mean.
@@ -336,10 +338,13 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 	if got := readKeys(30); !held(got, "k6") || len(got.trailers) != 0 || len(got.mentions) != 0 {
 		t.Errorf("#30 after this build's write of empty keys over empty keys at a new head = %+v, want empty keys at k6", got)
 	}
-	exec("the release before writes at the same head and base", `
+	exec("the release before retitles #30 at the same head and base", `
 		update pull_request_heads set title = 'retitled', checked_at = now() where repo = 'acme/widgets' and number = 30`)
 	if got := readKeys(30); !held(got, "k6") {
 		t.Errorf("#30 after a write at its head and base = %+v, want its keys kept", got)
+	}
+	if got := read(30); got != (head{rule: 18, issue: "ACME-1", source: "commit_message"}) {
+		t.Errorf("#30 after the release before retitled it = %+v, want incomplete with no marker at rule 18, offered again", got)
 	}
 
 	refused := func(why, statement string) {
@@ -424,7 +429,7 @@ func TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite(t *testin
 	}
 	if _, err := writer.Exec(ctx, `
 		insert into pull_request_heads (repo, number, head_sha, base_ref, state, attribution_source, event_at, checked_at, attribution_rule, attribution_complete)
-		values ('acme/widgets', 1, 'h1', 'main', 'open', 'none', now(), now(), 14, false)
+		values ('acme/widgets', 1, 'h1', 'main', 'open', 'none', now(), now(), 18, false)
 	`); err != nil {
 		t.Fatalf("the head write's write of pull_request_heads while the migration waits: %v", err)
 	}

@@ -213,10 +213,6 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
-	// resultsCalls is the pool of results calls (resultsCallPool) that NewDeps makes once, as it
-	// makes Architecture, so every server given a copy of these Deps takes its results calls from
-	// the one pool. Deps built otherwise hold none, and each server on them makes its own
-	// (server.resultsCalls).
 	resultsCalls *resultsCallPool
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the

@@ -104,18 +104,11 @@ const (
 type foldWriter string
 
 const (
-	foldDelivery    foldWriter = "a delivery"
-	foldReadThrough foldWriter = "a writer's read-through"
-	foldLegacyRule  foldWriter = "a row of rule 0"
-	// foldUnmarked is no writer's write: a delivery's complete write with its whole-read marker
-	// taken off and the whole-read trigger off, which would judge the row incomplete, so the row
-	// is complete with no marker, as 20261224055602's one-time update left a closed row.
-	foldUnmarked foldWriter = "a complete row with no marker"
-	foldAnswered foldWriter = "an answer of the request"
-	// foldRefusedRefresh is the request's refresh of the head's pull request, read at the head's
-	// read time, which GitHub refuses (404): the read-only read lays the stamp its refresh answers
-	// (ReadPullRequestHead), and the writer's path stamps the row as the writer's refresh does
-	// (foldWriterStamp).
+	foldDelivery       foldWriter = "a delivery"
+	foldReadThrough    foldWriter = "a writer's read-through"
+	foldLegacyRule     foldWriter = "a row of rule 0"
+	foldUnmarked       foldWriter = "a complete row with no marker"
+	foldAnswered       foldWriter = "an answer of the request"
 	foldRefusedRefresh foldWriter = "a refresh GitHub refused"
 )
 

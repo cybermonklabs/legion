@@ -62,7 +62,7 @@ The three share one module, which pins their dependency versions, and one image;
   The history read asks for more commits a comparison page than the 100 GitHub documents, because GitHub answers more, and sizes its pages from what page 1 holds, so a GitHub that serves 100 costs more pages, never a cut history.
   A history that does not add up is refused for good only for a pull request that is not open, since a merged one's base and head never move again and a closed one's do not while it stays closed; a short list that ends at another head than the caller's is no final answer, since a later read names the new head.
   GitHub's list of a commit's pull requests carries no count of a pull request's commits, so a history read of a pull request learned from that list reads the pull request itself where it needs the count.
-  The intake's own history read ends at two thirds of the handler's message timeout, so the head write that follows keeps the rest.
+  The intake's own history read runs for at most two thirds of the handler's message timeout, counted from the read's start, so the head write that follows keeps the rest of the message's timeout, less what the handler spent before the read.
   A merge completion whose history read fails or is incomplete writes nothing, since a delivery row completed from what was read would record its sessions and commit-message keys short for good.
 
 - A Dispatch process keeps at most 88 GitHub calls of four components in flight, under GitHub's documented 100 concurrent requests: 64 of its results reads, 8 of the job intake, 8 of the delivery reconcile and 8 of the pull-request intake.

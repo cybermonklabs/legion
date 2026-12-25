@@ -96,14 +96,15 @@ func closedHead(t *testing.T, mapText string, suites map[int64]Suite, runs ...Ru
 }
 
 type answerWant struct {
-	ciCase     string
-	runs       []int64
-	conclusion string
-	mapped     bool
-	unrecorded bool
-	says       []string
-	saysNot    []string
-	saysOnce   []string
+	ciCase      string
+	runs        []int64
+	conclusion  string
+	mapped      bool
+	unrecorded  bool
+	failedReads []string
+	says        []string
+	saysNot     []string
+	saysOnce    []string
 }
 
 type selectRow struct {
@@ -129,10 +130,10 @@ func checkRows(t *testing.T, rows []selectRow) {
 				ids[index] = run.ID
 			}
 			if got.Case != row.want.ciCase || !slices.Equal(ids, row.want.runs) || got.Conclusion != row.want.conclusion ||
-				got.Mapped != row.want.mapped || got.AttemptsUnrecorded != row.want.unrecorded {
-				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t; want case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t\ndetail: %s",
-					got.Case, ids, got.Conclusion, got.Mapped, got.AttemptsUnrecorded,
-					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.unrecorded, got.Detail)
+				got.Mapped != row.want.mapped || got.AttemptsUnrecorded != row.want.unrecorded || !slices.Equal(got.FailedReads, row.want.failedReads) {
+				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t, failed reads %q; want case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t, failed reads %q\ndetail: %s",
+					got.Case, ids, got.Conclusion, got.Mapped, got.AttemptsUnrecorded, got.FailedReads,
+					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.unrecorded, row.want.failedReads, got.Detail)
 			}
 			for _, part := range row.want.says {
 				if !strings.Contains(got.Detail, part) {
@@ -217,23 +218,30 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 }
 
 func touching(head Head, reason string, names ...string) Head {
-	head.Unread = func(name string, _ int64) (string, bool) {
+	return touchingAs(head, reason, false, names...)
+}
+
+func touchingAs(head Head, reason string, failedRead bool, names ...string) Head {
+	head.Unread = func(name string, _ int64) (string, bool, bool) {
 		if slices.Contains(names, name) {
-			return reason, true
+			return reason, failedRead, true
 		}
-		return "", false
+		return "", false, false
 	}
 	return head
 }
 
 // A gap of the record touches some check-run names: each of them reads unread with the gap's
 // reason, whatever its runs say, and a name resolved through the map reads unread where a gap
-// touches a mapped name and no mapped name failed; every other name decides from its runs. Mutant:
-// a gap read as one mark of the whole head (every name unread; fails the untouched rows).
+// touches a mapped name and no mapped name failed; every other name decides from its runs. Where
+// the gap is a read of GitHub the record holds as failed, the unread answer carries that read, also
+// through the map. Mutants: a gap read as one mark of the whole head (every name unread; fails the
+// untouched rows); the failed read dropped (fails the failed-read rows).
 func TestANameAGapTouchesReadsUnreadAndNoOtherName(t *testing.T) {
 	t.Parallel()
 	suites := map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0))}
 	short := "check suite 100 holds fewer runs than it counts"
+	gone := "GitHub answered 404 or 410 to a read of check suite 100 or of one of its runs"
 	mapText := "checks:\n  test:\n    - go / unit\n    - go / race\n"
 	checkRows(t, []selectRow{
 		{
@@ -259,6 +267,21 @@ func TestANameAGapTouchesReadsUnreadAndNoOtherName(t *testing.T) {
 		{
 			name: "a mapped fail decides beside a mapped name a gap touches",
 			head: touching(openHead(t, mapText, suites, ran(11, "go / unit", 100, "failure", 0), ran(12, "go / race", 100, "success", 0)), short, "go / race"),
+			want: answerWant{runs: []int64{11}, conclusion: "failure", mapped: true},
+		},
+		{
+			name: "a pass of a name a failed read touches reads unread, carrying that read",
+			head: touchingAs(openHead(t, "", suites, ran(10, selectName, 100, "success", 0)), gone, true, selectName),
+			want: answerWant{ciCase: CaseReadFailed, failedReads: []string{gone}, says: []string{selectName, gone}},
+		},
+		{
+			name: "a mapped name a failed read touches holds the name unread, carrying that read",
+			head: touchingAs(openHead(t, mapText, suites, ran(11, "go / unit", 100, "success", 0), ran(12, "go / race", 100, "success", 0)), gone, true, "go / race"),
+			want: answerWant{ciCase: CaseReadFailed, mapped: true, failedReads: []string{gone}, says: []string{"go / race (unread)", gone}},
+		},
+		{
+			name: "a mapped fail decides beside a mapped name a failed read touches",
+			head: touchingAs(openHead(t, mapText, suites, ran(11, "go / unit", 100, "failure", 0), ran(12, "go / race", 100, "success", 0)), gone, true, "go / race"),
 			want: answerWant{runs: []int64{11}, conclusion: "failure", mapped: true},
 		},
 	})

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,6 +66,18 @@ func mentionedAtUnheaded(t *testing.T, rig *diagnosticsRig) {
 	t.Helper()
 	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 	rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+parityOpenPullMentioning(61, newHeadCommit, rig.issue)+"]"))
+}
+
+func parentHistoryAtUnheaded(t *testing.T, rig *diagnosticsRig) {
+	t.Helper()
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	rig.stack.github.namesParentPulls(unheadedCommit, fmt.Sprintf(`[{"number":22415,"title":"Fix the popup","body":"",
+		"html_url":"https://github.com/%s/pull/22415","state":"open","merged":false,"updated_at":"2026-12-10T05:13:17Z",
+		"head":{"ref":"fix-the-popup","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+		parityParentRepo, unheadedCommit, parityRepo, parityParentRepo))
+	rig.github.answer(messagesKey(parityParentRepo, 22415), discoveryAnsweredJSON([]map[string]any{
+		{"sha": unheadedCommit, "commit": map[string]any{"message": "Fix the popup\n\nDispatch: " + rig.issue}},
+	}))
 }
 
 func joinOracle(t *testing.T, appKey, project string, caller discoveryCaller, plant func(t *testing.T, rig *diagnosticsRig)) string {
@@ -309,6 +322,10 @@ func (r *joinRig) startB(t *testing.T, rig *diagnosticsRig, ctx context.Context,
 // the join: B's fetch of a pair, as it starts, joins A's fetch of it where that is under way or has
 // landed and not been released, and takes A's answer as its own; it asks GitHub itself only where
 // A's fetch was cut before it held a whole answer, and answers a GitHub failure of A's as A's.
+// A fetch is cut where A's deadline cuts A's ask or a history read inside A's answer, the history
+// of a pull request of the fork's parent among them, which the read keys by that pull request's own
+// repository: B then asks GitHub again, and A releases its claim of the commit, so B, held at its
+// claim until A answers, stores its own whole answer.
 func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -386,6 +403,8 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 		}{
 			{"A's deadline cuts A's ask", pulls, "JCO", behindAtUnheaded, true},
 			{"A's deadline cuts a history read inside A's answer", messagesKey(parityRepo, 61), "JCM", mentionedAtUnheaded, false},
+			{"A's deadline cuts the history read of the fork's parent's pull request inside A's answer",
+				messagesKey(parityParentRepo, 22415), "JCP", parentHistoryAtUnheaded, false},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -393,14 +412,21 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 				rig := newJoinRig(t, appKey, "JCC", 0)
 				row.plant(t, rig.diagnosticsRig)
 				rig.asks.holdFirst(row.held, 1)
+				bClaiming := rig.gates.hold(raceClaiming, raceB)
+				before := rig.github.snapshot()
 				aAnswer, _ := rig.startA(t)
 				rig.asks.next(t, "A's ask to be held", row.held)
 				awaitArmedAt(t, rig.serverClock, "A's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
 				rig.serverClock.Advance(joinDelta)
 				bAnswer := rig.startB(t, rig.diagnosticsRig, t.Context(), discoveryWriter, 1)
+				testwait.Receive(t, "B's fetch to join A's", rig.fetches.joined)
 				rig.serverClock.Advance(testHistoryDeadline - joinDelta)
-				bRead := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
 				testwait.Receive(t, "A's answer", aAnswer)
+				bClaiming.open()
+				bRead := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
+				asked := rig.github.since(before)
+				wantAsked(t, asked, pulls, 2)
+				wantAsked(t, asked, row.held, 2)
 				wantOracle(t, rig.diagnosticsRig, bRead, "B", oracle)
 				if row.titleDecides {
 					wantAsked(t, rig.github.snapshot(), messagesKey(parityRepo, 61), 0)
@@ -817,9 +843,9 @@ func TestAJoinedReadNamesItsLeadersErrorCutToTheCauseLimit(t *testing.T) {
 			}},
 		{name: "the leader's history read of a pull request failed", flight: commitPullFlight{
 			pulls:     delivery.CommitPulls{Heads: []delivery.PullRequestHead{{Repo: parityRepo, Number: 62, HeadSHA: unheadedCommit, State: "open"}}},
-			histories: map[int]error{62: failed},
+			histories: map[pullHistoryKey]error{{repo: parityRepo, number: 62, head: unheadedCommit}: failed},
 		}, earlier: func(t *testing.T, read commitPullRead) delivery.EarlierRead {
-			earlier, named := read.earlier[62]
+			earlier, named := read.earlier[pullHistoryKey{repo: parityRepo, number: 62, head: unheadedCommit}]
 			if !named {
 				t.Fatalf("the joined read names no earlier read of #62's history: %v", read.earlier)
 			}

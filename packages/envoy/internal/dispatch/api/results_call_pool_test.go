@@ -355,11 +355,8 @@ func (r *poolRig) wantWithinPool(t *testing.T, full bool, reads ...poolRead) {
 // TestALoneReadUsesUpToItsCap: one read of forty planned commits, each asked of GitHub by a fetch of
 // its own and held there, keeps its cap of them in flight at once (resultsReadCallCap), and no
 // more, and answers once they are let go.
+//nolint:paralleltest // its read's fetches, 32 at once, each take a connection of the server's shared pool (store's shared pool) for their statements and the rate-limit ledger's read before each call, which held 36 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestALoneReadUsesUpToItsCap(t *testing.T) {
-	// Not parallel: its read's fetches, 32 at once, each take a connection of the server's shared
-	// pool (store's shared pool) for their statements and the rate-limit ledger's read before each
-	// call, which held 36 connections in the pod, more than one slot of the test connection budget
-	// (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	rig := newPoolRig(t)
 	lone := rig.issue(t, "the lone read", "POOLONE", parityRepo, parityBeforeMergeCheck, "k1", 40)
 	rig.github.reset()
@@ -380,12 +377,8 @@ func TestALoneReadUsesUpToItsCap(t *testing.T) {
 // commits whose calls GitHub holds, keep every one of the pool's calls in flight and no more
 // (resultsCallPoolSize), each read no more than its cap, and every read answers once the calls are
 // let go.
+//nolint:paralleltest // each row's reads keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held 68 connections in the pod for each row, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took, and its rows run one after another, so it holds one row's connections at once.
 func TestTheProcessKeepsItsResultsCallsUnderItsPool(t *testing.T) {
-	// Not parallel: each row's reads keep the pool's 64 calls in flight, and each call's fetch takes
-	// a connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 68 connections in the pod for each row, more than one slot
-	// of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its
-	// binary took, and its rows run one after another, so it holds one row's connections at once.
 	t.Run("three results reads", func(t *testing.T) {
 		rig := newPoolRig(t)
 		reads := []poolRead{
@@ -421,11 +414,8 @@ func TestTheProcessKeepsItsResultsCallsUnderItsPool(t *testing.T) {
 // process's results calls than the pool holds are in flight, and once the calls are let go the
 // check-run read takes them and answers each head inside its bound (ciReadDeadline), which the
 // server's real clock runs.
+//nolint:paralleltest // its fillers keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held 36 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestCheckRunReadsTakeTheirCallsFromThePool(t *testing.T) {
-	// Not parallel: its fillers keep the pool's 64 calls in flight, and each call's fetch takes a
-	// connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 36 connections in the pod, more than one slot of the test
-	// connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	rig := newPoolRig(t)
 	fillers := rig.fillers(t)
 	checks := rig.ciIssue(t, "the check-run read", "POOLCI", poolCIHeads)
@@ -458,11 +448,8 @@ func TestCheckRunReadsTakeTheirCallsFromThePool(t *testing.T) {
 // pool's calls at GitHub. A third read, whose fetches have started, makes no call while they hold
 // them, and its first call starts once any one call ends: GitHub answers one held call of the
 // fillers, and the third read's first call reaches GitHub while their other calls stay held.
+//nolint:paralleltest // its fillers keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held 37 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestAReadWaitsForAFreeCallNotForAnotherRead(t *testing.T) {
-	// Not parallel: its fillers keep the pool's 64 calls in flight, and each call's fetch takes a
-	// connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 37 connections in the pod, more than one slot of the test
-	// connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 	rig := newPoolRig(t)
 	fillers := rig.fillers(t)
 	third := rig.issue(t, "the third read", "POOLT", parityRepo, parityBeforeMergeCheck, "k1", 8)
@@ -508,13 +495,8 @@ func TestAReadWaitsForAFreeCallNotForAnotherRead(t *testing.T) {
 // holds compares of two after_merge checks whose commits the branch carries; and the reads of two
 // cold default branches. Once the first of those calls reaches GitHub on the one free call, no
 // other does, so the calls in flight stay within the pool.
+//nolint:paralleltest // each row's fillers keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held from 52 to 69 connections in the pod for each row, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took, and its rows run one after another, so it holds one row's connections at once.
 func TestBranchComparesTakeTheirCallsFromThePool(t *testing.T) {
-	// Not parallel: each row's fillers keep the pool's 64 calls in flight, and each call's fetch takes
-	// a connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held from 52 to 69 connections in the pod for each row, more
-	// than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every
-	// test slot its binary took, and its rows run one after another, so it holds one row's
-	// connections at once.
 	for _, row := range []struct {
 		name, check string
 		reads       func(t *testing.T, rig *poolRig) []poolRead

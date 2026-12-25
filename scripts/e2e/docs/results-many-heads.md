@@ -106,9 +106,10 @@ Each item below names an input and its default, then what it means.
   A name that chooses no cell stops the run at its prerequisites.
   The released clients a chosen cell reads are the only ones downloaded, and cell 8 runs only the negative controls whose input cells ran.
 
-- `RESULTS_MANY_HEADS_CACHE_DIR` — `$TMPDIR/results-many-heads-cache`
+- `RESULTS_MANY_HEADS_CACHE_DIR` — a fresh directory inside the run's work directory, so nothing is kept
 
-  where the run keeps each binary it built from a named commit, keyed by the commit and the Go toolchain, and the packed client, keyed by the checkout's commit, its changes outside `packages/envoy` and `scripts/e2e` and bun's version, and takes them from on a later run; the run never empties it
+  where the run keeps each binary it built from a named commit, keyed by the commit and the Go toolchain, and the packed client, keyed by the checkout's commit, its changes outside `packages/envoy` and `scripts/e2e` and bun's version, and takes them from on a later run that names the same directory; the run never empties it.
+  The run starts what it finds there, so it refuses a directory that is a symbolic link, belongs to another user or is writable by its group or by others, and makes a missing one writable by its user alone.
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 
@@ -511,7 +512,7 @@ A prior cell but 9f's two, which are recorded beside the head's, or a cell of th
 ### The App's own calls
 
 The 9j cells of the App's own calls hold the fake's counts of the planted route and key to the client's rule, whose files below are under `packages/envoy/internal/dispatch/`.
-The lookup and the mint are one request at each ask of the token: `installation` (`githubapp/client.go`) sends one `readREST`, which retries nothing (`readRESTResponse`, `githubapp/rest.go`), and only a context carrying `WithInstallationReadRetry` retries the lookup (`readInstallation`, `githubapp/pages.go`), which the merge window's reconcile alone sets (`WindowReconcile.Refresh` and `WindowReconcile.Pass`, `delivery/window_reconcile.go`); `token` (`githubapp/client.go`) sends the mint once.
+The lookup and the mint are one request at each ask of the token: `installation` (`githubapp/client.go`) sends one `readREST`, which retries nothing (`readRESTResponse`, `githubapp/rest.go`), and only a context carrying `WithInstallationReadRetry` retries the lookup (`readInstallation`, `githubapp/pages.go`), which the merge window's reconcile alone sets (`WindowReconcile.Refresh` in `delivery/window_reconcile.go`, and `sweep` in `delivery/window_repair.go`, which `Pass` and `Repair` run); `token` (`githubapp/client.go`) sends the mint once.
 Neither failure is kept: `ttlCache.get` keeps a lookup only where it answered, and the asks that wait on it at once share one; a mint answered with no rate limit and no 201 forgets the installation's grant (`token`); and `RepositoryTokenWithStatuses` forgets the repository's installation after a failed mint, all in `githubapp/client.go`, so each later ask of the token asks again.
 The read asks for the linked repository's token once for its repository read, which `defaultBranchIn` keeps for the read (`api/results_comparison.go`), and once for the check runs of each of its three heads (`readLegacyCIHeads` and `scanLegacyCIRuns`, `api/results_ci_legacy.go`), so a 502 is 1 to 4 requests, each answered 502.
 A rate limit GitHub answers is recorded under the scope of its call (`recordRESTLimit`), the App's own for the lookup and the mint, and each later call under that scope is refused before it is sent while the limit holds (`heldLimit`, and the REST transport `buildREST` sets up, all in `githubapp/rest.go`), so a 429 is one request, and no lookup, grant or mint of any installation reaches the fake after it.
@@ -554,7 +555,7 @@ It reads a cause line's message, the request's and the earlier read's ids and th
 
 - the read's request line, the access log's `msg="dispatch: request"` of its route and path, carries the request's id as `log_id`;
 
-- a cause line is `msg="dispatch: a results read could not learn a fact its answer rests on"` at Info with that `log_id`, the `dependency` it read, the keys that name the read (`issue`, `repo`, `commit`, `branch`, `merge`, `number`), the `checks` it served, a list of block ids the text handler writes as `[a b c]`, and the `error`.
+- a cause line is `msg="dispatch: a results read could not learn a fact its answer rests on"` at Info or above (the judge takes `INFO`, `WARN` and `ERROR`) with that `log_id`, the `dependency` it read, the keys that name the read (`issue`, `repo`, `commit`, `branch`, `merge`, `number`), the `checks` it served, a list of block ids the text handler writes as `[a b c]`, and the `error`.
   Each check whose answer rests on a not-known read (below) is among some cause line's `checks`;
 
 - a diagnostic line of the request is one of its cause lines, or Delivery's line of a history read of its own that failed (`msg="dispatch delivery: a pull request head is attributed without its commit messages"`, or `msg="dispatch delivery: a pull request's history read met a rate limit"`), which carries the same `log_id`, the `repo`, the `number` and the `error`.

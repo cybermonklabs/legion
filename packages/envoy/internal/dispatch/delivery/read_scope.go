@@ -165,7 +165,7 @@ func candidatesKey(repo, url string, inputs AttributionInputs) string {
 	var key strings.Builder
 	writeKeyText(&key, repo)
 	writeKeyText(&key, url)
-	for _, list := range [][]string{inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, inputs.BodyTrailerKeys, inputs.CommitTrailerKeys} {
+	for _, list := range [][]string{inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, inputs.BodyTrailerKeys, inputs.CommitTrailerKeys} {
 		writeKeyList(&key, list)
 	}
 	return key.String()

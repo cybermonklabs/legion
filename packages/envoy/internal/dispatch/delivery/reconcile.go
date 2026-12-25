@@ -59,6 +59,7 @@ type Reconcile struct {
 	mergedHeadRecords CIRecords
 	clock             reconcileClock
 	parentReadEvery   time.Duration
+	parentFailures    parentReadFailures
 	buildCommit       string
 	log               *slog.Logger
 }

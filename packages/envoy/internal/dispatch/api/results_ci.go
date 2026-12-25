@@ -48,6 +48,11 @@ const (
 	ciCaseSnapshotUndecided = passStandsReasonSnapshotUndecided
 )
 
+const (
+	dependencyCIChecksMap = "the CI checks map of a head's repository"
+	dependencyCIRecord    = "Dispatch's CI record of a head"
+)
+
 const ciRunCompleted = "completed"
 
 // ResultsCaller is the caller kind for GitHub reads made by the results routes. A caller that
@@ -208,8 +213,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				case at.err != nil:
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
 						text.HeadRunes(ciUnreadDetail(head, at.err), ciUnreadDetailRunes), words)
-					reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID],
-						readCause{key: causeKey{dependency: dependencyCheckRuns, repo: head.Repo, commit: head.HeadSHA}, err: at.err})
+					reader.metCIHead(p.check.BlockID, dependencyCheckRuns, head, at.err)
 				case at.unread[p.name] != "":
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, at.unread[p.name], words)
 				case run != nil && legacyCIOKProvesNothing(run.name, run.startedAt):
@@ -236,9 +240,11 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			case at.mapErr != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					ciMapUnreadDetail(head, at.mapErr), words)
+				reader.metCIHead(p.check.BlockID, dependencyCIChecksMap, head, at.mapErr)
 			case at.recordErr != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes), words)
+				reader.metCIHead(p.check.BlockID, dependencyCIRecord, head, at.recordErr)
 			default:
 				unreadCase := ciCaseReadFailed
 				if gate != nil {
@@ -248,6 +254,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				answer, result := ciAnswerOfSelection(*p.check, p.name, head, selected, at.runs, words, unreadCase)
 				if gate != nil && answer.Case == ciCaseAbsent {
 					gate.noteAbsent(p.check.BlockID, selected.CIOKProvesNothing)
+				}
+				for _, failed := range selected.FailedReads {
+					reader.metCIHead(p.check.BlockID, dependencyCheckRuns, head, errors.New(failed))
 				}
 				atHead[key] = answer
 				if result != nil {
@@ -260,6 +269,10 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, nil
+}
+
+func (c *comparisonReader) metCIHead(check, dependency string, head delivery.NewestHead, err error) {
+	c.ciCauses[check] = append(c.ciCauses[check], readCause{key: causeKey{dependency: dependency, repo: head.Repo, commit: head.HeadSHA}, err: err})
 }
 
 type ciAtHead struct {

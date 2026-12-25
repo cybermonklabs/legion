@@ -23,7 +23,17 @@ type commitPullFlight struct {
 	whole     bool
 	by        string
 	at        time.Time
-	histories map[int]error
+	histories map[pullHistoryKey]error
+}
+
+type pullHistoryKey struct {
+	repo   string
+	number int
+	head   string
+}
+
+func pullHistoryOf(head delivery.PullRequestHead) pullHistoryKey {
+	return pullHistoryKey{repo: head.Repo, number: head.Number, head: head.HeadSHA}
 }
 
 func (f *commitPullFlights) start(pair [2]string, lead bool) (joined, own *commitPullFlight) {
@@ -74,7 +84,7 @@ func (f *commitPullFlights) leave(reads map[[2]string]*commitPullRead) {
 	}
 }
 
-func (f *commitPullFlight) publish(read commitPullRead, by string, at time.Time, histories map[int]error) {
+func (f *commitPullFlight) publish(read commitPullRead, by string, at time.Time, histories map[pullHistoryKey]error) {
 	f.pulls = read.pulls
 	f.pulls.Heads = slices.Clone(read.pulls.Heads)
 	f.err, f.whole = read.err, read.whole
@@ -156,25 +166,25 @@ func (c *comparisonReader) joinFlight(fetchCtx context.Context, read *commitPull
 		return false
 	}
 	if len(flight.histories) > 0 {
-		read.earlier = make(map[int]delivery.EarlierRead, len(flight.histories))
-		for number, err := range flight.histories {
-			read.earlier[number] = flight.earlier(err)
+		read.earlier = make(map[pullHistoryKey]delivery.EarlierRead, len(flight.histories))
+		for key, err := range flight.histories {
+			read.earlier[key] = flight.earlier(err)
 		}
 	}
 	return false
 }
 
-func (c *comparisonReader) historyErrors(read commitPullRead) map[int]error {
-	var errs map[int]error
+func (c *comparisonReader) historyErrors(read commitPullRead) map[pullHistoryKey]error {
+	var errs map[pullHistoryKey]error
 	for _, head := range read.pulls.Heads {
 		if head.State != "open" && head.State != "merged" || head.AttributionComplete {
 			continue
 		}
-		if err := c.messages.ReadError(read.repo, head.Number); err != nil {
+		if err := c.messages.ReadErrorAt(head.Repo, head.Number, head.HeadSHA); err != nil {
 			if errs == nil {
-				errs = map[int]error{}
+				errs = map[pullHistoryKey]error{}
 			}
-			errs[head.Number] = err
+			errs[pullHistoryOf(head)] = err
 		}
 	}
 	return errs
