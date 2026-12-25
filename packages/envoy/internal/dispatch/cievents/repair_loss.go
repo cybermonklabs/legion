@@ -472,9 +472,9 @@ func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptS
 	case before.Epoch <= 0 || before.Epoch != after.Epoch || after.LastSeq < before.LastSeq || after.LastSeq > math.MaxInt64 ||
 		before.FirstSeq > math.MaxInt64:
 		return fmt.Sprintf("%s changed while its state was read: read it again", cievidence.ReceiptsStream), nil
-	case before.LastSeq == 0 || before.FirstSeq > before.LastSeq:
+	case before.LastSeq == 0 || before.FirstSeq > before.LastSeq || after.FirstSeq > after.LastSeq:
 		return fmt.Sprintf("%s retains no receipt (first %d, last %d), so nothing proves coverage: wait until a copy's receipt is stored and applied",
-			cievidence.ReceiptsStream, before.FirstSeq, before.LastSeq), nil
+			cievidence.ReceiptsStream, after.FirstSeq, after.LastSeq), nil
 	case !receiptDurableDeclared(consumer):
 		return fmt.Sprintf("the durable %s of %s is not the one the topology declares (all receipts, explicit acknowledgements, no delivery limit): create it again from the topology",
 			cievidence.ReceiptsDurable, cievidence.ReceiptsStream), nil
@@ -507,8 +507,11 @@ func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptS
 	}
 	var parkedSeq int64
 	var parkedReason string
-	err = q.QueryRow(ctx, `select stream_seq, reason from ci_event_parked
-		where stream_epoch = $1 and subject like $2 order by stream_seq limit 1`,
+	err = q.QueryRow(ctx, `select p.stream_seq, p.reason from ci_event_parked p
+		where p.stream_epoch = $1 and p.subject like $2
+			and p.parked_at >= coalesce((select c.backfill_completed_at from ci_lane_controls c
+				where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'), '-infinity')
+		order by p.stream_seq limit 1`,
 		before.Epoch, cievidence.ReceiptsSubjectPrefix+"%").Scan(&parkedSeq, &parkedReason)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -516,7 +519,7 @@ func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptS
 	case err != nil:
 		return "", fmt.Errorf("read the parked receipts: %w", err)
 	}
-	return fmt.Sprintf("%s holds the receipt at sequence %d, which the intake parked (%s) and never applied: it proves no coverage until that receipt is applied",
+	return fmt.Sprintf("%s holds the receipt at sequence %d, which the intake parked (%s) and never applied since the full backfill: it proves no coverage until that receipt is applied, or until a full backfill of this activation reads every open head after it",
 		cievidence.ReceiptsStream, parkedSeq, parkedReason), nil
 }
 

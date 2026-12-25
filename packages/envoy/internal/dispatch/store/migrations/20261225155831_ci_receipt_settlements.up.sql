@@ -4,7 +4,10 @@
 -- delivery, so a row in a replaced copy stream incarnation no longer holds its context unread
 -- forever. The view also reads a row of the delivery that is answered in another incarnation as
 -- settling it, so an answer a build before this one applies during the roll settles the delivery
--- too; the seed records the deliveries whose rows were answered before the migration.
+-- too; the seed records the deliveries whose rows were answered before the migration, and the
+-- trigger ci_receipt_debts_settle records a delivery whose answered row is deleted. A trigger
+-- rather than a statement in the prune, so the record is kept whichever build deletes the row,
+-- the release before this one included while it still prunes during the roll.
 --
 -- ci_event_gaps.unapplied_from holds, for a gap of a copy left unworked past the stream's maximum
 -- age, the first sequence the copy durable had not acknowledged: a lost prefix measured later that
@@ -58,5 +61,17 @@ where d.raw_seq > d.answered_through
 
 alter table ci_event_gaps add column unapplied_from bigint;
 
-update ci_event_gaps set unmeasured = true
+update ci_event_gaps set unmeasured = true, unapplied_from = first_seq
 where not unmeasured and not operator_purge and closed_at is null and first_seq = last_seq;
+
+create function ci_receipt_debts_settle() returns trigger language plpgsql as $$
+begin
+    insert into ci_receipt_settlements (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
+    values (old.delivery_guid, old.repo, old.head_sha, old.kind, old.object_id, old.context, old.attempt)
+    on conflict do nothing;
+    return old;
+end $$;
+
+create trigger ci_receipt_debts_settle before delete on ci_receipt_debts
+    for each row when (old.raw_seq <= old.answered_through)
+    execute function ci_receipt_debts_settle();
