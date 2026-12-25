@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -186,7 +188,18 @@ func TestANewNonceKeyWaitsWhileAnotherNoncedWriteIsUnconfirmed(t *testing.T) {
 	storeOne(t, cw, writeC, third)
 
 	held.Release()
-	storeOne(t, cw, writeA, first)
+	// The released republish is still being stored when a send under its id arrives, which the
+	// stream refuses as in process (JetStream 10158); the partition sends a refused copy again at
+	// its retry interval, and so does the test.
+	const duplicateInProcess = 10158
+	landed := testwait.Until(t, "the first copy to land once its republish was released", func() (error, bool) {
+		_, err := cw.Store(testnats.Context(t), writeA, first)
+		var answer *jetstream.APIError
+		return err, !errors.As(err, &answer) || answer.ErrorCode != duplicateInProcess
+	})
+	if landed != nil {
+		t.Fatalf("the first copy answered %v once its republish was released", landed)
+	}
 	storeOne(t, cw, writeB, second)
 	if keys := w.nonceKeys(t, p); len(keys) != 2 || keys[idB].Nonce == "" {
 		t.Fatalf("after the first copy was confirmed the nonce keys are %+v, want %s's and %s's", keys, idA, idB)
@@ -206,7 +219,7 @@ func TestProgressOverManyKeysLandsInOrderWithTheCheckpointLast(t *testing.T) {
 	keys := func(from int) map[string][]byte {
 		state := map[string][]byte{}
 		for i := from; i < from+900; i++ {
-			state[fmt.Sprintf("%sses_many.%064x", store.ContextPrefix(p), i)] = stateValue(t, uint64(i))
+			state[fmt.Sprintf("%sses_many.%064x", store.ContextPrefix(p), i)] = stateValue(t, uint64(i+1))
 		}
 		return state
 	}
