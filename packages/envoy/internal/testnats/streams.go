@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -569,12 +570,46 @@ func awaitInfo[T any](t testing.TB, what string, read func() (*T, error), done f
 	}).info
 }
 
+const infoReadPace = 500 * time.Millisecond
+
 func awaitInfoWithin[T any](t testing.TB, what string, read func(context.Context) (*T, error), done func(*T) bool, describe func(*T) string) *T {
 	t.Helper()
-	ctx, limit := Context(t), NewReadLimit()
+	ctx, end := context.WithCancel(context.Background())
+	var open sync.WaitGroup
+	defer func() {
+		end()
+		open.Wait()
+	}()
+	send := func(answers chan<- infoRead[T]) {
+		open.Go(func() {
+			bounded, release := context.WithTimeout(ctx, readWait)
+			defer release()
+			info, err := read(bounded)
+			select {
+			case answers <- infoRead[T]{info: info, err: err, describe: describe}:
+			case <-ctx.Done():
+			}
+		})
+	}
+	shows := func(answer infoRead[T]) bool { return answer.err == nil && done(answer.info) }
+	extra := make(chan infoRead[T])
 	return until(t, boundOf(t), what, func() (infoRead[T], bool) {
-		info, err := ReadWithin(ctx, limit, read)
-		return infoRead[T]{info: info, err: err, describe: describe}, err == nil && done(info)
+		turn := make(chan infoRead[T])
+		send(turn)
+		pace := time.NewTicker(infoReadPace)
+		defer pace.Stop()
+		for {
+			select {
+			case answer := <-turn:
+				return answer, shows(answer)
+			case answer := <-extra:
+				if shows(answer) {
+					return answer, true
+				}
+			case <-pace.C:
+				send(extra)
+			}
+		}
 	}).info
 }
 
