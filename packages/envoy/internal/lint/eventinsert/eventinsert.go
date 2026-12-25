@@ -22,9 +22,10 @@ var Analyzer = &analysis.Analyzer{
 }
 
 var Writers = map[string]int{
-	"going/eval/write.go":                               1,
-	"internal/dispatch/events/broker.go":                1,
-	"internal/dispatch/legion/legiontest/legiontest.go": 1,
+	"going/eval/write.go":                                    1,
+	"internal/dispatch/events/broker.go":                     1,
+	"internal/dispatch/legion/legiontest/legiontest.go":      1,
+	"internal/dispatch/store/storetest/listseed/listseed.go": 9,
 }
 
 func run(pass *analysis.Pass) (any, error) {

@@ -3859,8 +3859,6 @@
 ["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300
 ["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300
 ["TestTheActivityFeedsETagChangesWithItsPagingQuery"]	300
-["TestTheAgentsLastActivityAnswersWhatMainsStatementDid"]	300
-["TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex"]	300
 ["TestTheAgentsListStillAnswersAsBefore"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice"]	300
