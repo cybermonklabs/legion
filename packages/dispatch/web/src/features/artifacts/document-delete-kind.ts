@@ -21,6 +21,9 @@ export const documentDeleteWrite = defineWriteKind<DocumentDeleteDecision>({
   kept: shape.record({
     id: shape.string,
     recoverable: shape.boolean,
+    owner: shape.optional(
+      shape.record({ kind: shape.oneOf("issue", "project"), key: shape.string })
+    ),
     deleteCount: shape.optional(shape.number),
   }),
   resume: (decision, request, sent) => {

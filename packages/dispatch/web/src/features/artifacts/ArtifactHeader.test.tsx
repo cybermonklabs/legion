@@ -404,10 +404,25 @@ test("a keyed retry rechecks the mode before it sends another Delete", async () 
 });
 
 test.each([
-  { mode: "recoverable", enabled: true, status: 410, code: "ARTIFACT_DELETED" },
-  { mode: "permanent", enabled: false, status: 404, code: "ARTIFACT_TEXT_NOT_FOUND" },
-])("a lost $mode delete answer can finish once the text confirms it is gone", async (row) => {
+  { label: "a marked issue document", enabled: true, status: 410, code: "ARTIFACT_DELETED" },
+  {
+    label: "an absent issue document",
+    enabled: false,
+    status: 404,
+    code: "ARTIFACT_TEXT_NOT_FOUND",
+    list: "/api/v1/issues/CORE-1/artifacts?include_deleted=true",
+  },
+  {
+    label: "a project document that is still listed",
+    enabled: true,
+    status: 404,
+    code: "ARTIFACT_TEXT_NOT_FOUND",
+    list: "/api/v1/projects/CORE/artifacts?include_deleted=true&unlinked=true",
+    listed: true,
+  },
+])("a lost Delete answer for $label", async (row) => {
   const user = userEvent.setup();
+  const shown = row.listed ? { ...notes, issue_key: null, ref_key: "CORE/notes" } : notes;
   const read = spyOn(api, "getArtifactDeleteMode")
     .mockResolvedValueOnce(documentDeleteMode(row.enabled))
     .mockResolvedValueOnce(documentDeleteMode(row.enabled))
@@ -418,7 +433,14 @@ test.each([
   const client = signedInClient();
   const writes = writesOf(client);
   const refresh = spyOn(client, "invalidateQueries");
-  const view = renderHeader(false, notes, documentToolbar(notes.id, row.enabled), false, client);
+  const receive = async (input: RequestInfo | URL) => {
+    expect(input).toBe(row.list);
+    return Response.json(row.listed ? [shown] : []);
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
+  const view = renderHeader(false, shown, documentToolbar(shown.id, row.enabled), false, client);
 
   try {
     await user.click(screen.getByRole("button", { name: "Delete" }));
@@ -426,12 +448,20 @@ test.each([
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(read).toHaveBeenCalledTimes(3), { timeout: 3000 });
     expect(remove).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(dialog).not.toBeInTheDocument(), { timeout: 1200 });
-    expect(refresh).toHaveBeenCalledWith({ queryKey: ["artifacts", notes.issue_key] });
+    if (row.listed) {
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent(/could not confirm.*check the Documents list/i);
+      expect(refresh).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(dialog).not.toBeInTheDocument(), { timeout: 1200 });
+      expect(refresh).toHaveBeenCalledWith({ queryKey: ["artifacts", notes.issue_key] });
+    }
+    expect(fetch).toHaveBeenCalledTimes(row.list === undefined ? 0 : 1);
   } finally {
     view.unmount();
     writes.clear();
     refresh.mockRestore();
+    fetch.mockRestore();
     remove.mockRestore();
     read.mockRestore();
   }
@@ -441,8 +471,15 @@ test.each([
   { label: "the confirmed mode", enabled: true, stopped: false, count: 7 },
   { label: "a different mode", enabled: false, stopped: false, count: 7 },
   { label: "a newer restored generation", enabled: true, stopped: false, count: 8 },
+  {
+    label: "confirmed absence on the saved issue",
+    enabled: true,
+    stopped: false,
+    count: 7,
+    absent: true,
+  },
   { label: "the confirmed mode after Stop", enabled: true, stopped: true, count: 7 },
-])("a reloaded Delete reads $label", async ({ enabled, stopped, count }) => {
+])("a reloaded Delete reads $label", async ({ enabled, stopped, count, absent }) => {
   const user = userEvent.setup();
   const heldRead = Promise.withResolvers<ArtifactDeleteMode>();
   const read = spyOn(api, "getArtifactDeleteMode")
@@ -458,6 +495,13 @@ test.each([
     })
     .mockResolvedValue(undefined);
   const uncheckedSend = spyOn(api, "send").mockResolvedValue(undefined);
+  const receive = async (input: RequestInfo | URL) => {
+    expect(input).toBe("/api/v1/issues/CORE-1/artifacts?include_deleted=true");
+    return Response.json([]);
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
   const originalClient = signedInClient();
   const original = writesOf(originalClient);
   const afterReload = writesOf(signedInClient());
@@ -469,7 +513,11 @@ test.each([
     await waitFor(() => expect(original.rows()[0]?.sent).toBe(true));
     const key = original.rows()[0]?.key ?? "";
     const kept = keptWriteOf(key);
-    expect(kept.detail).toMatchObject({ id: notes.id, deleteCount: 7 });
+    expect(kept.detail).toMatchObject({
+      id: notes.id,
+      deleteCount: 7,
+      owner: { kind: "issue", key: "CORE-1" },
+    });
     view.unmount();
     original.clear();
     const persisted = stopped ? { ...kept, state: { status: "late", stopping: false } } : kept;
@@ -484,19 +532,23 @@ test.each([
         expect(afterReload.stop(write?.id ?? 0)).toBe(true);
       });
     }
-    await act(async () => heldRead.resolve(documentDeleteMode(enabled, count)));
+    await act(async () => {
+      if (absent) heldRead.reject(new ApiError(404, { code: "ARTIFACT_NOT_FOUND" }));
+      else heldRead.resolve(documentDeleteMode(enabled, count));
+    });
     expect(uncheckedSend).not.toHaveBeenCalled();
-    if (enabled && !stopped && count === 7) {
+    if (enabled && !stopped && count === 7 && !absent) {
       await waitFor(() => expect(first).toHaveBeenCalledTimes(2));
       expect(first.mock.calls[1]?.[1].key).toBe(key);
     } else {
       expect(first).toHaveBeenCalledTimes(1);
       await waitFor(() => {
         const write = afterReload.rows()[0];
-        if (count > 7) expect(write).toBeUndefined();
+        if (count > 7 || absent) expect(write).toBeUndefined();
         else expect(write).toMatchObject({ status: "refused" });
       });
     }
+    expect(fetch).toHaveBeenCalledTimes(absent ? 1 : 0);
   } finally {
     view.unmount();
     original.clear();
@@ -504,6 +556,7 @@ test.each([
     await act(async () => response.resolve());
     heldRead.resolve(documentDeleteMode(enabled, count));
     uncheckedSend.mockRestore();
+    fetch.mockRestore();
     first.mockRestore();
     read.mockRestore();
   }
@@ -513,6 +566,14 @@ test.each([
   { label: "recoverable", mode: true, count: 0, stopping: false, trace: ["GET"] },
   { label: "permanent", mode: false, count: 0, stopping: false, trace: ["GET", "DELETE"] },
   { label: "previously deleted", mode: false, count: 1, stopping: false, trace: ["GET"] },
+  {
+    label: "hidden or absent",
+    mode: false,
+    count: 0,
+    stopping: false,
+    missing: true,
+    trace: ["GET"],
+  },
   { label: "stopping", mode: false, count: 0, stopping: true, trace: [] },
 ])("a legacy saved delete replays with a $label answer", async (row) => {
   const key = "legacy-delete";
@@ -554,6 +615,9 @@ test.each([
     }
     if (path === `${request.path}/text`) {
       trace.push("GET");
+      if (row.missing) {
+        return Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 });
+      }
       return Response.json({
         markdown: "",
         version: 1,
@@ -581,13 +645,20 @@ test.each([
   try {
     act(() => writes.resume("alice", normalizeSavedDocumentDelete));
     const needsConfirmation = row.mode || row.count > 0;
-    const refused = row.stopping || needsConfirmation;
+    const refused = row.stopping || needsConfirmation || row.missing;
     await waitFor(() => {
       expect(trace).toEqual([...row.trace]);
       expect(otherTrace).toEqual(row.stopping ? ["DELETE"] : []);
       if (refused) expect(writes.rows()[0]).toMatchObject({ status: "refused" });
       else expect(writes.rows()).toEqual([]);
     });
+    if (row.missing) {
+      expect(writes.rows()[0]).toMatchObject({
+        refusal: {
+          message: expect.stringMatching(/could not confirm.*Artifacts tab.*Documents list/i),
+        },
+      });
+    }
     if (needsConfirmation) {
       expect(await screen.findByText(/open the document and confirm delete again/i)).toBeVisible();
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();

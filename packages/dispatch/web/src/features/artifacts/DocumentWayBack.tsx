@@ -289,7 +289,14 @@ export function RemoveDocument({
         modeRead.current = check;
         remove.mutate({
           artifact,
-          decision: { id: artifact.id, recoverable },
+          decision: {
+            id: artifact.id,
+            recoverable,
+            owner:
+              artifact.issue_key === null
+                ? { kind: "project", key: artifact.project }
+                : { kind: "issue", key: artifact.issue_key },
+          },
           check,
           attempt: { attempted: false, cancelled: check.signal },
         });

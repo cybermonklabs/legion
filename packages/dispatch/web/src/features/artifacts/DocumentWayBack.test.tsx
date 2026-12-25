@@ -641,6 +641,13 @@ test("Delete after a stopped delete that landed checks the missing document with
       new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
     );
   });
+  const receive = async (input: RequestInfo | URL) => {
+    expect(input).toBe("/api/v1/issues/CORE-1/artifacts?include_deleted=true");
+    return Response.json(stored);
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
   const view = renderPage(documentPath);
   view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
@@ -656,12 +663,14 @@ test("Delete after a stopped delete that landed checks the missing document with
     await tick(1_000);
 
     expect(deleteArtifact).toHaveBeenCalledTimes(stopped);
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
     deleteArtifact.mockRestore();
+    fetch.mockRestore();
     realClock();
   }
 });

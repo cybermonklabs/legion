@@ -17,9 +17,12 @@ import {
 
 export const DELETE_MODE_UNAVAILABLE = "Could not check whether the document can be deleted.";
 
+type DocumentDeleteOwner = { readonly kind: "issue" | "project"; readonly key: string };
+
 export interface DocumentDeleteDecision {
   readonly id: string;
   readonly recoverable: boolean;
+  readonly owner?: DocumentDeleteOwner | undefined;
   deleteCount?: number | undefined;
 }
 
@@ -48,6 +51,35 @@ export class DeleteModeRefused extends WriteConfirmationRequiredError {
   }
 }
 
+function listOmitsArtifact(rows: unknown, id: string): boolean {
+  return (
+    Array.isArray(rows) &&
+    rows.every(
+      (row: unknown) =>
+        typeof row === "object" &&
+        row !== null &&
+        "id" in row &&
+        typeof row.id === "string" &&
+        row.id.trim() !== "" &&
+        row.id !== id
+    )
+  );
+}
+
+function whereToCheck(owner: DocumentDeleteOwner | undefined): string {
+  if (owner === undefined) {
+    return "Check the issue's Artifacts tab or the project's Documents list.";
+  }
+  return owner.kind === "issue"
+    ? `Check the Artifacts tab on ${owner.key}.`
+    : `Check the Documents list for ${owner.key}.`;
+}
+
+function refusalMessage(error: unknown): string | undefined {
+  const message = error instanceof ApiError ? error.body.error : undefined;
+  return typeof message === "string" && message.trim() !== "" ? message : undefined;
+}
+
 export async function deleteConfirmedDocument(
   decision: DocumentDeleteDecision,
   bounds: WriteBounds,
@@ -61,30 +93,74 @@ export async function deleteConfirmedDocument(
     cancelled === undefined || stop === undefined
       ? (cancelled ?? stop)
       : AbortSignal.any([cancelled, stop]);
-  const ensureStillTrying = () => {
+  const ensureStillTrying = (signal?: AbortSignal) => {
     if (stop?.aborted === true) {
       throw attempt.attempted ? stoppedErrorFor("DELETE") : new SendInterruptedError();
     }
+    if (cancelled?.aborted === true || signal?.aborted === true) {
+      throw new DocumentDeleteUnconfirmed(DELETE_MODE_UNAVAILABLE);
+    }
   };
-  const finishedByRead = (error: unknown, signal: AbortSignal | undefined) =>
-    attempt.attempted &&
-    signal?.aborted !== true &&
-    (isArtifactDeleted(error) || isDocumentRemoved(error));
+  const finishedByRead = async (
+    error: unknown,
+    signal: AbortSignal | undefined,
+    deleteError?: ApiError
+  ): Promise<boolean> => {
+    ensureStillTrying(signal);
+    if (!attempt.attempted) return false;
+    if (isArtifactDeleted(error)) return true;
+    if (!isDocumentRemoved(error)) return false;
+
+    // The text route also returns 404 when it hides a document.
+    const owner = decision.owner?.key.trim() ? decision.owner : undefined;
+    let listError: unknown;
+    if (owner !== undefined) {
+      const options = { signal, cache: "no-store", trees: false } as const;
+      let rows: unknown;
+      try {
+        rows =
+          owner.kind === "issue"
+            ? await api.get(
+                "/api/v1/issues/{key}/artifacts",
+                { key: owner.key },
+                { include_deleted: true },
+                options
+              )
+            : await api.get(
+                "/api/v1/projects/{key}/artifacts",
+                { key: owner.key },
+                { include_deleted: true, unlinked: true },
+                options
+              );
+      } catch (failure) {
+        listError = failure;
+      }
+      ensureStillTrying(signal);
+      if (listOmitsArtifact(rows, id)) return true;
+    }
+    const refusal =
+      refusalMessage(deleteError) ?? refusalMessage(listError) ?? refusalMessage(error);
+    const detail = refusal === undefined ? "" : ` ${refusal}`;
+    throw new DocumentDeleteUnconfirmed(
+      `Could not confirm the document was deleted.${detail} ${whereToCheck(owner)}`,
+      deleteError ?? error
+    );
+  };
   const checkMode = async (deadline?: AbortSignal) => {
     const signal =
       presendSignal === undefined || deadline === undefined
         ? (presendSignal ?? deadline)
         : AbortSignal.any([presendSignal, deadline]);
     let mode: ArtifactDeleteMode | undefined;
+    ensureStillTrying(signal);
     try {
-      ensureStillTrying();
       mode = await api.getArtifactDeleteMode(id, signal);
-      signal?.throwIfAborted();
     } catch (error) {
-      ensureStillTrying();
-      if (finishedByRead(error, signal)) return false;
+      if (await finishedByRead(error, signal)) return false;
+      ensureStillTrying(signal);
       throw new DocumentDeleteUnconfirmed(apiErrorMessage(error, DELETE_MODE_UNAVAILABLE));
     }
+    ensureStillTrying(signal);
     if (mode === undefined) throw new DocumentDeleteUnconfirmed(DELETE_MODE_UNAVAILABLE);
     if (decision.deleteCount !== undefined && mode.deleteCount !== decision.deleteCount) {
       if (attempt.attempted && mode.deleteCount > decision.deleteCount) return false;
@@ -100,21 +176,26 @@ export async function deleteConfirmedDocument(
     return true;
   };
 
-  if (!(await checkMode())) return;
+  const send = await checkMode();
   ensureStillTrying();
+  if (!send) return;
   attempt.attempted = true;
   beforeSend?.();
   try {
     await api.deleteArtifact(id, {
       ...bounds,
       beforeRetry: async (signal) => {
-        if (!(await checkMode(signal))) throw new DeleteAlreadyFinished();
-        ensureStillTrying();
+        const retry = await checkMode(signal);
+        ensureStillTrying(signal);
+        if (!retry) throw new DeleteAlreadyFinished();
       },
     });
   } catch (error) {
     if (error instanceof WriteRetryCheckError) {
-      if (error.cause instanceof DeleteAlreadyFinished) return;
+      if (error.cause instanceof DeleteAlreadyFinished) {
+        ensureStillTrying();
+        return;
+      }
       if (error.cause instanceof SendStoppedError || error.cause instanceof DeleteModeRefused) {
         throw error.cause;
       }
@@ -125,8 +206,9 @@ export async function deleteConfirmedDocument(
       try {
         await api.getArtifactDeleteMode(id, presendSignal);
       } catch (readError) {
+        const finished = await finishedByRead(readError, presendSignal, error);
         ensureStillTrying();
-        if (finishedByRead(readError, presendSignal)) return;
+        if (finished) return;
       }
       ensureStillTrying();
       throw new DocumentDeleteUnconfirmed(

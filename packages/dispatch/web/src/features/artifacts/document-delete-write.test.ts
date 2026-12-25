@@ -1,9 +1,43 @@
 import { expect, spyOn, test } from "bun:test";
-import { writeUnderKey } from "../writes/keyed-write";
-import { DeleteModeRefused, deleteConfirmedDocument } from "./document-delete-write";
+import type { Artifact } from "../../api/types";
+import { SendStoppedError, writeUnderKey } from "../writes/keyed-write";
+import {
+  DeleteModeRefused,
+  type DocumentDeleteDecision,
+  DocumentDeleteUnconfirmed,
+  deleteConfirmedDocument,
+} from "./document-delete-write";
 
 const target = "/api/v1/artifacts/notes";
 const byId = `${target}/text`;
+const issueList = "/api/v1/issues/CORE-1/artifacts?include_deleted=true";
+const projectList = "/api/v1/projects/CORE/artifacts?include_deleted=true&unlinked=true";
+const issueOwner = { kind: "issue", key: "CORE-1" } as const;
+const projectOwner = { kind: "project", key: "CORE" } as const;
+const issueArtifact: Artifact = {
+  id: "notes",
+  issue_key: "CORE-1",
+  project: "CORE",
+  session_id: null,
+  ref_key: "CORE-1/notes",
+  slug: "notes",
+  name: "Notes",
+  kind: "doc",
+  primary: false,
+  created_at: "2026-11-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  versions: [],
+};
+const projectArtifact: Artifact = {
+  ...issueArtifact,
+  issue_key: null,
+  ref_key: "CORE/notes",
+};
+
+function missingText() {
+  return Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 });
+}
+
 const text = {
   markdown: "# Notes",
   token: "sha256:notes",
@@ -23,14 +57,13 @@ const cases = [
     label: "an already marked document",
     answer: () => Response.json({ code: "ARTIFACT_DELETED" }, { status: 410 }),
   },
-  {
-    label: "an already removed document",
-    answer: () => Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 }),
-  },
+  { label: "an already removed document", answer: missingText, list: [] },
+  { label: "a hidden document still on its issue", answer: missingText, list: [issueArtifact] },
 ];
 
 test.each(cases)("a missing-route retry reads the document again and sees $label", async (row) => {
   const requests: string[] = [];
+  const list = row.list;
   const answers = [
     () => Response.json({ ...text, document_delete: true }),
     () =>
@@ -43,6 +76,7 @@ test.each(cases)("a missing-route retry reads the document again and sees $label
         { status: 404 }
       ),
     row.answer,
+    ...(list === undefined ? [] : [() => Response.json(list)]),
     () => new Response(null, { status: 204 }),
   ];
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -57,7 +91,7 @@ test.each(cases)("a missing-route retry reads the document again and sees $label
 
   try {
     const error = await deleteConfirmedDocument(
-      { id: "notes", recoverable: true },
+      { id: "notes", recoverable: true, owner: issueOwner },
       { key: "delete-notes" },
       { attempted: false }
     ).catch((cause: unknown) => cause);
@@ -66,6 +100,10 @@ test.each(cases)("a missing-route retry reads the document again and sees $label
       expect(error).toBeInstanceOf(DeleteModeRefused);
       expect(error).toMatchObject({ recoverable: false });
       expect(requests).toEqual(prefix);
+    } else if (list !== undefined) {
+      if (list.length === 0) expect(error).toBeUndefined();
+      else expect(error).toBeInstanceOf(DocumentDeleteUnconfirmed);
+      expect(requests).toEqual([...prefix, `GET ${issueList}`]);
     } else {
       expect(error).toBeUndefined();
       expect(requests).toEqual(
@@ -111,6 +149,10 @@ test.each([
       trace.push(`GET ${count}`);
       return Response.json({ ...text, document_delete: true, delete_count: count });
     }
+    if (input === issueList) {
+      trace.push("GET owner list");
+      return Response.json([]);
+    }
     expect(input).toBe(target);
     expect(init?.method).toBe("DELETE");
     trace.push("DELETE");
@@ -129,7 +171,7 @@ test.each([
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
   );
-  const decision = { id: "notes", recoverable: true };
+  const decision = { id: "notes", recoverable: true, owner: issueOwner };
   const attempt = { attempted: false };
   try {
     const result = await writeUnderKey(
@@ -145,7 +187,7 @@ test.each([
       expect(trace).toEqual(["GET 0", "DELETE", "other tab restored", "GET 1"]);
     } else if (textIsGone) {
       expect(result).toEqual({ done: true });
-      expect(trace).toEqual(["GET 0", "DELETE", "GET 0", "DELETE", "GET absent"]);
+      expect(trace).toEqual(["GET 0", "DELETE", "GET 0", "DELETE", "GET absent", "GET owner list"]);
     } else {
       expect(result).toMatchObject({ done: false, error: { cause: { status: 404 } } });
       expect(trace).toEqual(["GET 0", "DELETE", "GET 0", "DELETE", "GET 0"]);
@@ -154,3 +196,165 @@ test.each([
     fetch.mockRestore();
   }
 });
+
+const readbackCases: {
+  readonly label: string;
+  readonly owner?: DocumentDeleteDecision["owner"];
+  readonly list?: { readonly url: string; readonly answer: () => Response };
+  readonly done: boolean;
+  readonly help?: string;
+  readonly refusal?: string;
+}[] = [
+  {
+    label: "the issue list refuses access",
+    owner: issueOwner,
+    list: {
+      url: issueList,
+      answer: () => Response.json({ error: "Issue access was removed." }, { status: 403 }),
+    },
+    done: false,
+    help: "Artifacts tab",
+    refusal: "Issue access was removed.",
+  },
+  {
+    label: "the issue list has the same slug under another ID",
+    owner: issueOwner,
+    list: {
+      url: issueList,
+      answer: () => Response.json([{ ...issueArtifact, id: "replacement" }]),
+    },
+    done: true,
+  },
+  {
+    label: "the project's own list still has the exact ID",
+    owner: projectOwner,
+    list: {
+      url: projectList,
+      answer: () =>
+        Response.json([
+          { ...projectArtifact, slug: "renamed", deleted_at: "2026-11-11T00:00:00Z" },
+        ]),
+    },
+    done: false,
+    help: "Documents list",
+  },
+  {
+    label: "the project's own list has no documents",
+    owner: projectOwner,
+    list: { url: projectList, answer: () => Response.json([]) },
+    done: true,
+  },
+  {
+    label: "the list has an entry without an ID",
+    owner: issueOwner,
+    list: { url: issueList, answer: () => Response.json([{ slug: "notes" }]) },
+    done: false,
+    help: "Artifacts tab",
+  },
+  {
+    label: "the list is not readable JSON",
+    owner: projectOwner,
+    list: { url: projectList, answer: () => new Response("<html>Bad answer</html>") },
+    done: false,
+    help: "Documents list",
+  },
+  { label: "the owner is unknown", done: false, help: "Artifacts tab" },
+];
+
+test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => {
+  const requests: string[] = [];
+  const attempt = { attempted: false };
+  const answers = [
+    () => Response.json({ ...text, document_delete: true }),
+    () => new Response("Not found", { status: 404 }),
+    missingText,
+    row.list?.answer,
+  ];
+  const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const reply = answers[requests.length];
+    requests.push(`${init?.method ?? "GET"} ${input}`);
+    if (requests.length === 4) expect(init?.cache).toBe("no-store");
+    if (reply === undefined) throw new Error(`Unexpected request ${requests.at(-1)}`);
+    return reply();
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
+  try {
+    const error = await writeUnderKey(
+      (bounds) =>
+        deleteConfirmedDocument(
+          { id: "notes", recoverable: true, owner: row.owner },
+          bounds,
+          attempt
+        ),
+      "delete-notes",
+      { carried: null }
+    ).catch((cause: unknown) => cause);
+    if (row.done) {
+      expect(error).toBeUndefined();
+    } else {
+      expect(error).toBeInstanceOf(DocumentDeleteUnconfirmed);
+      expect(error).toHaveProperty("message", expect.stringContaining(row.help ?? ""));
+      if (row.refusal !== undefined) {
+        expect(error).toHaveProperty("message", expect.stringContaining(row.refusal));
+      }
+    }
+    expect(requests).toEqual([
+      `GET ${byId}`,
+      `DELETE ${target}`,
+      `GET ${byId}`,
+      ...(row.list === undefined ? [] : [`GET ${row.list.url}`]),
+    ]);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test.each(["Stop trying", "Cancel"])(
+  "%s prevents a late owner list from finishing Delete",
+  async (action) => {
+    const abort = new AbortController();
+    const requested = Promise.withResolvers<AbortSignal | null | undefined>();
+    const ownerAnswer = Promise.withResolvers<unknown>();
+    const requests: string[] = [];
+    const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(`${init?.method ?? "GET"} ${input}`);
+      if (requests.length === 1) return Response.json({ ...text, document_delete: true });
+      if (requests.length === 2) return new Response("Not found", { status: 404 });
+      if (requests.length === 3) return missingText();
+      if (input !== issueList) throw new Error(`Unexpected request ${requests.at(-1)}`);
+      const response = new Response();
+      response.json = () => {
+        requested.resolve(init?.signal);
+        return ownerAnswer.promise;
+      };
+      return response;
+    };
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+    );
+    try {
+      const result = deleteConfirmedDocument(
+        { id: "notes", recoverable: true, owner: issueOwner },
+        { key: "delete-notes", ...(action === "Stop trying" ? { stopSignal: abort.signal } : {}) },
+        { attempted: false, ...(action === "Cancel" ? { cancelled: abort.signal } : {}) }
+      ).catch((cause: unknown) => cause);
+      const signal = await Promise.race([requested.promise, result]);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      abort.abort();
+      expect(signal).toHaveProperty("aborted", true);
+      ownerAnswer.resolve([]);
+      expect(await result).toBeInstanceOf(SendStoppedError);
+      expect(requests).toEqual([
+        `GET ${byId}`,
+        `DELETE ${target}`,
+        `GET ${byId}`,
+        `GET ${issueList}`,
+      ]);
+    } finally {
+      ownerAnswer.resolve([]);
+      fetch.mockRestore();
+    }
+  }
+);
