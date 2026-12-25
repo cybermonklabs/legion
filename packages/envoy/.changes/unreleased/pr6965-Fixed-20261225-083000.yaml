@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Two statement-bound tests of the document service set up their document at the database's own
+  default and lower the role's default only for the settlement or the block-index pass they measure,
+  so a slow room append during setup no longer fails `TestASettlementRunsEveryStatementUnderItsOwnBound`.
+time: 2026-12-25T08:30:00Z
+custom:
+  Issue: pr6965

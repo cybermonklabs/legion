@@ -269,22 +269,24 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 
 // A settlement runs every statement of its transaction under wholeVersionStatementTimeout, not the
 // role's default: its reads, its inserts into graph_nodes and document_blocks, and the statements
-// after one that keeps a bound of its own, which gives the settlement's back. Here the role's
-// default is storetest.LockWaitRoleDefault on the test's database, and the settlement writes a
-// version that adds two paragraphs and an ask block, whose ask.opened it appends after the
-// version's tuple append. A transaction of the test's holds document_blocks in access exclusive
-// mode, so a read of the settlement's queues behind the lock, and the test holds it for
-// storetest.LockWaitPastTheDefault past that moment: a read the role's default bounded fails the
-// settlement. Once the lock is let go the settlement commits its version and opens the ask, and a
-// statement-level trigger on each table below shows the statement_timeout in force inside each
-// insert the settlement's transaction made, and its backend, which is the one that queued.
+// after one that keeps a bound of its own, which gives the settlement's back. The test writes the
+// document and its live edit at the database's own default, so no statement of that setup runs
+// under the bound it lowers, and then lowers the role's default to storetest.LockWaitRoleDefault
+// (lowerRoleDefault) for the settlement it measures. The settlement writes a version that adds two
+// paragraphs and an ask block, whose ask.opened it appends after the version's tuple append. A
+// transaction of the test's holds document_blocks in access exclusive mode, so a read of the
+// settlement's queues behind the lock, and the test holds it for storetest.LockWaitPastTheDefault
+// past that moment: a read the role's default bounded fails the settlement. Once the lock is let
+// go the settlement commits its version and opens the ask, and a statement-level trigger on each
+// table below shows the statement_timeout in force inside each insert the settlement's transaction
+// made, and its backend, which is the one that queued.
 //
-//nolint:paralleltest // every statement outside the settlement runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
+//nolint:paralleltest // the settlement's statements run under the 200 ms role default lowerRoleDefault sets after the setup (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
 func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	inserts := recordInsertTimeouts(t, database, "artifact_versions", "graph_nodes", "document_blocks", "graph_tuples", "events")
-	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	slow := storetest.Reopened(t, database, func(*pgxpool.Config) {})
 	service := newTestServiceOn(t, slow)
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
@@ -294,6 +296,7 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 		":::ask{#bounded-ask urgency=\"med\" multiple=\"false\"}\nWhich bound does the settlement keep?\n:::\n"))
 	waitForLandedAppends(t, service, artifactID)
 	before, _, _ := latestDocumentVersion(t, database, artifactID)
+	lowerRoleDefault(t, database, slow, storetest.LockWaitRoleDefault)
 
 	queued := holdDocumentBlocksPastTheDefault(t, database, "the settlement", 0, func() { settleNow(service, artifactID) })
 	if err := service.roomFailure(artifactID); err != nil {
@@ -316,21 +319,23 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 // The block-index reconciliation's pass over an owed document (indexOwedDocument) runs every
 // statement of its transaction under wholeVersionStatementTimeout, not the role's default, as a
 // settlement does: a document whose write left its blocks to the pass (deferBlockIndexBlocks) is
-// indexed in that transaction alone. Here the role's default is storetest.LockWaitRoleDefault on
-// the test's database, a transaction of the test's holds document_blocks in access exclusive mode,
-// so a read of the pass's queues behind the lock, and the test holds it for
-// storetest.LockWaitPastTheDefault past that moment. Once the lock is let go the tick indexes the
-// document, and the inserts its transaction made ran under the pass's bound, on the backend that
-// queued.
+// indexed in that transaction alone. The test writes the owed document at the database's own
+// default, so no statement of that setup runs under the bound it lowers, and then lowers the role's
+// default to storetest.LockWaitRoleDefault (lowerRoleDefault) for the pass it measures. A
+// transaction of the test's holds document_blocks in access exclusive mode, so a read of the pass's
+// queues behind the lock, and the test holds it for storetest.LockWaitPastTheDefault past that
+// moment. Once the lock is let go the tick indexes the document, and the inserts its transaction
+// made ran under the pass's bound, on the backend that queued.
 //
-//nolint:paralleltest // every statement outside the pass runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
+//nolint:paralleltest // the pass's statements run under the 200 ms role default lowerRoleDefault sets after the setup (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
 func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	database := storetest.Open(t)
 	inserts := recordInsertTimeouts(t, database, "graph_nodes", "document_blocks", "graph_tuples", "events")
-	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	slow := storetest.Reopened(t, database, func(*pgxpool.Config) {})
 	service := blockIndexServiceOn(t, slow)
 	owed := createOwedDocument(t, slow, service, "CORE-1", "", "bounded", "First.\n\nSecond.\n\nThird.\n", "")
 	settle(t, slow, owed)
+	lowerRoleDefault(t, database, slow, storetest.LockWaitRoleDefault)
 
 	var tick BlockIndexTick
 	var tickErr error
@@ -564,6 +569,26 @@ func atRoleDefault(t *testing.T, database *store.Store, d time.Duration) *store.
 		t.Fatalf("a connection opened after the role's default was set starts at statement_timeout %s, want %s, or this test reads nothing", started, d)
 	}
 	return reopened
+}
+
+func lowerRoleDefault(t *testing.T, database, slow *store.Store, d time.Duration) {
+	t.Helper()
+	storetest.SetRoleDefault(t, database, d)
+	ctx := context.Background()
+	for _, conn := range slow.Pool.AcquireAllIdle(ctx) {
+		_ = conn.Conn().Close(ctx)
+		conn.Release()
+	}
+	for _, separate := range []func() (*pgxpool.Pool, error){slow.Pool.Rooms, slow.Pool.RoomAppends} {
+		pool, err := separate()
+		if err != nil {
+			t.Fatalf("take a room pool of the service's store: %v", err)
+		}
+		pool.Reset()
+	}
+	if started := storetest.StatementTimeoutIn(t, slow.Pool, "on a connection opened at the role's default"); started != d {
+		t.Fatalf("a connection opened after the role's default was set starts at statement_timeout %s, want %s, or this test reads nothing", started, d)
+	}
 }
 
 func appendsTimeoutOn(t *testing.T, pool *pgxpool.Pool) time.Duration {
