@@ -157,13 +157,14 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 			case current.TopicOnly && !current.Resolved:
 				current.Owe("")
 				current.NextReadAt = 0
-			case !current.TopicOnly && current.awaitsInstallation():
-				current.NextReadAt = 0
+			case !current.TopicOnly && current.AwaitsEvent == AwaitsInstallation:
+				current.endWait()
 			case !current.TopicOnly && current.Claim != nil:
 				current.Owe("")
 			default:
 				return ErrUnchanged
 			}
+			current.InstallationRetries = eventRetries
 			return nil
 		})
 		errs = append(errs, err)
@@ -404,6 +405,9 @@ func (l *Listener) scanOne(p PullRequest) error {
 			if p.TopicOnly {
 				r.NextReadAt = 0
 			}
+		}
+		if fresh {
+			r.endWait()
 		}
 		return nil
 	})

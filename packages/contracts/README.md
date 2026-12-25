@@ -256,13 +256,12 @@ The numeric repository id identifies the repository even after a rename or trans
 - `installation`: `kind`, `action`, `installation_id`, optional `account` and optional comma-separated `repository_ids`.
   The actions are `deleted`, `suspend`, `created` and `unsuspend`.
 - `installation_repositories`: the same installation fields, with action `removed` or `added`.
-  An `added` payload lists the added repositories' ids as the comma-separated `added_repository_ids`.
+  An `added` payload carries `kind`, `action`, `installation_id` and `account` alone, as `created` and `unsuspend` do.
 - `github_app_authorization`: `kind`, action `revoked`, `github_user_id` and optional `sender`.
 
 The listener publishes no unsupported action.
 An installation list longer than 2,048 characters becomes `repositories_truncated: "true"` instead of a partial list.
 Dispatch then invalidates every repository.
-An `added` list that long becomes `added_repositories_truncated: "true"`.
 Events can only end authority.
 An installation's `created` and `unsuspend` and an `added` say that GitHub gave the App access; Dispatch grants nothing for them and ends nothing.
 Their payloads carry no `repository_ids` and no `repositories_truncated`, the fields by which a reader ends authority, so a reader of an earlier release that decodes them ends nothing either.

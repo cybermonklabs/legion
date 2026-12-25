@@ -70,13 +70,11 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 			return nil
 		}
 		data["account"] = nestedString(body, "installation", "account", "login")
-		listed, key, truncatedKey := "repositories", "repository_ids", "repositories_truncated"
-		switch {
-		case slices.Contains(githubAuthorityGrants[event], action) && event == GitHubAuthorityKindInstallationRepositories:
-			listed, key, truncatedKey = "repositories_added", "added_repository_ids", "added_repositories_truncated"
-		case slices.Contains(githubAuthorityGrants[event], action):
+		if slices.Contains(githubAuthorityGrants[event], action) {
 			return data
-		case event == GitHubAuthorityKindInstallationRepositories:
+		}
+		listed := "repositories"
+		if event == GitHubAuthorityKindInstallationRepositories {
 			listed = "repositories_removed"
 		}
 		repositories := sliceValue(body[listed])
@@ -91,9 +89,9 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 				size++
 			}
 			if size > maxEnvelopeTextRunes {
-				log.Printf("github %s %s lists %d repositories, more than one envelope field holds (%d characters): the payload marks %s in place of the list installation_id=%s",
-					event, action, len(repositories), maxEnvelopeTextRunes, truncatedKey, data["installation_id"])
-				data[truncatedKey] = "true"
+				log.Printf("github %s %s lists %d repositories, more than one envelope field holds (%d characters): the payload names every repository installation_id=%s",
+					event, action, len(repositories), maxEnvelopeTextRunes, data["installation_id"])
+				data["repositories_truncated"] = "true"
 				break
 			}
 			if ids.Len() > 0 {
@@ -101,8 +99,8 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 			}
 			ids.WriteString(id)
 		}
-		if data[truncatedKey] == "" {
-			data[key] = ids.String()
+		if data["repositories_truncated"] == "" {
+			data["repository_ids"] = ids.String()
 		}
 	case GitHubAuthorityKindAuthorization:
 		id := githubAuthorityID(nested(body, "sender", "id"))

@@ -98,20 +98,20 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 }
 
 // TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing: an installation's creation,
-// unsuspension and added repositories are published on their kind's subject with no field a
-// Dispatch of the previous release ends authority by.
+// unsuspension and added repositories are published on their kind's subject and decode to an event
+// that names nothing to end.
 func TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing(t *testing.T) {
 	t.Parallel()
 	added := readGitHubEvent(t, "installation_repositories.removed.provider-example.json")
 	added["action"] = "added"
 	added["repositories_added"], added["repositories_removed"] = added["repositories_removed"], []any{}
 	for _, tc := range []struct {
-		name, event, listed string
-		body                map[string]any
+		name, event string
+		body        map[string]any
 	}{
 		{name: "installation created", event: "installation", body: authorityAction(t, "installation.deleted.provider-example.json", "created")},
 		{name: "installation unsuspend", event: "installation", body: authorityAction(t, "installation.suspend.provider-example.json", "unsuspend")},
-		{name: "installation_repositories added", event: "installation_repositories", listed: "repositories_added", body: added},
+		{name: "installation_repositories added", event: "installation_repositories", body: added},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -131,20 +131,6 @@ func TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing(t *testing.
 			wantAccount := installation["account"].(map[string]any)["login"].(string)
 			if flat["kind"] != tc.event || flat["action"] != tc.body["action"] || flat["installation_id"] != wantInstallation || flat["account"] != wantAccount {
 				t.Errorf("payload %v, want kind %s, action %s, installation_id %s and account %s", flat, tc.event, tc.body["action"], wantInstallation, wantAccount)
-			}
-			for _, ending := range []string{"repository_ids", "repositories_truncated"} {
-				if _, present := flat[ending]; present {
-					t.Errorf("payload %v names %s, by which a Dispatch of the previous release ends authority", flat, ending)
-				}
-			}
-			var ids []string
-			if tc.listed != "" {
-				for _, repository := range tc.body[tc.listed].([]any) {
-					ids = append(ids, strconv.FormatInt(int64(repository.(map[string]any)["id"].(float64)), 10))
-				}
-			}
-			if listed, present := flat["added_repository_ids"]; present != (tc.listed != "") || listed != strings.Join(ids, ",") {
-				t.Errorf("payload %v names added repositories %q (present %t), want %q", flat, listed, present, strings.Join(ids, ","))
 			}
 			got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
 			if err != nil || !ok || got.RepositoryIDs != nil || got.EveryRepository || got.GitHubUserID != 0 {

@@ -3,12 +3,23 @@ package mergestate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 )
 
 const QueryChunk = 5
+
+// ErrNoPullRequest is an answer that names no pull request of the number asked for: GitHub has no
+// such pull request in the repository. Only a webhook that owes the record a read (a pull request
+// opened with that number), a new session or a listener's first scan changes it, so the record
+// waits for one of them (AwaitsPullRequest).
+var ErrNoPullRequest = errors.New("GitHub answers no such pull request")
+
+// ErrNoRepository is a merge-state answer that names no repository: the token cannot see it, as
+// when the repository was removed from the installation or deleted after the token was minted.
+var ErrNoRepository = errors.New("GitHub answers no such repository")
 
 type GitHub interface {
 	MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]Answer, error)
@@ -54,7 +65,7 @@ func ParseAnswer(owner, repo string, numbers []string, body []byte) (map[string]
 		for _, e := range answer.Errors {
 			texts = append(texts, e.Message)
 		}
-		return nil, fmt.Errorf("GitHub refused the merge-state query for %s/%s: %s", owner, repo, strings.Join(texts, "; "))
+		return nil, fmt.Errorf("%w: GitHub refused the merge-state query for %s/%s: %s", ErrNoRepository, owner, repo, strings.Join(texts, "; "))
 	}
 	out := map[string]Answer{}
 	for _, n := range numbers {

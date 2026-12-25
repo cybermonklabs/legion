@@ -225,8 +225,8 @@ func TestTheReaderReadsDueRecordsFiveToAQuery(t *testing.T) {
 		t.Fatalf("query sizes %v, want [5 5 2]", gh.sizes)
 	}
 	failed, _ := readRecord(t, b, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: numbers[0]})
-	if !failed.Owed || failed.Due(now) || !failed.Due(now.Add(LadderWait)) || failed.Claim != nil {
-		t.Fatalf("the record GitHub did not answer: %+v", failed)
+	if !failed.Owed || failed.Due(now.Add(LadderWait)) || failed.Due(now.Add(48*time.Hour)) || failed.Claim != nil {
+		t.Fatalf("the record GitHub answered no pull request for, which waits for a webhook that owes it a read: %+v", failed)
 	}
 	read, _ := readRecord(t, b, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: numbers[1]})
 	if read.Owed || read.First == nil || read.Claim != nil {

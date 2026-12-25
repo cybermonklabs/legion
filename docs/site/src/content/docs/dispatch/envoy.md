@@ -140,7 +140,7 @@ The payload carries `kind`, `action`, `repository_id`, current `repo` and option
 Installation events carry `installation_id` and `account`; a deletion, a suspension and a removal also carry the comma-separated `repository_ids` that GitHub lists.
 Their actions are `deleted`, `suspend`, `created`, `unsuspend` and, for `installation_repositories`, `removed` and `added`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
-A creation, an unsuspension and an addition end no authority and carry no `repository_ids`; an addition lists the added repositories' ids as `added_repository_ids`.
+A creation, an unsuspension and an addition end no authority: their payloads carry `kind`, `action`, `installation_id` and `account` alone, with no `repository_ids`.
 Dispatch acknowledges them and writes nothing; the listener ends the merge-state waits of the account's records at them.
 An authorization revocation carries the sender's numeric `github_user_id`.
 

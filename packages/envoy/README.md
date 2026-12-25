@@ -69,7 +69,7 @@ A deletion, a suspension and a removal also carry the comma-separated `repositor
 A list longer than 2,048 characters becomes `repositories_truncated: "true"`.
 The listener logs that case, and Dispatch invalidates every repository instead of losing part of the list.
 A suspension with no listed repositories changes no repository authority.
-A creation, an unsuspension and an addition grant access and end none: they carry no `repository_ids`, so a Dispatch of an earlier release ends no authority for them either, and an addition lists the added repositories as `added_repository_ids` (`added_repositories_truncated: "true"` past 2,048 characters).
+A creation, an unsuspension and an addition grant access and end none: their payloads carry `kind`, `action`, `installation_id` and `account` alone, with no `repository_ids`, so a Dispatch of an earlier release ends no authority for them either.
 The listener also ends the merge-state waits of the account's records at them (`internal/mergestate`).
 Authorization payloads carry the sender's numeric `github_user_id`.
 Each envelope keeps the existing GitHub delivery id and deduplication key.

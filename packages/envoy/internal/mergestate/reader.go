@@ -55,6 +55,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 							current.Owe("")
 						}
 						current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
+						current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
 						for _, session := range rec.Observed {
 							if !slices.Contains(current.Observed, session) {
 								current.Observed = append(current.Observed, session)
@@ -71,19 +72,20 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if err == nil {
 			_, _, err = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq == rec.OwedSeq {
-					current.Resolved = true
+					current.Resolved, current.InstallationRetries = true, 0
 				}
 				return nil
 			})
 		}
 		if err != nil {
 			r.log().Warn("merge state repository resolution failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
-			recs[i].NextReadAt = retryAt(r.now(), err)
+			at := r.now()
+			recs[i].retryAfter(at, err)
 			_, _, _ = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq != rec.OwedSeq || current.Resolved {
 					return ErrUnchanged
 				}
-				current.NextReadAt = recs[i].NextReadAt
+				current.retryAfter(at, err)
 				return nil
 			})
 		}
@@ -170,7 +172,11 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 		p := PullRequest{Owner: owner, Repo: repo, Number: n}
 		a, ok := answers[n]
 		if readErr != nil || !ok {
-			errs = append(errs, fail(b, p, claims[n], at, readErr))
+			cause := readErr
+			if cause == nil {
+				cause = fmt.Errorf("%w: %s/%s#%s", ErrNoPullRequest, owner, repo, n)
+			}
+			errs = append(errs, fail(b, p, claims[n], at, cause))
 			continue
 		}
 		if _, err := apply(b, a, claims[n], at); err != nil {

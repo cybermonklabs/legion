@@ -10,22 +10,30 @@ import (
 type mergeCatalog struct {
 	repositories      []string
 	err               error
-	repositoriesErr   error
+	suspended         bool
 	installationsRead []int64
 	installationLists int
 }
 
 func (c *mergeCatalog) ReadInstallations(context.Context) ([]Installation, error) {
 	c.installationLists++
-	return []Installation{{ID: 7, AccountLogin: "acme"}, {ID: 8, AccountLogin: "not-acme"}}, c.err
+	return []Installation{{ID: 7, AccountLogin: "acme", Suspended: c.suspended}, {ID: 8, AccountLogin: "not-acme"}}, c.err
 }
 
 func (c *mergeCatalog) ReadInstallationRepositoriesByID(_ context.Context, id int64) ([]string, error) {
 	c.installationsRead = append(c.installationsRead, id)
-	if c.repositoriesErr != nil {
-		return nil, c.repositoriesErr
-	}
 	return c.repositories, c.err
+}
+
+func TestMergeStateSuspendedInstallationResolvesNothing(t *testing.T) {
+	catalog := &mergeCatalog{repositories: []string{"acme/site_io"}, suspended: true}
+	matches, err := resolveRepository(t.Context(), catalog, PullRequest{Owner: "acme", Repo: "site_io", Number: "1"})
+	if !errors.Is(err, ErrNoInstalledRepository) || matches != nil {
+		t.Fatalf("a topic whose owner's only installation is suspended resolved to %v, %v; want ErrNoInstalledRepository", matches, err)
+	}
+	if len(catalog.installationsRead) != 0 {
+		t.Fatalf("listed the repositories of suspended installations %v, want none", catalog.installationsRead)
+	}
 }
 
 func TestMergeStateResolvesSanitizedTopicFromCanonicalCatalog(t *testing.T) {

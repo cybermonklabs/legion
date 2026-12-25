@@ -42,7 +42,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 		GitHub: appMergeStates{github},
 		Log:    logger,
 		NewResolver: func() mergestate.RepositoryResolver {
-			return mergestate.NewRepositoryResolver(&appRepositoryCatalog{client: github})
+			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
 		},
 	}
 	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: func(ctx context.Context) time.Time {
@@ -57,46 +57,62 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 		return nil, err
 	}
 	token, err := g.client.RepositoryToken(ctx, owner, repo)
-	if errors.Is(err, githubapp.ErrInstallationSuspended) || errors.Is(err, githubapp.ErrNoInstallation) {
-		return nil, fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
-	}
 	if err != nil {
-		return nil, err
+		return nil, g.lasting(ctx, owner, repo, err)
 	}
 	body, status, _, err := g.client.GraphQL(ctx, token, mergestate.Query(numbers), map[string]any{"owner": owner, "name": repo})
 	if err != nil {
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, errors.New("the merge-state query for " + owner + "/" + repo + " answered " + githubapp.StatusText(status, body))
+		err := errors.New("the merge-state query for " + owner + "/" + repo + " answered " + githubapp.StatusText(status, body))
+		if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound {
+			return nil, g.lasting(ctx, owner, repo, err)
+		}
+		return nil, err
 	}
-	return mergestate.ParseAnswer(owner, repo, numbers, body)
+	answers, err := mergestate.ParseAnswer(owner, repo, numbers, body)
+	if errors.Is(err, mergestate.ErrNoRepository) {
+		return nil, g.lasting(ctx, owner, repo, err)
+	}
+	return answers, err
 }
 
-type appRepositoryCatalog struct {
-	client    *githubapp.Client
-	suspended map[int64]string
+func (g appMergeStates) lasting(ctx context.Context, owner, repo string, err error) error {
+	if lastingAuthority(err) {
+		return fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
+	}
+	if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
+		return err
+	}
+	installed, lookupErr := g.client.Installed(ctx, owner, repo)
+	switch {
+	case lookupErr == nil && !installed:
+		return fmt.Errorf("%w: GitHub has no installation of the App on %s/%s: %w", mergestate.ErrNoInstalledRepository, owner, repo, err)
+	case lastingAuthority(lookupErr):
+		return fmt.Errorf("%w: %w: %w", mergestate.ErrNoInstalledRepository, lookupErr, err)
+	}
+	return err
 }
 
-func (c *appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {
+func lastingAuthority(err error) bool {
+	return errors.Is(err, githubapp.ErrInstallationSuspended) || errors.Is(err, githubapp.ErrNoInstallation)
+}
+
+type appRepositoryCatalog struct{ client *githubapp.Client }
+
+func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {
 	installations, err := c.client.ReadInstallations(ctx)
 	if err != nil {
 		return nil, err
 	}
 	read := make([]mergestate.Installation, len(installations))
-	c.suspended = map[int64]string{}
 	for i, installation := range installations {
-		read[i] = mergestate.Installation{ID: installation.ID, AccountLogin: installation.AccountLogin}
-		if !installation.Live() {
-			c.suspended[installation.ID] = installation.AccountLogin
-		}
+		read[i] = mergestate.Installation{ID: installation.ID, AccountLogin: installation.AccountLogin, Suspended: !installation.Live()}
 	}
 	return read, nil
 }
 
-func (c *appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
-	if account, suspended := c.suspended[id]; suspended {
-		return nil, fmt.Errorf("%w: installation %d of %s is suspended", mergestate.ErrNoInstalledRepository, id, account)
-	}
+func (c appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
 	return c.client.ReadInstallationRepositoriesByID(ctx, id)
 }

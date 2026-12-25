@@ -12,8 +12,8 @@ import (
 
 // ErrNoInstalledRepository is an answer only a change of the App's installations changes: no
 // installation names the repository, the installation that covers it is suspended, or GitHub has
-// no installation for it. A record that gets it is due on no clock. Its next read time is the
-// largest time, so that a reader of an earlier release does not read it either. The listener ends
+// no installation for it. A record that gets it waits for an installation event and is due on no
+// clock in this release (Record.AwaitsEvent). The listener ends
 // the wait at an installation's creation or unsuspension, at repositories added to an
 // installation, at a repository's creation, rename or transfer, at any webhook that owes the record
 // a read, at a new session, and at its own first scan and store readiness. No timer is needed:
@@ -22,9 +22,12 @@ import (
 // when it answered one ends every wait it scans once its store is.
 var ErrNoInstalledRepository = errors.New("no installed repository")
 
+// Installation is one installation of the App as GitHub lists it. A suspended installation's
+// repositories are not listed: GitHub mints no token for it.
 type Installation struct {
 	ID           int64
 	AccountLogin string
+	Suspended    bool
 }
 
 type RepositoryCatalog interface {
@@ -81,7 +84,7 @@ func resolveRepository(ctx context.Context, catalog RepositoryCatalog, p PullReq
 	repoTopic := contracts.SanitizeSubjectSegment(p.Repo)
 	var matches []PullRequest
 	for _, installation := range installations {
-		if !strings.EqualFold(contracts.SanitizeSubjectSegment(installation.AccountLogin), ownerTopic) {
+		if installation.Suspended || !strings.EqualFold(contracts.SanitizeSubjectSegment(installation.AccountLogin), ownerTopic) {
 			continue
 		}
 		repositories, err := catalog.ReadInstallationRepositoriesByID(ctx, installation.ID)
