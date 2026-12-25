@@ -253,17 +253,19 @@ const maxBatchMessages = 1000
 // each with its new value, a context's state (context.<partition>.<sid>.<ctx>) or a project's authority
 // (authority.<partition>.<project>), never the owner key nor a checkpoint. The next state batch
 // (Checkpoint) writes them all, with the checkpoint, in one batch; a later Advance of a key
-// replaces its value there. A checkpoint never goes back: under the identity of ENVOY_NOTIFICATIONS
-// the owner's last checkpoint names, never below its sequence; under another identity, never below
-// that sequence mapped through the stream's chain of recovery records (ObserveNotifications), at the
-// lower of it and each restored_through on the way, and not at all under an identity the chain does
-// not link the last one to. An owner that recovered the partition's checkpoint advances to it
-// before its first source, so its first batch accepts it as its own and acknowledges the sources
-// at or below it that the partition's durable delivers again. Advance commits the pending progress
-// first where adding state would carry the batch past the largest atomic batch a stream takes.
-// The checkpoint carries the fields this release does not know of the one it replaces (unknown),
-// whatever checkpoint's Unknown holds. The checkpoint's head (Recovery points in the package
-// comment) is the partition's recovery point from its commit on.
+// replaces its value there. A nil value purges a context's key: the batch writes its purge marker,
+// conditional on the owner key as every message of the batch is, so the key holds no value from
+// that batch on; no other key takes one. A checkpoint never goes back: under the identity of
+// ENVOY_NOTIFICATIONS the owner's last checkpoint names, never below its sequence; under another
+// identity, never below that sequence mapped through the stream's chain of recovery records
+// (ObserveNotifications), at the lower of it and each restored_through on the way, and not at all
+// under an identity the chain does not link the last one to. An owner that recovered the
+// partition's checkpoint advances to it before its first source, so its first batch accepts it as
+// its own and acknowledges the sources at or below it that the partition's durable delivers again.
+// Advance commits the pending progress first where adding state would carry the batch past the
+// largest atomic batch a stream takes. The checkpoint carries the fields this release does not
+// know of the one it replaces (unknown), whatever checkpoint's Unknown holds. The checkpoint's head
+// (Recovery points in the package comment) is the partition's recovery point from its commit on.
 func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -284,9 +286,12 @@ func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheck
 	if checkpoint.SourceSeq < floor {
 		return fmt.Errorf("store: partition %d's checkpoint goes back from %d to %d", o.cfg.Partition, floor, checkpoint.SourceSeq)
 	}
-	for key := range state {
+	for key, value := range state {
 		if err := o.checkStateKey(key); err != nil {
 			return err
+		}
+		if value == nil && !strings.HasPrefix(key, ContextPrefix(o.cfg.Partition)) {
+			return fmt.Errorf("store: a state batch purges only a context's key of partition %d, not %q", o.cfg.Partition, key)
 		}
 	}
 	if len(state)+1 > maxBatchMessages {
@@ -429,6 +434,10 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	entries := make([]batchEntry, 0, len(o.pending.state)+1)
 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
 		value := o.pending.state[key]
+		if value == nil {
+			entries = append(entries, batchEntry{key: key, purgeTTL: nonceMarkerTTL})
+			continue
+		}
 		if f, ok := o.floors[key]; ok {
 			carried, err := f.carriedBy(value)
 			if err != nil {
