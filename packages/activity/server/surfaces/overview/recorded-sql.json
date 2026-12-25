@@ -1,35 +1,5 @@
 [
   {
-    "fingerprint": "192e493ce6ac0b7e8f9cbd1c39da080657c0a6892d5dbb1dad856589eaa4ab71",
-    "params": [
-      ["from", "1797973224364"],
-      ["limit", "61"],
-      ["observedAt", "1798059900000"],
-      ["to", "1798059624364"]
-    ],
-    "ndjson": "{\"issue\":\"DEMO-2\",\"ask\":\"00000002-0000-4000-8000-000000000002\",\"at\":1798038000000,\"elapsedMs\":21624364}\n"
-  },
-  {
-    "fingerprint": "36e8ac5b39f1c01784b148b241c8f1873bac0097d68db7578c23f4c849c8b1eb",
-    "params": [
-      ["from", "1797973224364"],
-      ["limit", "241"],
-      ["observedAt", "1798059900000"],
-      ["to", "1798059624364"]
-    ],
-    "ndjson": "{\"host\":\"farm-1\",\"sessionId\":\"00000025-0000-4000-8000-000000000025\"}\n{\"host\":\"farm-1\",\"sessionId\":\"00000026-0000-4000-8000-000000000026\"}\n"
-  },
-  {
-    "fingerprint": "3ede5e14fd341a262d6398bf7ded38a06e6138e9aac8bfafb5ac49857c4fc689",
-    "params": [
-      ["from", "1797973224364"],
-      ["limit", "61"],
-      ["observedAt", "1798059900000"],
-      ["to", "1798059624364"]
-    ],
-    "ndjson": "{\"sender\":\"00000031-0000-4000-8000-000000000031\",\"at\":1797973200000,\"messages\":203,\"recipients\":21,\"hosts\":2,\"first\":1797973260000,\"last\":1797973664000,\"host\":\"farm-1\",\"sessionId\":\"00001000-0000-4000-8000-000000001000\",\"issueKeys\":[]}\n{\"sender\":\"00000032-0000-4000-8000-000000000032\",\"at\":1798041600000,\"messages\":200,\"recipients\":20,\"hosts\":3,\"first\":1798041630000,\"last\":1798042227000,\"host\":\"farm-1\",\"sessionId\":\"00001000-0000-4000-8000-000000001000\",\"issueKeys\":[\"DEMO-2\"]}\n"
-  },
-  {
     "fingerprint": "4c25ba9626857ef60570662d6cedce410954dc0763d4643e8eed8620f405df97",
     "params": [["observedAt", "1798059900000"], ["to", "1798059624364"]],
     "ndjson": "{\"key\":\"DEMO-2\",\"event\":\"1008\",\"at\":1798027200000,\"observedAt\":1798027200500,\"id\":\"00000012-0000-4000-8000-000000000012\",\"author\":\"00000100-0000-4000-8000-000000000100\",\"body\":\"ETA: 2026-12-28\"}\n{\"key\":\"DEMO-2\",\"event\":\"1009\",\"at\":1798030800000,\"observedAt\":1798030800500,\"id\":\"00000012-0000-4000-8000-000000000012\",\"author\":\"00000100-0000-4000-8000-000000000100\",\"body\":\"ETA: 2026-12-29\"}\n"
@@ -40,54 +10,9 @@
     "ndjson": "{\"key\":\"DEMO-2\",\"event\":\"1002\",\"at\":1796119200000,\"observedAt\":1796119200500,\"project\":\"DEMO\",\"type\":\"issue.created\",\"title\":\"Example waiting issue\",\"status\":\"todo\",\"owner\":\"person@example.com\",\"ancestors\":[\"DEMO-1\"],\"blockers\":[],\"labels\":[\"type:task\"]}\n{\"key\":\"DEMO-2\",\"event\":\"1003\",\"at\":1798020000000,\"observedAt\":1798020000500,\"project\":\"DEMO\",\"type\":\"issue.updated\",\"title\":\"Example waiting issue\",\"status\":\"todo\",\"owner\":\"person@example.com\",\"ancestors\":[\"DEMO-1\"],\"blockers\":[\"DEMO-3\"],\"labels\":[\"type:task\"]}\n{\"key\":\"DEMO-2\",\"event\":\"1004\",\"at\":1798052400000,\"observedAt\":1798052400500,\"project\":\"DEMO\",\"type\":\"issue.updated\",\"title\":\"Example waiting issue, renamed\",\"status\":\"todo\",\"owner\":\"person@example.com\",\"ancestors\":[\"DEMO-1\"],\"blockers\":[\"DEMO-3\"],\"labels\":[\"type:task\"]}\n{\"key\":\"DEMO-3\",\"event\":\"1001\",\"at\":1796893200000,\"observedAt\":1796893200500,\"project\":\"DEMO\",\"type\":\"issue.created\",\"title\":\"Example prerequisite\",\"status\":\"in_progress\",\"owner\":\"person@example.com\",\"ancestors\":[\"DEMO-1\"],\"blockers\":[],\"labels\":[\"type:task\"]}\n"
   },
   {
-    "fingerprint": "657e443752742cac0e7d3bd2e146716f555bb6eb44bd124af82e88b0b5a9c0c0",
-    "params": [
-      ["from", "1797973224364"],
-      ["limit", "61"],
-      ["observedAt", "1798059900000"],
-      ["to", "1798059624364"]
-    ],
-    "ndjson": "{\"repo\":\"demo\\/overview-receipts\",\"number\":42,\"reviews\":8,\"first\":\"4201\",\"last\":\"4208\",\"at\":1798035000000,\"issueKeys\":[\"DEMO-3\"]}\n"
-  },
-  {
-    "fingerprint": "9267025b769869e137789f91dad7021b4d263a3ef07d35d1993e54767f785cc9",
-    "params": [
-      ["from", "1797973224364"],
-      ["limit", "61"],
-      ["observedAt", "1798059900000"],
-      ["to", "1798059624364"]
-    ],
-    "ndjson": "{\"repo\":\"demo\\/overview-receipts\",\"runId\":\"9007199254740993\",\"attempt\":2,\"at\":1798034400000,\"previousEnd\":1798028400000,\"issueKeys\":[\"DEMO-2\"]}\n"
-  },
-  {
     "fingerprint": "ab4e671085900e59cfb3ae63c075cd7df14e8a1b3feb97f9681f624003ad51c8",
     "params": [["lower", "0"], ["observedAt", "1798059900000"]],
     "ndjson": "{\"id\":\"1001\",\"issueKey\":\"DEMO-3\",\"kind\":\"issue.created\",\"at\":1796893200000,\"observedAt\":1796893200500,\"actor\":\"person@example.com\",\"actorKind\":\"user\",\"object\":\"\",\"text\":\"Example prerequisite\",\"version\":0,\"state\":\"in_progress\",\"repo\":\"\",\"number\":0,\"credit\":\"\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n{\"id\":\"1002\",\"issueKey\":\"DEMO-2\",\"kind\":\"issue.created\",\"at\":1796119200000,\"observedAt\":1796119200500,\"actor\":\"person@example.com\",\"actorKind\":\"user\",\"object\":\"\",\"text\":\"Example waiting issue\",\"version\":0,\"state\":\"todo\",\"repo\":\"\",\"number\":0,\"credit\":\"\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n{\"id\":\"1003\",\"issueKey\":\"DEMO-2\",\"kind\":\"issue.updated\",\"at\":1798020000000,\"observedAt\":1798020000500,\"actor\":\"00000100-0000-4000-8000-000000000100\",\"actorKind\":\"session\",\"object\":\"\",\"text\":\"Example waiting issue\",\"version\":0,\"state\":\"todo\",\"repo\":\"\",\"number\":0,\"credit\":\"\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n{\"id\":\"1004\",\"issueKey\":\"DEMO-2\",\"kind\":\"issue.updated\",\"at\":1798052400000,\"observedAt\":1798052400500,\"actor\":\"00000100-0000-4000-8000-000000000100\",\"actorKind\":\"session\",\"object\":\"\",\"text\":\"Example waiting issue, renamed\",\"version\":0,\"state\":\"todo\",\"repo\":\"\",\"number\":0,\"credit\":\"\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n{\"id\":\"1006\",\"issueKey\":\"DEMO-2\",\"kind\":\"ask.opened\",\"at\":1797976800000,\"observedAt\":1797976800500,\"actor\":\"00000100-0000-4000-8000-000000000100\",\"actorKind\":\"session\",\"object\":\"00000001-0000-4000-8000-000000000001\",\"text\":\"Which example ships first?\",\"version\":0,\"state\":\"open\",\"repo\":\"\",\"number\":0,\"credit\":\"\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n{\"id\":\"1014\",\"issueKey\":\"DEMO-3\",\"kind\":\"issue.pull_request_attribution_changed\",\"at\":1798034400000,\"observedAt\":1798034400500,\"actor\":\"\",\"actorKind\":\"system\",\"object\":\"\",\"text\":\"\",\"version\":0,\"state\":\"\",\"repo\":\"demo\\/overview-receipts\",\"number\":42,\"credit\":\"DEMO-3\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n{\"id\":\"1015\",\"issueKey\":\"DEMO-2\",\"kind\":\"deploy.recorded\",\"at\":1798014900000,\"observedAt\":1798014900500,\"actor\":\"\",\"actorKind\":\"system\",\"object\":\"\",\"text\":\"\",\"version\":0,\"state\":\"\",\"repo\":\"demo\\/overview-receipts\",\"number\":0,\"credit\":\"\",\"commit\":\"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\",\"nativeAt\":\"2026-12-23T08:30:00Z\",\"askId\":\"\"}\n{\"id\":\"1016\",\"issueKey\":\"DEMO-2\",\"kind\":\"ask.answered\",\"at\":1798038000000,\"observedAt\":1798038000500,\"actor\":\"person@example.com\",\"actorKind\":\"user\",\"object\":\"00000002-0000-4000-8000-000000000002\",\"text\":\"Which example ships first?\",\"version\":0,\"state\":\"answered\",\"repo\":\"\",\"number\":0,\"credit\":\"\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n{\"id\":\"1017\",\"issueKey\":\"DEMO-2\",\"kind\":\"ask.answered\",\"at\":1798058700000,\"observedAt\":1798058700500,\"actor\":\"person@example.com\",\"actorKind\":\"user\",\"object\":\"00000003-0000-4000-8000-000000000003\",\"text\":\"Which example ships first?\",\"version\":0,\"state\":\"answered\",\"repo\":\"\",\"number\":0,\"credit\":\"\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n{\"id\":\"1018\",\"issueKey\":\"DEMO-2\",\"kind\":\"ask.answered\",\"at\":1798034400000,\"observedAt\":1798034400500,\"actor\":\"person@example.com\",\"actorKind\":\"user\",\"object\":\"00000004-0000-4000-8000-000000000004\",\"text\":\"Which example ships first?\",\"version\":0,\"state\":\"answered\",\"repo\":\"\",\"number\":0,\"credit\":\"\",\"commit\":\"\",\"nativeAt\":\"\",\"askId\":\"\"}\n"
-  },
-  {
-    "fingerprint": "bdee5c729890714e3785bed2ce5da9e532838881067488e525b38f2b68124df8",
-    "params": [
-      ["from", "1797973224364"],
-      ["limit", "61"],
-      ["observedAt", "1798059900000"],
-      ["to", "1798059624364"]
-    ],
-    "ndjson": "{\"host\":\"farm-2\",\"sessionId\":\"00000021-0000-4000-8000-000000000021\",\"at\":1798020000000,\"elapsedMs\":14400000}\n"
-  },
-  {
-    "fingerprint": "c044147ccc917a6cc73861e680c507d8ef376d96dab51927f44aeff5a2360c53",
-    "params": [
-      ["from", "1797973224364"],
-      ["hosts", "['farm-1','farm-1']"],
-      ["limit", "61"],
-      ["observedAt", "1798059900000"],
-      [
-        "sessions",
-        "['00000025-0000-4000-8000-000000000025','00000026-0000-4000-8000-000000000026']"
-      ],
-      ["to", "1798059624364"]
-    ],
-    "ndjson": "{\"host\":\"farm-1\",\"sessionId\":\"00000025-0000-4000-8000-000000000025\",\"hour\":1798023600000,\"at\":1798026600000,\"estimate\":12,\"previous\":2,\"unpriced\":1,\"issueKeys\":[\"DEMO-2\"]}\n"
   },
   {
     "fingerprint": "fc11864fc861a89be032b168c0582bb8999ddb13635805953c43354bb68f4dcd",

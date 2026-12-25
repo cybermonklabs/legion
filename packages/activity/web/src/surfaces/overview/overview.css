@@ -39,7 +39,7 @@
 }
 .overview-kpis {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-block-end: 14px;
 }
@@ -52,13 +52,6 @@
 }
 .overview-kpi {
   padding: 12px clamp(10px, 1.5vw, 16px);
-}
-.overview-kpi-attention {
-  background: var(--color-attention-tint);
-  border-color: var(--color-attention);
-}
-.overview-kpi-attention dt {
-  color: var(--color-attention-text);
 }
 .overview-kpi strong {
   display: block;
@@ -191,7 +184,7 @@
     gap: 6px;
   }
   .overview-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 7px;
   }
   .overview-card {

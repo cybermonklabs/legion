@@ -46,39 +46,13 @@ Otherwise the card says "No reliable date" and gives the reason.
 
 ## Read with an agent
 
-Read `/api/overview` with the same scope and window parameters as Timeline for the first page of open work, Discovery leads and the selection's sessions.
+Read `/api/overview` with the same scope and window parameters as Timeline for the first page of open work and the selection's sessions.
 Then read `/api/overview/checkin` with the same selection, the response's `receipt.generation` as `generation`, and the resolved `from` and `to`.
 On that route, `since` sets an explicit checkpoint.
 On both routes, `observedAt` sets the latest eligible receipt time.
 Both accept UTC timestamps.
 The event cutoff comes from the selected window.
 Read each response's coverage before interpreting an empty section.
-Read later pages from `/api/overview/checkin/page`, `/api/overview/work/page` and `/api/overview/discovery` with a section's `next` cursor and the same selection and cutoff.
+Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
 A cursor from another generation answers 409 `stale_generation`; one from another selection answers 400 `invalid_cursor`.
-The OpenAPI document at `/api/openapi.json` describes these and the decision routes.
-
-## Run Discovery
-
-Use `ACTIVITY_DB_PATH` for the committed read model and `ACTIVITY_DISCOVERY_DB` for a separate database.
-The service and the one-shot job must use the same candidate database.
-Keep both files private to the service.
-The job also needs `ACTIVITY_DISPATCH_URL` for evidence links and reads the configured transcript store with the Activity service's reader credentials.
-Run `bun server/discovery-job.ts` from `packages/activity` for one scan.
-Keep the timer off until a staged run records each check's result and elapsed time.
-
-A lead is a record to inspect, not a diagnosis.
-Confirm or dismiss a lead in **Needs attention**.
-The service records the verified caller and requires a reason for dismissal.
-A lead takes one decision; a second answers 409 and keeps the first.
-A lead about a subject that already has an answer says that the problem came back.
-The scan report distinguishes a read failure from no leads.
-
-The scan runs six checks over the day before the generation cut.
-Each check has its own time limit and result limit, and a failed check saves no rows and does not remove the results of the others.
-**Messages sent to many agents** reports a session that sent at least 200 Envoy messages to at least 20 agent sessions in one quarter hour.
-It counts the messages that the agents' transcripts record as user turns.
-It leaves out messages from GitHub, Dispatch and Slack, whose volume follows outside events.
-
-To record a controller's answer to a lead, write a JSON file with `leadId`, `controllerSession`, `outcome` (`acted` or `dismissed`), `answer`, `evidenceRef` and, when the message gives it, `answeredAt`.
-Then run `bun server/discovery-job.ts record-controller <file>`.
-The command starts no scan and sends no message.
+The OpenAPI document at `/api/openapi.json` describes these routes.

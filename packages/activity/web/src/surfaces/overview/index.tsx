@@ -6,7 +6,6 @@ import { readActivity } from "../../api";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { CheckinCard } from "./checkin";
-import { DiscoveryCard } from "./discovery";
 import { formatCount, Kpi, Timestamp } from "./layout";
 import { readOverviewPage } from "./pages";
 import { listsThrough } from "./present";
@@ -88,7 +87,7 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
       </main>
     );
   }
-  const { activity, work, discovery } = data;
+  const { activity, work } = data;
   const scope = data.receipt.scope;
   const title = scope.kind === "project" ? `${scope.project} project` : data.receipt.label;
   return (
@@ -161,44 +160,18 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
               : "Sessions that belong to the selection in the window, one per host and session"
           }
         />
-        <Kpi
-          label="Needs attention"
-          href="#needs-attention"
-          value={discovery.pending === null ? "Unknown" : `${formatCount(discovery.pending)} leads`}
-          detail={
-            discovery.scan ? (
-              <>
-                Last scan <Timestamp at={discovery.scan.finishedAt} />
-                {discovery.detail && ` · ${discovery.detail}`}
-              </>
-            ) : (
-              "No completed scan"
-            )
-          }
-          attention={discovery.leads.some(
-            (lead) => lead.decision === null && lead.controllerResponse === null
-          )}
-        />
       </dl>
       <div className="overview-columns">
-        <div className="overview-stack">
-          <CheckinCard
-            checkin={checkin.data}
-            error={checkin.error}
-            receipt={data.receipt}
-            selection={selection}
-            since={since}
-            observedAt={observedAt}
-            apply={setCheckpoint}
-            reload={reload}
-          />
-          <DiscoveryCard
-            discovery={discovery}
-            receipt={data.receipt}
-            observedAt={data.observedAt}
-            reload={reload}
-          />
-        </div>
+        <CheckinCard
+          checkin={checkin.data}
+          error={checkin.error}
+          receipt={data.receipt}
+          selection={selection}
+          since={since}
+          observedAt={observedAt}
+          apply={setCheckpoint}
+          reload={reload}
+        />
         <WorkCards work={work} receipt={data.receipt} observedAt={observedAt} reload={reload} />
       </div>
     </main>

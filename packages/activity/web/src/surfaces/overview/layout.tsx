@@ -38,16 +38,14 @@ export function Kpi({
   value,
   detail,
   href,
-  attention = false,
 }: {
   label: string;
   value: ReactNode;
   detail?: ReactNode;
   href?: string;
-  attention?: boolean;
 }) {
   return (
-    <div className={`overview-kpi${attention ? " overview-kpi-attention" : ""}`}>
+    <div className="overview-kpi">
       <dt className="overview-muted">
         {href ? (
           <a className="text-link" href={href}>

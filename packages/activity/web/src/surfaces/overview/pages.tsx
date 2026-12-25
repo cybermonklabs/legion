@@ -35,7 +35,6 @@ export function PagedRows<T>({
   render,
   empty,
   reload,
-  filter,
 }: {
   queryKey: readonly unknown[];
   first: Page<T>;
@@ -43,7 +42,6 @@ export function PagedRows<T>({
   render: (row: T) => ReactNode;
   empty: string;
   reload: () => void;
-  filter?: (row: T) => boolean;
 }) {
   const pages = useInfiniteQuery({
     queryKey,
@@ -55,7 +53,7 @@ export function PagedRows<T>({
     enabled: false,
     retry: false,
   });
-  const rows = pages.data.pages.flatMap((page) => (filter ? page.rows.filter(filter) : page.rows));
+  const rows = pages.data.pages.flatMap((page) => page.rows);
   return (
     <>
       {rows.length > 0 ? (

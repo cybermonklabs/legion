@@ -8,7 +8,6 @@ import { readPullHolds } from "../pulls/holds";
 import { readActivitySummary } from "./activity";
 import { checkinMigrations, checkinRefresh, checkinRoutes } from "./checkin";
 import { overviewSchema } from "./contract";
-import { discoveryDecisionRoute, discoveryPageRoute, readDiscovery } from "./discovery";
 import { readWork, workMigrations, workRefresh, workRoutes } from "./work";
 
 export const migrations = [...checkinMigrations, ...workMigrations];
@@ -24,7 +23,7 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
       schema: overviewSchema,
       experiments: true,
       summary:
-        "Read open work, Discovery leads and linked sessions for the selection. Read changes since a checkpoint from /api/overview/checkin.",
+        "Read open work and linked sessions for the selection. Read changes since a checkpoint from /api/overview/checkin.",
       parameters: [
         { name: "observedAt", description: "Optional UTC cutoff for source receipts." },
         { name: "generation", description: "Require the named read model generation." },
@@ -53,7 +52,6 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
               observedAt: iso(observedAt),
               activity,
               work: readWork(model.db, read, { dispatchOrigin, observedAt }),
-              discovery: readDiscovery(model, read, { observedAt }),
             };
           },
           generation
@@ -62,7 +60,5 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
     }),
     ...checkinRoutes({ model, dispatchOrigin, pulls: readPullHolds }),
     ...workRoutes({ model, dispatchOrigin }),
-    discoveryDecisionRoute(model),
-    discoveryPageRoute(model),
   ];
 }

@@ -1,18 +1,10 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { iso } from "../../selection";
 import { type BoundParameters, recordSql } from "../../sources/sql-workload";
 import { createReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { checkinHistorySql, checkinWindowSql, windowSliceMs } from "./checkin/storage";
-import { type DiscoveryLead, type DiscoveryScan, discoveryCheckSchema } from "./discovery/contract";
-import { costInputQuery, discoveryQueries } from "./discovery/queries";
-import { runDiscovery } from "./discovery/scan";
-import { latestLeads, latestScan } from "./discovery/storage";
 import { migrations, refresh } from "./index";
 import { openPrerequisites } from "./work/read";
 import { workCommentsSql, workSnapshotsSql } from "./work/source";
@@ -36,15 +28,11 @@ const repo = "demo/overview-receipts";
 const root = "DEMO-1";
 const waiting = "DEMO-2";
 const blocker = "DEMO-3";
-const lateLink = "DEMO-4";
-const endedTie = "DEMO-5";
 const person = "person@example.com";
 const agent = uuid(0x100);
 const otherAgent = uuid(0x101);
 const commit = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const deployedAt = at("08:30:00.000");
-const run = "9007199254740993";
-const nearRun = "9007199254740995";
 const asks = { open: uuid(1), answered: uuid(2), recent: uuid(3), closed: uuid(4) };
 const comments = {
   inAsk: uuid(0x11),
@@ -54,16 +42,6 @@ const comments = {
   late: uuid(0x15),
   unproven: uuid(0x16),
 };
-const sessions = {
-  free: uuid(0x21),
-  tied: uuid(0x22),
-  child: uuid(0x23),
-  parent: uuid(0x24),
-  costUp: uuid(0x25),
-  costFlat: uuid(0x26),
-  costLate: uuid(0x27),
-};
-const senders = { early: uuid(0x31), later: uuid(0x32) };
 
 const sources: Sources = {
   async *issues() {},
@@ -294,105 +272,6 @@ const dispatch = {
 } satisfies Record<string, DispatchEvent>;
 const written = ({ issued, written }: DispatchEvent) => written ?? issued + 500;
 
-const firstReview = at("13:00:00.000");
-const reviewEvery = 600_000;
-const firstReviewId = 4201;
-const lastReviewId = firstReviewId + 7;
-const reviews: [number, string, number, number][] = [
-  ...Array.from({ length: 8 }, (_, i): [number, string, number, number] => {
-    const submitted = firstReview + i * reviewEvery;
-    return [42, `${firstReviewId + i}`, submitted, submitted + 1_000];
-  }),
-  [42, `${lastReviewId}`, firstReview + 7 * reviewEvery, firstReview + 7 * reviewEvery + 3_600_000],
-  ...Array.from({ length: 7 }, (_, i): [number, string, number, number] => {
-    const submitted = firstReview + i * reviewEvery;
-    return [43, `${4301 + i}`, submitted, submitted + 1_000];
-  }),
-];
-
-const attempts: [string, number, string, number, number][] = [
-  [run, 1, "completed", at("12:00:00.000"), at("12:20:00.000")],
-  [run, 2, "in_progress", at("14:00:00.000"), at("14:00:05.000")],
-  [nearRun, 1, "completed", at("15:00:00.000"), at("15:10:00.000")],
-  [nearRun, 2, "in_progress", at("15:40:00.000"), at("15:40:05.000")],
-];
-
-const usage: [string, string, number, number, string, number | null, number][] = [
-  [sessions.costUp, "farm-1", 1, at("10:10:00.000"), "resp-1", 1.5, 1],
-  [sessions.costUp, "farm-1", 2, at("10:40:00.000"), "resp-2", 0.5, 1],
-  [sessions.costUp, "farm-1", 3, at("11:10:00.000"), "resp-3", 6, 1],
-  [sessions.costUp, "farm-1", 4, at("11:40:00.000"), "resp-4", 6, 1],
-  [sessions.costUp, "farm-1", 4, at("11:40:00.000"), "resp-4", 6, 3],
-  [sessions.costUp, "farm-1", 5, at("11:50:00.000"), "resp-5", null, 1],
-  [sessions.costFlat, "farm-1", 1, at("10:20:00.000"), "resp-6", 5, 1],
-  [sessions.costFlat, "farm-1", 2, at("11:20:00.000"), "resp-7", 12, 1],
-  [sessions.costLate, "farm-1", 1, at("11:30:00.000"), "resp-8", 50, 2],
-];
-
-const laterBucket = at("16:00:00.000");
-const floods = [
-  {
-    sender: senders.early,
-    start: at("21:01:00.000", "2026-12-22"),
-    every: 2_000,
-    messages: 203,
-    recipients: 21,
-    hosts: 2,
-  },
-  {
-    sender: senders.later,
-    start: laterBucket + 30_000,
-    every: 3_000,
-    messages: 200,
-    recipients: 20,
-    hosts: 3,
-    owner: waiting,
-    headers: ["to-first", "subagent"] as const,
-  },
-  {
-    sender: senders.later,
-    start: laterBucket + 930_000,
-    every: 3_000,
-    messages: 60,
-    recipients: 20,
-    hosts: 3,
-    owner: waiting,
-  },
-];
-const envoy = (
-  sender: string,
-  owner?: string,
-  header: "from-first" | "to-first" | "subagent" = "from-first"
-) =>
-  [
-    "envoy:",
-    ...(header === "to-first" ? [`  to: you (${uuid(0x1000)})`] : []),
-    `  from: ${header === "subagent" ? `subagent~x~${sender} (example service)` : sender}`,
-    ...(owner ? [`  owner: ${owner}`] : []),
-    "",
-    "Example message.",
-  ].join("\n");
-const messages: [string, string, number, string][] = [
-  ...Array.from({ length: 5 }, (_, i): [string, string, number, string] => [
-    uuid(0x1000 + i),
-    "farm-1",
-    cut.from - 20_000 + i * 1_000,
-    envoy(senders.early),
-  ]),
-  ...floods.flatMap(
-    ({ sender, start, every, messages: count, recipients, hosts, owner, headers = [] }) =>
-      Array.from({ length: count }, (_, i): [string, string, number, string] => {
-        const recipient = i % recipients;
-        return [
-          uuid(0x1000 + recipient),
-          `farm-${(recipient % hosts) + 1}`,
-          start + i * every,
-          envoy(sender, owner, headers[i]),
-        ];
-      })
-  ),
-];
-
 const quote = (value: string) =>
   `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n")}'`;
 
@@ -428,149 +307,6 @@ const relations: Record<string, string> = {
       time(written(event)),
     ])
   ),
-  "events.person_waits_public": relation(
-    `project LowCardinality(String), issue_key String, ask_id String, from_at ${utc()}, open UInt8`,
-    [
-      ["DEMO", waiting, asks.answered, time(at("12:00:00.000")), 1],
-      ["DEMO", waiting, asks.recent, time(at("20:00:00.000")), 1],
-      ["DEMO", waiting, asks.closed, time(at("12:00:00.000")), 0],
-    ]
-  ),
-  "events.github_deliveries_public": relation(
-    `repository String, number UInt64, kind LowCardinality(String), action LowCardinality(String), received_at ${utc()}, payload String`,
-    reviews.map(([number, id, submitted, received]) => [
-      repo,
-      number,
-      "review",
-      "submitted",
-      time(received),
-      JSON.stringify({
-        action: "submitted",
-        author: "fixture-reviewer[bot]",
-        kind: "review",
-        number: String(number),
-        repo,
-        review_id: id,
-        state: "commented",
-        submitted_at: seconds(submitted),
-      }),
-    ])
-  ),
-  "events.issue_pull_requests_public": relation(
-    `project LowCardinality(String), issue_key String, repo LowCardinality(String), number UInt64, opened_at Nullable(${utc()})`,
-    [
-      ["DEMO", blocker, repo, 42, time(at("10:00:00.000", "2026-12-20"))],
-      ["DEMO", lateLink, repo, 42, time(at("21:10:00.000"))],
-      ["DEMO", waiting, repo, 44, time(at("10:00:00.000", "2026-12-21"))],
-    ]
-  ),
-  "events.ci_runs_public": relation(
-    `repository String, run_id UInt64, run_attempt UInt32, status LowCardinality(String), head_sha String, pull_requests Array(UInt64), run_started_at Nullable(${utc()}), updated_at Nullable(${utc()}), received_at ${utc()}, written_at ${utc()}`,
-    attempts.map(([id, attempt, status, started, updated]) => [
-      repo,
-      BigInt(id),
-      attempt,
-      status,
-      "a1b2c3",
-      [44],
-      time(started),
-      time(updated),
-      time(updated + 1_000),
-      time(updated + 1_500),
-    ])
-  ),
-  "events.issue_sessions FINAL": relation(
-    `issue_key String, host LowCardinality(String), session_id String, parent_session String, started_at ${utc(9)}, ended_at Nullable(${utc(9)}), is_deleted UInt8`,
-    [
-      [waiting, "farm-2", sessions.tied, "", time(at("06:00:00.000")), null, 0],
-      [waiting, "farm-2", sessions.parent, "", time(at("05:00:00.000")), null, 0],
-      [waiting, "farm-1", sessions.costUp, "", time(at("09:00:00.000")), null, 0],
-      [
-        endedTie,
-        "farm-1",
-        sessions.costUp,
-        "",
-        time(at("09:00:00.000")),
-        time(at("10:30:00.000")),
-        0,
-      ],
-    ]
-  ),
-  "transcripts.sessions_latest": relation(
-    `session_id String, host LowCardinality(String), title Nullable(String), parent_session Nullable(String), cwd Nullable(String), started_at Nullable(${utc()}), ended_at Nullable(${utc()}), n_lines Int64, batch Int32`,
-    [
-      [
-        sessions.free,
-        "farm-2",
-        "Example research",
-        null,
-        "/work/example",
-        time(at("06:00:00.000")),
-        time(at("10:00:00.000")),
-        800,
-        1,
-      ],
-      [
-        sessions.tied,
-        "farm-2",
-        "Example tied work",
-        null,
-        "/work/example",
-        time(at("06:00:00.000")),
-        time(at("10:30:00.000")),
-        900,
-        1,
-      ],
-      [
-        sessions.child,
-        "farm-2",
-        "Example subagent",
-        sessions.parent,
-        "/work/example",
-        time(at("06:00:00.000")),
-        time(at("11:00:00.000")),
-        1_000,
-        1,
-      ],
-    ]
-  ),
-  "transcripts.loads FINAL": relation(
-    `host LowCardinality(String), batch Int32, loaded_at ${utc()}`,
-    [
-      ["farm-1", 1, time(at("20:00:00.000"))],
-      ["farm-1", 2, time(at("21:10:00.000"))],
-      ["farm-1", 3, time(at("20:30:00.000"))],
-      ["farm-2", 1, time(at("20:00:00.000"))],
-      ["farm-3", 1, time(at("20:00:00.000"))],
-    ]
-  ),
-  "transcripts.usage": relation(
-    `session_id String, host LowCardinality(String), seq Int64, ts Nullable(${utc()}), role LowCardinality(String), response_id Nullable(String), response_id_kind LowCardinality(Nullable(String)), cost_usd Nullable(Float64), raw_line Int64, batch Int32`,
-    usage.map(([sessionId, host, seq, ts, response, cost, batch]) => [
-      sessionId,
-      host,
-      seq,
-      time(ts),
-      "assistant",
-      response,
-      "provider",
-      cost,
-      seq,
-      batch,
-    ])
-  ),
-  "transcripts.messages": relation(
-    `session_id String, host LowCardinality(String), ts Nullable(${utc()}), role LowCardinality(String), kind LowCardinality(String), text String, batch Int32`,
-    messages.map(([sessionId, host, ts, text]) => [
-      sessionId,
-      host,
-      time(ts),
-      "user",
-      "user",
-      text,
-      1,
-    ])
-  ),
 };
 
 const sourceNames = new Map<string, string>([
@@ -578,8 +314,6 @@ const sourceNames = new Map<string, string>([
   [checkinWindowSql, "checkin-window"],
   [workSnapshotsSql, "work-snapshots"],
   [workCommentsSql, "work-comments"],
-  [costInputQuery, "estimated-cost-input"],
-  ...Object.entries(discoveryQueries).map(([check, sql]): [string, string] => [sql, check]),
 ]);
 
 const parameterShapes: Record<string, RegExp> = {
@@ -592,11 +326,8 @@ const parameterShapes: Record<string, RegExp> = {
  * The emitted SQL with each parameter bound inline and each store relation replaced by its
  * synthetic rows, refusing SQL that could read any other relation.
  * The rows use the production column types, and each rule has a negative case: a Dispatch receipt
- * after the observation cutoff and a comment before the retained window, an estimate in an open
- * ask's thread and one by an unproven author, a span tied to an issue and one whose parent is, an
- * answer whose wait closed and one too recent, a pull request with seven reviews, a retry within
- * the hour, a cost rise under four times, an Envoy burst under 200 messages, a link opened after
- * the cutoff, and a load the store had not finished at the cutoff.
+ * after the observation cutoff, a comment before the retained window, and an estimate in an open
+ * ask's thread and one by an unproven author.
  * A relation read with `FINAL` holds only the rows that `FINAL` returns.
  */
 export function syntheticQuery(sql: string, params: BoundParameters) {
@@ -650,24 +381,16 @@ function readClickHouse(tq: string, sql: string) {
 export interface OverviewFixture {
   /** The read model the refresh published. */
   db: Database;
-  /** The generation the refresh published and the Discovery scan read. */
-  generation: string;
   /** Each store read in the order sent, by source query, with its bound parameters. */
   reads: { name: string; params: Record<string, string> }[];
-  /** The saved Discovery scan, with a receipt for each check. */
-  scan: DiscoveryScan;
-  /** The leads the scan saved, in scan order. */
-  leads: DiscoveryLead[];
 }
 
 /**
  * Serve `read` as the store, publish one refresh of the Overview's check-in and work records
- * through the real reader and writer, run a Discovery scan of that generation with its candidate
- * database in `directory`, and give the results to `use`.
+ * through the real reader and writer, and give the results to `use`.
  */
 export async function runOverviewSqlFixture<T>(
   read: ReadSql,
-  directory: string,
   use: (fixture: OverviewFixture) => T | Promise<T>
 ) {
   let error: unknown;
@@ -701,20 +424,9 @@ export async function runOverviewSqlFixture<T>(
   const registry = registerSurfaces([{ routes: () => [], migrations, refresh }], store);
   const model = registry.openWriter(":memory:");
   try {
-    const { id } = await model.refresh(sources, cut, AbortSignal.timeout(120_000));
+    await model.refresh(sources, cut, AbortSignal.timeout(120_000));
     if (error !== undefined) throw error;
-    const candidates = join(directory, "discovery.sqlite");
-    await runDiscovery({
-      model,
-      dbPath: candidates,
-      store,
-      dispatchOrigin: "https://dispatch.example.com",
-    });
-    if (error !== undefined) throw error;
-    using saved = new Database(candidates, { readonly: true });
-    const scan = latestScan(saved);
-    assert(scan, "The Discovery scan saved no scan.");
-    return await use({ db: model.db, generation: id, reads, scan, leads: latestLeads(saved) });
+    return await use({ db: model.db, reads });
   } catch (cause) {
     throw error ?? cause;
   } finally {
@@ -862,127 +574,6 @@ export function checkWork({ db }: OverviewFixture) {
   );
 }
 
-const mentions = (text: string, value: string) =>
-  new RegExp(`(?<![\\d.])${value.replaceAll(".", "\\.")}(?!\\d|\\.\\d)`).test(text);
-const listed = (value: string | undefined) =>
-  [...(value ?? "").matchAll(/'([^']*)'/g)].map(([, item]) => item);
-
-/**
- * The cost input and each Discovery check's leads in one scan: the issue and parent-session ties
- * drop spans, a wait answered too recently or closed is no lead, the estimate rises four times over
- * deduplicated responses, a retry an hour after its attempt ended is a gap, and two message floods
- * are leads, the first dated at the scan's start because its quarter hour starts before it.
- * The second flood has exactly 200 messages, and two of them name the sender after a `to:` line
- * and as a `subagent~…~<uuid>` address, so it is a lead only when both forms are read.
- */
-export function checkDiscovery({ scan, leads, reads, generation }: OverviewFixture) {
-  assert.equal(scan.generation, generation);
-  assert.equal(scan.from, iso(cut.from));
-  assert.deepEqual(
-    scan.checks.map(({ check }) => check).sort(),
-    [...discoveryCheckSchema.options].sort()
-  );
-  for (const receipt of scan.checks) {
-    assert.equal(receipt.error, null, `${receipt.check}: ${receipt.error}`);
-    assert.equal(receipt.capped, false);
-    assert.equal(receipt.hits, leads.filter(({ check }) => check === receipt.check).length);
-  }
-  assert.equal(
-    scan.checks.find(({ check }) => check === "unlinked-session")?.membershipGeneration,
-    generation
-  );
-  const costRead = reads.find(({ name }) => name === "estimated-cost");
-  assert.deepEqual(
-    listed(costRead?.params.hosts).map((host, index) => [
-      host,
-      listed(costRead?.params.sessions)[index],
-    ]),
-    [
-      ["farm-1", sessions.costUp],
-      ["farm-1", sessions.costFlat],
-    ]
-  );
-  const found = (wanted: DiscoveryLead["check"]) =>
-    leads
-      .filter(({ check }) => check === wanted)
-      .map(({ subject, occurredAt, host, sessionId, issueKeys, elapsedSeconds }) => ({
-        subject: JSON.parse(subject ?? "null") as unknown,
-        occurredAt,
-        host,
-        sessionId,
-        issueKeys,
-        elapsedSeconds,
-      }));
-  const lead = (
-    subject: unknown[],
-    occurredAt: number,
-    fields: { host?: string; sessionId?: string; issueKeys?: string[]; elapsedSeconds?: number }
-  ) => ({
-    subject,
-    occurredAt: iso(occurredAt),
-    host: fields.host ?? null,
-    sessionId: fields.sessionId ?? null,
-    issueKeys: fields.issueKeys ?? [],
-    elapsedSeconds: fields.elapsedSeconds ?? null,
-  });
-  assert.deepEqual(found("unlinked-session"), [
-    lead(["farm-2", sessions.free], at("10:00:00.000"), {
-      host: "farm-2",
-      sessionId: sessions.free,
-      elapsedSeconds: 4 * 3_600,
-    }),
-  ]);
-  assert.deepEqual(found("answered-wait"), [
-    lead([waiting, asks.answered], dispatch.answered.issued, {
-      issueKeys: [waiting],
-      elapsedSeconds: (cut.to - dispatch.answered.issued) / 1000,
-    }),
-  ]);
-  const lastReview = firstReview + 7 * reviewEvery;
-  assert.deepEqual(found("review-receipts"), [
-    lead([repo, 42], lastReview, { issueKeys: [blocker] }),
-  ]);
-  const reviewLead = leads.find(({ check }) => check === "review-receipts");
-  assert(reviewLead && mentions(reviewLead.text, "8"));
-  const [firstLink, lastLink] = reviewLead.evidence.map(({ href }) => href);
-  assert(firstLink && mentions(firstLink, String(firstReviewId)));
-  assert(lastLink && mentions(lastLink, String(lastReviewId)));
-  assert.deepEqual(found("estimated-cost"), [
-    lead(["farm-1", sessions.costUp], at("11:50:00.000"), {
-      host: "farm-1",
-      sessionId: sessions.costUp,
-      issueKeys: [waiting],
-    }),
-  ]);
-  const costLead = leads.find(({ check }) => check === "estimated-cost");
-  assert(costLead && ["2.00", "12.00", "1"].every((value) => mentions(costLead.text, value)));
-  assert.deepEqual(found("check-gap"), [
-    lead([repo, run], at("14:00:00.000"), {
-      issueKeys: [waiting],
-      elapsedSeconds: (at("14:00:00.000") - at("12:20:00.000")) / 1000,
-    }),
-  ]);
-  const [early, later] = floods;
-  assert(early && later);
-  assert.deepEqual(found("message-flood"), [
-    lead([early.sender], cut.from, {
-      elapsedSeconds: ((early.messages - 1) * early.every) / 1000,
-    }),
-    lead([later.sender], laterBucket, {
-      issueKeys: [waiting],
-      elapsedSeconds: ((later.messages - 1) * later.every) / 1000,
-    }),
-  ]);
-  const texts = leads.filter(({ check }) => check === "message-flood").map(({ text }) => text);
-  [early, later].forEach(({ messages, recipients, hosts }, index) => {
-    const text = texts[index] ?? "";
-    assert(
-      [messages, recipients, hosts].every((count) => mentions(text, String(count))),
-      text
-    );
-  });
-}
-
 if (import.meta.main) {
   const tq = Bun.which("tq");
   assert(
@@ -990,16 +581,10 @@ if (import.meta.main) {
     "Install tq and sign in to the transcript store, then run `bun server/surfaces/overview/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
   );
   const recording = recordSql((sql, params) => readClickHouse(tq, syntheticQuery(sql, params)));
-  const directory = mkdtempSync(join(tmpdir(), "overview-sql-"));
-  try {
-    await runOverviewSqlFixture(recording.read, directory, (fixture) => {
-      checkCheckin(fixture);
-      checkWork(fixture);
-      checkDiscovery(fixture);
-    });
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  await runOverviewSqlFixture(recording.read, (fixture) => {
+    checkCheckin(fixture);
+    checkWork(fixture);
+  });
   const rows = recording.recordings();
   await Bun.write(
     new URL("./recorded-sql.json", import.meta.url),
