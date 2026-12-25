@@ -366,7 +366,7 @@ function binariesProvider(
   bin: string,
   env: NodeJS.ProcessEnv,
   stall: Stall | undefined,
-  templateArchive?: string
+  databaseDump?: string
 ): StackPostgres {
   for (const tool of ["initdb", "pg_ctl"]) {
     if (!existsSync(join(bin, tool))) {
@@ -383,14 +383,19 @@ function binariesProvider(
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
-    if (templateArchive !== undefined) {
-      mkdirSync(data);
-      await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
-      return data;
-    }
     await execFileAsync(
       join(bin, "initdb"),
-      ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
+      [
+        "-D",
+        data,
+        "-U",
+        "postgres",
+        "--auth=trust",
+        "--no-sync",
+        "-E",
+        "UTF8",
+        ...(databaseDump === undefined ? [] : ["--locale=C.UTF-8"]),
+      ],
       { env: { ...process.env, TZ: "UTC" } }
     );
     await stall?.built();
@@ -410,12 +415,20 @@ function binariesProvider(
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
       await ready(admin, "the stacks' Postgres template", postmasterGone(data), signal);
-      await sqlAt(admin, [`create database ${databaseName}`], signal);
-      await sqlAt(
-        socketUrl("postgres", databaseName, templateDir),
-        ["create extension vector"],
-        signal
-      );
+      if (databaseDump === undefined) {
+        await sqlAt(admin, [`create database ${databaseName}`], signal);
+        await sqlAt(
+          socketUrl("postgres", databaseName, templateDir),
+          ["create extension vector"],
+          signal
+        );
+      } else {
+        await execFileAsync(
+          join(bin, "psql"),
+          ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", admin, "-f", databaseDump],
+          { env: {}, signal }
+        );
+      }
     } catch (error) {
       await stop().catch(() => {});
       throw error;
@@ -601,7 +614,7 @@ export function stackPostgres(options: {
   readonly dir: string;
   readonly run: string;
   readonly env?: NodeJS.ProcessEnv;
-  readonly templateArchive?: string;
+  readonly databaseDump?: string;
 }): StackPostgres | undefined {
   const env = options.env ?? process.env;
   const image = (env[pgImageVariable] ?? "").trim();
@@ -613,11 +626,11 @@ export function stackPostgres(options: {
         "from its initdb and pg_ctl."
     );
   }
-  if (options.templateArchive && bin === "") {
-    throw new Error("preparing a Postgres template requires the Postgres binaries");
+  if (options.databaseDump && bin === "") {
+    throw new Error("restoring the Postgres dump requires the Postgres binaries");
   }
   const stall = stallOf(env);
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
-  if (bin !== "") return binariesProvider(options.dir, bin, env, stall, options.templateArchive);
+  if (bin !== "") return binariesProvider(options.dir, bin, env, stall, options.databaseDump);
   return undefined;
 }

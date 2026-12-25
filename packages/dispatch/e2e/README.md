@@ -1056,7 +1056,12 @@ Both specs run only in `chromium-layout`.
 PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 Each shard starts at most five server stacks, and no more stacks than the selected rows need.
-Bazel prepares one PostgreSQL template for all the shards. Each stack runs a private copy of it.
+Bazel caches the migrated database as SQL, not PostgreSQL's data directory, because a fresh cluster assigns its own system identifier and writes clock times into its files.
+The dump uses a fixed `psql` restriction key because PostgreSQL 18 otherwise generates a different key on each export.
+The fixture assigns fixed times in migration transaction order, so graph facts and fill receipts written in those transactions keep their time relative to migration records.
+Release receipts and dashboard publication rows use a later fixed time; the dump retains the migration identities, graph history already present in the seed, and stored asset bytes.
+The restored database does not wait for transactions from the source cluster: no writer predates its restored triggers.
+Each shard restores the dump once with the pinned PostgreSQL and its extensions, stops that server, and gives each worker a private copy.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.

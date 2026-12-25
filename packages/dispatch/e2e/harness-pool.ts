@@ -39,7 +39,7 @@ export interface StackPoolOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly bus?: boolean;
   readonly listeners?: readonly HarnessListener[];
-  readonly databaseTemplate?: string;
+  readonly databaseDump?: string;
 }
 
 interface ControlServer {
@@ -394,12 +394,12 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         : stackPostgres({
             dir: runDir,
             env,
-            templateArchive: options.databaseTemplate,
+            databaseDump: options.databaseDump,
             run: String(process.pid),
           });
-    if (options.databaseTemplate && postgres === undefined) {
+    if (options.databaseDump && postgres === undefined) {
       throw new Error(
-        "preparing a Postgres template requires a private Postgres, not DATABASE_URL"
+        "restoring the Postgres dump requires a private Postgres, not DATABASE_URL"
       );
     }
     if (count > 1 && postgres === undefined) {
