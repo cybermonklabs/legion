@@ -120,6 +120,11 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
+	reads, err := s.settleResultWrite(r.Context(), &request)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	written, err := s.recordResultWithFreshWords(r.Context(), &request)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -130,6 +135,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		readThrough = request.linkedCommitRepo
 	}
 	s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
+	s.settleRecordedResult(r.Context(), &request, reads)
 	s.publish(r.Context(), written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
@@ -1108,14 +1114,19 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 		slog.Warn("dispatch: read the pull request heads of a recorded result", "issue", checkIssueKey, "error", err)
 		return
 	}
+	now := time.Now()
 	if known {
+		s.recordCommitPullCoverage(ctx, *repo, sha, "stored_head", now)
 		return
 	}
 	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
 	defer release()
 	read := delivery.WithReadID(delivery.WithGitHubDeadline(delivery.WithHistoryDeadline(ctx, stop, nil), stop), accesslog.LogID(ctx))
-	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
+	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, now); err != nil {
 		slog.Info("dispatch: a recorded result's read-through of its commit's pull requests failed",
 			"repo", *repo, "commit", sha, "error", err)
+		s.storeCommitPullsUnread(ctx, *repo, sha, err)
+		return
 	}
+	s.recordCommitPullCoverage(ctx, *repo, sha, "read", now)
 }

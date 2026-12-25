@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -40,6 +41,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"whose repository, or an attributed pull request's repository, Dispatch cannot read takes it unless such a " +
 			"linked read did not answer. A result at the commit of a linked or an attributed pull request's repository " +
 			"keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. " +
+			"Before it records, Dispatch stores every fact the answer of the check's issue rests on, reading " +
+			"GitHub for each one its store lacks, with this result read as one the check already holds. It makes " +
+			"at most " + countInWords(delivery.WriterFactReads, "such read") + " and stores the facts past that bound as not read, which a " +
+			"later results read answers not_recorded for and the delivery reconcile reads again. The first read " +
+			"that fails is 502 GITHUB_UNREADABLE with Retry-After and records nothing: record the result again. " +
+			"The commit's own pull requests are left out of those reads, read once after the record instead, and " +
+			"never refuse it. " +
 			"A closed issue takes a result only for an after_merge or default_branch check " +
 			"(409 ISSUE_CLOSED). A pass of a before_merge check states the negative control that would have caught " +
 			"its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, " +

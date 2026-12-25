@@ -44,6 +44,9 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	if unread {
 		slog.Info("dispatch: GitHub could not say whether a recorded result's commit is held",
 			"repo", *repo, "commit", sha, "error", err)
+		if errors.Is(err, githubapp.ErrNoInstallation) {
+			s.recordRepositoryRefusal(ctx, *repo, err)
+		}
 	}
 	checked := []string{*repo}
 	asked := []string{*repo}
@@ -54,6 +57,9 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
 				"issue", issueKey, "repo", other, "commit", sha, "error", err)
+			if errors.Is(err, githubapp.ErrNoInstallation) {
+				s.recordRepositoryRefusal(ctx, other, err)
+			}
 			unread = true
 		case held:
 			return &other, nil
@@ -267,6 +273,7 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepositor
 			return false, false, nil
 		case delivery.RepositoryUnreadable(readErr):
 			reads.cannotRead(link)
+			s.recordRepositoryRefusal(ctx, link.repo, readErr)
 			return false, false, nil
 		case errors.Is(readErr, delivery.ErrPullRequestNotFound):
 		case readErr != nil:

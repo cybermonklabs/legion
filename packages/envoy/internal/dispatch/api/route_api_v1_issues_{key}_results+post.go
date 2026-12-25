@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 var _ = declareRoute(routeDecl{
@@ -68,6 +69,13 @@ var _ = declareRoute(routeDecl{
 		"stored in commit_repo. With no such hold, commit_repo is absent. After a write, Dispatch learns pull " +
 		"requests from the stored commit repository, or from the check issue's repository if no other " +
 		"repository is stored.\n\n" +
+		"Before it records, Dispatch stores every fact the answer of the check's issue rests on, reading " +
+		"GitHub for each one its store lacks, with this result read as one the check already holds. It " +
+		"makes at most " + countInWords(delivery.WriterFactReads, "such read") + " and stores the facts past that bound as not " +
+		"read, which a later results read answers not_recorded for and the delivery reconcile reads " +
+		"again. The first read that fails gives 502 GITHUB_UNREADABLE with Retry-After and records " +
+		"nothing: record the result again. The commit's own pull requests are left out of those reads, " +
+		"read once after the record instead, and never refuse it.\n\n" +
 		"Dispatch appends result.recorded to the check's own issue. The event identifies the recording issue." +
 		"\n\n" +
 		"If the request names a role, role_notice says whether it matches the stored role. It names the role " +
