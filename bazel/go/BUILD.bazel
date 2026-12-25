@@ -1,3 +1,4 @@
+load("@legion_workspace_packages//:excluded_envoy_imports.bzl", "EXCLUDED_ENVOY_SELECTOR_GROUPS")  # keep
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
@@ -207,7 +208,9 @@ go_import_skeleton(
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//tools:go_import_tree",
+        "@legion_workspace_packages//:excluded_envoy_imports",
     ],
+    original_srcs = EXCLUDED_ENVOY_SELECTOR_GROUPS,
     visibility = ["//visibility:public"],
 )
 

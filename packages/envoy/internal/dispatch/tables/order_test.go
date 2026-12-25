@@ -258,6 +258,75 @@ func TestTheOrderNamesEachRefusedNoteSet(t *testing.T) {
 	})
 }
 
+func TestDependencyAdviceRequiresAValidOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, from, to string
+		modules        []Module
+		allowed        bool
+	}{
+		{
+			name: "an independent module", from: "zza", to: "zzb", allowed: true,
+			modules: []Module{{ID: "zza"}, {ID: "zzb"}},
+		},
+		{
+			name: "an edge closing a cycle", from: "zza", to: "zzb",
+			modules: []Module{{ID: "zza"}, {ID: "zzb", DependsOn: []string{"dispatch-zza"}}},
+		},
+		{
+			name: "a second cycle with the same representative", from: "zza", to: "zzc",
+			modules: []Module{
+				{ID: "zza", DependsOn: []string{"dispatch-zzb"}},
+				{ID: "zzb", DependsOn: []string{"dispatch-zza"}},
+				{ID: "zzc", DependsOn: []string{"dispatch-zza"}},
+			},
+		},
+		{
+			name: "the second cycle after repairing the first", from: "zza", to: "zzc",
+			modules: []Module{
+				{ID: "zza", DependsOn: []string{"dispatch-zzb"}},
+				{ID: "zzb"},
+				{ID: "zzc", DependsOn: []string{"dispatch-zza"}},
+			},
+		},
+		{
+			name: "an unrelated edge while the order is invalid", from: "zzc", to: "zzd",
+			modules: []Module{
+				{ID: "zza", DependsOn: []string{"dispatch-zzb"}},
+				{ID: "zzb", DependsOn: []string{"dispatch-zza"}},
+				{ID: "zzc"},
+				{ID: "zzd"},
+			},
+		},
+		{
+			name: "lib cannot take a module edge", from: "lib", to: "zza",
+			modules: []Module{{ID: "lib"}, {ID: "zza"}},
+		},
+		{
+			name: "platform cannot take another module", from: "platform", to: "zza",
+			modules: []Module{{ID: "platform"}, {ID: "zza"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			set := &Set{Modules: tc.modules}
+			before := make(map[string][]string, len(tc.modules))
+			for _, module := range tc.modules {
+				before[module.ID] = slices.Clone(module.DependsOn)
+			}
+			problems := set.EdgeProblems(tc.from, tc.to)
+			if got := len(problems) == 0; got != tc.allowed {
+				t.Errorf("EdgeProblems(%q, %q) = %v; advice allowed = %v, want %v", tc.from, tc.to, problems, got, tc.allowed)
+			}
+			for _, module := range set.Modules {
+				if !slices.Equal(module.DependsOn, before[module.ID]) {
+					t.Errorf("trying the edge changed %s dependencies to %v; want %v", module.ID, module.DependsOn, before[module.ID])
+				}
+			}
+		})
+	}
+}
+
 func claimRulesOfTheOrder(t *testing.T) {
 	api := dispatchDir + "/api"
 	noteFiles := func(apiClaims []string, gammaClaims ...string) map[string]string {

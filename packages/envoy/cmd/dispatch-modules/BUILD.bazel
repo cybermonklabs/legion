@@ -1,5 +1,29 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
+# gazelle:exclude ci_order_test.go
+
+# keep
+go_test(
+    name = "module_order_test",
+    size = "small",
+    srcs = ["ci_order_test.go"],
+    data = [
+        "baseline.txt",
+        "dependency-order.yml",
+        "//:dispatch_architecture",
+        "//bazel/go:workspace_import_skeleton",
+        "//packages/envoy/internal/dispatch/tables:lint_markers",
+        "@legion_workspace_packages//:excluded_envoy_skipped_aliases.json",
+    ],
+    embed = [":dispatch-modules_lib"],
+    env = {
+        "MODULE_ORDER_SKELETON": "$(rootpath //bazel/go:workspace_import_skeleton)",
+        "MODULE_ORDER_SKIPPED_ALIASES": "$(rlocationpath @legion_workspace_packages//:excluded_envoy_skipped_aliases.json)",
+    },
+    package_test_files = False,
+    tools = ["go_sdk"],
+)
+
 go_library(
     name = "dispatch-modules_lib",
     srcs = [
@@ -39,6 +63,7 @@ go_test(
     size = "small",
     srcs = [
         "baseline_test.go",
+        "check_diagnostics_test.go",
         "check_test.go",
         "fixture_test.go",
         "lint_test.go",

@@ -193,7 +193,7 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 		fail("the tree's exclusion of %s for %s does not compile: %v", e.Path, e.Text, err)
 	})
 
-	planted := map[string][]string{}
+	planted := map[string][]fileImport{}
 	packages := map[string]string{}
 	for _, r := range run.Rows {
 		got, ok := planted[r.File]
@@ -207,7 +207,7 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 		importer, _ := tables.EnvoyRel(path.Dir(r.File))
 		rel, _ := tables.EnvoyRel(r.File)
 		for _, imp := range r.Imports {
-			if !slices.Contains(got, imp) {
+			if !slices.ContainsFunc(got, func(found fileImport) bool { return found.path == imp }) {
 				fail("the row %q: %s does not import %s", r.Name, r.File, imp)
 			}
 			if dir, own := pol.packageDir(imp); own {

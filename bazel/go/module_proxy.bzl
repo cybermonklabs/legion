@@ -52,6 +52,8 @@ against sum.golang.org where they hold none.
 go_import_skeleton: that skeleton, written by tools/go-import-skeleton from srcs' .go
 files, at their paths, with each go.mod whole (a nested module's go.mod marks where its parent's
 packages end). //bazel/go:check_go_work_sum reads it in place of the sources too.
+Source/destination mappings are JSON string pairs, so filename whitespace and equals signs remain
+part of their paths through the action's parameter file.
 
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside
@@ -150,6 +152,37 @@ def _go_import_skeleton_impl(ctx):
     files.use_param_file("@%s", use_always = True)
     files.set_param_file_format("multiline")
     files.add_all(ctx.files.srcs, map_each = _skeleton_arg)
+    destinations = {}
+    directories = {}
+    external = {}
+    for src in ctx.files.srcs:
+        dest = _skeleton_path(src)
+        if dest == None:
+            continue
+        if dest in destinations:
+            fail("duplicate skeleton destination %s: %s and %s" % (dest, destinations[dest], src.path))
+        if dest in directories:
+            fail("skeleton destination collides with an output directory: %s" % dest)
+        parts = dest.split("/")
+        for depth in range(1, len(parts)):
+            parent = "/".join(parts[:depth])
+            if parent in destinations:
+                fail("skeleton destination %s is below output file %s" % (dest, parent))
+            directories[parent] = True
+        destinations[dest] = src.path
+        if src.owner.workspace_root:
+            external[dest] = True
+    originals = {}
+    for src in ctx.files.original_srcs:
+        if not src.is_source or src.owner.workspace_root or _skeleton_path(src) != src.path or not src.path.startswith("packages/envoy/"):
+            fail("skeleton original is not an Envoy source in the main repository: %s" % src.path)
+        if src.path in originals:
+            fail("duplicate skeleton original: %s" % src.path)
+        originals[src.path] = True
+    missing = sorted([dest for dest in external if dest not in originals])
+    extra = sorted([path for path in originals if path not in external])
+    if missing or extra:
+        fail("skeleton external copies and originals differ: missing originals %s; extra originals %s" % (missing, extra))
     ctx.actions.run(
         executable = ctx.executable._tool,
         arguments = [args, files],
@@ -160,16 +193,34 @@ def _go_import_skeleton_impl(ctx):
     )
     return [DefaultInfo(files = depset([out]))]
 
+def _skeleton_path(src):
+    if not src.basename.endswith(".go") and src.basename != "go.mod":
+        return None
+    root = src.owner.workspace_root
+    if root:
+        if not src.path.startswith(root + "/") or any([part in ["", ".", ".."] for part in root.split("/")]) or "\\" in root:
+            fail("skeleton source path %s is not under its external workspace root %s" % (src.path, root))
+        path = src.path[len(root) + 1:]
+        if not path.startswith("packages/envoy/"):
+            fail("external skeleton source is not under packages/envoy: %s" % src.path)
+    else:
+        path = src.short_path
+    if "\\" in path or any([part in ["", ".", ".."] for part in path.split("/")]):
+        fail("unsafe skeleton destination: %s" % path)
+    return path
+
 def _skeleton_arg(src):
-    return "%s=%s" % (src.path, src.short_path) if src.extension == "go" or src.basename == "go.mod" else None
+    path = _skeleton_path(src)
+    return json.encode([src.path, path]) if path != None else None
 
 go_import_skeleton = rule(
     implementation = _go_import_skeleton_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The modules' trees: their .go files are cut and their go.mod files kept, at their paths, and other files left out."),
+        "original_srcs": attr.label_list(allow_files = True, doc = "Main-repository source labels matching the external Envoy copies, used only for graph provenance and never as action inputs."),
         "_tool": attr.label(default = Label("//tools/go-import-skeleton"), executable = True, cfg = "exec"),
     },
-    doc = "The srcs' Go files, each cut after its imports, as one directory.",
+    doc = "The srcs' Go files cut after their imports and go.mod files kept whole, using JSON source/destination pairs to preserve filenames and restore external Envoy copies to their original repository-relative paths.",
 )
 
 def _go_module_proxy_repository_impl(rctx):

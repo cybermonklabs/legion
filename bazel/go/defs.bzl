@@ -79,6 +79,7 @@ wrapper.sh runs every public Go test's cases and checks its target-local caps.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@legion_workspace_packages//:excluded_envoy_imports.bzl", "EXCLUDED_ENVOY_ORIGINAL_SRCS")
 load(
     "@rules_go//go:def.bzl",
     _go_binary = "go_binary",
@@ -173,8 +174,18 @@ def _services_of(test):
         services.append(names[key])
     return services
 
+def _excluded_envoy_selector_group():
+    sources = EXCLUDED_ENVOY_ORIGINAL_SRCS.get(native.package_name())
+    if sources != None and not native.existing_rule("excluded_envoy_selector"):
+        native.filegroup(
+            name = "excluded_envoy_selector",
+            srcs = sources,
+            visibility = ["//bazel/go:__pkg__"],
+        )
+
 def all_files(include_sleep_rule = True):
     """Declare a package's local filegroups and source checks."""
+    _excluded_envoy_selector_group()
     graph_only = ["test-case-exceptions.tsv"] if native.package_name() == "bazel" else []
     if not native.existing_rule("all_files"):
         native.filegroup(
@@ -223,7 +234,7 @@ def all_files(include_sleep_rule = True):
     if not native.existing_rule("go_import_files"):
         native.filegroup(
             name = "go_import_files",
-            srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
+            srcs = native.glob(["**/*.go", "**/.*.go", "**/.go", "**/go.mod"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
         _go_tree_srcs(
