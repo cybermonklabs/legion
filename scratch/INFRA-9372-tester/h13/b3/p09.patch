@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/post_history.go
++++ b/packages/envoy/internal/dispatch/api/post_history.go
+@@ -217,7 +217,7 @@
+ func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
+ 	b.Queue("", `
+ 		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()
+-		where d.`+read.owner+` = $1 and d.state = 'pending' and not `+read.laterRelease+`
++		where d.`+read.owner+` = $1 and d.state = 'pending'
+ 		returning `+read.matches,
+ 		append([]any{itemID, deletedPostDeliveryError}, read.args...)...,
+ 	).Query(func(rows pgx.Rows) error {

@@ -1,0 +1,17 @@
+[
+ {
+  "id": "p03b",
+  "check": "c-senders-skip(probe)",
+  "control": "adoptAttempt claim without the skip (made always false), read keeps it (intents_adoption.go:263)",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "\t\t\t  and not `+laterRelease+`\n",
+    "new": "\t\t\t  and not (false and `+laterRelease+`)\n"
+   }
+  ],
+  "expect": []
+ }
+]

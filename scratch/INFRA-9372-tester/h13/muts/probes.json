@@ -1,0 +1,122 @@
+[
+ {
+  "id": "p01",
+  "check": "c-senders-skip(probe)",
+  "control": "settleAbandoned update without the skip (mentions.go:1091)",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/mentions.go",
+    "old": "\t\t  and not `+model.LaterReleaseCommentAttemptSQL(\"comment_deliveries\")+`\n",
+    "new": ""
+   }
+  ],
+  "expect": []
+ },
+ {
+  "id": "p02",
+  "check": "c-senders-skip(probe)",
+  "control": "nextAdoptableAttemptSQL comment arm without the skip (intents_adoption.go:335)",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "\t\t\t\t\t  and not ` + model.LaterReleaseCommentAttemptSQL(\"d\") + `\n",
+    "new": ""
+   }
+  ],
+  "expect": []
+ },
+ {
+  "id": "p04",
+  "check": "c-senders-skip(probe)",
+  "control": "message relay re-read after its lock answers false (relay_message_intent.go:46)",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_message_intent.go",
+    "old": "\tselect ` + model.LaterReleaseMessageAttemptSQL(\"d\") + `\n",
+    "new": "\tselect false\n"
+   }
+  ],
+  "expect": []
+ },
+ {
+  "id": "p05",
+  "check": "c-senders-skip(probe)",
+  "control": "relays settle a non-pending attempt before the laterRelease answer (relay_intent.go:175-180)",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_intent.go",
+    "old": "\tif laterRelease {\n\t\treturn relayAttemptState{laterRelease: true}, true, nil\n\t}\n\tif state != model.DeliveryStatePending {\n\t\treturn relayAttemptState{done: true, doneState: attemptStateToIntentState(state), doneError: failure}, true, nil\n\t}\n",
+    "new": "\tif state != model.DeliveryStatePending {\n\t\treturn relayAttemptState{done: true, doneState: attemptStateToIntentState(state), doneError: failure}, true, nil\n\t}\n\tif laterRelease {\n\t\treturn relayAttemptState{laterRelease: true}, true, nil\n\t}\n"
+   }
+  ],
+  "expect": []
+ },
+ {
+  "id": "p06",
+  "check": "c-senders-skip(probe)",
+  "control": "sweep superseded read without the skip (delivery_sweep.go:33-34)",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestTheSweepLeavesARelease1PostAlone|TestADeleteSettlesOnlyThisBuildsPendingAttempts|TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/delivery_sweep.go",
+    "old": "\t\t` and ` + model.MentionAttemptDeliveredLaterSQL(\"d\") + ` and not ` + model.LaterReleaseCommentAttemptSQL(\"d\")\n",
+    "new": "\t\t` and ` + model.MentionAttemptDeliveredLaterSQL(\"d\")\n"
+   }
+  ],
+  "expect": []
+ },
+ {
+  "id": "p07",
+  "check": "c-senders-skip(probe)",
+  "control": "superseded settle update without the skip (comment_delivery.go:412)",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestTheSweepLeavesARelease1PostAlone|TestADeleteSettlesOnlyThisBuildsPendingAttempts|TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/comment_delivery.go",
+    "old": "\t\t\t\t  and `+model.MentionAttemptDeliveredLaterSQL(\"comment_deliveries\")+` and not `+model.LaterReleaseCommentAttemptSQL(\"comment_deliveries\")+`\n",
+    "new": "\t\t\t\t  and `+model.MentionAttemptDeliveredLaterSQL(\"comment_deliveries\")+``+``+`\n"
+   }
+  ],
+  "expect": []
+ },
+ {
+  "id": "p08",
+  "check": "c-senders-skip(probe)",
+  "control": "undeliverable settle update without the skip (delivery_sweep.go:278)",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestTheSweepLeavesARelease1PostAlone|TestADeleteSettlesOnlyThisBuildsPendingAttempts|TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/delivery_sweep.go",
+    "old": "\t\t  and not `+model.LaterReleaseCommentAttemptSQL(\"d\")+`\n",
+    "new": ""
+   }
+  ],
+  "expect": []
+ },
+ {
+  "id": "p09",
+  "check": "c-senders-skip(probe)",
+  "control": "post delete settle without its not-later-release test (post_history.go:220)",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestTheSweepLeavesARelease1PostAlone|TestADeleteSettlesOnlyThisBuildsPendingAttempts|TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/post_history.go",
+    "old": "\t\twhere d.`+read.owner+` = $1 and d.state = 'pending' and not `+read.laterRelease+`\n",
+    "new": "\t\twhere d.`+read.owner+` = $1 and d.state = 'pending'\n"
+   }
+  ],
+  "expect": []
+ }
+]

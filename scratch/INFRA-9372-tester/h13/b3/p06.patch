@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_sweep.go
++++ b/packages/envoy/internal/dispatch/api/delivery_sweep.go
+@@ -31,7 +31,7 @@
+ 	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d") +
+ 		` and not ` + model.LaterReleaseCommentAttemptSQL("d")
+ 	supersededCommentAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
+-		` and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` and not ` + model.LaterReleaseCommentAttemptSQL("d")
++		` and ` + model.MentionAttemptDeliveredLaterSQL("d")
+ 	commentAttemptMentionGone = `not exists (
+ 		select 1 from comment_mentions cm where cm.comment_id = d.comment_id and cm.target = d.target
+ 	)`

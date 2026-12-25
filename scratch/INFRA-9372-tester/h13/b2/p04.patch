@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/relay_message_intent.go
++++ b/packages/envoy/internal/dispatch/api/relay_message_intent.go
+@@ -43,7 +43,7 @@
+ }
+ 
+ var messageAttemptLeftToLaterRelease = `
+-	select ` + model.LaterReleaseMessageAttemptSQL("d") + `
++	select false
+ 	from message_deliveries d
+ 	where d.message_id = $1 and d.attempt = $2`
+ 

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/outbox/mentions.go
++++ b/packages/envoy/internal/dispatch/outbox/mentions.go
+@@ -1088,7 +1088,6 @@
+ 		rows, err := tx.Query(ctx, `
+ 		update comment_deliveries set state = 'failed', error = $3
+ 		where comment_id = $1 and `+kind.attemptKey()+` = $2 and state = 'pending' and `+model.MentionAbandonedSQL("comment_deliveries")+`
+-		  and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
+ 		returning target, attempt, delivery, session_id, reply_id::text
+ 	`, commentID, key, mentionAbandonedError)
+ 		if err != nil {

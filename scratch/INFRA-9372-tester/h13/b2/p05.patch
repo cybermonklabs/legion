@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/api/relay_intent.go
++++ b/packages/envoy/internal/dispatch/api/relay_intent.go
+@@ -172,11 +172,11 @@
+ 	if err := tx.QueryRow(ctx, laterReleaseRead, args...).Scan(&laterRelease); err != nil {
+ 		return relayAttemptState{}, false, err
+ 	}
++	if state != model.DeliveryStatePending {
++		return relayAttemptState{done: true, doneState: attemptStateToIntentState(state), doneError: failure}, true, nil
++	}
+ 	if laterRelease {
+ 		return relayAttemptState{laterRelease: true}, true, nil
+-	}
+-	if state != model.DeliveryStatePending {
+-		return relayAttemptState{done: true, doneState: attemptStateToIntentState(state), doneError: failure}, true, nil
+ 	}
+ 	return relayAttemptState{}, false, nil
+ }

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_sweep.go
++++ b/packages/envoy/internal/dispatch/api/delivery_sweep.go
+@@ -275,7 +275,6 @@
+ 	failed, err := scanCommentDelivery(tx.QueryRow(ctx, `
+ 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
+ 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
+-		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
+ 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
+ 		returning `+inboxsql.CommentDeliveryColumns,
+ 		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))

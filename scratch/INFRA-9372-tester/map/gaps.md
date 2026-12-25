@@ -1,0 +1,43 @@
+## Gaps this push must carry (each as a row with its control in Verification v37, or as a recorded reason)
+
+Ids: Tn are the tester's, Rn the reviewer's. "Probe" means a mutation run at c6fbda69's tree (scratch ref 7913ff23) with the check's named tests, to see whether any row catches it.
+
+**Rows with a control (the defect family and the uncaught probes)**
+
+1. **T1 = R-G4, the publisher's old-build path for a `comment.created` whose every intent is skipped** (defect 1). One seed drives the whole family: the paired reply's `comment.created`, unpublished, with its mentioned session S also a destination. Variants and their decisions (c):
+   - S as the issue's route, claimant or follower (P1, the mention rule);
+   - S under `suppress_route` (P3);
+   - the issue routed to a role that S holds (P4, the role forward);
+   - S having left the thread (P5);
+   - the attempt live, past its lease, or abandoned at the publisher's first read (A1, `settleAbandoned`'s re-read);
+   - the fallback pass reaching the row (A2);
+   - the pair forming while the event's own batch relays the intent, so the relay answers `laterRelease` and the next batch's read turns `hasIntents` false (P8 = R-G4).
+
+   Assert: the event is published, S's copy goes out, and no fallback row is held, or the row publishes. Control: the code before the fix. A fix that keeps the classification closes P1, P3, P4, P5, A1 and P8 at the root. A fix that skips in `mentionDeliveryQuery` and `settleAbandoned`'s re-read must also be checked against P3, P4 and A2, which read the same states.
+2. **T2, the message relay's re-read after its lock** (`api/relay_message_intent.go:45-46`). Probe p04 (the re-read answers false): the tests pass. Proposed row: the message relay's twin of R31a. A comment intent comes to name a due message intent's attempt between the due read and the message relay's lock, as release 1's comment Retry on a base message attempt does (R2g's shape). The relay neither claims nor sends it, and leaves it unsettled. Control: p04.
+3. **T3, the sweep's superseded read** (`api/delivery_sweep.go:33-34`). Probe p06 (read without the skip, the update keeping it): the tests pass. Proposed row: `sweepBatch` release-1 superseded attempts ahead of one superseded attempt of this build. The pass settles this build's attempt, as R6 shows for the undeliverable pass. Control: p06.
+4. **T4, the undeliverable update's race** (`api/delivery_sweep.go:278`). Probe p08: the tests pass. Proposed row: the undeliverable twin of TS/sup's subtest. A tracer commits a message intent that names the attempt at the end of the undeliverable read, and the row reads the same. Control: p08.
+5. **T5, the lane after a `laterRelease` answer** (I8). R31a and R31b show no claim, send or deferral. No row shows that the ordinary intent behind it goes out in the next pass. Proposed: extend race-named with an ordinary intent behind it in the same lane, sent by the next pass.
+6. **T6, the due read's ordinary-arm batch fill** (I2, `outbox/intents.go:574`). C19, C20 and T8 show the lanes. No row fills the 100-row batch with skipped due intents ahead of another owner's ordinary intent. Proposed row: 100 or more due, not-backed-off skipped intents ordered first, and that intent sent in pass 1. Control: drop `:574` alone. Lower weight: the lanes are already shown.
+7a. **T9, adoption's claim** (`outbox/intents_adoption.go:263`, the claim's own skip). Probe p03b (the claim's test made always false, the read keeping its skip): the tests pass. The claim's skip matters only when a comment or message intent comes to name the attempt between adoption's read and its claim. Proposed row: that race through a tracer at the end of `readOwedAttempts`; the claim takes nothing and the attempt reads the same. Control: p03b.
+7. **T7 = R-G3, the relay's settle fallback** (`api/relay_intent.go:249-262`, `settleRelayIntent`'s `readRow`). It settles the base intent to the attempt's state with no later-release read. It is reached only after the locked re-read and the claim, when a Retry makes a comment intent name the attempt and settles it. Proposed: a row, or a reason that names the Retry race as INFRA-9881's.
+
+7b. **T10, `newerPendingIntentOf` with a release-1 newer intent** (`outbox/intents.go:107`, read in `loadEventIntents` at `:215`). The probe's newer row has no skip test. The spec accepts that the older intent is held and later failed with no send (spec:131). But in `loadEventIntents` the event's attempt-1 intent loses its relay destination behind a skipped newer intent, the copy is decided at once, and it waits on that newer pending attempt, which the base never sends. Found by reading (b-outbox row 2), not run. Proposed row: an unpublished `comment.created` whose attempt-1 intent has a newer pending release-1 intent of the same key; S's copy goes out.
+7c. **T11, release 1's mirror `comment.created` with mentions and no intent** (`outbox/lookups.go:590`, the old-build mention path; case (ii) of b-outbox row 5). Release 1 writes its mirror of a message as a `comment.created` with mentions and no intent (the seeds do: OD:186-192, OD:444-450), whose attempts the base's message intents name. Its fallback row waits as long as the attempt is pending, for good when a comment intent also names it. This path exists whatever the defect-1 fix does. Found by reading, not run. Proposed row: that event unpublished with the attempt a pair; the event publishes and no fallback row waits.
+
+**Scope for the architect**
+
+8. **T8, `decidePostIntentCopy`'s wait** (also b-outbox row 3: it reads every attempt of the target, newest first, so a pair at attempt 2 or later can be the newest; the base can make one with a comment Retry, spec:135) (`outbox/intents_copy.go:52`, `:101-105` → `outbox/batch.go:242`). When no attempt is taken (attempt 1 failed) and the newest attempt is release 1's pending mirror of a base Retry's attempt 2, the copy and its chain wait. With no release-1 process they wait for good. The audit's Note 2 accepts this by analogy with the spec's "One cost is accepted". c-senders-skip's "holds no lane or copy behind one" does not. If it is in scope: a row with that shape, asserting S's copy goes out.
+9. **R-G1, the reply and error callbacks settle release-1 rows** (`api/comment_delivery.go:980`, `:1056`; `api/message_delivery.go:874`, `:904`). No skip leads there. The spec exempts only the Retry routes, and main's role rule lets a live role holder or a successor settle a pending attempt that release 1 has not sent. The reviewer proposes a recorded reason with spec words.
+9b. **T12, `keptMessageAttempts`' fail closure** (`outbox/role_expiry_notices.go:270`). It holds for every copy the base sends. It fails only if release 1 sends, as a message-kind copy to a role, an attempt that a comment intent also names. Spec:133's "publishes the intent committed first" makes that the base's message intent in R2g's order. Whether release 1 then sends it as kind message is INFRA-187's to say (b-outbox row 7, [INFERENCE]).
+10. **R-G2, two reply checks give a release-1 row's addressee a final 403** (`api/message_delivery.go:219`, `api/comment_delivery.go:925`). A 403 starts no no-route retry. The reviewer proposes a reason that names the route on which a release-1 client answers each kind, or a row.
+
+**Recorded reasons (no row)**
+
+11. **p05, `laterReleaseThenDone`'s order** (`api/relay_intent.go:175-180`). Probe p05 (done before `laterRelease`): the tests pass. The spec gives the reason at line 133: "No check row holds that order: without it, the base would settle the first-committed intent to its own attempt's outcome, which release 1's rule accepts".
+12. **D2, the delete's two-statement race** (`errDeleteContended`, `api/post_history.go:238`). It refuses the delete once with Retry-After 1 s and writes nothing: no hold.
+13. **P6, a mixed event's `intentTargets`.** A skipped intent's target leaves `intentTargets`, so that session's copy is decided on no attempt and goes under the event's key. No hold, but b-outbox gap 5 notes that release 1 later sends the same post under the comment intent's key, so the session can get it twice. That is for the architect: a reason that accepts it, or a row.
+
+**Controls to name (each probe already fails an existing row)**
+
+14. p01 (`settleAbandoned`'s update without the skip, `outbox/mentions.go:1091`) fails R10a at OS:684. p02 (adoption timer's comment arm, `outbox/intents_adoption.go:335`) fails R15 at OS:234. p07 (superseded update, `api/comment_delivery.go:412`) fails TS/sup at AS:65. p09 (the delete's own predicate, `api/post_history.go:220`) fails R29 and R30 at AD:41, :73 and :108.

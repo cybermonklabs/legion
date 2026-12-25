@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/intents_adoption.go
++++ b/packages/envoy/internal/dispatch/outbox/intents_adoption.go
+@@ -260,7 +260,7 @@
+ 			where `+where+`
+ 			  and d.state = 'pending'
+ 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
+-			  and not `+laterRelease+`
++			  and not (false and `+laterRelease+`)
+ 			  and (select mine from hold)
+ 			  and not exists (
+ 			      select 1 from delivery_intents i

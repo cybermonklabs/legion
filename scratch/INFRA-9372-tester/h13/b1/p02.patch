@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/outbox/intents_adoption.go
++++ b/packages/envoy/internal/dispatch/outbox/intents_adoption.go
+@@ -332,7 +332,6 @@
+ 					      where i.post_kind = 'comment' and i.post_id = d.comment_id
+ 					        and i.target = d.target and i.attempt = d.attempt
+ 					  )
+-					  and not ` + model.LaterReleaseCommentAttemptSQL("d") + `
+ 				)
+ 				union all
+ 				(
