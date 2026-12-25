@@ -459,6 +459,7 @@ const (
 	basePushRestartDSN   = "LEGION_TEST_BASE_PUSH_RESTART_DSN"
 	basePushRestartStage = "LEGION_TEST_BASE_PUSH_RESTART_STAGE"
 	basePushApplied      = "base push applied"
+	basePushSettled      = "base push settled"
 )
 
 func TestABasePushQueuesAForwardReadAfterRestartWithoutAMergeabilityAnswer(t *testing.T) {
@@ -473,68 +474,28 @@ func TestABasePushQueuesAForwardReadAfterRestartWithoutAMergeabilityAnswer(t *te
 	seedBasePushForwardRead(t, pool, records)
 	checkBasePushForwardReadControl(t, readRuntime(pool, "", quietLogger()), records)
 
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	process := func(stage string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, self, "-test.run=^"+t.Name()+"$")
-		cmd.Env = append(os.Environ(), basePushRestartDSN+"="+pool.Config().ConnString(), basePushRestartStage+"="+stage)
-		return cmd
-	}
-	apply := process("apply")
-	stdin, err := apply.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdin.Close()
-	stdout, err := apply.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	apply.Stderr = os.Stderr
-	if err := apply.Start(); err != nil {
-		t.Fatalf("start the base push process: %v", err)
-	}
-	waited := false
-	defer func() {
-		if !waited {
-			_ = apply.Process.Kill()
-			_ = apply.Wait()
+	killBasePushProcess(t, basePushProcess(t, ctx, pool, "apply"), basePushApplied, func() {
+		var receipt bool
+		if err := pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = 'github' and event_id = $1)`,
+			basePushEventID).Scan(&receipt); err != nil || !receipt {
+			t.Fatalf("before killing the process: base push receipt = %t, error %v", receipt, err)
 		}
-	}()
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != basePushApplied+"\n" {
-		t.Fatalf("the base push process did not report a successful apply: got %q, error %v", line, err)
-	}
-
-	var receipt bool
-	if err := pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = 'github' and event_id = $1)`,
-		basePushEventID).Scan(&receipt); err != nil || !receipt {
-		t.Fatalf("before killing the process: base push receipt = %t, error %v", receipt, err)
-	}
-	pr, err := store.ReadOnly(ctx, pool, "read the committed base push fence", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
-		return records.PullRequestByNumber(ctx, tx, basePushRepo, basePushPR)
+		pr, err := store.ReadOnly(ctx, pool, "read the committed base push fence", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
+			return records.PullRequestByNumber(ctx, tx, basePushRepo, basePushPR)
+		})
+		if err != nil || pr == nil || pr.BaseMoved != basePushNewBase || pr.MergeReadFence.IsZero() ||
+			pr.HeadSHA != basePushPullHead || !pr.StateReadAt.IsZero() {
+			t.Fatalf("before killing the process: pull request = %+v, error %v, want the committed base push fence and no mergeability answer", pr, err)
+		}
+		if got := outboxRowsOfKind(t, pool, basePushIssue, record.OutboxKindForwardMergeRead); got != 0 {
+			t.Fatalf("before killing the process: outbox holds %d forward reads, want none", got)
+		}
 	})
-	if err != nil || pr == nil || pr.BaseMoved != basePushNewBase || pr.MergeReadFence.IsZero() ||
-		pr.HeadSHA != basePushPullHead || !pr.StateReadAt.IsZero() {
-		t.Fatalf("before killing the process: pull request = %+v, error %v, want the committed base push fence and no mergeability answer", pr, err)
-	}
-	const kind = record.OutboxKindForwardMergeRead
-	if got := outboxRowsOfKind(t, pool, basePushIssue, kind); got != 0 {
-		t.Fatalf("before killing the process: outbox holds %d forward reads, want none", got)
-	}
-	if err := apply.Process.Kill(); err != nil {
-		t.Fatalf("kill the base push process: %v", err)
-	}
-	err = apply.Wait()
-	waited = true
-	if err == nil || apply.ProcessState.ExitCode() != -1 {
-		t.Fatalf("the base push process did not die by signal: %v", err)
-	}
 
-	if output, err := process("drain").CombinedOutput(); err != nil {
+	if output, err := basePushProcess(t, ctx, pool, "drain").CombinedOutput(); err != nil {
 		t.Fatalf("restart and drain the outbox: %v\n%s", err, output)
 	}
+	const kind = record.OutboxKindForwardMergeRead
 	if got := outboxRowsOfKind(t, pool, basePushIssue, kind); got != 1 {
 		t.Fatalf("after restart and outbox drain: got %d forward_merge_read rows, want 1", got)
 	}
@@ -543,6 +504,132 @@ func TestABasePushQueuesAForwardReadAfterRestartWithoutAMergeabilityAnswer(t *te
 		t.Fatalf("read the forward-merge outbox after restart: %v", err)
 	}
 	checkBasePushForwardRead(t, "after restart and outbox drain", payload)
+}
+
+func TestABaseSettlementCannotBeRetakenAfterTheProcessDiesAfterCommit(t *testing.T) {
+	if dsn := os.Getenv(basePushRestartDSN); dsn != "" {
+		runBasePushRestartProcess(t, dsn)
+		return
+	}
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := isolatedOutboxPool(t)
+	w := seedQueuedBaseSettlement(t, pool)
+
+	killBasePushProcess(t, basePushProcess(t, ctx, pool, "settle"), basePushSettled, func() {
+		if got := outboxRowsOfKind(t, pool, basePushIssue, record.OutboxKindForwardMergeRead); got != 1 {
+			t.Fatalf("before killing the process: got %d committed forward reads, want 1", got)
+		}
+	})
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	rows, err := runner.listDue(ctx, basePushIssue, []record.OutboxKind{record.OutboxKindBaseSettlement}, time.Now().UTC().Add(2*outboxLease))
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("after the worker died and its lease elapsed: %d settlement rows can be retaken, error %v, want none", len(rows), err)
+	}
+}
+
+func TestABaseSettlementRollsBackItsForwardReadWhenItsLeaseIsLost(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := isolatedOutboxPool(t)
+	w := seedQueuedBaseSettlement(t, pool)
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = w.engine
+	now := time.Now().UTC()
+	rows, err := runner.listDue(ctx, basePushIssue, []record.OutboxKind{record.OutboxKindBaseSettlement}, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("before claiming: got %d due settlement rows, error %v, want 1", len(rows), err)
+	}
+	var old record.OutboxRow
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var claimed bool
+		old, claimed, err = runner.records.ClaimRow(ctx, tx, rows[0].ID, now, outboxLease)
+		if err != nil || !claimed {
+			return fmt.Errorf("claim the first lease: claimed %t, error %v", claimed, err)
+		}
+		newer, claimed, err := runner.records.ClaimRow(ctx, tx, old.ID, now.Add(2*outboxLease), outboxLease)
+		if err != nil || !claimed || newer.LeaseToken == old.LeaseToken {
+			return fmt.Errorf("replace the expired lease: claimed %t, error %v", claimed, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.execute(ctx, old); !errors.Is(err, record.ErrOutboxLeaseLost) {
+		t.Errorf("execute with the replaced lease = %v, want %v", err, record.ErrOutboxLeaseLost)
+	}
+	if got := outboxRowsOfKind(t, pool, basePushIssue, record.OutboxKindForwardMergeRead); got != 0 {
+		t.Fatalf("the worker with a replaced lease queued %d forward reads, want none", got)
+	}
+}
+
+func seedQueuedBaseSettlement(t *testing.T, pool *store.Pool) *workflowRuntime {
+	t.Helper()
+	records := record.NewStore()
+	seedBasePushForwardRead(t, pool, records)
+	w := readRuntime(pool, "", quietLogger())
+	checkBasePushForwardReadControl(t, w, records)
+	if result, err := intake.ApplyFact(t.Context(), pool, "github", basePushEventID, basePushForwardReadFact(), w.handlers...); err != nil || result.Refusal != nil || result.Unspent {
+		t.Fatalf("apply the base push: result %+v, error %v", result, err)
+	}
+	if got := outboxRowsOfKind(t, pool, basePushIssue, record.OutboxKindBaseSettlement); got != 1 {
+		t.Fatalf("the base push queued %d settlement rows before the worker ran, want 1", got)
+	}
+	return w
+}
+
+func basePushProcess(t *testing.T, ctx context.Context, pool *store.Pool, stage string) *exec.Cmd {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, self, "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), basePushRestartDSN+"="+pool.Config().ConnString(), basePushRestartStage+"="+stage)
+	return cmd
+}
+
+func killBasePushProcess(t *testing.T, cmd *exec.Cmd, reached string, verify func()) {
+	t.Helper()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the base push process: %v", err)
+	}
+	waited := false
+	defer func() {
+		if !waited {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != reached+"\n" {
+		t.Fatalf("the base push process did not reach %q: got %q, error %v", reached, line, err)
+	}
+	verify()
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill the base push process: %v", err)
+	}
+	err = cmd.Wait()
+	waited = true
+	if err == nil || cmd.ProcessState.ExitCode() != -1 {
+		t.Fatalf("the base push process did not die by signal: %v", err)
+	}
+}
+
+func holdBasePushProcess(t *testing.T, reached string) {
+	t.Helper()
+	fmt.Fprintln(os.Stdout, reached)
+	_, err := io.Copy(io.Discard, os.Stdin)
+	t.Fatalf("the base push process was released before it was killed: %v", err)
 }
 
 func runBasePushRestartProcess(t *testing.T, dsn string) {
@@ -560,15 +647,28 @@ func runBasePushRestartProcess(t *testing.T, dsn string) {
 		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
 			t.Fatalf("apply the base push: result %+v, error %v", result, err)
 		}
-		fmt.Fprintln(os.Stdout, basePushApplied)
-		_, err = io.Copy(io.Discard, os.Stdin)
-		t.Fatalf("the base push process was released before it was killed: %v", err)
+		holdBasePushProcess(t, basePushApplied)
 	case "drain":
 		result, err := intake.ApplyFact(ctx, w.pool, "github", basePushEventID, basePushForwardReadFact(), w.handlers...)
 		if err != nil || result.Refusal != nil || !result.Duplicate || result.Unspent {
 			t.Fatalf("redeliver the base push after restart: result %+v, error %v, want duplicate", result, err)
 		}
 		drainBasePushOutbox(t, w)
+	case "settle":
+		runner := w.newOutbox(nil, nil, nil, nil, false)
+		runner.engine = w.engine
+		runner.failFinish = func(record.OutboxRow) error {
+			holdBasePushProcess(t, basePushSettled)
+			return nil
+		}
+		rows, err := runner.listDue(ctx, basePushIssue, []record.OutboxKind{record.OutboxKindBaseSettlement}, time.Now().UTC())
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("before settlement: got %d due rows, error %v, want 1", len(rows), err)
+		}
+		if err := runner.runRow(ctx, rows[0]); err != nil {
+			t.Fatalf("run the base settlement: %v", err)
+		}
+		holdBasePushProcess(t, basePushSettled)
 	default:
 		t.Fatalf("unknown base push restart stage %q", stage)
 	}

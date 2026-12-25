@@ -385,7 +385,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		}
 		return
 	}
-	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass {
+	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass || row.Kind == record.OutboxKindBaseSettlement {
 		return
 	}
 	if err := r.finish(ctx, row); err != nil {
@@ -1023,7 +1023,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.ForwardMergeRead:
 		return r.forwardMergeRead(ctx, row, value)
 	case record.BaseSettlement:
-		return r.baseSettlement(ctx, row.Issue)
+		return r.baseSettlement(ctx, row)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	case record.WorkerEvent:
