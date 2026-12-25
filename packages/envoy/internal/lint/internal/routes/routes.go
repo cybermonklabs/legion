@@ -174,7 +174,8 @@ func (t *Table) String() string {
 	return fmt.Sprintf("%d declarations: %s", len(t.Declarations), strings.Join(parts, "; "))
 }
 
-// Declaration is one route as its file declares it.
+// Declaration is one route as its file declares it, with the reread that keyedRereads, in
+// package api's request_keys.go, names for it (Reread).
 type Declaration struct {
 	Site           report.Site
 	Row            bool

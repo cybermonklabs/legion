@@ -111,9 +111,9 @@ func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 // in (served.routes()), each built into its own chain as register builds it (routeHandler) with
 // its handler replaced by one that fails the test, and sends it the FENCEA daemon's write at
 // Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an Idempotency-Key, on the daemon's
-// own broker token (fenceDaemonToken), at a path naming FENCEA's objects and, for a session's
-// rows, the daemon's own session. Each answers 409 STALE_EPOCH, runs no handler and stores no
-// request_keys row, but:
+// own broker token (fenceDaemonToken), at a path whose key, and whose artifact, ask, comment,
+// message or result id, name FENCEA's objects, and for a session's rows the daemon's own session.
+// Each answers 409 STALE_EPOCH, runs no handler and stores no request_keys row, but:
 //
 //   - the two raise rows (fenceRaiseRoutes), sent a raise to 3 and no key, whose handler runs:
 //     the comparison passes over them, and their caller check admits the project's daemon;
@@ -344,6 +344,31 @@ func TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute(t *testing.T) {
 		if row := fenceRoute(*write.route); !fencewrite.DaemonWrite(row) {
 			t.Errorf("%s:%d: the Legion daemon's client writes through %s, which the code rule fencewrite does not walk (fencewrite.DaemonWrite: raise %t, refused first by %q): "+
 				"a write route the daemon calls must be one its credential reaches the fence's wrapper on", write.File, write.Line, name, row.RaisesFence, fencewrite.OuterRefusal(row))
+		}
+	}
+}
+
+// A raise of the fence of a project Dispatch does not hold answers 403 to every caller, since the
+// route refuses the caller before it reads the project: PROJECT_SCOPE for the daemon of that key
+// and FENCE_WRITER for a person.
+func TestARaiseOfAMissingProjectsFenceIsForbiddenToEveryCaller(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	const missing = "NOPE"
+	route := tour.requireMounted(t, http.MethodPut, "/projects/{key}/legion/fence")
+	person := tourRequest{Path: map[string]string{"key": missing}, Body: map[string]any{"epoch": 1}, As: tourPerson("alice")}
+	for _, raise := range []struct {
+		caller  string
+		request tourRequest
+		code    apicode.Code
+	}{
+		{"the daemon of " + missing, tour.legionFenceRaise(t, missing, 1), apicode.ProjectScope},
+		{"a person", person, apicode.FenceWriter},
+	} {
+		response := tour.send(t, route, raise.request, "")
+		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != raise.code.Name() {
+			t.Errorf("%s raising the fence of %s, a project Dispatch does not hold: answered %d %s, want 403 %s",
+				raise.caller, missing, response.Code, response.Body.String(), raise.code.Name())
 		}
 	}
 }

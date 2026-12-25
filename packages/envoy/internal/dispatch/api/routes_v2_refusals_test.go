@@ -4,8 +4,6 @@ import (
 	"maps"
 	"net/http"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // TestV2Refusals is c-refusals of dispatch://INFRA-4071 as far as the api
@@ -23,26 +21,6 @@ func TestV2Refusals(t *testing.T) {
 		response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/issues/NOPE-9/comments", nil, "alice")
 		if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
 			t.Fatalf("GET /api/v2/issues/NOPE-9/comments answered %d %s, want 404 ISSUE_NOT_FOUND", response.Code, response.Body.String())
-		}
-	})
-
-	t.Run("a raise of a missing project's fence is 403 to every caller", func(t *testing.T) {
-		const missing = "NOPE"
-		route := tour.requireMounted(t, http.MethodPut, "/projects/{key}/legion/fence")
-		person := tourRequest{Path: map[string]string{"key": missing}, Body: map[string]any{"epoch": 1}, As: tourPerson("alice")}
-		for _, raise := range []struct {
-			caller  string
-			request tourRequest
-			code    apicode.Code
-		}{
-			{"the daemon of " + missing, tour.legionFenceRaise(t, missing, 1), apicode.ProjectScope},
-			{"a person", person, apicode.FenceWriter},
-		} {
-			response := tour.send(t, route, raise.request, "")
-			if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != raise.code.Name() {
-				t.Errorf("%s raising the fence of %s, a project Dispatch does not hold: answered %d %s, want 403 %s",
-					raise.caller, missing, response.Code, response.Body.String(), raise.code.Name())
-			}
 		}
 	})
 

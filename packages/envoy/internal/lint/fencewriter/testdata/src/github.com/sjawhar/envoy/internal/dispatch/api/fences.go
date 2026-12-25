@@ -24,6 +24,10 @@ func names(query func(string, ...any)) {
 	query(`update legion_fences set epoch = 3`)                                           // want `^fencewriter: a write of legion_fences outside`
 	query(`update only legion_fences set epoch = 3`)                                      // want `^fencewriter: a write of legion_fences outside`
 	query(`delete from legion_fences where project_key = $1`)                             // want `^fencewriter: a write of legion_fences outside`
+	query(`delete from only legion_fences where project_key = $1`)                        // want `^fencewriter: a write of legion_fences outside`
+	query(`update "public".legion_fences set epoch = 3`)                                  // want `^fencewriter: a write of legion_fences outside`
+	query(`update public."legion_fences" set epoch = 3`)                                  // want `^fencewriter: a write of legion_fences outside`
+	query(`update "public"."legion_fences" set epoch = 3`)                                // want `^fencewriter: a write of legion_fences outside`
 	query(`truncate legion_fences`)                                                       // want `^fencewriter: a write of legion_fences outside`
 	query(`truncate table request_keys, legion_fences`)                                   // want `^fencewriter: a write of legion_fences outside`
 	query(`truncate request_keys, only legion_fences`)                                    // want `^fencewriter: a write of legion_fences outside`
@@ -36,7 +40,7 @@ func names(query func(string, ...any)) {
 // fenceTable is the table's name, as a call returns it at run time.
 func fenceTable() string { return "legion_fences" }
 
-// Identifiers that name the table.
+// An identifier that names the table, which the rule reports, and one that names another table.
 var (
 	fences = pgx.Identifier{"legion_fences"}         // want `^fencewriter: a pgx\.Identifier naming legion_fences, which a CopyFrom writes rows into, outside legion\.RaiseFence`
 	others = pgx.Identifier{"legion_fences_archive"} // allowed: an identifier naming another table

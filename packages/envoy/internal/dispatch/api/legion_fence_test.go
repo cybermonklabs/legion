@@ -1811,12 +1811,14 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     the gate after, reads 4 and is refused at its step: the issue is created with the related
 //     issues it offered, and no near_copy_checks, related_checks or write_suggestions row records
 //     its checks.
-//     Then a create whose near-copy and related-check records' first attempts wait at the gate
-//     behind a raise from 4 to 5 held once it holds the gate (afterRaiseGate), past their bound,
-//     so each of the two is retried in the background (retryRecord; persistSuggestions logs its
-//     failure and is not retried); released, the raise commits 5, and each retry, which takes the
-//     create's fence step over, reads 5 and is refused: no row of either commits after the raise
-//     returned.
+//     Then a create whose near-copy record's first attempt, and the persistSuggestions transaction
+//     that runs before the related-check record on the same bounded context, wait at the gate
+//     behind a raise from 4 to 5 held once it holds the gate (afterRaiseGate), past their bound;
+//     the related-check record's first attempt then begins on that expired context and fails
+//     before any statement. Each of the two records is retried in the background (retryRecord;
+//     persistSuggestions logs its failure and is not retried); released, the raise commits 5, and
+//     each retry, which takes the create's fence step over, reads 5 and is refused: no row of
+//     either commits after the raise returned.
 //
 // A control of each at the fence's own epoch, with no raise, stores the edit, the near-copy check
 // and the related check, so each refusal is the fence's.

@@ -1,6 +1,6 @@
-// Package daemonclient reads the write calls of the Legion daemon's Dispatch client from its source
-// on disk, for api's tests, since the client is another module's source, which no compile of this
-// module takes as input.
+// Package daemonclient reads the write calls of the Legion daemon's Dispatch client for the rule
+// that each is to a route fencewrite walks (api's TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute),
+// from the client's source, since no compile of this module takes that other module as input.
 package daemonclient
 
 import (
