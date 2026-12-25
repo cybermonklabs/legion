@@ -15,7 +15,12 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactRowText + " slug=<slug or file name> keeps the artifacts at that slug and the documents of that " +
 			"exact file name, of the owners the list holds: " +
 			"one row for an owner that holds one, or more where one document's file name is another's slug " +
-			"or documents share a file name. " + artifactIncludeText + " A deleted document is left out; " +
+			"or documents share a file name. name=<name> keeps the artifacts of that exact name, of every kind. " +
+			"after=<created_at>,<id> keeps the artifacts of this order beyond that place: it is a place in the " +
+			"order, not a row, so a page read this way leaves out no row when a row before it is deleted between " +
+			"two reads, which offset cannot answer, and a cursor whose own row was deleted still names where to " +
+			"carry on. A value that is not a timestamp and a uuid is 400 INVALID_QUERY. " +
+			artifactIncludeText + " A deleted document is left out; " +
 			"include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever " +
 			"include= asks, beside issue= or without it, and a value other than true or false is 400 INVALID_QUERY. " +
 			includedPageLimitText(v2ArtifactList, projectArtifactsV2Query{}) + " 404 " +

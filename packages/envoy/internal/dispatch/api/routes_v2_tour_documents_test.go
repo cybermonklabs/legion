@@ -1000,3 +1000,150 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 		t.Fatalf("the retry left the log %d versions and %d version events, want 2 and 1", versions, events)
 	}
 }
+
+func TestAV2ProjectArtifactListKeepsTheArtifactsOfAnExactName(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	stored := func(issueKey any, slug, name, kind string) string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(t.Context(), `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ($1, 'CORE', $2, $3, $4, '{"kind":"human","id":"alice"}') returning id::text`,
+			issueKey, slug, name, kind).Scan(&id); err != nil {
+			t.Fatalf("store the %s %s: %v", kind, slug, err)
+		}
+		return id
+	}
+	document := stored(nil, "plan-md", "Plan", "doc")
+	file := stored(nil, "plan-bin", "Plan", "file")
+	stored(nil, "other-md", "Other", "doc")
+	stored(issue.Key, "issue-plan-md", "Plan", "doc")
+
+	ids := func(target string) map[string]bool {
+		t.Helper()
+		listed := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
+		found := map[string]bool{}
+		for _, row := range listed.Items {
+			var id string
+			if err := json.Unmarshal(row["id"], &id); err != nil {
+				t.Fatalf("read a row's id: %v", err)
+			}
+			found[id] = true
+		}
+		return found
+	}
+	want := map[string]bool{document: true, file: true}
+	if got := ids("/api/v2/projects/CORE/artifacts?issue=none&name=Plan"); !reflect.DeepEqual(got, want) {
+		t.Errorf("name=Plan keeps %v, want the project's document and file named Plan %v", got, want)
+	}
+	if got := ids("/api/v2/projects/CORE/artifacts?issue=none&name=plan"); len(got) != 0 {
+		t.Errorf("name=plan keeps %v, want none: a name matches exactly", got)
+	}
+}
+
+func TestAV2ProjectArtifactListAfterACursorSkipsNoRowADeletionMoves(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
+		select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'CORE',
+		       'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"human","id":"alice"}',
+		       timestamptz '2026-01-01 00:00:00Z'
+		  from generate_series(1, 101) n
+	`); err != nil {
+		t.Fatalf("store 101 documents written at one time: %v", err)
+	}
+	names := func(target string) []string {
+		t.Helper()
+		listed := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
+		var found []string
+		for _, row := range listed.Items {
+			var name string
+			if err := json.Unmarshal(row["name"], &name); err != nil {
+				t.Fatalf("read a row's name: %v", err)
+			}
+			found = append(found, name)
+		}
+		return found
+	}
+	const list = "/api/v2/projects/CORE/artifacts?issue=none&limit=50"
+	first := names(list)
+	if len(first) != 50 {
+		t.Fatalf("the first page holds %d rows, want 50", len(first))
+	}
+	cursor := "2026-01-01T00:00:00Z,00000000-0000-4000-8000-000000000050"
+	if _, err := database.Pool.Exec(t.Context(), `
+		delete from artifacts where id = '00000000-0000-4000-8000-000000000001'::uuid
+	`); err != nil {
+		t.Fatalf("delete the first document: %v", err)
+	}
+	second := names(list + "&after=" + url.QueryEscape(cursor))
+	if len(second) == 0 || second[0] != "Note 51" {
+		t.Errorf("the page after the cursor starts at %v, want Note 51: a deletion before it moves no row", second[:min(1, len(second))])
+	}
+	byOffset := names(list + "&offset=50")
+	if len(byOffset) == 0 || byOffset[0] == "Note 51" {
+		t.Errorf("the control by offset starts at %v: it was meant to skip Note 51", byOffset[:min(1, len(byOffset))])
+	}
+	if got := names(list + "&after=" + url.QueryEscape("not-a-place")); got != nil {
+		t.Errorf("a cursor that names no row listed %v, want a refusal", got)
+	}
+}
+
+func TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
+		select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'CORE',
+		       'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"human","id":"alice"}',
+		       timestamptz '2026-01-01 00:00:00Z'
+		  from generate_series(1, 101) n
+	`); err != nil {
+		t.Fatalf("store 101 documents written at one time: %v", err)
+	}
+	const list = "/api/v2/projects/CORE/artifacts?issue=none&limit=50"
+	first := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, list, nil, "alice"))
+	if first.After == "" {
+		t.Fatalf("the first page of 101 names no next place")
+	}
+	cursor := first.After
+	if _, err := database.Pool.Exec(t.Context(), `
+		delete from artifacts where id = '00000000-0000-4000-8000-000000000050'::uuid
+	`); err != nil {
+		t.Fatalf("delete the row the cursor names: %v", err)
+	}
+	names := func(target string) []string {
+		t.Helper()
+		listed := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
+		var found []string
+		for _, row := range listed.Items {
+			var name string
+			if err := json.Unmarshal(row["name"], &name); err != nil {
+				t.Fatalf("read a row's name: %v", err)
+			}
+			found = append(found, name)
+		}
+		return found
+	}
+	second := names(list + "&after=" + url.QueryEscape(cursor))
+	if len(second) == 0 || second[0] != "Note 51" {
+		t.Errorf("after the cursor's own row was deleted the page starts at %v, want Note 51", second[:min(1, len(second))])
+	}
+	if got := len(second); got != 50 {
+		t.Errorf("the page after the deleted cursor holds %d rows, want 50", got)
+	}
+	last := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet,
+		list+"&after="+url.QueryEscape("2026-01-01T00:00:00Z,00000000-0000-4000-8000-000000000100"), nil, "alice"))
+	if last.After != "" {
+		t.Errorf("the page holding the list's last row names another place: %q", last.After)
+	}
+	if len(last.Items) != 1 {
+		t.Errorf("the page after row 100 holds %d rows, want the one row left", len(last.Items))
+	}
+}

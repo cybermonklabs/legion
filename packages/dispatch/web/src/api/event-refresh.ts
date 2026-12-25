@@ -9,6 +9,7 @@ import { buildDispatchReference, parseNodeReference } from "../features/refs/rou
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
+import { projectDocumentsKey, refreshProjectDocuments } from "./project-documents";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -1121,6 +1122,13 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   const targets: RefreshTarget[] = [
     { queryKey: ["artifact", id] },
     { queryKey: ["project", event.project, "artifacts"] },
+    {
+      queryKey: projectDocumentsKey(event.project),
+      when: (_data, _query, client) => {
+        if (client !== undefined) void refreshProjectDocuments(client, event.project ?? "");
+        return false;
+      },
+    },
     {
       queryKey: ["artifact-ref"],
       when: (data) => data === undefined || (data as Artifact).id === id,

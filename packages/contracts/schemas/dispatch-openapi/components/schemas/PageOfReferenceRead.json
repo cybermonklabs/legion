@@ -1,5 +1,8 @@
 {
   "properties": {
+    "after": {
+      "type": "string"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/ReferenceRead"

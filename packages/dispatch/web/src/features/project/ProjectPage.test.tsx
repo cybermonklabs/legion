@@ -97,7 +97,14 @@ function renderPage(
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
+  const passThrough = api.get.bind(api) as (...args: unknown[]) => unknown;
+  const listProjectArtifacts = spyOn(api, "get").mockImplementation(((
+    path: string,
+    ...rest: unknown[]
+  ) =>
+    path === "/api/v2/projects/{key}/artifacts"
+      ? Promise.resolve({ items: [], limit: 50, offset: 0, total: 0 })
+      : passThrough(path, ...rest)) as never);
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   if (sources === "pending") {
     listProjectArchitectureSources.mockImplementation(() => Promise.withResolvers<never>().promise);

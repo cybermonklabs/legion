@@ -1,15 +1,25 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import {
+  documentCursorOf,
+  PROJECT_DOCUMENT_PAGE_ROWS,
+  projectDocumentsKey,
+} from "../../api/project-documents";
+import { refreshQueries } from "../../api/query-refresh";
 import type { Artifact, ArtifactUploadResponse } from "../../api/types";
+import { refreshOwnerArtifacts } from "../artifacts/ArtifactUpload";
+import { CreateDocument } from "../artifacts/CreateDocument";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
 
@@ -56,8 +66,55 @@ function uploadResponse() {
   return { artifact, version };
 }
 
+function asRow(artifact: Artifact) {
+  const latest = artifact.versions?.at(-1);
+  return {
+    ...artifact,
+    latest_version: latest?.number ?? null,
+    latest_version_at: latest?.created_at ?? null,
+    latest_version_size: latest?.size ?? null,
+    version_count: artifact.versions?.length ?? 0,
+  };
+}
+
+interface PageQuery {
+  readonly after?: string;
+  readonly limit?: number;
+  readonly name?: string;
+  readonly slug?: string;
+}
+
+function pageOf(artifacts: readonly Artifact[], query: PageQuery) {
+  const matching = artifacts.filter(
+    (artifact) =>
+      (query.slug === undefined ||
+        artifact.slug === query.slug ||
+        (artifact.kind === "doc" && artifact.name === query.slug)) &&
+      (query.name === undefined || artifact.name === query.name)
+  );
+  const limit = query.limit ?? 50;
+  const after =
+    query.after === undefined
+      ? -1
+      : matching.findIndex((artifact) => `${artifact.created_at},${artifact.id}` === query.after);
+  const from = after + 1;
+  return {
+    items: matching.slice(from, from + limit).map(asRow),
+    limit,
+    offset: from,
+    total: matching.length,
+  };
+}
+
 function renderList(artifacts: Artifact[]) {
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue(artifacts);
+  const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
+    path: string,
+    _params: unknown,
+    query?: PageQuery
+  ) => {
+    if (path === "/api/v2/projects/{key}/artifacts") return pageOf(artifacts, query ?? {});
+    throw new Error(`the test answers no read of ${path}`);
+  }) as never);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -70,7 +127,7 @@ function renderList(artifacts: Artifact[]) {
   return { listProjectArtifacts, queryClient, view };
 }
 
-test("Documents requests unlinked project artifacts and links a document to its project page", async () => {
+test("Documents reads the project's own documents a page at a time and links a document to its project page", async () => {
   const { listProjectArtifacts, view } = renderList([document()]);
 
   try {
@@ -81,7 +138,12 @@ test("Documents requests unlinked project artifacts and links a document to its 
       "href",
       "/projects/CORE/documents/design-notes"
     );
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", { unlinked: true });
+    expect(listProjectArtifacts).toHaveBeenCalledWith(
+      "/api/v2/projects/{key}/artifacts",
+      { key: "CORE" },
+      { issue: "none", limit: 50 },
+      expect.anything()
+    );
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -302,5 +364,208 @@ test("Create pressed again with the title a stopped create carried goes under a 
     listProjectArtifacts.mockRestore();
     uploadArtifact.mockRestore();
     realClock();
+  }
+});
+
+test("the review's case: Cancel during a held title lookup sends no create", async () => {
+  const user = userEvent.setup();
+  const held = Promise.withResolvers<undefined>();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <CreateDocument check={() => held.promise} owner={{ project: "CORE" }} />
+        <Location />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "New document" }));
+    await user.click(screen.getByRole("textbox", { name: "Title" }));
+    await user.paste("Design notes");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => {
+      held.resolve(undefined);
+      await afterFrameAndTasks();
+    });
+    expect(uploadArtifact, "the cancelled form still sent its create").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("the review's case: a write leaves one page for the list to reread, not every page it holds", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = projectDocumentsKey("CORE");
+  queryClient.setQueryData(key, {
+    pageParams: ["", "2026-01-01T00:00:49Z,artifact-50", "2026-01-01T00:01:39Z,artifact-100"],
+    pages: [{ items: [] }, { items: [] }, { items: [] }],
+  });
+
+  await refreshOwnerArtifacts(queryClient, { project: "CORE" });
+
+  const held = queryClient.getQueryData<{ readonly pages: readonly unknown[] }>(key);
+  expect(held?.pages, "the write left every loaded page to reread").toHaveLength(1);
+  expect(
+    queryClient.getQueryState(key)?.isInvalidated,
+    "the first page was not marked for a reread"
+  ).toBe(true);
+});
+
+test("the review's case: an artifact event before the upload answers leaves one page to reread", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = projectDocumentsKey("CORE");
+  queryClient.setQueryData(key, {
+    pageParams: ["", "2026-01-01T00:00:49Z,artifact-50", "2026-01-01T00:01:39Z,artifact-100"],
+    pages: [{ items: [] }, { items: [] }, { items: [] }],
+  });
+
+  await act(async () => {
+    refreshQueries(
+      queryClient,
+      eventRefreshTargets(
+        {
+          actor: { id: "alice", kind: "user" },
+          artifact_id: "artifact-1",
+          created_at: "2026-01-01T00:02:00Z",
+          id: 2,
+          issue_key: null,
+          notify: false,
+          payload: { artifact: asRow(document()) },
+          project: "CORE",
+          seq: 2,
+          type: "artifact.version",
+        } as never,
+        "alice"
+      )
+    );
+    await afterFrameAndTasks();
+  });
+
+  const held = queryClient.getQueryData<{ readonly pages: readonly unknown[] }>(key);
+  expect(held?.pages, "a version event left every loaded page to reread").toHaveLength(1);
+});
+
+test("the review's case: the cursor follows the server's after, not a row count", () => {
+  const items = Array.from({ length: PROJECT_DOCUMENT_PAGE_ROWS }, (_, index) => ({
+    created_at: "2026-01-01T00:00:00Z",
+    id: `artifact-${index + 1}`,
+  }));
+  const ended = { items, limit: PROJECT_DOCUMENT_PAGE_ROWS, offset: 0, total: 999 } as never;
+  expect(documentCursorOf(ended), "a full page the server ended still offered a next page").toBe(
+    undefined
+  );
+  const more = { ...(ended as object), after: "2026-01-01T00:00:00Z,artifact-50" } as never;
+  expect(documentCursorOf(more), "a page the server continued offered no next page").toBe(
+    "2026-01-01T00:00:00Z,artifact-50"
+  );
+});
+
+test("the review's case: Cancel then a second title sends the second title's lookup", async () => {
+  const user = userEvent.setup();
+  const asked: string[] = [];
+  const held = Promise.withResolvers<undefined>();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <CreateDocument
+          check={(title) => {
+            asked.push(title);
+            return asked.length === 1 ? held.promise : Promise.resolve(undefined);
+          }}
+          owner={{ project: "CORE" }}
+        />
+        <Location />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "New document" }));
+    await user.click(screen.getByRole("textbox", { name: "Title" }));
+    await user.paste("First title");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "New document" }));
+    await user.click(screen.getByRole("textbox", { name: "Title" }));
+    await user.paste("Second title");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await act(async () => {
+      held.resolve(undefined);
+      await afterFrameAndTasks();
+    });
+    expect(asked, "the second press never reached the server").toStrictEqual([
+      "First title",
+      "Second title",
+    ]);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("the review's case: a lookup from a cancelled press never releases a later press's guard", async () => {
+  const user = userEvent.setup();
+  const asked: string[] = [];
+  const first = Promise.withResolvers<undefined>();
+  const second = Promise.withResolvers<undefined>();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <CreateDocument
+          check={(title) => {
+            asked.push(title);
+            if (asked.length === 1) return first.promise;
+            if (asked.length === 2) return second.promise;
+            return Promise.resolve(undefined);
+          }}
+          owner={{ project: "CORE" }}
+        />
+        <Location />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  const create = async (title: string) => {
+    await user.click(screen.getByRole("button", { name: "New document" }));
+    await user.click(screen.getByRole("textbox", { name: "Title" }));
+    await user.paste(title);
+    await user.click(screen.getByRole("button", { name: "Create" }));
+  };
+
+  try {
+    await create("First");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await create("Second");
+    await act(async () => {
+      first.resolve(undefined);
+      await afterFrameAndTasks();
+    });
+    // First's late lookup must not free the guard the held Second press holds, so a Create pressed
+    // now starts no third lookup.
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await act(async () => {
+      second.resolve(undefined);
+      await afterFrameAndTasks();
+    });
+    expect(asked, "a press displaced the held Second after First's lookup landed").toStrictEqual([
+      "First",
+      "Second",
+    ]);
+    expect(
+      uploadArtifact.mock.calls.map((call) => call[1]),
+      "the created titles"
+    ).toStrictEqual([{ name: "Second" }]);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
   }
 });

@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
@@ -33,12 +33,24 @@ function documentPath(owner: DocumentOwner, slug: string): string {
     : buildProjectPath({ kind: "document", project: owner.project, slug });
 }
 
+export interface TitleHolder {
+  readonly kind: string;
+  readonly name: string;
+}
+
+export type TitleCheck = (title: string) => Promise<TitleHolder | undefined>;
+
 function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
   return (
     documents.find((document) => document.slug === title) ??
     documents.find((document) => document.name === title)
   );
 }
+
+const loadedTitleCheck =
+  (documents: readonly Artifact[]): TitleCheck =>
+  async (title) =>
+    documentHolding(documents, title);
 
 interface DocumentCreate {
   readonly close: () => void;
@@ -48,18 +60,19 @@ interface DocumentCreate {
 }
 
 function useDocumentCreate({
-  documents,
+  check,
   owner,
   refusal,
   refusalShownBy,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly check: TitleCheck;
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
 }): DocumentCreate {
   const [creating, setCreating] = useState(false);
-  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
+  const [takenBy, setTakenBy] = useState<TitleHolder | undefined>();
+  const [checkFailed, setCheckFailed] = useState(false);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const navigate = useNavigate();
@@ -76,31 +89,61 @@ function useDocumentCreate({
       navigate(documentPath(owner, made.artifact.slug));
     },
   });
+  const asked = useRef<object | null>(null);
+  // The guard belongs to one press. A lookup from a press the reader has left behind must not
+  // release the guard a later press holds, or the press after that one takes its place.
+  const letGo = (press: object) => {
+    if (asked.current !== press) return;
+    asked.current = null;
+    submitGuard.release();
+  };
   const submit = (name: string) => {
     if (name === "" || refusal !== null) {
       return;
     }
-    const held = documentHolding(documents, name);
-    if (held !== undefined) {
-      setTakenBy(held);
-      return;
-    }
-    setTakenBy(undefined);
-    submitGuard.guard(() => create.mutate(name));
+    submitGuard.guard(() => {
+      setCheckFailed(false);
+      const press = {};
+      asked.current = press;
+      check(name).then(
+        (held) => {
+          if (asked.current !== press) return;
+          setTakenBy(held);
+          if (held === undefined) {
+            asked.current = null;
+            create.mutate(name);
+          } else {
+            letGo(press);
+          }
+        },
+        () => {
+          if (asked.current !== press) return;
+          setCheckFailed(true);
+          letGo(press);
+        }
+      );
+    });
   };
   const problem =
     takenBy !== undefined
       ? `${takenBy.kind === "doc" ? "A document" : "An artifact"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
-      : create.isError
-        ? create.error instanceof SendStoppedError
-          ? stoppedCreate(create.variables ?? "")
-          : apiErrorMessage(create.error, "Could not create the document.")
-        : undefined;
+      : checkFailed
+        ? "Could not check whether that title is free. Try again."
+        : create.isError
+          ? create.error instanceof SendStoppedError
+            ? stoppedCreate(create.variables ?? "")
+            : apiErrorMessage(create.error, "Could not create the document.")
+          : undefined;
 
   const close = () => {
     if (create.isPending) return;
+    // The press this form holds ends with the form, so the next Create is not swallowed by a guard
+    // the reader cannot see; a lookup still in flight for it releases nothing when it lands.
+    const held = asked.current;
+    if (held !== null) letGo(held);
     setCreating(false);
     setTakenBy(undefined);
+    setCheckFailed(false);
   };
 
   return {
@@ -111,7 +154,14 @@ function useDocumentCreate({
         formLabel={NEW_DOCUMENT_LABEL}
         idle={idle}
         onCancel={close}
-        onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
+        onTitleChange={
+          takenBy === undefined && !checkFailed
+            ? undefined
+            : () => {
+                setTakenBy(undefined);
+                setCheckFailed(false);
+              }
+        }
         onTitleSubmit={submit}
         open={creating}
         opener={opener}
@@ -130,8 +180,10 @@ function useDocumentCreate({
     ),
     open: creating,
     start: () => {
+      asked.current = null;
       setCreating(true);
       setTakenBy(undefined);
+      setCheckFailed(false);
       create.forgetUnanswered();
     },
   };
@@ -149,7 +201,7 @@ export function useNewDocument({
   readonly refusal: BarActionRefusal | undefined;
 }): { action: BarActionProps; form: ReactNode } {
   const create = useDocumentCreate({
-    documents,
+    check: loadedTitleCheck(documents),
     owner,
     refusal: refusal?.words ?? null,
     refusalShownBy: refusal?.id,
@@ -166,13 +218,13 @@ export function useNewDocument({
 }
 
 export function CreateDocument({
-  documents,
+  check,
   owner,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly check: TitleCheck;
   readonly owner: DocumentOwner;
 }): ReactNode {
-  const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
+  const create = useDocumentCreate({ check, owner, refusal: null, refusalShownBy: undefined });
   return create.form(
     <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
       {NEW_DOCUMENT_LABEL}

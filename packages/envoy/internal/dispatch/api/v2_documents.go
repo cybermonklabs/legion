@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -266,6 +267,8 @@ type projectArtifactsV2Query struct {
 	pageQuery
 	Issue          queryFilter[string] `query:"issue"`
 	Slug           string              `query:"slug"`
+	Name           string              `query:"name"`
+	After          string              `query:"after"`
 	IncludeDeleted bool                `query:"include_deleted"`
 	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
@@ -278,6 +281,12 @@ type agentArtifactsV2Query struct {
 type artifactList struct {
 	conditions []string
 	arguments  []any
+	beyond     *artifactPlace
+}
+
+type artifactPlace struct {
+	written time.Time
+	id      string
 }
 
 func (list *artifactList) argument(value any) string {
@@ -298,6 +307,22 @@ func (list *artifactList) bySlugOrStanding(slug string) {
 	list.where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + "))")
 }
 
+func (list *artifactList) after(cursor string) error {
+	at, id, found := strings.Cut(cursor, ",")
+	if !found {
+		return fmt.Errorf("after names a row as <created_at>,<id>, not %q", cursor)
+	}
+	written, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return fmt.Errorf("after's created_at: %w", err)
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		return fmt.Errorf("after's id: %w", err)
+	}
+	list.beyond = &artifactPlace{id: id, written: written}
+	return nil
+}
+
 func (list *artifactList) live() {
 	list.where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
 }
@@ -310,7 +335,14 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.writeHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
 		return
 	}
-	limit, offset := list.argument(query.Limit), list.argument(query.Offset)
+	if list.beyond != nil {
+		list.where("(created_at, id) > (" + list.argument(list.beyond.written) + ", " +
+			list.argument(list.beyond.id) + "::uuid)")
+		clause = strings.Join(list.conditions, " and ")
+	}
+	// One row beyond the page answers whether the list carries on, which a count cannot: a count of
+	// the live rows and a count of the rows a reader holds come from two different moments.
+	limit, offset := list.argument(query.Limit+1), list.argument(query.Offset)
 	rows, err := pool.Query(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
@@ -324,6 +356,12 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	after := ""
+	if len(artifacts) > query.Limit {
+		last := artifacts[query.Limit-1]
+		after = last.CreatedAt.UTC().Format(time.RFC3339Nano) + "," + last.ID
+		artifacts = artifacts[:query.Limit]
+	}
 	heads, err := loadArtifactHeads(ctx, pool, artifactPointers(artifacts))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -334,7 +372,9 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, query))
+	answer := newPage(items, total, query)
+	answer.After = after
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) requireArtifactV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -409,6 +449,8 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	shape.flag("include_deleted", query.IncludeDeleted)
 	shape.given("issue", query.Issue.Set)
 	shape.given("slug", query.Slug != "")
+	shape.given("name", query.Name != "")
+	shape.given("after", query.After != "")
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
@@ -426,6 +468,15 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
 	list.bySlugOrStanding(query.Slug)
+	if query.Name != "" {
+		list.where("name = " + list.argument(query.Name))
+	}
+	if query.After != "" {
+		if err := list.after(query.After); err != nil {
+			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "%s", err.Error()))
+			return
+		}
+	}
 	if !query.IncludeDeleted {
 		list.live()
 	}
