@@ -1502,9 +1502,12 @@ pod before it, each with no second approval. A Sandbox the cluster does not answ
 enrolment `503 CLUSTER_UNAVAILABLE`, as a pod read does, so an outage never enrols a recorded pod
 under `pod/<UID>`. The broker reads the record at the enrolment alone and never renames an
 enrollment: a pod that enrolled before the watch wrote the record keeps `pod/<UID>` until a new
-enrollment of it is made, after the earlier one has ended. Another person's pod recorded under that
-session takes none of its grants, since its grants follow its own person, and while the first
-person holds the session's name its enrolment is refused `403 SESSION_HELD`.
+enrollment of it is made, after the earlier one has ended. A dev box or sign-in session that names
+the session takes nothing from a pod of it whose enrollment is still live: only another pod of the
+session does, and a box takes the pod's grants only once the pod's enrollment has ended. Another
+person's pod recorded under that session takes none of its grants, since its grants follow its own
+person, and while the first person holds the session's name its enrolment is refused
+`403 SESSION_HELD`.
 
 Each renewal must carry the pod's token and asks the cluster again, so a deleted pod's enrollment
 lapses one lease later at most. A cluster that does not answer refuses the login, the enrolment or

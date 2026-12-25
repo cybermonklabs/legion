@@ -678,11 +678,12 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 		from enrollments e
 		where e.id <> $3
 			and ((`+ofThisSession+`
+					and ($7::text = 'pod' or e.kind <> 'pod' or e.revoked_at is not null)
 					and (`+carriesForItsSession+`
 						or exists (select 1 from withheld_secrets w where w.enrollment_id=e.id)))
 				or (e.owner=$4 and e.owner like '`+claimOwnerPrefix+`%' and e.dormant_since is not null
 					and (`+holdsForItsSession+`)))
-		order by e.id for update of e`, carries, in.SessionID, in.ID, claim, legacy, launcher)
+		order by e.id for update of e`, carries, in.SessionID, in.ID, claim, legacy, launcher, in.Kind)
 	if err != nil {
 		return err
 	}

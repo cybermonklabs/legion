@@ -214,6 +214,40 @@ func TestARecordedPodWhoseSandboxIsUnreadEnrollsOnceTheClusterAnswers(t *testing
 	r.heldBy(t, grant, enr.ID, "the pod runs the session its Sandbox records")
 }
 
+func TestABoxSessionTakesNothingFromALiveRecordedPodOfItsSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		podEnded   bool
+		wantOnPod  bool
+		wantReason string
+	}{
+		{name: "while the pod's enrollment is live", wantOnPod: true, wantReason: "a box naming the session takes nothing from the live pod running it"},
+		{name: "once the pod's enrollment has ended", podEnded: true, wantReason: "the session moved back to a box after its pod ended"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newPodPersonRig(t)
+			r.attesting()
+			pod := r.startInSandbox(t, sandboxPod{owner: adaPerson, name: "agent-0", uid: "pod-uid-one", session: recordedSession})
+			grant := insertLiveGrant(t, r.svc, pod.enr.ID)
+			withholdSecret(t, r.svc, pod.enr.ID, "GH_TOKEN")
+			if row.podEnded {
+				r.endLapsed(t, pod.enr.ID)
+			}
+
+			box := r.boxSession(t, adaPerson, recordedSession)
+			want, withheldOn := box.ID, box.ID
+			if row.wantOnPod {
+				want, withheldOn = pod.enr.ID, pod.enr.ID
+			}
+			r.heldBy(t, grant, want, row.wantReason)
+			if got := withheldNames(t, r.svc, withheldOn); !slices.Equal(got, []string{"GH_TOKEN"}) {
+				t.Fatalf("enrollment %s is withheld %v, want [GH_TOKEN]: %s", withheldOn, got, row.wantReason)
+			}
+		})
+	}
+}
+
 func TestAnotherPersonsPodRecordedUnderASessionTakesNothingOfIt(t *testing.T) {
 	t.Parallel()
 	grace := sandboxPod{owner: gracePerson, name: "agent-0", uid: "pod-uid-grace", session: recordedSession}

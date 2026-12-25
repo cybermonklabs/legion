@@ -1450,8 +1450,9 @@ dev box into a pod, and a replacement pod of the same Sandbox, take the live gra
 holds, with no second approval. The pod states no session itself. The broker reads the record when
 the pod enrolls, waits for the cluster where it cannot read the Sandbox (`503 CLUSTER_UNAVAILABLE`),
 and never renames an enrollment, so a pod that enrolled before the watch recorded its Sandbox keeps
-its `pod/<UID>` name until a new enrollment of it is made. A token of another cluster, or one bound
-to no pod, is no person's.
+its `pod/<UID>` name until a new enrollment of it is made. A dev box session naming that session
+takes nothing from a pod of it whose enrollment is still live. A token of another cluster, or one
+bound to no pod, is no person's.
 
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
