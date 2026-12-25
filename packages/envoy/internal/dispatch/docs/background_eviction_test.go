@@ -1,0 +1,139 @@
+package docs
+
+import (
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestBackgroundRoomEvictionRetriesAtTheCloseGate(t *testing.T) {
+	t.Parallel()
+	t.Run("failed-room", func(t *testing.T) {
+		t.Parallel()
+		testBackgroundRoomEviction(t, func(_ *testing.T, service *Service, room string, _ *roomInstance) {
+			service.failRoom(room, errors.New("test: fail the resident room"))
+		})
+	})
+	t.Run("stale-after-delete-and-restore", func(t *testing.T) {
+		t.Parallel()
+		testBackgroundRoomEviction(t, func(t *testing.T, service *Service, room string, instance *roomInstance) {
+			markDocumentDeleted(t, service.store, "DOC-1", room)
+			if err := restoreDocument(t.Context(), service.store, "DOC-1", room); err != nil {
+				t.Fatalf("restore the document while its old room is held open: %v", err)
+			}
+			if share, err := service.backgroundRoomShare(t.Context(), room); err != nil || share != nil {
+				t.Fatalf("share from the stale room = %d bytes, %v; want no share and no error", len(share), err)
+			}
+			if got := instance.refusedAppendClose.Load(); got != appendCloseDelete {
+				t.Fatalf("share did not start the delete-refused close of the captured room: close kind = %d", got)
+			}
+		})
+	})
+}
+
+func testBackgroundRoomEviction(t *testing.T, start func(*testing.T, *Service, string, *roomInstance)) {
+	t.Helper()
+	service, room := newTestService(t)
+	service.settle = time.Hour
+
+	awaiting := make(chan time.Time, 2)
+	service.srv.awaitingCloseGate = func(waitingRoom string) {
+		if waitingRoom == room {
+			select {
+			case awaiting <- time.Now():
+			default:
+			}
+		}
+	}
+	closing := make(chan *crdt.Doc, 1)
+	beforeClose := service.srv.beforeClose
+	service.srv.beforeClose = func(closingRoom string) {
+		beforeClose(closingRoom)
+		if closingRoom == room {
+			select {
+			case closing <- service.srv.GetDoc(room):
+			default:
+			}
+		}
+	}
+
+	const text = "The resident room has text.\n"
+	seedServiceText(t, service, room, text)
+	waitForLandedAppends(t, service, room)
+	if err := service.warmLiveDocument(t.Context(), room); err != nil {
+		t.Fatalf("load the resident document room: %v", err)
+	}
+	live := service.srv.GetDoc(room)
+	if live == nil {
+		t.Fatal("no resident document to evict")
+	}
+	instance := service.instanceOf(live)
+	if instance == nil {
+		t.Fatal("the resident document has no room instance")
+	}
+	tree, err := treeOf(live)
+	if err != nil {
+		t.Fatalf("read the resident document: %v", err)
+	}
+	if got, err := renderTree(tree); err != nil || got != text {
+		t.Fatalf("resident document = %q, %v; want %q", got, err, text)
+	}
+
+	release, open := service.srv.holdOpen(room, live)
+	if !open {
+		t.Fatal("could not hold the captured room's close gate")
+	}
+	release = sync.OnceFunc(release)
+	t.Cleanup(release)
+	gateRefs := func() int {
+		service.srv.gatesMu.Lock()
+		defer service.srv.gatesMu.Unlock()
+		if gate := service.srv.gates[room]; gate != nil {
+			return gate.holders
+		}
+		return 0
+	}
+
+	start(t, service, room, instance)
+	first := testwait.Receive(t, "the first background close attempt to wait at the held gate", awaiting)
+	if refs := gateRefs(); refs != 2 {
+		t.Fatalf("gate references at the first wait = %d; want the test's hold and one close attempt", refs)
+	}
+
+	const attemptBound, slack = 5 * time.Second, 500 * time.Millisecond
+	// One reference means the first attempt left; the test still holds the gate.
+	if !testwait.Holds(time.Until(first.Add(attemptBound+slack)), testwait.Poll, func() bool { return gateRefs() == 1 }) {
+		t.Errorf("first close attempt did not leave the held gate by the five-second bound plus %s: %d gate references, %d further attempts", slack, gateRefs(), len(awaiting))
+	} else {
+		if elapsed := time.Since(first); elapsed < attemptBound-slack {
+			t.Errorf("first close attempt left the held gate after %s, before the five-second bound", elapsed)
+		}
+		if _, ok := testwait.Within(awaiting, 3*time.Second); !ok {
+			t.Error("the first close attempt left the held gate, but no second attempt waited there")
+		} else if refs := gateRefs(); refs != 2 {
+			t.Errorf("gate references at the retry = %d; want the test's hold and one close attempt", refs)
+		}
+	}
+	if got := service.srv.GetDoc(room); got != live {
+		t.Errorf("room while the gate is still held = %p; want the captured room %p", got, live)
+	}
+
+	release()
+	testwait.Returns(t, "background evictions to finish after the gate is released", service.evictions.Wait)
+	select {
+	case target := <-closing:
+		if target != live {
+			t.Errorf("background eviction went to close room %p; want the captured room %p", target, live)
+		}
+	default:
+		t.Error("background eviction finished without trying to close the captured room after the gate was released")
+	}
+	if got := service.srv.GetDoc(room); got != nil {
+		t.Errorf("room after background eviction = %p; want the captured room %p to have closed", got, live)
+	}
+}

@@ -263,6 +263,7 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "backfill_order_test.go",
+        "background_eviction_test.go",
         "background_pg_bounds_test.go",
         "background_tx_test.go",
         "block_anchor_test.go",
