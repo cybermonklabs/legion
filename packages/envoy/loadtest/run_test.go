@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,12 +12,14 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -403,10 +406,6 @@ func TestMinuteFailuresCountsEachRequestInTheMinuteItBegan(t *testing.T) {
 	}
 }
 
-// TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile: a warm-up with an end file ends at its first
-// look from its minimum on that finds the file, at the minimum for a file there from the start and
-// at the look after it appeared for a later one, and at its bound, ended by it, for a file that
-// never appears; without an end file it is its bound exactly.
 func TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile(t *testing.T) {
 	const minimum, every, late = 200 * time.Millisecond, 20 * time.Millisecond, 2 * time.Second
 	watch := func(t *testing.T, file string, bound time.Duration) (*spanEnd, time.Time) {
@@ -474,12 +473,6 @@ func TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile(t *testing.T) {
 	})
 }
 
-// TestTheWindowOpensWhereTheWarmUpEnded: under -warmup-end-file the step's window opens at the look
-// that found the file, not at -warmup. The event writes before it are the warm-up's and those from
-// it the window's, time for time the schedule the open loop draws with the window there, its
-// -schedule factors from that start too, and none is -duration past it; the pacers count the
-// warm-up to it and the window from it, the window's rule holds the dashboard's frames and the
-// samples to it, and summary.json records the warm-up.
 func TestTheWindowOpensWhereTheWarmUpEnded(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -597,10 +590,6 @@ func TestTheWindowOpensWhereTheWarmUpEnded(t *testing.T) {
 	}
 }
 
-// TestTheEndFileFlagsAreRefusedByName: a -warmup-min past -warmup, and -warmup-end-file or
-// -window-end-file with a workload whose schedule is fixed at the step's start (-source replay,
-// -editors, -unit-starts), are each refused before the first connection, naming the flag; a step
-// with both end files and a minimum within its bound is refused by none of them.
 func TestTheEndFileFlagsAreRefusedByName(t *testing.T) {
 	isolatePG(t)
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
@@ -647,8 +636,6 @@ func TestTheEndFileFlagsAreRefusedByName(t *testing.T) {
 	}
 }
 
-// TestAWarmUpWithoutAnEndFileWaitsForEachTimeInIt: a warm-up whose end is set from its start still
-// waits for each time inside it, and a time at its end is not in it.
 func TestAWarmUpWithoutAnEndFileWaitsForEachTimeInIt(t *testing.T) {
 	g := newWarmupGate(time.Now(), 0, time.Second, "", endFilePoll)
 	at := time.Now().Add(200 * time.Millisecond)
@@ -727,11 +714,6 @@ func runWindowEndStep(t *testing.T, duration, appearAt time.Duration) windowEndR
 	return run
 }
 
-// TestTheWindowEndsAtTheLookThatFindsItsEndFile: under -window-end-file the window ends at the
-// first look from its opening on that finds the file, not at -duration. The generators stop there:
-// no write is scheduled past it and every one from the window's start is the window's; the pacers'
-// window, the window's rule, the minutes and the request rate end there; and meta.json's
-// window_end and summary.json's window hold that end, by the file.
 func TestTheWindowEndsAtTheLookThatFindsItsEndFile(t *testing.T) {
 	run := runWindowEndStep(t, 6*time.Second, 700*time.Millisecond)
 	st := run.st
@@ -773,8 +755,6 @@ func TestTheWindowEndsAtTheLookThatFindsItsEndFile(t *testing.T) {
 	}
 }
 
-// TestTheWindowRunsItsDurationWithoutItsEndFile: a window whose end file never appears runs
-// -duration, and meta.json and summary.json say it ended by its duration.
 func TestTheWindowRunsItsDurationWithoutItsEndFile(t *testing.T) {
 	run := runWindowEndStep(t, time.Second, -1)
 	st := run.st
@@ -785,5 +765,114 @@ func TestTheWindowRunsItsDurationWithoutItsEndFile(t *testing.T) {
 	}
 	if f := st.arrivals(); len(f.Window) != 1 {
 		t.Errorf("arrivals.json holds %d window seconds, want the 1 of -duration", len(f.Window))
+	}
+}
+
+func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now().UTC()
+		mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+		entry := &mixEntry{Name: "POST /api/v1/issues", Method: http.MethodPost, Route: "/api/v1/issues", Kind: kindWrite}
+		sendWith := func(recs *collector[reqRec], rt apiTestTransport) {
+			a := &api{base: "http://dispatch.example", token: "tok", client: &http.Client{Transport: rt}}
+			mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, recs)
+		}
+		lastSentOf := func(t *testing.T, recs []reqRec) (*time.Time, string) {
+			t.Helper()
+			b, err := json.Marshal(summarizeRequests(recs, 0, nil, 1, 120))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				LastSent *time.Time `json:"last_sent"`
+			}
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatal(err)
+			}
+			return got.LastSent, string(b)
+		}
+
+		recs := newCollector[reqRec](8)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			time.Sleep(2 * time.Second)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
+		})
+		first := recs.snapshot()
+		if len(first) != 1 || first[0].at != t0.UnixNano() {
+			t.Fatalf("first record start = %v, want %d", first, t0.UnixNano())
+		}
+		if got, _ := lastSentOf(t, first); got == nil || !got.Equal(t0.Add(2*time.Second)) {
+			t.Errorf("after answered write at +2s (started at +0s), requests.last_sent = %v, want %s", got, t0.Add(2*time.Second).Format(time.RFC3339Nano))
+		}
+
+		time.Sleep(3 * time.Second)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			time.Sleep(time.Second)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return nil, io.ErrUnexpectedEOF
+		})
+		time.Sleep(4 * time.Second)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
+			}
+			return nil, errors.New("broken pipe")
+		})
+		time.Sleep(time.Second)
+		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, recs)
+
+		recs.add(reqRec{route: "GET /ws/live", status: http.StatusSwitchingProtocols, at: t0.Add(20 * time.Second).UnixNano()})
+		want := t0.Add(6 * time.Second)
+		if got, _ := lastSentOf(t, recs.snapshot()); got == nil || !got.Equal(want) {
+			t.Errorf("after written-but-unanswered at +6s, unsent at +10s/+11s, and websocket open at +20s, requests.last_sent = %v, want %s", got, want.Format(time.RFC3339Nano))
+		}
+
+		unsent := newCollector[reqRec](4)
+		sendWith(unsent, func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
+			}
+			return nil, errors.New("broken pipe")
+		})
+		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, unsent)
+		if _, raw := lastSentOf(t, unsent.snapshot()); strings.Contains(raw, `"last_sent"`) {
+			t.Errorf("a run that wrote no request gives a last send: %s", raw)
+		}
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/reset" {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	entry := &mixEntry{Name: "POST /api/v1/issues", Method: http.MethodPost, Route: "/api/v1/issues", Kind: kindWrite}
+	a := newAPI(srv.URL, "tok", 4)
+	recs := newCollector[reqRec](4)
+	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/ok"}, true, recs)
+	beforeReset := time.Unix(0, time.Now().UnixNano()).UTC()
+	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/reset"}, true, recs)
+	afterReset := time.Unix(0, time.Now().UnixNano()).UTC()
+	mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/refused"}, true, recs)
+	snap := recs.snapshot()
+	if len(snap) != 3 || snap[1].status != 0 || snap[1].wrote == 0 || snap[2].wrote != 0 {
+		t.Fatalf("real transport records = %+v, want answered, written-but-reset (status 0, wrote > 0), and refused (wrote 0)", snap)
+	}
+	sum := summarizeRequests(snap, 0, nil, 1, 120)
+	wantReset := time.Unix(0, snap[1].wrote).UTC()
+	if sum.LastSent == nil || !sum.LastSent.Equal(wantReset) || sum.LastSent.Before(beforeReset) || sum.LastSent.After(afterReset) {
+		t.Errorf("real transport requests.last_sent = %v, want %s in [%s, %s]", sum.LastSent, wantReset.Format(time.RFC3339Nano), beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
 	}
 }

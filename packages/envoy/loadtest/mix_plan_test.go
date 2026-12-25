@@ -86,7 +86,7 @@ func TestAReadWhoseSubjectIsInItsQuerySendsIt(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 5))
 	sent := map[string]int{}
 	for range 600 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		mount := req.entry.Method + " " + req.entry.Route
 		_, rawQuery, _ := strings.Cut(req.path, "?")
 		query, err := url.ParseQuery(rawQuery)
@@ -134,7 +134,7 @@ func TestAnIDTheCopyKeepsOnceIsSentAsItself(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 7))
 	replicas := 0
 	for range 2000 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		id := req.path[strings.LastIndex(req.path, "/")+1:]
 		switch req.entry.Route {
 		case "/api/v1/broadcasts/{id}":
@@ -319,7 +319,7 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 9))
 	sent := map[string]int{}
 	for range 400 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		path, rawQuery, _ := strings.Cut(req.path, "?")
 		query, err := url.ParseQuery(rawQuery)
 		if err != nil {
@@ -354,7 +354,7 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 	d = newMixDrawer(seeded, seeded.sessionIDs(), 1, func() int64 { return 1 })
 	named := 0
 	for range 400 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		if req.entry.Name != bodies {
 			continue
 		}
@@ -380,8 +380,6 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 	}
 }
 
-// workflowIssues maps each plan and step the copy holds, and each of the first runs of one the
-// replay can write (mixRunID), to the issue of the record.
 func workflowIssues(t *testing.T, ctx context.Context, database *store.Store, runs int) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `select id::text, attributes->>'issue' from workflow_nodes where kind in ('plan', 'step')`)
@@ -393,7 +391,7 @@ func workflowIssues(t *testing.T, ctx context.Context, database *store.Store, ru
 	if _, err := pgx.ForEachRow(rows, []any{&id, &issue}, func() error {
 		issueOf[id] = issue
 		for run := range runs {
-			issueOf[mixRunID(id, run)] = issue
+			issueOf[mixRunID(id, 1, run)] = issue
 		}
 		return nil
 	}); err != nil {
@@ -469,12 +467,12 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	replicas := map[string]bool{}
 	var last mixRequest
 	for seed := uint64(1); seed <= 200; seed++ {
-		reqs := d.drawCopies(seed)
+		reqs, held := d.drawCopies(seed)
 		if len(reqs) != copies {
 			t.Fatalf("%s sent %d requests, want one to each of %d replicas", reqs[0].entry.Name, len(reqs), copies)
 		}
-		for _, req := range reqs {
-			if req.idle {
+		for k, req := range reqs {
+			if !held[k] {
 				continue
 			}
 			segments := strings.Split(req.path, "/")
@@ -556,7 +554,7 @@ func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 	if !slices.Equal(s.pools.uploadSizes, []int{daySize}) {
 		t.Fatalf("the step read the day's upload sizes %v, want the one file of %d bytes uploaded in it", s.pools.uploadSizes, daySize)
 	}
-	req := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 }).draw(rand.New(rand.NewPCG(2, 3)))
+	req, _ := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 }).draw(rand.New(rand.NewPCG(2, 3)))
 	if up, ok := req.body.(mixUpload); !ok || up.Size != daySize {
 		t.Fatalf("the replay drew %#v for %s, want a file upload of %d bytes", req.body, route, daySize)
 	}
@@ -744,8 +742,8 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 	sent := map[string]int{}
 	issueOf := workflowIssues(t, ctx, database, 300)
 	for range 240 {
-		req := d.draw(r)
-		if req.idle {
+		req, ok := d.draw(r)
+		if !ok {
 			continue
 		}
 		path, rawQuery, _ := strings.Cut(req.path, "?")
@@ -815,7 +813,7 @@ func TestABlockRouteGoesOutWhateverTheMixRedactedOfItsHoles(t *testing.T) {
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 50 {
-		if req := d.draw(r); strings.HasSuffix(req.path, "/"+placeholder) {
+		if req, _ := d.draw(r); strings.HasSuffix(req.path, "/"+placeholder) {
 			t.Fatalf("the replay sent %s, the redactor's placeholder", req.path)
 		}
 	}
@@ -891,7 +889,7 @@ func TestEveryPlaceholderOfAReadsQueryIsADrawTheReplayFills(t *testing.T) {
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(9, 9))
 	for range 2000 {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		if _, query, _ := strings.Cut(req.path, "?"); strings.ContainsAny(query, "{}") {
 			t.Fatalf("%s went out with a draw unfilled: %s", req.entry.Name, req.path)
 		}

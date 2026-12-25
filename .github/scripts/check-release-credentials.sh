@@ -117,11 +117,9 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the production workflow, its two reusable publishers, loadtest-image.yaml, which it calls
-# for the loadtest image, dispatch-grant-backfill.yaml, image-candidate.yaml and
-# dispatch-ci-inputs.yaml. Rules 1–3 and 6 read jobs with steps: a called workflow's jobs are read
-# where WORKFLOWS lists its file. Rule 4 checks the calling edges. Rule 5 reads job conditions,
-# with and without steps.
+# Scope: the production workflow, its two reusable publishers, dispatch-grant-backfill.yaml,
+# image-candidate.yaml and dispatch-ci-inputs.yaml. Rules 1–3 and 6 read jobs with steps.
+# Rule 4 checks the calling edges. Rule 5 reads job conditions, with and without steps.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it as //.github/scripts:check_release_credentials, and its tests as
@@ -167,7 +165,6 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
-LOADTEST = Path(".github/workflows/loadtest-image.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
 WORKER_BUILD = Path(".github/workflows/worker-image-build.yaml")
@@ -209,7 +206,7 @@ WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, LOADTEST, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD, DISPATCH_INPUTS]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,

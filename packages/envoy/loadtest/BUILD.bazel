@@ -133,6 +133,7 @@ go_library(
         "mix_request.go",
         "mix_routes.go",
         "mix_schedule.go",
+        "mix_target_pool.go",
         "mix_targets.go",
         "neighbour.go",
         "neighbour_compare.go",
@@ -184,6 +185,7 @@ go_library(
         "replay_edit.go",
         "replay_fetch.go",
         "replay_get.go",
+        "replay_inputs.go",
         "replay_pack.go",
         "replay_plan.go",
         "replay_reconstruct.go",
@@ -242,10 +244,12 @@ go_library(
         "xactsampler.go",
     ],
     embedsrcs = [
+        "cluster/replay-residual.md",
         "commit-trigger.sql",
         "outage-2026-10-26-buckets.csv",
         "proposals-64796913-byid.tsv",
         "refs-sample-2026-10-27.json",
+        "replay-2026-10-26.json",
         "routes-2026-10-26-1719Z.txt",
         "vm/sample.sh",
         "open-docs-2026-11-30.json",
@@ -449,6 +453,7 @@ go_test(
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "opendocs_pick_test.go",
+        "opendocs_reading_test.go",
         "opendocs_series_test.go",
         "pgpoll_test.go",
         "pgstats_test.go",
@@ -459,6 +464,7 @@ go_test(
         "replay_bundle_compat_test.go",
         "replay_bundle_requests_test.go",
         "replay_decoders_test.go",
+        "replay_inputs_test.go",
         "replay_request_sizes_test.go",
         "report_test.go",
         "routecensus_test.go",
@@ -754,6 +760,7 @@ go_test(
 )
 
 # gazelle:exclude copy_census_test.go
+# gazelle:exclude copy_kept_test.go
 # gazelle:exclude copy_owned_test.go
 # gazelle:exclude copy_private_text_test.go
 # gazelle:exclude copy_repositories_test.go
@@ -766,6 +773,7 @@ go_test(
     srcs = [
         "copy_census_test.go",
         "copy_dump_test.go",
+        "copy_kept_test.go",
         "copy_owned_test.go",
         "copy_private_text_test.go",
         "copy_repositories_test.go",
@@ -833,7 +841,6 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
-    # The restore runs pg_restore and psql, and its tests make their dumps with pg_dump.
     tools = ["postgresql"],
     deps = [
         "//packages/envoy/clock",
@@ -995,9 +1002,12 @@ go_test(
 # gazelle:exclude merges_test.go
 # gazelle:exclude mix_creates_test.go
 # gazelle:exclude mix_credentials_test.go
+# gazelle:exclude mix_draws_test.go
 # gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_id_reads_test.go
 # gazelle:exclude mix_phase_replicas_test.go
+# gazelle:exclude mix_open_writes_test.go
+# gazelle:exclude mix_plan_messages_test.go
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
@@ -1021,10 +1031,13 @@ go_test(
         "merges_test.go",
         "mix_creates_test.go",
         "mix_credentials_test.go",
+        "mix_draws_test.go",
         "mix_edits_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
+        "mix_open_writes_test.go",
         "mix_phase_replicas_test.go",
+        "mix_plan_messages_test.go",
         "mix_plan_test.go",
         "mix_replay_test.go",
         "mix_targets_test.go",
@@ -1043,6 +1056,8 @@ go_test(
             "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
             "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
             "TestTheMergesDriverStartsOnACopyOfTheSeed",
+            "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
+            "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
         ]),
     ],
     data = ["//packages/envoy:go_tree"],
@@ -1130,6 +1145,19 @@ go_test_part(
         anchored([
             "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
             "TestTheMergesDriverStartsOnACopyOfTheSeed",
+        ]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_documents_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
+            "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
         ]),
     ],
 )
@@ -1557,12 +1585,13 @@ filegroup(
         "cluster_part_lists.bzl",
         "commit-trigger.sql",
         "open-docs-2026-11-30.json",
+        "replay-2026-10-26.json",
         ":common_scripts",
+        "//packages/envoy:docker/Dockerfile",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
 )
 
-# If one of these tests fails because it is brittle, delete it.
 # keep
 [
     tool_harness_test(
@@ -2019,7 +2048,10 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     ],
     embed = [":loadtest_lib"],
-    deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text/fencecases",
+    ],
 )
 
 # keep

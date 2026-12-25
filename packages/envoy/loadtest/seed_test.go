@@ -5,32 +5,25 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// keptMixRoutesFile holds the routes and counts of the kept day, version 1 of mix-2026-11-30.json
-// (sha256 8485deec870d17a5e245ca83d73994fb1b26a09f832af375ef2f5246281e50d9), and nothing else: each
-// route's method, template, family, kind, counts by hour, status and caller kind, answer sizes,
-// forms and search shapes, and its holes' spreads with every issue key's project and every id
-// replaced by a stand-in of the same shape; the sockets' and sessions' counts.
 const keptMixRoutesFile = "testdata/mix/mix-2026-11-30-routes.json"
 
-// seedAsTheFlowDoes makes the seed as tenfold --seed does: loadgen seed through Dispatch's API,
-// seed-refs from the seed it wrote, seed-finish's writes, the copy at multiple 1 from the seed's
-// start with the seed's own events its write targets, and seed-finish's writes on the copy.
-// seedTestProjects and a reference plan of six targets stand in for the harness's 1,000 issues and
-// 1,000 targets.
 func seedAsTheFlowDoes(t *testing.T) (*store.Store, http.Handler, copyRecord) {
 	t.Helper()
 	ctx := context.Background()
@@ -75,19 +68,27 @@ func seedAsTheFlowDoes(t *testing.T) (*store.Store, http.Handler, copyRecord) {
 	return database, handler, *rec
 }
 
-// prepareKeptDay plans the kept day over the copy as the step of a tenfold --seed run does:
-// -mix-hour peak, -rate-multiple 1 and -session-multiple 1.
 func prepareKeptDay(t *testing.T, database *store.Store, rec copyRecord) (*mixSetup, error) {
 	t.Helper()
 	ctx := context.Background()
-	doc, _, err := readMixFile(keptMixRoutesFile)
+	dir := t.TempDir()
+	minted := filepath.Join(dir, "credentials")
+	if err := mintMixCredentials(ctx, newStoreTestCopyTarget(t, database), rec, minted, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourPeak, rngSeed: 7}
-	first, err := planMixSetup(o, doc, "", rec, "", mixPools{})
+	copyPath := filepath.Join(dir, "copy.json")
+	writeTestFile(t, copyPath, b)
+	o := mixReplayOptions{mixPath: keptMixRoutesFile, copyPath: copyPath, rate: 1, sessions: 1, hour: mixHourPeak, rngSeed: 7,
+		credentialFiles: map[string]string{accesslog.KindToken: filepath.Join(minted, "personal-token"),
+			accesslog.KindBrokerToken: filepath.Join(minted, "broker-token")},
+		brokerKeyFile: filepath.Join(minted, "broker-key.pem"), daemonBrokerTokensFile: filepath.Join(minted, "daemon-broker-tokens.json")}
+	first, err := newMixSetup(o, mixPools{})
 	if err != nil {
-		t.Fatalf("the run's first plan, made before the copy's pools are read, refuses: %v", err)
+		return nil, err
 	}
 	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
 	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
@@ -97,8 +98,6 @@ func prepareKeptDay(t *testing.T, database *store.Store, rec copyRecord) (*mixSe
 	return st.mix.setup, nil
 }
 
-// closedSpecs answers the first version of each closed issue's spec, and checks that each closed
-// issue reads as done, the status Dispatch's close writes.
 func closedSpecs(t *testing.T, database *store.Store, handler http.Handler) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -147,7 +146,9 @@ const (
 // its writes that writes to one, among them plan documents of open issues for its plan reviews,
 // results a session recorded against a check of its issue for its retractions, open questions,
 // a person's threads and files of the seed's window for its uploads, and closed issues' specs,
-// which its creates copy. A plan review, a retraction and a create drawn on the copy each land.
+// which its creates copy, and documents of its projects for its project-document reads. A plan
+// review, a retraction and a create drawn on the copy each land, and each read of the day that
+// names a document by its slug is planned and answers 2xx ten draws in ten.
 func TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal(t *testing.T) {
 	t.Parallel()
 	database, handler, rec := seedAsTheFlowDoes(t)
@@ -179,7 +180,7 @@ func TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal(t *testing.T) {
 		}
 		one := *s
 		one.entries = []*mixEntry{e}
-		req := newMixDrawer(&one, one.sessionIDs(), 7159, func() int64 { return 1 }).draw(rand.New(rand.NewPCG(5, 11)))
+		req, _ := newMixDrawer(&one, one.sessionIDs(), 7159, func() int64 { return 1 }).draw(rand.New(rand.NewPCG(5, 11)))
 		if mount == seedCreates {
 			body, _ := req.body.(map[string]any)
 			if spec, _ := body["spec"].(string); !slices.Contains(closed, spec) {
@@ -191,11 +192,76 @@ func TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal(t *testing.T) {
 			t.Errorf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
 		}
 	}
+	slugReads := 0
+	for i := range s.doc.Routes {
+		route := &s.doc.Routes[i]
+		if route.Method != http.MethodGet || !slices.Contains(routeHoles(route.Route), "slug") {
+			continue
+		}
+		name := mixEntryName(route.Method, route.Route, "")
+		e := s.entry(name)
+		if e == nil {
+			t.Errorf("the plan of the kept day over a copy of the seed sends no %s (left out: %q)", name, leftOutWhy(s, name))
+			continue
+		}
+		one := *s
+		one.entries = []*mixEntry{e}
+		d := newMixDrawer(&one, one.sessionIDs(), 7159, func() int64 { return 1 })
+		r := rand.New(rand.NewPCG(7, uint64(i)))
+		for range 10 {
+			req, drawn := d.draw(r)
+			if !drawn {
+				t.Fatalf("the replay drew no document for %s", name)
+			}
+			if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
+				t.Errorf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
+				break
+			}
+			slugReads++
+		}
+	}
+	if slugReads == 0 {
+		t.Error("UNKNOWN: the kept day holds no read of a document by its slug")
+	}
 	var outcome, candidates string
 	if err := database.Pool.QueryRow(ctx, `select outcome, candidates::text from near_copy_checks where title = $1`, created).Scan(&outcome, &candidates); err != nil {
 		t.Fatalf("read the near-copy check of the replayed create %q: %v", created, err)
 	}
 	if outcome != "passed" {
 		t.Errorf("the near-copy check of a create carrying a closed issue's spec %s, want passed: no open issue of the seed is near its text (candidates %s)", outcome, candidates)
+	}
+}
+
+// TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour: of each project's issues the seed
+// closes one in five, and of its open ones it works one in four: each worked issue holds a plan
+// document, a session's result of its check, a question and a person's comment, and no other
+// issue holds any of them. seedTestProjects seeds 8 open issues of LGA and 4 of LGB.
+func TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour(t *testing.T) {
+	t.Parallel()
+	database, _, _, _ := seedTestDatabase(t)
+	rows, err := database.Pool.Query(t.Context(), `select i.project_key, count(*), count(*) filter (where i.closed_at is not null),
+		count(*) filter (where i.closed_at is null and w.plan and w.result and w.question and w.person),
+		count(*) filter (where w.plan or w.result or w.question or w.person)
+		from issues i cross join lateral (select
+			exists (select 1 from artifacts a where a.issue_key = i.key and a.name = 'plan.md') plan,
+			exists (select 1 from check_results r where r.issue_key = i.key and r.session <> '') result,
+			exists (select 1 from asks k where k.issue_key = i.key and k.kind = 'question') question,
+			exists (select 1 from comments c where c.issue_key = i.key and c.author->>'kind' in ('user', 'person')) person) w
+		group by i.project_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type tally struct{ issues, closed, worked, holding int }
+	got := map[string]tally{}
+	var project string
+	var n tally
+	if _, err := pgx.ForEachRow(rows, []any{&project, &n.issues, &n.closed, &n.worked, &n.holding}, func() error {
+		got[project] = n
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]tally{"LGA": {issues: 10, closed: 2, worked: 2, holding: 2}, "LGB": {issues: 5, closed: 1, worked: 1, holding: 1}}; !maps.Equal(got, want) {
+		t.Errorf("the seed's issues by project (all, closed, worked, holding any worked item) are %+v, want %+v: one in five closed and one open issue in four worked", got, want)
 	}
 }

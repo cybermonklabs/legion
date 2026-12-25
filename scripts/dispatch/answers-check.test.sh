@@ -17,7 +17,8 @@
 #
 # It covers one case each: a passing table; a missing id; a doubled id; a row with no evidence; a
 # row naming an absent spec block (#b-r-nonesuch@v3); a rejected row with no rejected_by; a
-# rejected row whose rejected_by (dispatch://ACME-1/comment/a) holds no uuid; the
+# rejected row whose rejected_by (dispatch://ACME-1/comment/a) holds no uuid; a rejected row whose
+# rejected_by names a project, not an issue (dispatch://ACME/comment/<uuid>); the
 # default read of the table from the implement handoff; a failed findings read (which exits 2 and
 # names --version 3); a failed spec read (which exits 2); a row with no entry (reported by its
 # index); a holder with no version; a spec holder at a version that exists but does not hold the
@@ -27,7 +28,8 @@
 # F-other-0. at v1, which holds only F-other-02 (a pattern match would pass it); an artifact holder
 # naming F-other-02: at v2, which holds F-other-02 (the fragment carries the heading's delimiter);
 # holders that are the passing row's link as a string, not an array; holders that hold a null
-# beside that link; a holder that is an empty string; a row with no holders field;
+# beside that link; a holder that is an empty string; a holder string that is the passing row's
+# link twice, joined by a newline (one holder, not two); a row with no holders field;
 # a row whose evidence names TestOne/case and TestGone, which only pkg/gone.go, not a test file,
 # declares (the line names TestGone alone); a row whose evidence names TestAfterRaw, TestRaw and
 # TestInComment, where pkg/raw_test.go has a `func TestRaw(` line only inside a raw string and a
@@ -323,6 +325,9 @@ jq -c '[.[] | if .entry == "F-acme-01" then .holders += [null] else . end]' <<<"
 # A table whose F-acme-02 holders hold an empty string.
 jq -c '[.[] | if .entry == "F-acme-02" then .holders = [""] else . end]' <<<"$pass_rows" >"$fix/holders-empty.json"
 
+# A table whose F-acme-01 holder is the passing row's link twice in one string, joined by a newline.
+jq -c '[.[] | if .entry == "F-acme-01" then .holders = ["dispatch://ACME-1/spec#b-r-good@v3\ndispatch://ACME-1/spec#b-r-good@v3"] else . end]' <<<"$pass_rows" >"$fix/holders-newline.json"
+
 # A table whose F-acme-02 row carries no holders field.
 jq -c '[.[] | if .entry == "F-acme-02" then del(.holders) else . end]' <<<"$pass_rows" >"$fix/holders-absent.json"
 
@@ -331,6 +336,9 @@ jq -c '[.[] | if .entry == "P-acme-01" then (.answer = "rejected" | .parent_answ
 
 # A table whose P-acme-01 row is rejected by a comment link whose id is no uuid.
 jq -c '[.[] | if .entry == "P-acme-01" then (.answer = "rejected" | .parent_answer = "reject" | .rejected_by = "dispatch://ACME-1/comment/a") else . end]' <<<"$pass_rows" >"$fix/rejected-nouuid.json"
+
+# A table whose P-acme-01 row is rejected by a comment link that names the project ACME, no issue.
+jq -c '[.[] | if .entry == "P-acme-01" then (.answer = "rejected" | .parent_answer = "reject" | .rejected_by = "dispatch://ACME/comment/0b0b0b0b-0000-4000-8000-000000000001") else . end]' <<<"$pass_rows" >"$fix/rejected-project.json"
 
 # A table with a fourth row that has no entry (entry null).
 jq -c '. + [{entry: null, parent_answer: "x", answer: "x", evidence: "x", holders: [], rejected_by: null}]' <<<"$pass_rows" >"$fix/noentry.json"
@@ -430,6 +438,9 @@ assert "a rejected row with no rejected_by is refused" 1 "rejected answer has no
 assert_line "a rejected_by whose comment id is no uuid is refused" 1 \
   "P-acme-01: rejected_by is not a dispatch://<KEY>/comment/<uuid> link: dispatch://ACME-1/comment/a" \
   -- --issue ACME-1 --table "$fix/rejected-nouuid.json"
+assert_line "a rejected_by whose link names a project, not an issue, is refused" 1 \
+  "P-acme-01: rejected_by is not a dispatch://<KEY>/comment/<uuid> link: dispatch://ACME/comment/0b0b0b0b-0000-4000-8000-000000000001" \
+  -- --issue ACME-1 --table "$fix/rejected-project.json"
 assert "the default table is read from the implement handoff" 0 "answers-check: 3 ids, 0 wrong" \
   -- --issue ACME-1
 
@@ -468,6 +479,9 @@ assert_line "holders that hold a null beside a good link are refused" 1 \
   -- --issue ACME-1 --table "$fix/holders-null.json"
 assert_line "an empty holder is refused" 1 "F-acme-02: holder  is of no known form" \
   -- --issue ACME-1 --table "$fix/holders-empty.json"
+assert_line "a holder string holding a newline is one holder, refused" 1 \
+  'F-acme-01: holder "dispatch://ACME-1/spec#b-r-good@v3\ndispatch://ACME-1/spec#b-r-good@v3" is of no known form' \
+  -- --issue ACME-1 --table "$fix/holders-newline.json"
 assert_line "a row with no holders field is refused" 1 "F-acme-02: holders is not an array of strings: null" \
   -- --issue ACME-1 --table "$fix/holders-absent.json"
 

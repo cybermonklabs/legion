@@ -58,7 +58,7 @@ func mixSuccess(status int) bool {
 }
 
 type mixEntryCounts struct {
-	offered, dropped                         atomic.Int64
+	offered, dropped, unsent                 atomic.Int64
 	searchAnswers, searchFound, searchNoList atomic.Int64
 }
 
@@ -181,22 +181,33 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 		st.openLoop(ctx, p.requestStream, mr.setup.drawnPerSecond(), st.mixPlan, load.pace, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			var reqs []mixRequest
+			var held []bool
 			if mr.setup.opt.phaseCopies > 0 {
-				reqs = d.drawCopies(r.Uint64())
+				reqs, held = d.drawCopies(r.Uint64())
 			} else {
-				reqs = []mixRequest{d.draw(r)}
+				req, ok := d.draw(r)
+				reqs, held = []mixRequest{req}, []bool{ok}
 			}
-			if reqs = slices.DeleteFunc(reqs, func(req mixRequest) bool { return req.idle }); len(reqs) == 0 {
-				return
+			entry, offered := reqs[0].entry, len(reqs)
+			sent := reqs[:0]
+			for k, req := range reqs {
+				if held[k] {
+					sent = append(sent, req)
+				}
 			}
-			c := mr.counts[reqs[0].entry.Name]
+			reqs = sent
+			c := mr.counts[entry.Name]
 			var minute *mixMinuteCounts
 			if in {
 				minute = mr.scheduleLedger.minute(at)
-				c.offered.Add(int64(len(reqs)))
+				c.offered.Add(int64(offered))
 				if minute != nil {
-					minute.offered.Add(int64(len(reqs)))
+					minute.offered.Add(int64(offered))
 				}
+			}
+			mr.unsent(entry, in, offered-len(reqs))
+			if len(reqs) == 0 {
+				return
 			}
 			if st.inflight.Load()+int64(len(reqs)) > mr.inflightCap {
 				if in {
@@ -222,26 +233,26 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 }
 
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
-	credentialKey := req.credential
-	if req.daemonProject != "" {
-		credentialKey = daemonCredentialKey(req.daemonProject)
-	}
-	opts := sendOptions{anonymous: req.anonymous, credential: mr.setup.credentials[credentialKey]}
+	opts := sendOptions{anonymous: req.anonymous, credential: mr.setup.credentials[req.credentialKey()]}
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path)
 	}
-	edit, _ := req.body.(*mixEdit)
-	if edit != nil {
-		edit.hold(ctx)
+	call := func(body any) callResult {
+		contentType, payload, err := requestPayload(body)
+		if err != nil {
+			return callResult{err: err}
+		}
+		return a.send(ctx, req.method, req.path, req.who, contentType, payload, "", opts)
 	}
 	var res callResult
-	if contentType, payload, err := requestPayload(req.body); err != nil {
-		res = callResult{err: err}
+	if edit, ok := req.body.(*mixEdit); ok {
+		var sent bool
+		if res, sent = edit.write(ctx, call); !sent {
+			mr.unsent(req.entry, in, 1)
+			return
+		}
 	} else {
-		res = a.send(ctx, req.method, req.path, req.who, contentType, payload, "", opts)
-	}
-	if edit != nil {
-		edit.answered(res)
+		res = call(req.body)
 	}
 	if req.landed != nil && res.err == nil && res.status/100 == 2 {
 		req.landed()
@@ -286,6 +297,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		transport: res.err != nil,
 		tolerated: res.err == nil && res.status == http.StatusNotModified,
 		at:        res.start,
+		wrote:     res.wrote,
 		latency:   time.Duration(res.end - res.arrival()),
 		connWait:  res.connWait,
 	})
@@ -312,6 +324,12 @@ func searchItemsFound(body []byte) (found, listed bool) {
 	return false, false
 }
 
+func (mr *mixRun) unsent(e *mixEntry, in bool, n int) {
+	if c := mr.counts[e.Name]; c != nil && in {
+		c.unsent.Add(int64(n))
+	}
+}
+
 const mixRefillEvery = 10 * time.Second
 
 func (mr *mixRun) refillEvery(ctx context.Context, pgURL string, stop <-chan struct{}) {
@@ -329,10 +347,6 @@ func (mr *mixRun) refillEvery(ctx context.Context, pgURL string, stop <-chan str
 	}
 }
 
-// refillTargets reads again from the copy each once-only pool a draw found with no item left in
-// the state its write changes, so the items the run's own writes made since (an ask opened, a
-// result recorded, a retro ended) take the place of the spent ones. Until then such a draw goes
-// out on no item.
 func (mr *mixRun) refillTargets(ctx context.Context, pgURL string) {
 	var wanted []string
 	for _, mount := range sortedKeys(mr.setup.pools.targets) {
@@ -551,7 +565,7 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 				if !in {
 					return
 				}
-				rec := reqRec{route: e.Name, status: status, at: start, latency: time.Duration(end - start),
+				rec := reqRec{route: e.Name, status: status, at: start, wrote: 0, latency: time.Duration(end - start),
 					transport: status == 0, tolerated: status == http.StatusSwitchingProtocols}
 				if rec.transport {
 					rec.connFailure = connFailureOf(err, nil, false)
@@ -673,7 +687,7 @@ func (s *mixSetup) docRooms(n int) []string {
 func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	mr := st.mix
 	var wg sync.WaitGroup
-	if mr.setup.opt.phaseCopies > 0 {
+	if mr.setup.opt.phaseCopies > 0 || mr.setup.opt.only != "" {
 		return &wg
 	}
 	targets := mixMessageSessions(st.ids)
@@ -773,6 +787,7 @@ type mixEntryRecord struct {
 	Sent                int64       `json:"sent"`
 	Answered            int64       `json:"answered"`
 	Dropped             int64       `json:"dropped"`
+	Unsent              int64       `json:"unsent"`
 	OK                  int64       `json:"ok"`
 	NotModifiedShare    float64     `json:"not_modified_share"`
 	MixNotModifiedShare float64     `json:"mix_not_modified_share"`
@@ -827,9 +842,9 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	for _, e := range s.recorded() {
 		c := mr.counts[e.Name]
 		rec := mixEntryRecord{Name: e.Name, Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
-			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), MixNotModifiedShare: e.source.NotModifiedShare,
+			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Unsent: c.unsent.Load(), MixNotModifiedShare: e.source.NotModifiedShare,
 			SearchAnswers: c.searchAnswers.Load(), SearchFound: c.searchFound.Load(), SearchUnlisted: c.searchNoList.Load()}
-		rec.Sent = rec.Offered - rec.Dropped
+		rec.Sent = rec.Offered - rec.Dropped - rec.Unsent
 		if t := by[e.Name]; t != nil {
 			rec.Answered, rec.OK = t.answered, t.ok
 			if t.answered > 0 {

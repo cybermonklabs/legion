@@ -10,22 +10,24 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
 	openDocsListsDocs     = "docs.txt"
 	openDocsListsFallback = "fallback.txt"
 	openDocsListsPerRow   = 4
+	sharedTokenCredential = `{"person": null, "session": null, "broker": false, "agent": true, "listed": null}`
 )
 
 func openDocsReadDocuments(viewerParam string) string {
 	return `from artifacts a where ` + liveDocumentSQL("a") + ` and ` + access.DocumentClause("a", viewerParam)
 }
 
-var openDocsNearSizes = `with newest as (
-		select distinct on (v.artifact_id) v.artifact_id, octet_length(v.markdown) as bytes
-		from artifact_versions v where v.markdown is not null and v.artifact_id in (select a.id ` + openDocsReadDocuments("$3") + `)
+func openDocsNearSizes(form versions.Form) string {
+	return `with newest as (
+		select distinct on (v.artifact_id) v.artifact_id, ` + form.DocumentSizeOf("v") + ` as bytes
+		from artifact_versions v where ` + form.IsDocument("v") + ` and v.artifact_id in (select a.id ` + openDocsReadDocuments("$3") + `)
 		order by v.artifact_id, v.number desc
 	), r as (
 		select bytes, i from unnest($1::bigint[]) with ordinality u (bytes, i)
@@ -36,6 +38,7 @@ var openDocsNearSizes = `with newest as (
 		from band b join newest n on n.bytes between b.bytes * 0.9 - 64 and b.bytes * 1.1 + 64
 	)
 	select distinct artifact_id::text from near where k <= $2 * sharing order by 1`
+}
 
 var openDocsMentionsOrAsks = `select a.id::text ` + openDocsReadDocuments("$2") + `
 	and (exists (select 1 from refs m where m.from_kind = 'artifact' and m.from_id = a.id::text)
@@ -103,13 +106,15 @@ stops at the first size it cannot read. Each is one artifact id a line.`)
 	for i, row := range mix.Rows {
 		sizes[i] = row.Bytes
 	}
-	sharedToken := model.Actor{Credential: &model.Credential{}}
-	seen, err := access.Resolve(ctx, conn, sharedToken)
-	if err != nil {
+	var bearer []byte
+	if err := conn.QueryRow(ctx, `select `+access.ResolveArgumentSQL("$1"), sharedTokenCredential).Scan(&bearer); err != nil {
 		return fmt.Errorf("read which projects the drive's agent bearer sees: %w", err)
 	}
-	bearer := access.VisibilityArgument(seen)
-	near, err := openDocsListIDs(ctx, conn, openDocsNearSizes, sizes, openDocsListsPerRow**multiple, bearer)
+	form, err := versionForm(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("read the copy's version form: %w", err)
+	}
+	near, err := openDocsListIDs(ctx, conn, openDocsNearSizes(form), sizes, openDocsListsPerRow**multiple, bearer)
 	if err != nil {
 		return fmt.Errorf("list the copy's documents near the reading's sizes: %w", err)
 	}

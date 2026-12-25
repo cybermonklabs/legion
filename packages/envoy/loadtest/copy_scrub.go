@@ -7,19 +7,26 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"mime"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 var scrubWords = []string{
@@ -119,7 +126,7 @@ func syntheticProseBytes(n int, rng *rand.Rand) string {
 	return b.String()
 }
 
-func replacePrivateJSON(raw []byte, seed uint64, keep map[string]bool, vocabulary map[string]string) ([]byte, error) {
+func replacePrivateJSON(raw []byte, seed uint64, keep map[string]bool, kept copyKept) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
 	}
@@ -128,18 +135,21 @@ func replacePrivateJSON(raw []byte, seed uint64, keep map[string]bool, vocabular
 		return json.Marshal(replacePrivateString(string(raw), seed))
 	}
 	seq := seed
-	scrubbed := scrubJSONIn(val, "", "", keep, vocabulary, &seq)
+	scrubbed := scrubJSONIn(val, "", "", keep, kept, &seq)
 	return json.Marshal(scrubbed)
 }
 
 func scrubJSONValue(v any, field string, seed *uint64) any {
-	return scrubJSONIn(v, field, field, nil, nil, seed)
+	return scrubJSONIn(v, field, field, nil, copyKept{}, seed)
 }
 
-func scrubJSONIn(v any, path, field string, keep map[string]bool, vocabulary map[string]string, seed *uint64) any {
+func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept, seed *uint64) any {
 	switch x := v.(type) {
 	case string:
-		if structuralJSONString(vocabulary, field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
+		if out, ok := kept.value(field, x); ok {
+			return out
+		}
+		if structuralJSONString(field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
 			return x
 		}
 		*seed++
@@ -147,7 +157,7 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, vocabulary map
 	case []any:
 		out := make([]any, len(x))
 		for i, elem := range x {
-			out[i] = scrubJSONIn(elem, path, field, keep, vocabulary, seed)
+			out[i] = scrubJSONIn(elem, path, field, keep, kept, seed)
 		}
 		return out
 	case map[string]any:
@@ -162,7 +172,7 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, vocabulary map
 			if path != "" {
 				child = path + "." + k
 			}
-			out[k] = scrubJSONIn(x[k], child, k, keep, vocabulary, seed)
+			out[k] = scrubJSONIn(x[k], child, k, keep, kept, seed)
 		}
 		return out
 	default:
@@ -190,8 +200,8 @@ var (
 	scrubNumberRE   = regexp.MustCompile(`^-?[0-9]+$`)
 )
 
-func structuralJSONString(vocabulary map[string]string, field, s string) bool {
-	if _, kept := vocabulary[field]; s == "" || kept {
+func structuralJSONString(field, s string) bool {
+	if s == "" {
 		return true
 	}
 	switch f := strings.ToLower(field); {
@@ -206,6 +216,55 @@ func structuralJSONString(vocabulary map[string]string, field, s string) bool {
 		return scrubDigestRE.MatchString(s)
 	}
 	return false
+}
+
+var (
+	copyHandoffPhases      = []string{"plan", "implement", "test", "review"}
+	copyDocumentRoles      = []string{"verification", "plan"}
+	copyRoles              = slices.Concat(legionclaim.Roles, []string{contracts.AssigneeAcceptanceRole}, copyDocumentRoles)
+	copyInteractionSources = []string{graphstore.SourceGoingRequests, graphstore.InteractionSourceAgentRun}
+)
+
+type copyKept struct {
+	fields map[string]copyKeptField
+	seed   uint64
+}
+
+func (k copyKept) value(field, s string) (string, bool) {
+	f, ok := k.fields[field]
+	switch {
+	case !ok:
+		return "", false
+	case f.MediaType:
+		return copyMediaType(s)
+	case len(f.Values) == 0 || slices.Contains(f.Values, s):
+		return s, true
+	}
+	return copyWordImage(s, k.seed, f.Values), true
+}
+
+func copyMediaType(s string) (string, bool) {
+	mediaType, _, err := mime.ParseMediaType(s)
+	return mediaType, err == nil && strings.Contains(mediaType, "/")
+}
+
+func copyWordImage(word string, seed uint64, values []string) string {
+	for attempt := uint64(0); ; attempt++ {
+		sum := sha256.Sum256(fmt.Appendf(nil, "%d:%d:%s", seed, attempt, word))
+		rng := rand.New(rand.NewPCG(binary.LittleEndian.Uint64(sum[:8]), binary.LittleEndian.Uint64(sum[8:16])))
+		image := []byte(word)
+		for i, c := range image {
+			switch {
+			case c >= '0' && c <= '9':
+				image[i] = '0' + byte(rng.IntN(10))
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= utf8.RuneSelf:
+				image[i] = 'a' + byte(rng.IntN(26))
+			}
+		}
+		if out := string(image); !slices.Contains(values, out) {
+			return out
+		}
+	}
 }
 
 func resolvePrivateProjects(ctx context.Context, pool *store.Pool, explicit []string) ([]string, error) {
@@ -260,6 +319,12 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
 	}
+	if err := keepPrivateKeptCols(ctx, database.Pool, privateProjects, seedBase); err != nil {
+		return nil, nil, err
+	}
+	if err := keepPrivateRoleNames(ctx, database.Pool, privateProjects, seedBase); err != nil {
+		return nil, nil, err
+	}
 	if err := rehashPrivateVersionForms(ctx, database.Pool, privateProjects, seedBase); err != nil {
 		return nil, nil, err
 	}
@@ -299,6 +364,131 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	}
 
 	return privateProjects, ids, nil
+}
+
+func keepPrivateKeptCols(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+		rule := copyRules[table]
+		if len(rule.KeptCols) == 0 {
+			continue
+		}
+		where, err := scrubWhereClause(rule)
+		if err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+		kept := copyKept{fields: rule.KeptCols, seed: seedBase}
+		for _, col := range slices.Sorted(maps.Keys(rule.KeptCols)) {
+			rows, err := tx.Query(ctx, fmt.Sprintf(`select t.ctid::text, t.%[1]s from %[2]s t where t.%[1]s is not null and %[3]s`,
+				quoteIdent(col), quoteIdent(table), where), privateArgs(where, privateProjects)...)
+			if err != nil {
+				return fmt.Errorf("read the private values of %s.%s: %w", table, col, err)
+			}
+			type change struct{ tid, cut string }
+			var changes []change
+			var tid, held string
+			var index uint64
+			if _, err := pgx.ForEachRow(rows, []any{&tid, &held}, func() error {
+				index++
+				cut, ok := kept.value(col, held)
+				if !ok {
+					cut = replacePrivateString(held, hashScrubSeed(seedBase, table, col, index))
+				}
+				if cut != held {
+					changes = append(changes, change{tid, cut})
+				}
+				return nil
+			}); err != nil {
+				return fmt.Errorf("read the private values of %s.%s: %w", table, col, err)
+			}
+			for chunk := range slices.Chunk(changes, copyScrubBatchRows) {
+				batch := &pgx.Batch{}
+				for _, c := range chunk {
+					batch.Queue(fmt.Sprintf(`update %s set %s = $2 where ctid = $1::tid`, quoteIdent(table), quoteIdent(col)), c.tid, c.cut)
+				}
+				if err := sendCopyBatch(ctx, tx, batch); err != nil {
+					return fmt.Errorf("replace the private values of %s.%s: %w", table, col, err)
+				}
+			}
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
+	kept := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seedBase}
+	role := func(name string) string {
+		out, _ := kept.value("role", name)
+		return out
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	rename := func(table, col, extra string, renamed func(held string) (string, error)) error {
+		where, err := scrubWhereClause(copyRules[table])
+		if err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+		rows, err := tx.Query(ctx, fmt.Sprintf(`select t.ctid::text, t.%[1]s::text from %[2]s t where %[3]s and %[4]s`,
+			quoteIdent(col), quoteIdent(table), extra, where), privateArgs(where, privateProjects)...)
+		if err != nil {
+			return fmt.Errorf("read the private role names of %s.%s: %w", table, col, err)
+		}
+		type change struct{ tid, out string }
+		var changes []change
+		var tid, held string
+		if _, err := pgx.ForEachRow(rows, []any{&tid, &held}, func() error {
+			out, err := renamed(held)
+			if err == nil && out != held {
+				changes = append(changes, change{tid, out})
+			}
+			return err
+		}); err != nil {
+			return fmt.Errorf("read the private role names of %s.%s: %w", table, col, err)
+		}
+		for _, c := range changes {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`update %s set %s = $2 where ctid = $1::tid`, quoteIdent(table), quoteIdent(col)), c.tid, c.out); err != nil {
+				return fmt.Errorf("replace the private role names of %s.%s: %w", table, col, err)
+			}
+		}
+		return nil
+	}
+	claim := func(field string) (string, error) {
+		return legion.ClaimFieldPrefix + role(strings.TrimPrefix(field, legion.ClaimFieldPrefix)), nil
+	}
+	for _, table := range []string{"legion_current", "legion_observations"} {
+		if err := rename(table, "field", "starts_with(t.field, "+sqlLiteral(legion.ClaimFieldPrefix)+")", claim); err != nil {
+			return err
+		}
+	}
+	if err := rename("issue_facts", "idle_by_role", "jsonb_typeof(t.idle_by_role) = 'object'", func(held string) (string, error) {
+		var byRole map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(held), &byRole); err != nil {
+			return "", err
+		}
+		out := make(map[string]json.RawMessage, len(byRole))
+		for name, hours := range byRole {
+			out[role(name)] = hours
+		}
+		encoded, err := json.Marshal(out)
+		return string(encoded), err
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func privateArgs(where string, privateProjects []string) []any {
+	if strings.Contains(where, "$1") {
+		return []any{privateProjects}
+	}
+	return nil
 }
 
 type colTypeInfo struct {
@@ -403,9 +593,9 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	for _, col := range rule.TextCols {
 		selectCols = append(selectCols, "t."+quoteIdent(col))
 	}
-	typed := table == "events"
-	if typed {
-		selectCols = append(selectCols, "t.type")
+	discriminator := map[string]string{"events": "type", "legion_current": "field", "legion_observations": "field"}[table]
+	if discriminator != "" {
+		selectCols = append(selectCols, "t."+quoteIdent(discriminator))
 	}
 	selectSQL := fmt.Sprintf("select %s from %s t where %s order by %s",
 		strings.Join(selectCols, ", "),
@@ -428,7 +618,7 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		strings.Join(whereParts, " and "),
 	)
 
-	rows, err := pool.Query(ctx, selectSQL, privateProjects)
+	rows, err := pool.Query(ctx, selectSQL, privateArgs(where, privateProjects)...)
 	if err != nil {
 		return fmt.Errorf("select private rows (%s): %w", selectSQL, err)
 	}
@@ -460,6 +650,8 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		return nil
 	}
 
+	kept := copyKept{fields: rule.KeptJSONFields, seed: seedBase}
+	stepRole := copyKept{fields: map[string]copyKeptField{"": copyRoleKept}, seed: seedBase}
 	rowIdx := uint64(0)
 	for rows.Next() {
 		rawVals, err := rows.Values()
@@ -468,14 +660,18 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		}
 		pkVals := make([]any, len(rule.PKCols))
 		copy(pkVals, rawVals[:len(rule.PKCols)])
-		eventType := ""
-		if typed {
-			eventType, _ = rawVals[len(rule.PKCols)+len(rule.TextCols)].(string)
+		kind := ""
+		if discriminator != "" {
+			kind, _ = rawVals[len(rule.PKCols)+len(rule.TextCols)].(string)
+		}
+		rowKept := kept
+		if discriminator == "field" && kind == legion.FieldStepRole {
+			rowKept = stepRole
 		}
 		newVals := make([]any, len(rule.TextCols))
 		for i, col := range rule.TextCols {
 			orig := rawVals[len(rule.PKCols)+i]
-			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, eventType), rule.KeptJSONFields)
+			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, kind), rowKept)
 			if err != nil {
 				return fmt.Errorf("scrub %s.%s: %w", table, col, err)
 			}
@@ -512,7 +708,7 @@ func hashScrubSeed(base uint64, table, col string, rowIdx uint64) uint64 {
 	return binary.LittleEndian.Uint64(sum[:8])
 }
 
-func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]bool, vocabulary map[string]string) (any, error) {
+func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]bool, kept copyKept) (any, error) {
 	if orig == nil {
 		return nil, nil
 	}
@@ -549,20 +745,14 @@ func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]boo
 	case dt == "json" || dt == "jsonb" || udt == "json" || udt == "jsonb":
 		switch v := orig.(type) {
 		case []byte:
-			scrubbed, err := replacePrivateJSON(v, seed, keep, vocabulary)
-			if err != nil {
-				return nil, err
-			}
-			return string(scrubbed), nil
-		case string:
-			scrubbed, err := replacePrivateJSON([]byte(v), seed, keep, vocabulary)
+			scrubbed, err := replacePrivateJSON(v, seed, keep, kept)
 			if err != nil {
 				return nil, err
 			}
 			return string(scrubbed), nil
 		default:
 			seq := seed
-			out, err := json.Marshal(scrubJSONIn(v, "", "", keep, vocabulary, &seq))
+			out, err := json.Marshal(scrubJSONIn(v, "", "", keep, kept, &seq))
 			if err != nil {
 				return nil, err
 			}

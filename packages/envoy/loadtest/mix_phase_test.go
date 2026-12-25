@@ -30,7 +30,7 @@ func TestThePhaseSendsEachWriteToEachReplicaWithItsOwnMarker(t *testing.T) {
 	d := newMixDrawer(s, []string{"session-1"}, 9, func() int64 { marker++; return marker })
 	keyed, markers := 0, map[int64]bool{}
 	for seed := uint64(1); seed <= 400; seed++ {
-		reqs := d.drawCopies(seed)
+		reqs, _ := d.drawCopies(seed)
 		if len(reqs) != copies {
 			t.Fatalf("an arrival of the phase drew %d requests, want %d copies", len(reqs), copies)
 		}

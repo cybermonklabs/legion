@@ -83,9 +83,10 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		DurationS: duration.Seconds(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
 	ids := s.sessionIDs()
-	if s.opt.phaseCopies > 0 {
+	switch {
+	case s.opt.phaseCopies > 0:
 		out.Sessions, out.PollsPerSecond = 0, 0
-	} else {
+	case s.opt.only == "":
 		out.Messages = len(mixMessageSessions(ids))
 	}
 	var marker int64
@@ -97,7 +98,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	}
 	holes := map[string][]*holeTally{}
 	perSession := map[string]int{}
-	count := func(req mixRequest) {
+	count := func(req mixRequest, held bool) {
 		e := req.entry
 		offered[e.Name]++
 		if e.poll {
@@ -105,6 +106,9 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 			perSession[req.reader]++
 		} else {
 			out.Offered++
+		}
+		if !held {
+			return
 		}
 		out.Remapped += req.remapped
 		out.Presented[cmp.Or(req.credential, req.caller)]++
@@ -139,8 +143,9 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	openLoopPlan(s.opt.rngSeed, stream, plan, start, start.Add(duration), func(r *rand.Rand, at time.Time, in bool) bool {
 		plannedMinute(at)
 		if s.opt.phaseCopies > 0 {
-			for _, req := range d.drawCopies(r.Uint64()) {
-				count(req)
+			reqs, held := d.drawCopies(r.Uint64())
+			for k, req := range reqs {
+				count(req, held[k])
 			}
 		} else {
 			count(d.draw(r))

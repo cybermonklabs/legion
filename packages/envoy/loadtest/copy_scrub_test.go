@@ -9,6 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/textproto"
 	"reflect"
 	"regexp"
 	"slices"
@@ -22,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -607,29 +612,15 @@ func jsonFieldType(typ reflect.Type, name string) (reflect.Type, bool) {
 	return nil, false
 }
 
-// TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition copies at multiple 2 a private project
-// QZXP whose meaning vectors stand in a partition of their own, with its graphs, whose name, check,
-// index names and bound the server makes from the project's key (store.EnsureMeaningVectorPartitions,
-// store.BuildMeaningVectorIndexes). The copy renames the project: no spelling of QZXP, as the rows
-// hold it or as the schema writes it (lower case in a name, quoted in a check or a bound), stands in
-// the schema of the copy (a catalog read of its relations, types, constraints, indexes, partition
-// bounds, defaults, triggers, statistics, rules, policies and comments) or in any of its rows; its
-// issues and their replicas take the new key; and its meaning vectors, the replicas' among them,
-// stand in the partition of the new key, whose check names the new key and to which a new row of
-// the key routes.
-func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	const private, spelled = "QZXP", "qzxp"
-	writeSmallCopySource(t, database, private, 2)
+func embedProjectIssues(t *testing.T, ctx context.Context, database *store.Store, key string) {
+	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, project_key, embedded_at)
 		select 'issue', i.key, 'text', 'h', 'h', 'm', array_fill(0.025::real, array[1536])::vector, i.project_key, now()
 		  from issues i where i.project_key = $1
 		on conflict (kind, id) do update set embedded_hash = embeddings.content_hash, model = 'm', embedding = excluded.embedding, embedded_at = now()`,
-		private); err != nil {
-		t.Fatalf("embed %s's issues: %v", private, err)
+		key); err != nil {
+		t.Fatalf("embed %s's issues: %v", key, err)
 	}
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
@@ -637,51 +628,112 @@ func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
-	schemaSpelling := func() []string {
-		t.Helper()
-		rows, err := database.Pool.Query(ctx, `
-			select s.kind || ' ' || s.text from (
-			  select 'relation', c.relname::text from pg_class c where c.relnamespace = 'public'::regnamespace
-			  union all
-			  select 'type', t.typname::text from pg_type t where t.typnamespace = 'public'::regnamespace
-			  union all
-			  select 'constraint', c.conname || ' ' || pg_get_constraintdef(c.oid) from pg_constraint c where c.connamespace = 'public'::regnamespace
-			  union all
-			  select 'index', pg_get_indexdef(i.indexrelid) from pg_index i join pg_class c on c.oid = i.indexrelid where c.relnamespace = 'public'::regnamespace
-			  union all
-			  select 'bound', c.relname || ' ' || pg_get_expr(c.relpartbound, c.oid) from pg_class c where c.relispartition and c.relnamespace = 'public'::regnamespace
-			  union all
-			  select 'default', c.relname || '.' || a.attname || ' ' || pg_get_expr(d.adbin, d.adrelid) from pg_attrdef d
-			    join pg_class c on c.oid = d.adrelid join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
-			   where c.relnamespace = 'public'::regnamespace
-			  union all
-			  select 'trigger', t.tgname::text from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'public'::regnamespace
-			  union all
-			  select 'statistics', s.stxname::text from pg_statistic_ext s where s.stxnamespace = 'public'::regnamespace
-			  union all
-			  select 'rule', r.rulename::text from pg_rewrite r join pg_class c on c.oid = r.ev_class where c.relnamespace = 'public'::regnamespace
-			  union all
-			  select 'policy', p.polname::text from pg_policy p join pg_class c on c.oid = p.polrelid where c.relnamespace = 'public'::regnamespace
-			  union all
-			  select 'comment', d.description from pg_description d join pg_class c on c.oid = d.objoid and d.classoid = 'pg_class'::regclass
-			   where c.relnamespace = 'public'::regnamespace
-			) s (kind, text)
-			where strpos(lower(s.text), $1) > 0
-			order by 1`, spelled)
-		if err != nil {
-			t.Fatalf("read the schema's names, definitions and bounds: %v", err)
-		}
-		named, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the schema's names, definitions and bounds: %v", err)
-		}
-		return named
+}
+
+func copySchemaSpelling(t *testing.T, ctx context.Context, database *store.Store, spelled string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select s.kind || ' ' || s.text from (
+		  select 'relation', c.relname::text from pg_class c where c.relnamespace = 'public'::regnamespace
+		  union all
+		  select 'type', t.typname::text from pg_type t where t.typnamespace = 'public'::regnamespace
+		  union all
+		  select 'constraint', c.conname || ' ' || pg_get_constraintdef(c.oid) from pg_constraint c where c.connamespace = 'public'::regnamespace
+		  union all
+		  select 'index', pg_get_indexdef(i.indexrelid) from pg_index i join pg_class c on c.oid = i.indexrelid where c.relnamespace = 'public'::regnamespace
+		  union all
+		  select 'bound', c.relname || ' ' || pg_get_expr(c.relpartbound, c.oid) from pg_class c where c.relispartition and c.relnamespace = 'public'::regnamespace
+		  union all
+		  select 'default', c.relname || '.' || a.attname || ' ' || pg_get_expr(d.adbin, d.adrelid) from pg_attrdef d
+		    join pg_class c on c.oid = d.adrelid join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+		   where c.relnamespace = 'public'::regnamespace
+		  union all
+		  select 'trigger', t.tgname::text from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'public'::regnamespace
+		  union all
+		  select 'statistics', s.stxname::text from pg_statistic_ext s where s.stxnamespace = 'public'::regnamespace
+		  union all
+		  select 'rule', r.rulename::text from pg_rewrite r join pg_class c on c.oid = r.ev_class where c.relnamespace = 'public'::regnamespace
+		  union all
+		  select 'policy', p.polname::text from pg_policy p join pg_class c on c.oid = p.polrelid where c.relnamespace = 'public'::regnamespace
+		  union all
+		  select 'comment', d.description from pg_description d join pg_class c on c.oid = d.objoid and d.classoid = 'pg_class'::regclass
+		   where c.relnamespace = 'public'::regnamespace
+		) s (kind, text)
+		where strpos(lower(s.text), $1) > 0
+		order by 1`, spelled)
+	if err != nil {
+		t.Fatalf("read the schema's names, definitions and bounds: %v", err)
 	}
+	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the schema's names, definitions and bounds: %v", err)
+	}
+	return named
+}
+
+func copyRowsSpelling(t *testing.T, ctx context.Context, database *store.Store, spelled string) []string {
+	t.Helper()
+	var held []string
+	cur := ""
+	for _, line := range strings.Split(dumpDataAsCopy(t, ctx, database), "\n") {
+		if strings.HasPrefix(line, "COPY ") {
+			cur = line
+		} else if strings.Contains(strings.ToLower(line), spelled) {
+			held = append(held, cur+" => "+line)
+		}
+	}
+	return held
+}
+
+func meaningVectorsHNSWOn(t *testing.T, ctx context.Context, database *store.Store, key string) bool {
+	t.Helper()
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index i
+		join pg_class x on x.oid = i.indexrelid join pg_class c on c.oid = i.indrelid join pg_am a on a.oid = x.relam
+		where c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name($1)
+		  and x.relname = c.relname || '_hnsw' and a.amname = 'hnsw')`, key).Scan(&held); err != nil {
+		t.Fatalf("read the HNSW index of %s's meaning vector partition: %v", key, err)
+	}
+	return held
+}
+
+func meaningVectorPartitionOf(t *testing.T, ctx context.Context, database *store.Store, key string) (partition, check string, tables []string, copies int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(ctx, `select public.meaning_vectors_partition_name($1),
+		coalesce((select pg_get_constraintdef(c.oid) from pg_constraint c join pg_class r on r.oid = c.conrelid
+		  where r.relnamespace = 'public'::regnamespace and r.relname = public.meaning_vectors_partition_name($1)
+		    and c.conname = r.relname || '_project_check'), ''),
+		coalesce((select array_agg(distinct m.tableoid::regclass::text) from meaning_vectors m where m.project_key = $1), '{}'),
+		(select count(*) from meaning_vectors m where m.project_key = $1)`, key).Scan(&partition, &check, &tables, &copies); err != nil {
+		t.Fatal(err)
+	}
+	return partition, check, tables, copies
+}
+
+// TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition copies at multiple 2 a private project
+// QZXP whose meaning vectors stand in a partition of their own, with its HNSW index, whose name,
+// check, index names and bound the server makes from the project's key
+// (store.EnsureMeaningVectorPartitions, store.BuildMeaningVectorIndexes). The copy renames the
+// project: no spelling of QZXP, as the rows hold it or as the schema writes it (lower case in a
+// name, quoted in a check or a bound), stands in the schema of the copy or in any of its rows; its
+// issues and their replicas take the new key; and its meaning vectors, the replicas' among them,
+// stand in the partition of the new key, whose check names the new key, to which a new row of the
+// key routes and on which the server's build makes the partition's HNSW index.
+func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const private, spelled = "QZXP", "qzxp"
+	writeSmallCopySource(t, database, private, 2)
+	embedProjectIssues(t, ctx, database, private)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from public.meaning_vectors_p_qzxp`).Scan(&copies); err != nil || copies != 2 {
 		t.Fatalf("the source's partition of %s holds %d copies (%v), want its 2 issues'", private, copies, err)
 	}
-	if named := schemaSpelling(); len(named) < 4 {
+	if !meaningVectorsHNSWOn(t, ctx, database, private) {
+		t.Fatalf("the source's partition of %s holds no HNSW index, so the copy would rename none", private)
+	}
+	if named := copySchemaSpelling(t, ctx, database, spelled); len(named) < 4 {
 		t.Fatalf("the source's schema spells %s in %d places, want its partition's name, check, indexes and bound: %v", private, len(named), named)
 	}
 
@@ -695,35 +747,17 @@ func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	if key == private {
 		t.Errorf("the copy keeps the private key %s", private)
 	}
-	if named := schemaSpelling(); len(named) > 0 {
+	if named := copySchemaSpelling(t, ctx, database, spelled); len(named) > 0 {
 		t.Errorf("the copy's schema spells the private key %s in %d places:\n%s", private, len(named), strings.Join(named, "\n"))
 	}
-	var held []string
-	cur := ""
-	for _, line := range strings.Split(dumpDataAsCopy(t, ctx, database), "\n") {
-		if strings.HasPrefix(line, "COPY ") {
-			cur = line
-		} else if strings.Contains(strings.ToLower(line), spelled) {
-			held = append(held, cur+" => "+line)
-		}
-	}
-	if len(held) > 0 {
+	if held := copyRowsSpelling(t, ctx, database, spelled); len(held) > 0 {
 		t.Errorf("the copy's rows spell the private key %s in %d lines:\n%s", private, len(held), strings.Join(held[:min(len(held), 20)], "\n"))
 	}
 	var issues int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1 and key like $1 || '-%'`, key).Scan(&issues); err != nil || issues != 4 {
 		t.Errorf("the copy holds %d issues of %s keyed by it (%v), want the 2 renamed and their 2 replicas", issues, key, err)
 	}
-	var partition, check string
-	var tables []string
-	if err := database.Pool.QueryRow(ctx, `select public.meaning_vectors_partition_name($1),
-		coalesce((select pg_get_constraintdef(c.oid) from pg_constraint c join pg_class r on r.oid = c.conrelid
-		  where r.relnamespace = 'public'::regnamespace and r.relname = public.meaning_vectors_partition_name($1)
-		    and c.conname = r.relname || '_project_check'), ''),
-		coalesce((select array_agg(distinct m.tableoid::regclass::text) from meaning_vectors m where m.project_key = $1), '{}'),
-		(select count(*) from meaning_vectors m where m.project_key = $1)`, key).Scan(&partition, &check, &tables, &copies); err != nil {
-		t.Fatal(err)
-	}
+	partition, check, tables, copies := meaningVectorPartitionOf(t, ctx, database, key)
 	if want := "CHECK ((project_key = '" + key + "'::text))"; check != want {
 		t.Errorf("the copy's partition %s checks %q, want %q", partition, check, want)
 	}
@@ -734,11 +768,478 @@ func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	var routed string
 	if err := tx.QueryRow(ctx, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		values ($1, 'issue', $1 || '-99', $1 || '-99', 'user', 'm', array_fill(0.025::real, array[1536])::vector::halfvec)
 		returning tableoid::regclass::text`, key).Scan(&routed); err != nil || routed != partition {
 		t.Errorf("a new copy of %s goes to %q (%v), want %s", key, routed, err, partition)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatalf("build the copy's meaning vector indexes: %v", err)
+	}
+	if !meaningVectorsHNSWOn(t, ctx, database, key) {
+		t.Errorf("the server's build makes no HNSW index on the copy's partition %s", partition)
+	}
+}
+
+// TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds copies at multiple 2 a private
+// project AZURE, whose key is a word of the server's code (copy_vocabulary.txt), with its meaning
+// vectors in their own partition, beside a public project whose key is the made-up key the id rule
+// first draws for AZURE, and a copy.json whose ranking of the source names issues of both
+// projects. The copy renames AZURE to a key neither project held: no spelling of AZURE stands in
+// the copy's schema or rows, the public project keeps its key and its issue, AZURE's issues and
+// their replicas take the new key, and its meaning vectors stand in the new key's partition, whose
+// check names the new key. The copy's record ranks AZURE's issues by the new key and the public
+// project's by its own, so the copy's ranking (rankCopyLargest) finds each replica of a ranked
+// issue at the key the copy gave it.
+func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const private, spelled = "AZURE", "azure"
+	if !copyServerVocabulary[private] {
+		t.Fatalf("%s is no word of the server's code, so the test names no vocabulary key", private)
+	}
+	drawn := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private)
+	writeSmallCopySource(t, database, private, 2)
+	writeSmallCopySource(t, database, drawn, 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, private); err != nil {
+		t.Fatal(err)
+	}
+	embedProjectIssues(t, ctx, database, private)
+	outDir := t.TempDir()
+	if err := writeCopyRecordFile(outDir, &copyRecord{Schema: copySchema, Largest: copyLargest{Rule: copyLargestRule, Candidates: 20, Clone: []copyLargeIssue{
+		{Key: private + "-1", AnswerBytes: 900}, {Key: private + "-2", AnswerBytes: 800}, {Key: drawn + "-1", AnswerBytes: 700},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, OutDir: outDir, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if len(rec.PrivateProjects) != 1 {
+		t.Fatalf("the copy names the private projects %v, want AZURE's one", rec.PrivateProjects)
+	}
+	key := rec.PrivateProjects[0]
+	if key == private || key == drawn {
+		t.Fatalf("the copy names its private project %s, want a key neither %s nor the public %s", key, private, drawn)
+	}
+	if named := copySchemaSpelling(t, ctx, database, spelled); len(named) > 0 {
+		t.Errorf("the copy's schema spells the private key %s in %d places:\n%s", private, len(named), strings.Join(named, "\n"))
+	}
+	if held := copyRowsSpelling(t, ctx, database, spelled); len(held) > 0 {
+		t.Errorf("the copy's rows spell the private key %s in %d lines:\n%s", private, len(held), strings.Join(held[:min(len(held), 20)], "\n"))
+	}
+	for project, want := range map[string]int{key: 4, drawn: 2} {
+		var issues int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1 and key like $1 || '-%'`, project).Scan(&issues); err != nil || issues != want {
+			t.Errorf("the copy holds %d issues of %s keyed by it (%v), want %d", issues, project, err, want)
+		}
+	}
+	partition, check, tables, copies := meaningVectorPartitionOf(t, ctx, database, key)
+	if want := "CHECK ((project_key = '" + key + "'::text))"; check != want {
+		t.Errorf("the copy's partition %s checks %q, want %q", partition, check, want)
+	}
+	if len(tables) != 1 || tables[0] != partition || copies != 4 {
+		t.Errorf("the copy holds %d copies of %s in %v, want the 2 renamed and their 2 replicas' in %s", copies, key, tables, partition)
+	}
+
+	var ranked []string
+	for _, issue := range rec.Largest.Clone {
+		ranked = append(ranked, issue.Key)
+	}
+	if want := []string{key + "-1", key + "-2", drawn + "-1"}; !slices.Equal(ranked, want) {
+		t.Fatalf("the copy's record ranks the source's issues %v, want %v", ranked, want)
+	}
+	if err := rankCopyLargest(ctx, database.Pool, rec, 20, func(_ context.Context, key string) (int64, error) { return int64(len(key)), nil }); err != nil {
+		t.Fatalf("rankCopyLargest: %v", err)
+	}
+	for _, issue := range rec.Largest.Clone {
+		span := 2
+		if strings.HasPrefix(issue.Key, drawn+"-") {
+			span = 1
+		}
+		if want := replicaKey(t, issue.Key, span, 1); len(issue.Replicas) != 1 || issue.Replicas[0].Key != want {
+			t.Errorf("the copy's ranking finds the replicas %+v of %s, want %s", issue.Replicas, issue.Key, want)
+		}
+	}
+}
+
+// TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject asks the command bar two questions, one in
+// the public project PUBGO and one under no project, each stored as the server stores a run: its
+// going_requests row; its interaction node, with its words, its end and its source, and the value
+// tuples of its words and its source; and three frames of its answer in going_events. A run is read
+// by its author alone, so after the private scrub, with no private project, neither question's
+// words nor any frame of its answer holds what was written, each question keeps its byte length,
+// and each run's node and its source tuple still name the source by which the hour's sweep removes
+// a run (graphstore.SourceGoingRequests).
+func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const marker, lower = "GoingSentinelQuokka", "goingsentinelquokka"
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('PUBGO', 'Public', 'alice', 'public')`); err != nil {
+		t.Fatal(err)
+	}
+	questions := map[string]string{}
+	for _, project := range []string{"PUBGO", ""} {
+		question, answer := "Where does "+marker+" ship from in "+project+"?", "It ships from "+marker+"."
+		var run string
+		if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
+			values ('{"kind":"user","id":"alice"}'::jsonb, $1, $2, now() + interval '1 hour') returning id::text`, project, question).Scan(&run); err != nil {
+			t.Fatalf("ask under the project %q: %v", project, err)
+		}
+		questions[run] = question
+		for _, stmt := range []struct {
+			sql  string
+			args []any
+		}{
+			{`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+				values ('interaction', $1, 'interaction', 'author', 'live',
+					jsonb_build_object('words', $2::text, 'ends_at', '2026-12-01T10:20:30.123456789Z', 'source', $3::text),
+					now(), '{"kind":"user","id":"alice"}', 0, nullif($4::text, ''))`, []any{run, question, graphstore.SourceGoingRequests, project}},
+			{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+				('interaction', $1, 'words', 'value', $2, now(), '{"kind":"user","id":"alice"}', 0, true),
+				('interaction', $1, 'source', 'value', $3, now(), '{"kind":"user","id":"alice"}', 0, true)`, []any{run, question, graphstore.SourceGoingRequests}},
+			{`insert into going_events (request_id, sequence, name, data) values
+				($1::uuid, 1, 'item', jsonb_build_object('kind', 'comment', 'text', $2::text)),
+				($1::uuid, 2, 'text', jsonb_build_object('text', $2::text)),
+				($1::uuid, 3, 'end', jsonb_build_object('state', 'done'))`, []any{run, answer}},
+		} {
+			if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+				t.Fatalf("store the run %s (%s): %v", run, stmt.sql, err)
+			}
+		}
+	}
+
+	if _, _, err := scrubPrivateData(ctx, database, nil, 17); err != nil {
+		t.Fatalf("scrubPrivateData: %v", err)
+	}
+	for run, question := range questions {
+		var words, source, sourceTuple string
+		var frames []string
+		if err := database.Pool.QueryRow(ctx, `select r.words,
+				coalesce((select array_agg(e.data::text order by e.sequence) from going_events e where e.request_id = r.id), '{}'),
+				coalesce((select n.attributes->>'source' from graph_nodes n where n.kind = 'interaction' and n.id = r.id::text), ''),
+				coalesce((select t.to_id from graph_tuples t where t.from_kind = 'interaction' and t.from_id = r.id::text and t.kind = 'source'), '')
+			from going_requests r where r.id = $1::uuid`, run).Scan(&words, &frames, &source, &sourceTuple); err != nil {
+			t.Fatalf("read the run %s after the scrub: %v", run, err)
+		}
+		if strings.Contains(strings.ToLower(words), lower) || len(words) != len(question) {
+			t.Errorf("the run %s asks %q after the scrub, want %d bytes without %s", run, words, len(question), marker)
+		}
+		if len(frames) != 3 {
+			t.Errorf("the run %s holds %d frames after the scrub, want its 3", run, len(frames))
+		}
+		for _, frame := range frames {
+			if strings.Contains(strings.ToLower(frame), lower) {
+				t.Errorf("a frame of the run %s holds %s after the scrub: %s", run, marker, frame)
+			}
+		}
+		if source != graphstore.SourceGoingRequests || sourceTuple != graphstore.SourceGoingRequests {
+			t.Errorf("the run %s names the source %q in its node and %q in its tuple after the scrub, want %s, which the hour's sweep reads", run, source, sourceTuple, graphstore.SourceGoingRequests)
+		}
+	}
+}
+
+// TestAPrivateUploadKeepsOnlyItsMediaType uploads, through the server, a file to the issue of the
+// private project PRIVUP twice under one name, declaring the Content-Type
+// application/octet-stream; name="Proprietary Harbor", which the server keeps as sent for a file:
+// the store holds two versions of the file, each with that type, and their artifact.created and
+// artifact.version events, each naming it. After the private scrub each version, and each mime
+// field of the two events, holds the media type alone, application/octet-stream, and neither event
+// holds the parameter's words.
+func TestAPrivateUploadKeepsOnlyItsMediaType(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const declared, mediaType = `application/octet-stream; name="Proprietary Harbor"`, "application/octet-stream"
+	writeSmallCopySource(t, database, "PRIVUP", 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIVUP'`); err != nil {
+		t.Fatal(err)
+	}
+	handler := newCopyTestServer(t, database)
+	for i := range 2 {
+		var form bytes.Buffer
+		mw := multipart.NewWriter(&form)
+		_ = mw.WriteField("name", "notes.bin")
+		part, err := mw.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {`form-data; name="file"; filename="notes.bin"`},
+			"Content-Type":        {declared},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = part.Write(bytes.Repeat([]byte{0xa5, byte(i)}, 64))
+		_ = mw.Close()
+		upload := httptest.NewRequest(http.MethodPost, "/api/v1/issues/PRIVUP-1/artifacts", &form)
+		upload.Header.Set("Content-Type", mw.FormDataContentType())
+		upload.Header.Set("X-Dispatch-User", "alice")
+		answer := httptest.NewRecorder()
+		if handler.ServeHTTP(answer, upload); answer.Code/100 != 2 {
+			t.Fatalf("upload %d answered %d: %s", i+1, answer.Code, answer.Body.String())
+		}
+	}
+	var artifact string
+	var stored []string
+	if err := database.Pool.QueryRow(ctx, `select a.id::text, array(select v.mime from artifact_versions v where v.artifact_id = a.id order by v.number)
+		from artifacts a where a.issue_key = 'PRIVUP-1' and a.name = 'notes.bin'`).Scan(&artifact, &stored); err != nil {
+		t.Fatalf("read the upload: %v", err)
+	}
+	if !slices.Equal(stored, []string{declared, declared}) {
+		t.Fatalf("the upload's versions hold the types %q, want %q twice", stored, declared)
+	}
+	readEvents := func() map[string][]string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `select e.type || ' ' || e.payload::text,
+				array(select v #>> '{}' from jsonb_path_query(e.payload, 'strict $.**.mime') v)
+			from events e where e.type in ('artifact.created', 'artifact.version')
+			  and (e.artifact_id::text = $1::text or e.payload->>'artifact_id' = $1::text or e.payload #>> '{artifact,id}' = $1::text)`, artifact)
+		if err != nil {
+			t.Fatalf("read the upload's events: %v", err)
+		}
+		out := map[string][]string{}
+		var event string
+		var mimes []string
+		if _, err := pgx.ForEachRow(rows, []any{&event, &mimes}, func() error {
+			out[event] = slices.Clone(mimes)
+			return nil
+		}); err != nil {
+			t.Fatalf("read the upload's events: %v", err)
+		}
+		return out
+	}
+	if before := readEvents(); len(before) != 2 {
+		t.Fatalf("the upload has the events %v, want its artifact.created and its artifact.version", before)
+	}
+
+	if _, _, err := scrubPrivateData(ctx, database, nil, 19); err != nil {
+		t.Fatalf("scrubPrivateData: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select array(select v.mime from artifact_versions v where v.artifact_id = $1::uuid order by v.number)`, artifact).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(stored, []string{mediaType, mediaType}) {
+		t.Errorf("the upload's versions hold the types %q after the scrub, want %q twice", stored, mediaType)
+	}
+	after := readEvents()
+	if len(after) != 2 {
+		t.Errorf("the upload has %d events after the scrub, want its 2", len(after))
+	}
+	for event, mimes := range after {
+		if len(mimes) != 1 || mimes[0] != mediaType {
+			t.Errorf("the event %s names the types %q after the scrub, want %q", event, mimes, mediaType)
+		}
+		for _, word := range []string{"Proprietary", "Harbor"} {
+			if strings.Contains(event, word) {
+				t.Errorf("the event %s holds %s after the scrub", event, word)
+			}
+		}
+	}
+}
+
+// TestAPrivateWritersPhaseAndRoleAreReplacedOneForOne copies at multiple 2 the private project
+// PHASEX, whose issue holds two handoffs of the phase acme-merger, a slug its writer chose, and one
+// of implement, a handoff word the Legion daemon writes, each with its handoff.recorded event; and
+// whose Legion state holds, in legion_current and in legion_observations, a wait of the role
+// acme-merger and one of the role planner. After the copy no handoff event or Legion row of the
+// issue or of its replica names acme-merger; implement and planner stay as written; and
+// acme-merger reads as one made-up slug of its length in every place it stood, so a reader that
+// groups by phase or by role still sees one where the source had one. The replay's handoff-phase
+// draw (loadMixPhases) reads two phases of each of the copy's issues from the handoffs it holds,
+// each the phase its events name, and the server answers the newest handoff of each by that phase
+// (GET /api/v1/issues/{key}/handoffs/{phase}/latest, the read the replay sends).
+func TestAPrivateWritersPhaseAndRoleAreReplacedOneForOne(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const custom = "acme-merger"
+	writeSmallCopySource(t, database, "PHASEX", 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PHASEX'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []struct {
+		phase   string
+		version int
+	}{{custom, 1}, {custom, 2}, {"implement", 1}} {
+		if _, err := database.Pool.Exec(ctx, `with h as (
+				insert into handoffs (issue_key, phase, version, body, author)
+				values ('PHASEX-1', $1, $2, '{}', '{"kind":"session","id":"ses-phase"}'::jsonb) returning id
+			)
+			insert into events (seq, type, actor, payload, notify, issue_key, project_key, published_at)
+			select (select max(e.seq) + 1 from events e where e.issue_key = 'PHASEX-1'), 'handoff.recorded',
+				'{"kind":"session","id":"ses-phase"}'::jsonb, jsonb_build_object('handoff_id', h.id::text, 'phase', $1::text, 'version', $2::int),
+				false, 'PHASEX-1', (select e.project_key from events e where e.issue_key = 'PHASEX-1' order by e.seq limit 1), now()
+			from h`, h.phase, h.version); err != nil {
+			t.Fatalf("write the %s handoff %d: %v", h.phase, h.version, err)
+		}
+	}
+	for _, wait := range []struct{ field, role string }{{"waiting_on", custom}, {"held_on", "planner"}} {
+		value := `{"kind":"ask","role":"` + wait.role + `"}`
+		if _, err := database.Pool.Exec(ctx, `insert into legion_current (project, issue_key, field, value, observed_at) values ('PHASEX', 'PHASEX-1', $1, $2::jsonb, now())`, wait.field, value); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into legion_observations (project, issue_key, field, value) values ('PHASEX', 'PHASEX-1', $1, $2::jsonb)`, wait.field, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	key := rec.PrivateProjects[0]
+	issues := []string{key + "-1", replicaKey(t, key+"-1", 1, 1)}
+	images := map[string]bool{}
+	for _, issue := range issues {
+		for what, read := range map[string]struct {
+			sql, kept string
+		}{
+			"handoff phases": {`select payload->>'phase' from events where issue_key = $1 and type = 'handoff.recorded'`, "implement"},
+			"wait roles": {`select value->>'role' from legion_current where issue_key = $1
+				union all select value->>'role' from legion_observations where issue_key = $1`, "planner"},
+		} {
+			rows, err := database.Pool.Query(ctx, read.sql, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts := map[string]int{}
+			for _, value := range held {
+				counts[value]++
+			}
+			kept := counts[read.kept]
+			delete(counts, read.kept)
+			if kept == 0 || len(counts) != 1 {
+				t.Errorf("%s's %s are %v after the copy, want %s kept and one other value", issue, what, held, read.kept)
+				continue
+			}
+			for value, n := range counts {
+				if value == custom || len(value) != len(custom) || n != 2 {
+					t.Errorf("%s's %s are %v after the copy, want %s twice as one made-up slug of its length", issue, what, held, custom)
+				}
+				images[value] = true
+			}
+		}
+	}
+	if len(images) != 1 {
+		t.Errorf("the copy replaces %s by %d values across its issues, phases and roles, want one: %v", custom, len(images), images)
+	}
+
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	pools := mixPools{phases: map[string][]string{}}
+	if err := loadMixPhases(ctx, conn.Conn(), &pools, issues); err != nil {
+		t.Fatalf("loadMixPhases: %v", err)
+	}
+	handler := newCopyTestServer(t, database)
+	for _, issue := range issues {
+		phases := pools.phases[issue]
+		if len(phases) != 2 || !slices.Contains(phases, "implement") || slices.Contains(phases, custom) {
+			t.Errorf("the replay's handoff-phase draw reads the phases %v of %s, want implement and one made-up phase", phases, issue)
+		}
+		for _, phase := range phases {
+			if phase != "implement" && !images[phase] {
+				t.Errorf("%s's handoffs hold the phase %q and its events name %v, want the one phase in both", issue, phase, slices.Collect(maps.Keys(images)))
+			}
+			read := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue+"/handoffs/"+phase+"/latest", nil)
+			read.Header.Set("X-Dispatch-User", "alice")
+			answer := httptest.NewRecorder()
+			if handler.ServeHTTP(answer, read); answer.Code != http.StatusOK {
+				t.Errorf("GET %s's handoff of the phase %s answered %d: %s", issue, phase, answer.Code, answer.Body.String())
+			}
+		}
+	}
+}
+
+// TestAPrivateCustomRoleReadsAsOneWordWhereverTheCopyHoldsIt gives the private project ROLEX's
+// issue one role its writer chose, acme-merger, in each place the copy holds a step's or a claim's
+// role: a result.recorded event's role, a retro step's role attribute and its role tuple, a
+// Legion claim field (claim.acme-merger), the Legion step_role value and a key of the issue's
+// idle_by_role, beside the daemon's role planner. After the private scrub each place reads one
+// same made-up word of acme-merger's length, so a reader that joins them still finds one role,
+// planner stays as written, and neither acme nor merger stands in any of them.
+func TestAPrivateCustomRoleReadsAsOneWordWhereverTheCopyHoldsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const custom, step = "acme-merger", "7a1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+	writeSmallCopySource(t, database, "ROLEX", 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'ROLEX'`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+		ID: step, Issue: "ROLEX-1", Project: new("ROLEX"), Task: new("default"),
+		Kind: new(workflowstore.StepKindRetro), Place: new(0), Role: new(custom), Generation: new(int64(1)),
+	}, model.Actor{Kind: "session", ID: "legion-daemon:ROLEX"}, time.Now()); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("write ROLEX-1's step through workflowstore: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`insert into events (seq, type, actor, payload, notify, issue_key, project_key, published_at)
+			select (select max(e.seq) + 1 from events e where e.issue_key = 'ROLEX-1'), 'result.recorded', '{"kind":"session","id":"ses-role"}'::jsonb,
+				jsonb_build_object('role', 'acme-merger'::text, 'verdict', 'pass'), false, 'ROLEX-1',
+				(select e.project_key from events e where e.issue_key = 'ROLEX-1' order by e.seq limit 1), now()`,
+		`insert into legion_current (project, issue_key, field, value, observed_at) values
+			('ROLEX', 'ROLEX-1', 'claim.acme-merger', '"working"', now()), ('ROLEX', 'ROLEX-1', 'step_role', '"acme-merger"', now())`,
+		`insert into issue_facts (project_key, issue_key, idle_by_role) values ('ROLEX', 'ROLEX-1', '{"acme-merger": 5, "planner": 2}')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	_, ids, err := scrubPrivateData(ctx, database, nil, 31)
+	if err != nil {
+		t.Fatalf("scrubPrivateData: %v", err)
+	}
+	issue := ids.key("ROLEX") + "-1"
+	read := map[string]string{
+		"the event's role":       `select coalesce(string_agg(payload->>'role', ','), '') from events where issue_key = $1 and type = 'result.recorded'`,
+		"the step's attribute":   `select coalesce(string_agg(attributes->>'role', ','), '') from workflow_nodes where id = $2`,
+		"the step's tuple":       `select coalesce(string_agg(to_id, ','), '') from workflow_tuples where from_id = $2 and kind = 'role' and to_kind = 'value'`,
+		"the claim field":        `select coalesce(string_agg(substr(field, length('claim.') + 1), ','), '') from legion_current where issue_key = $1 and starts_with(field, 'claim.')`,
+		"the step_role value":    `select coalesce(string_agg(value #>> '{}', ','), '') from legion_current where issue_key = $1 and field = 'step_role'`,
+		"the idle_by_role key":   `select coalesce(string_agg(k, ','), '') from issue_facts f cross join lateral jsonb_object_keys(f.idle_by_role) k where f.issue_key = $1 and k <> 'planner'`,
+		"the daemon's role kept": `select coalesce(string_agg(k, ','), '') from issue_facts f cross join lateral jsonb_object_keys(f.idle_by_role) k where f.issue_key = $1 and k = 'planner'`,
+	}
+	images := map[string][]string{}
+	for _, where := range slices.Sorted(maps.Keys(read)) {
+		var held string
+		if err := database.Pool.QueryRow(ctx, "select ("+read[where]+") from (select $1::text, $2::text) p", issue, step).Scan(&held); err != nil {
+			t.Fatalf("read %s after the scrub: %v", where, err)
+		}
+		if where == "the daemon's role kept" {
+			if held != "planner" {
+				t.Errorf("%s reads %q after the scrub, want planner", where, held)
+			}
+			continue
+		}
+		if held == custom || len(held) != len(custom) || strings.Contains(held, "acme") || strings.Contains(held, "merger") {
+			t.Errorf("%s reads %q after the scrub, want one made-up word of %s's length", where, held, custom)
+		}
+		images[held] = append(images[held], where)
+	}
+	if len(images) != 1 {
+		t.Errorf("the copy reads %s as %d values across its places, want one: %v", custom, len(images), images)
 	}
 }

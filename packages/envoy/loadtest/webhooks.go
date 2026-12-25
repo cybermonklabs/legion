@@ -14,6 +14,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"slices"
@@ -446,7 +447,7 @@ type webhooksSent struct {
 	Answered map[string]int `json:"answered"`
 }
 
-func (r *webhooksRecord) add(event, action, answer string, at time.Time) {
+func (r *webhooksRecord) add(event, action, answer string, sent time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := event + " " + action
@@ -459,9 +460,8 @@ func (r *webhooksRecord) add(event, action, answer string, at time.Time) {
 	s.Answered[answer]++
 	r.Answered[answer]++
 	r.Deliveries++
-	if r.LastSent == nil || at.After(*r.LastSent) {
-		last := at
-		r.LastSent = &last
+	if !sent.IsZero() && (r.LastSent == nil || sent.After(*r.LastSent)) {
+		r.LastSent = &sent
 	}
 }
 
@@ -471,14 +471,22 @@ type webhookPoster struct {
 	secret   string
 }
 
-func (p webhookPoster) post(ctx context.Context, d webhookDraw) string {
+func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, sent time.Time) {
 	body, err := json.Marshal(webhookBodies[d.event](d))
 	if err != nil {
-		return "error"
+		return "error", time.Time{}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.listener, strings.NewReader(string(body)))
+	var wrote atomic.Int64
+	trace := &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				wrote.Store(time.Now().UnixNano())
+			}
+		},
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, p.listener, strings.NewReader(string(body)))
 	if err != nil {
-		return "error"
+		return "error", time.Time{}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "GitHub-Hookshot/loadgen")
@@ -486,12 +494,16 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) string {
 	req.Header.Set("X-GitHub-Delivery", d.guid())
 	req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(p.secret, body))
 	resp, err := p.client.Do(req)
-	if err != nil {
-		return "error"
+	answer = "error"
+	if err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		answer = strconv.Itoa(resp.StatusCode)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	return strconv.Itoa(resp.StatusCode)
+	if w := wrote.Load(); w != 0 {
+		sent = time.Unix(0, w).UTC()
+	}
+	return answer, sent
 }
 
 type webhookRun struct {
@@ -594,7 +606,8 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		if base {
 			wg.Go(func() {
 				for _, d := range draws {
-					rec.add(d.event, d.action, w.poster.post(ctx, d), d.at)
+					answer, sent := w.poster.post(ctx, d)
+					rec.add(d.event, d.action, answer, sent)
 					inflight.Add(-1)
 				}
 			})
@@ -603,7 +616,8 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		for _, d := range draws {
 			wg.Go(func() {
 				defer inflight.Add(-1)
-				rec.add(d.event, d.action, w.poster.post(ctx, d), d.at)
+				answer, sent := w.poster.post(ctx, d)
+				rec.add(d.event, d.action, answer, sent)
 			})
 		}
 	}

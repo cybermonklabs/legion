@@ -19,13 +19,9 @@ type mixHoleDraw struct {
 	top      []string
 	cum      []float64
 	rest     []string
-	// poolRest marks a hole whose rest is the tail of a route's pool of the copy (planHoles).
 	poolRest bool
 }
 
-// draw takes a top key at its recorded weight, or the rest of the spread: an item of its rest,
-// pooled. Where the hole holds no rest, a pool's hole draws none (""), for the caller to take an
-// item of its pool, and any other hole its last top key, since an empty value names no item.
 func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 	u := r.Float64()
 	for i, c := range h.cum {
@@ -40,6 +36,37 @@ func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 		return "", h.poolRest
 	}
 	return h.top[len(h.top)-1], false
+}
+
+func (h *mixHoleDraw) weightOf(value string) float64 {
+	below := 0.0
+	for i, key := range h.top {
+		if key == value {
+			return h.cum[i] - below
+		}
+		below = h.cum[i]
+	}
+	if len(h.rest) == 0 {
+		return 0
+	}
+	return max(0, 1-below) / float64(len(h.rest))
+}
+
+func (h *mixHoleDraw) drawHeld(r *rand.Rand, held []string) string {
+	total := 0.0
+	for _, v := range held {
+		total += h.weightOf(v)
+	}
+	if total <= 0 {
+		return held[r.IntN(len(held))]
+	}
+	u := r.Float64() * total
+	for _, v := range held {
+		if u -= h.weightOf(v); u < 0 {
+			return v
+		}
+	}
+	return held[len(held)-1]
 }
 
 func (s *mixSetup) planHoles() {
@@ -67,14 +94,12 @@ func (s *mixSetup) planHoles() {
 	}
 }
 
-// correlatedPoolHole is the hole whose items a route's pool of the copy holds (s.pools.targets),
-// so the pool's tail is the rest of that hole's spread.
 func correlatedPoolHole(e *mixEntry) string {
 	switch e.correlation {
 	case correlateTarget:
 		return mixTargetSpecs[e.Method+" "+e.Route].hole
 	case correlateVersion:
-		return "id"
+		return mixVersionSpec.hole
 	}
 	return ""
 }
@@ -266,8 +291,6 @@ func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]
 		return d.correlateDoc(r, e, slices.Contains(e.routeHoles, "number"))
 	case correlatePhase:
 		return d.correlatePhase(r, e)
-	case correlateVersion:
-		return d.correlateVersion(r, e)
 	case correlateHandoffs:
 		return d.correlateHandoffs(r, e)
 	case correlateChange:
@@ -316,7 +339,7 @@ const mixHandoffIDsMax = 20
 func (d *mixDrawer) correlateHandoffs(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
 	s := d.s
 	src := ""
-	if h := s.keyHole(e); h != nil {
+	if h := s.holeOf(e, "key"); h != nil {
 		src, _ = h.draw(r)
 	}
 	if s.pools.dry {
@@ -363,21 +386,27 @@ func (s *mixSetup) deployRepo(r *rand.Rand) string {
 	return owner + "/" + repo
 }
 
-func (s *mixSetup) keyHole(e *mixEntry) *mixHoleDraw {
+func (s *mixSetup) holeOf(e *mixEntry, name string) *mixHoleDraw {
 	for _, h := range s.holes[e.Name] {
-		if h.hole == "key" {
+		if h.hole == name {
 			return h
 		}
 	}
 	return nil
 }
 
+func (s *mixSetup) docOwners(route string) (owners []string, project bool) {
+	if res, _ := holeResolver(route, "key"); res == resolveProject {
+		return s.pools.docProjects, true
+	}
+	return s.pools.docIssues, false
+}
+
 func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (map[string]string, map[string]string, int, string) {
 	s := d.s
-	res, _ := holeResolver(e.Route, "key")
-	project := res == resolveProject
+	owners, project := s.docOwners(e.Route)
 	src := ""
-	if h := s.keyHole(e); h != nil {
+	if h := s.holeOf(e, "key"); h != nil {
 		src, _ = h.draw(r)
 	}
 	if s.pools.dry {
@@ -401,15 +430,16 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 		return vals, srcs, 0, key
 	}
 	remapped := 0
-	docs := s.pools.docs[src]
+	owner, source := src, src
+	if stand, ok := s.pools.docStand[src]; ok {
+		owner = stand
+		remapped++
+	}
+	docs := s.pools.docs[owner]
 	if len(docs) == 0 {
-		pool := s.pools.docIssues
-		if project {
-			pool = s.pools.docProjects
-		}
-		if len(pool) > 0 {
-			src = pool[r.IntN(len(pool))]
-			docs = s.pools.docs[src]
+		if len(owners) > 0 {
+			owner = owners[r.IntN(len(owners))]
+			source, docs = owner, s.pools.docs[owner]
 		}
 		remapped++
 	}
@@ -417,21 +447,21 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 		return nil, nil, 0, ""
 	}
 	doc := docs[r.IntN(len(docs))]
-	key := src
+	key := owner
 	if project {
-		if s.spans[src] == 0 {
+		if s.spans[owner] == 0 {
 			key = s.project(r)
 			remapped++
 		}
 	} else {
-		key, _ = s.replicaKey(src, r)
+		key, _ = s.replicaKey(owner, r)
 	}
 	vals := map[string]string{"key": key, "slug": doc.slug}
-	srcs := map[string]string{"key": src, "slug": doc.slug}
+	srcs := map[string]string{"key": source, "slug": doc.slug}
 	if withNumber {
 		num := "1"
 		if len(doc.versions) > 0 {
-			num = doc.versions[r.IntN(len(doc.versions))]
+			num = s.holeOf(e, "number").drawHeld(r, doc.versions)
 		}
 		vals["number"], srcs["number"] = num, num
 	}
@@ -441,7 +471,7 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 func (d *mixDrawer) correlatePhase(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
 	s := d.s
 	src := ""
-	if h := s.keyHole(e); h != nil {
+	if h := s.holeOf(e, "key"); h != nil {
 		src, _ = h.draw(r)
 	}
 	if s.pools.dry {
@@ -471,10 +501,6 @@ func (d *mixDrawer) correlatePhase(r *rand.Rand, e *mixEntry) (map[string]string
 	return map[string]string{"key": key, "phase": phase}, map[string]string{"key": src, "phase": phase}, remapped, key
 }
 
-// mixOpenIssueWrites are the writes of an issue the replay draws the key of, of those a closed
-// issue refuses 409 ISSUE_CLOSED: an ask, an upload and a handoff (api's refusedWhenClosed) and a
-// title change, which a closed issue's allow-list leaves out (fieldsOnClosedIssue). The writes
-// a target pool draws hold open issues of their own (mixTargetSpecs).
 var mixOpenIssueWrites = map[string]bool{
 	"POST /api/v1/issues/{key}/asks":             true,
 	"POST /api/v1/issues/{key}/artifacts":        true,
@@ -482,9 +508,6 @@ var mixOpenIssueWrites = map[string]bool{
 	"PATCH /api/v1/issues/{key}":                 true,
 }
 
-// openKey is key itself, or for a write a closed issue refuses, where key names no open issue of
-// the copy, an open issue of its project of the same replica in its place: the day's write landed
-// on an issue open then.
 func (s *mixSetup) openKey(e *mixEntry, key string, r *rand.Rand) (string, bool) {
 	if !mixOpenIssueWrites[e.Method+" "+e.Route] || s.pools.openIssues == nil || s.pools.openIssues[key] {
 		return key, false
@@ -523,33 +546,31 @@ func (s *mixSetup) drawBlock(r *rand.Rand) (id, block string) {
 	return fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), fmt.Sprintf("b%d", 1+r.IntN(50))
 }
 
-const mixVersionsHeld = `select v.artifact_id::text, '', '', string_agg(v.number::text, ',' order by v.number)
-	from public.artifact_versions v group by v.artifact_id`
+var mixVersionSpec = mixTargetSpec{hole: "id", noRefusal: true, decode: decodeVersions,
+	held: `select v.artifact_id::text, '', '', string_agg(v.number::text, ',' order by v.number)
+		from public.artifact_versions v group by v.artifact_id`}
 
-// correlateVersion reads a version of a document the copy holds, the document taken by the day's
-// spread of the route's documents (a pool of the copy's documents, as a write's target is) and
-// the version evenly among the document's.
-func (d *mixDrawer) correlateVersion(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
+func decodeVersions(t *mixTarget, extra string) error {
+	t.versions = strings.Split(extra, ",")
+	for _, v := range t.versions {
+		if n, err := strconv.Atoi(v); err != nil || n < 1 {
+			return fmt.Errorf("version %q is not a version number", v)
+		}
+	}
+	return nil
+}
+
+func (d *mixDrawer) correlateVersion(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, bool) {
 	s := d.s
 	pool := s.pools.targets[e.Method+" "+e.Route]
 	if s.pools.dry || pool == nil {
 		id, num := fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), strconv.Itoa(1+r.IntN(5))
-		return map[string]string{"id": id, "number": num}, map[string]string{"id": id, "number": num}, 0, ""
+		return map[string]string{"id": id, "number": num}, map[string]string{"id": id, "number": num}, 0, true
 	}
-	src, pooled := "", true
-	for _, h := range s.holes[e.Name] {
-		if h.hole == "id" {
-			src, pooled = h.draw(r)
-		}
+	t, source, remapped, ok := d.drawPooled(r, e, pool, mixVersionSpec, false)
+	if !ok {
+		return nil, nil, 0, false
 	}
-	pool.mu.Lock()
-	t, remapped, _ := pool.take(r, mixTargetSpec{}, src, pooled, s.drawReplica(r), false, s.pin > 0)
-	pool.mu.Unlock()
-	numbers := strings.Split(t.extra, ",")
-	num := numbers[r.IntN(len(numbers))]
-	n := 0
-	if remapped {
-		n = 1
-	}
-	return map[string]string{"id": t.id, "number": num}, map[string]string{"id": cmp.Or(src, t.source), "number": num}, n, ""
+	num := s.holeOf(e, "number").drawHeld(r, t.versions)
+	return map[string]string{"id": t.id, "number": num}, map[string]string{"id": source, "number": num}, remapped, true
 }
