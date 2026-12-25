@@ -13,6 +13,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // shardCluster is the cluster runShard started for the process's runs, nil where it started none.
@@ -33,25 +36,36 @@ func clusterOfShard(t *testing.T) *cluster {
 // of the -test.count, and each test takes its own (cluster.account). Each target runs one test
 // (BUILD.bazel), so its process holds the accounts of that test's runs alone. It starts none under
 // -test.list, which runs no test, or where -test.run and -test.skip leave no such test to run, as
-// in the targets of the tests that make no run. A start that fails ends the process with no test
-// run, its log on stderr; one that succeeds writes to stderr when the cluster was ready and how
-// long its start and its election took, which the test's log keeps where the test passes too.
-func runShard(run func() int) int {
+// in the targets of the tests that make no run. harness is the Main the tests also need
+// (storetest.Run), which does its own setup before run, Dispatch's database template among it: the
+// cluster starts beside that setup, and run waits for it; where no test the process runs starts
+// Dispatch's program, runShard leaves the database out (databaseLeftOut), so harness makes no
+// template. A start that fails ends the process with no test run, its log on stderr; one
+// that succeeds writes to stderr when the cluster was ready and how long its start and its election
+// took, which the test's log keeps where the test passes too.
+func runShard(harness func(run func() int) int, run func() int) int {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
 	if flag.Lookup("test.list").Value.String() != "" {
-		return run()
+		return harness(run)
 	}
 	main := newMainTB()
 	var tests []topLevel
 	main.do(func() { tests = selected(topLevels(main, register(main))) })
+	if !main.Failed() && !slices.ContainsFunc(tests, func(test topLevel) bool { return test.dispatch }) {
+		databaseLeftOut = true
+		if err := os.Unsetenv(storetest.DatabaseURLEnv); err != nil {
+			fmt.Fprintf(os.Stderr, "storeaudit: unset %s: %v\n", storetest.DatabaseURLEnv, err)
+			return 1
+		}
+	}
 	if main.Failed() || len(tests) == 0 {
 		main.finish()
 		if main.Failed() {
 			return 1
 		}
-		return run()
+		return harness(run)
 	}
 	count, err := countFlag()
 	if err != nil {
@@ -63,24 +77,61 @@ func runShard(run func() int) int {
 		accounts += test.accounts
 	}
 	began := time.Now()
-	main.do(func() { shardCluster = startCluster(main, accounts*count) })
-	if main.Failed() {
-		main.finish()
-		fmt.Fprintln(os.Stderr, "storeaudit: the process's cluster did not start, so no test ran")
-		return 1
-	}
-	fresh := ""
-	if shardCluster.Fresh {
-		fresh = ", after a fresh start"
-	}
-	fmt.Fprintf(os.Stderr, "storeaudit: the cluster with %d run accounts was ready at %s, %s after its start began; its members elected their meta leader %s after they were ready%s\n",
-		accounts*count, time.Now().UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), shardCluster.Elected.Round(time.Millisecond), fresh)
-	code := run()
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		main.do(func() { shardCluster = startCluster(main, accounts*count) })
+	}()
+	code := harness(func() int {
+		<-started
+		if main.Failed() {
+			fmt.Fprintln(os.Stderr, "storeaudit: the process's cluster did not start, so no test ran")
+			return 1
+		}
+		fresh := ""
+		if shardCluster.Fresh {
+			fresh = ", after a fresh start"
+		}
+		fmt.Fprintf(os.Stderr, "storeaudit: the cluster with %d run accounts was ready at %s, %s after its start began; its members elected their meta leader %s after they were ready%s\n",
+			accounts*count, time.Now().UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), shardCluster.Elected.Round(time.Millisecond), fresh)
+		return run()
+	})
+	<-started
 	main.finish()
 	if main.Failed() && code == 0 {
 		code = 1
 	}
 	return code
+}
+
+// databaseLeftOut is whether runShard left Dispatch's test database out of the process, as no test
+// it runs starts Dispatch's program (topLevel.dispatch): storetest.Run then makes no template, which
+// takes seconds on the target's Postgres server.
+var databaseLeftOut bool
+
+// alarmSpare is how long before the test binary's alarm the waits that end a run give up (late),
+// and the cluster's monitor reads with them (mainTB.Deadline), in place of testwait's margin, a
+// quarter of the binary's timeout, 13 s of a target's 60 s: a run's last waits come after its
+// windows, and the margin would take the time the windows leave. Once one gives up, what is left
+// is its failure's log, so the test still ends before the alarm.
+const alarmSpare = 5 * time.Second
+
+// late is a test whose waits give up alarmSpare before the test binary's alarm, which a run's
+// stop, its calloutd's stop and its drain take, rather than testwait's margin before it.
+type late struct{ testing.TB }
+
+// Deadline is the test's deadline less alarmSpare, plus testwait's margin, which a wait under l
+// takes off again (testwait.GiveUpAt).
+func (l late) Deadline() (time.Time, bool) {
+	deadline, ok := l.TB.(interface{ Deadline() (time.Time, bool) })
+	if !ok {
+		return time.Time{}, false
+	}
+	end, bounded := deadline.Deadline()
+	if !bounded {
+		return end, false
+	}
+	return end.Add(testwait.Margin() - alarmSpare), true
 }
 
 // countFlag is -test.count: how many times go test runs each test.
@@ -311,6 +362,17 @@ func (m *mainTB) TempDir() string {
 }
 
 func (m *mainTB) Context() context.Context { return m.ctx }
+
+// Deadline is the test binary's deadline (testwait.MainDeadline) less alarmSpare, plus testwait's
+// margin, which a wait under m takes off again: the cluster's start gives up alarmSpare before the
+// alarm, and so does the hub's context (testwait.Context), and with it each run's monitor reads.
+func (m *mainTB) Deadline() (time.Time, bool) {
+	end, bounded := testwait.MainDeadline()
+	if !bounded {
+		return end, false
+	}
+	return end.Add(testwait.Margin() - alarmSpare), true
+}
 
 func (m *mainTB) Output() io.Writer { return mainOutput{m} }
 

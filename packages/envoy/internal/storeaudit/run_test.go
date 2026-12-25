@@ -442,7 +442,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 				report.FirstRead, report.LastRead = read.first.UTC().Format(time.RFC3339Nano), read.last.UTC().Format(time.RFC3339Nano)
 			}
 		}
-		report.Exited = s.stop(t)
+		report.Exited = s.stop(late{t})
 		report.Ended = s.ended.UTC().Format(time.RFC3339Nano)
 		lasted += s.ended.Sub(from)
 		if state := s.Cmd.ProcessState; state != nil {
@@ -462,8 +462,8 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		res.waitedEach = append(res.waitedEach, named)
 		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
 	}
-	c.StopCallout(t)
-	c.drained(t, listening, acc)
+	c.StopCallout(late{t})
+	c.drained(late{t}, listening, acc)
 	c.readAccount(t, res, acc, id, began, startedAt)
 	res.requested = map[storeVerb]bool{}
 	c.readWrites(t, res, listening, marks, acc)
