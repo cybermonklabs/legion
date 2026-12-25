@@ -270,6 +270,7 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 }
 
 func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	mergedHeads = r.mergedHeadsFor(issue, pod, mergedHeads)
 	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
 	if err != nil {
 		return work, err

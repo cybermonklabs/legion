@@ -974,6 +974,7 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	mergedHeads = r.mergedHeadsFor(issue, "", mergedHeads)
 	work, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads)
 	if err != nil {
 		return work, err
