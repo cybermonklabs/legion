@@ -1,6 +1,8 @@
 package registry_test
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -8,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
@@ -48,6 +51,42 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	const old, moved = "tools/formatfixture/internal/shape", "tools/formatfixture/shape"
 	const source = "package shape\n\n// N is the fixture package's one declaration.\nconst N = 1\n"
 	files := headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE"))
+	// PLANT reg-4: remove one repository of main's module graph, gazelle's module archive, from
+	// the fixture's copy of the declared repository cache.
+	var lock struct {
+		RegistryFileHashes map[string]*string `json:"registryFileHashes"`
+	}
+	if err := json.Unmarshal([]byte(files["MODULE.bazel.lock"]), &lock); err != nil {
+		t.Fatal(err)
+	}
+	removed := ""
+	for url, sum := range lock.RegistryFileHashes {
+		if sum == nil || !strings.HasPrefix(url, "https://bcr.bazel.build/modules/gazelle/") || !strings.HasSuffix(url, "/source.json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(cache, "content_addressable", "sha256", *sum, "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var src struct {
+			Integrity string `json:"integrity"`
+		}
+		if err := json.Unmarshal(raw, &src); err != nil {
+			t.Fatal(err)
+		}
+		digest, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(src.Integrity, "sha256-"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(cache, "content_addressable", "sha256", hex.EncodeToString(digest), "file")); err != nil {
+			t.Fatal(err)
+		}
+		removed = url
+	}
+	if removed == "" {
+		t.Fatal("PLANT reg-4: no gazelle source archive found to remove")
+	}
+	t.Logf("PLANT reg-4: removed the module archive of %s from the nested Bazel's repository cache", removed)
 	files[old+"/shape.go"] = source
 	files[old+"/BUILD.bazel"] = shapeBuild(old, "//tools/formatfixture:__subpackages__")
 	dir := testrepo.Init(t, files)
