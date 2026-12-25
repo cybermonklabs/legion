@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,9 +15,37 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+func documentCutPhase(t *testing.T, name string) func() {
+	t.Helper()
+	start := time.Now()
+	t.Logf("DOCUMENT_CUT_BEGIN %s", name)
+	return func() {
+		peak, err := os.ReadFile("/sys/fs/cgroup/memory.peak")
+		if err != nil {
+			t.Logf("DOCUMENT_CUT %s elapsed=%s memory=UNKNOWN: %v", name, time.Since(start), err)
+			return
+		}
+		stat, err := os.ReadFile("/sys/fs/cgroup/memory.stat")
+		if err != nil {
+			t.Logf("DOCUMENT_CUT %s elapsed=%s peak_bytes=%s composition=UNKNOWN: %v",
+				name, time.Since(start), strings.TrimSpace(string(peak)), err)
+			return
+		}
+		var totals []string
+		for _, line := range strings.Split(string(stat), "\n") {
+			if key, value, ok := strings.Cut(line, " "); ok && slices.Contains([]string{"anon", "file", "shmem", "kernel"}, key) {
+				totals = append(totals, key+"="+value)
+			}
+		}
+		t.Logf("DOCUMENT_CUT %s elapsed=%s peak_bytes=%s %s", name, time.Since(start).Round(time.Millisecond),
+			strings.TrimSpace(string(peak)), strings.Join(totals, " "))
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
+	setup := documentCutPhase(t, "build survey corpus and open fixture")
 	fixture := newDocumentSearchFixture(t)
 	database := fixture.database
 	ctx := t.Context()
@@ -30,6 +59,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, tracer: statements, embedder: fixture.embedder,
 	})
+	setup()
 	defer served.detached.Wait()
 
 	bind := func(sql string) string {
@@ -42,36 +72,81 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	}
 	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
 		t.Helper()
-		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers, verbose", label, 1, 2)
-		nodes := explaintest.Nodes(t, plan)
-		var artifacts float64
-		for at, node := range nodes {
-			if node.Relation != "artifacts" {
-				continue
-			}
-			keyword := false
-			for parent := at; parent >= 0; parent = nodes[parent].Parent {
-				output := nodes[parent].Output
-				if len(output) >= 2 && output[0] == "'document'::text" && output[1] == "'keyword'::text" {
-					keyword = true
-					break
-				}
-			}
-			if !keyword {
-				continue
-			}
-			own := node.SharedHitBlocks + node.SharedReadBlocks
-			for _, child := range nodes {
-				if child.Parent == at && !strings.HasPrefix(child.SubplanName, "CTE ") {
-					own -= child.SharedHitBlocks + child.SharedReadBlocks
-				}
-			}
-			artifacts += own
+		defer documentCutPhase(t, "count buffers for "+label)()
+		options := "analyze, buffers, timing off"
+		probe := strings.HasSuffix(label, "&kind=document&q=survey")
+		counted := 2
+		if probe {
+			options += ", verbose"
+			counted = 1
 		}
+		plan, _ := explainSearchSamples(t, database, statement, scan, options, label, 1, counted)
+		tree := newSearchPlanTree(t, plan)
+		arms, found := tree.kindsArms()
+		if !found {
+			t.Fatalf("%s has no keyword kind branches:\n%s", label, explaintest.Outline(t, plan))
+		}
+		catalog := newPlanIndexCatalog(database)
+		var artifacts float64
+		var documentScans int
+		var attributed = make(map[int]bool)
+		for _, arm := range arms {
+			leg := explaintest.Subtree(tree.nodes, arm)
+			scans := 0
+			for _, at := range leg {
+				if tree.physicalScanOf(t, at, "document_search", catalog) {
+					scans++
+				}
+			}
+			if scans == 0 {
+				continue
+			}
+			documentScans += scans
+			for _, at := range leg {
+				node := tree.nodes[at]
+				if node.Relation != "artifacts" {
+					continue
+				}
+				attributed[at] = true
+				own := node.SharedHitBlocks + node.SharedReadBlocks
+				for _, child := range tree.children[at] {
+					if !strings.HasPrefix(tree.nodes[child].SubplanName, "CTE ") {
+						own -= tree.nodes[child].SharedHitBlocks + tree.nodes[child].SharedReadBlocks
+					}
+				}
+				artifacts += own
+			}
+		}
+		if documentScans != 2 {
+			t.Fatalf("%s has %d document index-table scans under the keyword kind union, want current and historical:\n%s", label, documentScans, explaintest.Outline(t, plan))
+		}
+		if probe {
+			for at, node := range tree.nodes {
+				if node.Relation != "artifacts" {
+					continue
+				}
+				legacy := false
+				for parent := at; parent >= 0; parent = tree.nodes[parent].Parent {
+					output := tree.nodes[parent].Output
+					if len(output) >= 2 && output[0] == "'document'::text" && output[1] == "'keyword'::text" {
+						legacy = true
+						break
+					}
+				}
+				blocks := node.SharedHitBlocks + node.SharedReadBlocks
+				t.Logf("LIVE_ARTIFACT_PARITY node=%d %s alias=%s structural=%t legacy=%t blocks=%.0f loops=%.0f",
+					at, node, node.Alias, attributed[at], legacy, blocks, node.Loops)
+				if legacy != attributed[at] {
+					t.Errorf("%s attributes artifact node %d (%s): structural=%t legacy=%t",
+						label, at, node, attributed[at], legacy)
+				}
+			}
+		}
+		t.Logf("DOCUMENT_PLAN_COUNTS %s artifacts=%.0f total=%.0f", label, artifacts, tree.nodes[0].SharedHitBlocks+tree.nodes[0].SharedReadBlocks)
 		if artifacts == 0 {
 			t.Fatalf("%s reads no document candidate artifacts, so the comparison is empty", label)
 		}
-		return artifacts, nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
+		return artifacts, tree.nodes[0].SharedHitBlocks + tree.nodes[0].SharedReadBlocks
 	}
 
 	for _, project := range []string{"", fixture.project} {
@@ -94,10 +169,12 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						query.Set("keywords_only", "true")
 					}
 					target := withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+					request := documentCutPhase(t, "HTTP "+target)
 					live := searchStatementSent(t, statements, handler, target, cut.String(), "historical keyword statement",
 						func(sql string) bool {
 							return strings.Contains(sql, "ranked_page as") && strings.Contains(sql, "document_search")
 						}, cutRoutedPageCheck(0))
+					request()
 					if !explicit {
 						set := uint8(kind.set)
 						oldKeyword = explaintest.Statement{
@@ -116,8 +193,10 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 							t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 						}
 					}
+					answers := documentCutPhase(t, "compare ordered answers "+target)
 					want := readStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					got := readStatementAnswer(t, context.Background(), database, live.SQL, live.Args, searchScanSettings(searchKeywordScan, time.Minute))
+					answers()
 					if !slices.Equal(got.rows, want.rows) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 					}
