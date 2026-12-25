@@ -89,7 +89,7 @@ func workspaceInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 
 func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 	code := workspaceInitExit(cmd, err, stderr)
-	if code != 0 && errors.Is(err, workspace.ErrOutsideVolume) {
+	if errors.Is(err, workspace.ErrOutsideVolume) || errors.Is(err, workspace.ErrTaskRestoreRefused) {
 		return workspace.InitExitOutsideVolume
 	}
 	return code
