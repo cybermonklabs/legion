@@ -30,7 +30,13 @@ func childStatusRig(t *testing.T) *legionStatusRig {
 
 func childStatusRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
-	serving.parentStatusRuleProjects, serving.settle = []string{brokerTestProject}, time.Hour
+	serving.parentStatusRuleProjects = []string{brokerTestProject}
+	return provenSessionsRigOn(t, serving)
+}
+
+func provenSessionsRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
+	t.Helper()
+	serving.settle = time.Hour
 	rig := newLegionStatusRigOn(t, serving)
 	requireTaken(t, "bind the status controller without granting P0", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
