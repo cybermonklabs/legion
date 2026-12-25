@@ -100,7 +100,6 @@ type PauseRequest struct {
 	Reason  string
 	At      time.Time
 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
-	Notice  func(pause Pause) (PauseRow, error)
 }
 
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
@@ -150,9 +149,6 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 				return err
 			}
 			stops = append(stops, stop)
-		}
-		if req.Notice != nil {
-			return queuePauseNotice(ctx, tx, pause, req.Notice)
 		}
 		return nil
 	})
@@ -251,7 +247,6 @@ type ResumeRequest struct {
 	By       PauseActor
 	At       time.Time
 	MarkHeld func(ctx context.Context, tx pgx.Tx, held Pause) error
-	Notice   func(ended Pause) (PauseRow, error)
 }
 
 type Resumed struct {
@@ -310,27 +305,12 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		if out.Clocks, err = SetProjectResumeClocksTx(ctx, tx, token, req.At); err != nil {
 			return err
 		}
-		if req.Notice != nil {
-			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)
-		}
 		return nil
 	})
 	if err != nil {
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
 	}
 	return out, nil
-}
-
-func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error)) error {
-	row, err := notice(pause)
-	if err != nil {
-		return fmt.Errorf("build the controller's notice of pause %d: %w", pause.ID, err)
-	}
-	if row.Issue != pause.Project {
-		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
-	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
-	return err
 }
 
 const pauseColumns = `id, project, began_at, by_kind, by_session, reason, ended_at,

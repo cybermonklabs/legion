@@ -3,7 +3,6 @@ package admit
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
@@ -278,64 +276,4 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Errorf("%s stands in %s, want implementing: a park takes the row and the mark, and moves nothing of the work", waiter, got)
 		}
 	})
-}
-
-func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	if _, err := pool.Exec(context.Background(), `delete from outbox where kind = $1`,
-		string(record.OutboxKindControllerNotice)); err != nil {
-		t.Fatalf("finish the controller notices: %v", err)
-	}
-}
-
-func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t *testing.T) {
-	t.Parallel()
-	const (
-		waiter  = "LEGION-60"
-		control = "LEGION-61"
-		blocker = "LEGION-96"
-	)
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	admission.UseWorkerSilence(silenceBound, backgroundBound)
-	seedStarted(t, pool, waiter, phase.Implementing, nil)
-	seedMirror(t, pool, waiter, "in_progress", blocker)
-	seedStarted(t, pool, control, phase.Implementing, nil)
-	seedMirror(t, pool, control, "in_progress")
-	seedMirror(t, pool, blocker, "in_progress")
-	waiting := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady, "")
-	working := putWorkerClaim(t, pool, control, control, claim.RoleImplementer, 1, supervise.StateReady, "")
-	quietUnderADay := fixedNow.Add(-2 * time.Hour)
-	steppedAt(t, pool, waiting, quietUnderADay)
-	steppedAt(t, pool, working, quietUnderADay)
-
-	tick(t, pool, admission, "the-wait-begins")
-	if holdsSlot(t, pool, waiter) || issue(t, pool, waiter).ReleasedForWaitAt == nil {
-		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait on %s: the premise of this case", waiter,
-			issue(t, pool, waiter), holdsSlot(t, pool, waiter), blocker)
-	}
-	registerController(t, pool)
-
-	tick(t, pool, admission, "tick-under-a-day")
-
-	silent := tickNotice(t, pool).Silent
-	if len(silent) != 1 || silent[0].Issue != control || silent[0].Role != claim.RoleImplementer {
-		t.Fatalf("the tick names %#v as silent, want %s's implementer alone: %s's implementer has been quiet %s, past the %s bound and under the %s its waiting issue is judged by",
-			silent, control, waiter, fixedNow.Sub(quietUnderADay), silenceBound, workflow.WaitSilenceBound)
-	}
-
-	quietPastADay := fixedNow.Add(-workflow.WaitSilenceBound - time.Hour)
-	steppedAt(t, pool, waiting, quietPastADay)
-	finishControllerNotices(t, pool)
-
-	tick(t, pool, admission, "tick-past-a-day")
-
-	silent = tickNotice(t, pool).Silent
-	if len(silent) != 2 || silent[0].Issue != waiter || silent[1].Issue != control {
-		t.Fatalf("the tick names %#v as silent, want %s's implementer and %s's: %s's implementer has been quiet %s, past the %s its waiting issue is judged by",
-			silent, waiter, control, waiter, fixedNow.Sub(quietPastADay), workflow.WaitSilenceBound)
-	}
-	if !silent[0].LastStep.Equal(quietPastADay) {
-		t.Errorf("the tick says %s's implementer last stepped at %s, want the %s its claim records", waiter, silent[0].LastStep, quietPastADay)
-	}
 }

@@ -553,7 +553,7 @@ func TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsCopiedToTheController(
 func TestATreeArchitectsFailedStallOverAConfirmedStopIsNotCopiedToTheController(t *testing.T) {
 	t.Parallel()
 	if _, rows := failedArchitectStall(t, false); len(rows) != 1 {
-		t.Fatalf("rows = %+v, want the architect's notice alone: the controller answers the worker-died of a claim that failed over a stop the runtime confirmed", rows)
+		t.Fatalf("rows = %+v, want only the architect's notice for a confirmed stop", rows)
 	}
 }
 

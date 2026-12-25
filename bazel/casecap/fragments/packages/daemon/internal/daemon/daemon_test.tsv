@@ -139,7 +139,6 @@
 ["TestAConflictConfirmMergeApplyFailureIsContextualAndRetried"]	120
 ["TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecordedHead"]	120
 ["TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock"]	120
-["TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer"]	120
 ["TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed"]	120
 ["TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass"]	120
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
@@ -1020,8 +1019,6 @@
 ["TestControllerAgentActionsMatchBeforeAndAfterEviction"]	120
 ["TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice"]	120
 ["TestControllerPublicationSendsTheSessionOnlyUnderControllerP0"]	120
-["TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker"]	120
-["TestControllerTickOfABootedWorkflowNamesTheSilentWorker"]	120
 ["TestControllerTickReadsChildrenOfAnotherProject"]	120
 ["TestCoreObligationNoticeKeepsItsOriginalOwner"]	120
 ["TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood"]	120
@@ -1450,8 +1447,6 @@
 ["TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow"]	120
 ["TestTheControllerReadsNothingOfGitHubBetweenPushes"]	120
 ["TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember"]	120
-["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]	120
-["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]	120
 ["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
 ["TestTheControllersLaunchNamesTheProjectsSlackChannels"]	120
 ["TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo"]	120

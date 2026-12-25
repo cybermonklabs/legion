@@ -342,8 +342,6 @@
 ["TestHashGatePersonsOwnApprovalHoldsTheStep"]	300
 ["TestHeadStatesReadsEachCheckAsItWasPut"]	300
 ["TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne"]	300
-["TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment"]	300
-["TestHeldTodoWakeReadsOnlyItsProjectsHeldRows"]	300
 ["TestHoldOutboxPutsARowBackWithoutCountingAnAttempt"]	300
 ["TestHolderClaimSlotsReadingKeepsTasksIndependentOfStartsAndDatesOnlyEndedTurns"]	300
 ["TestHolderClaimSlotsReadingUsesProcessLifetimeAndTheActualQueuedStart"]	300
@@ -533,7 +531,6 @@
 ["TestTheGiversOfAPlanVersionAreASet"]	300
 ["TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree"]	300
 ["TestTheHandedOffListReadsTheRuleOfLetsImplementationMove"]	300
-["TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent"]	300
 ["TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLinks"]	300
 ["TestTheIdleClaimsReadTheRolesRowNow"]	300
 ["TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames"]	300
