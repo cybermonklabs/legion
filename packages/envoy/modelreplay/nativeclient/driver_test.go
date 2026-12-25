@@ -763,8 +763,9 @@ func (r *replay) drive() error {
 	case "stall", "unstall":
 		// The stalled host takes no frame: the frames of its window wait on the wire until the
 		// model's client handles them, so the machine meets nothing to wait for.
-	case "publish", "commitStep", "installCopyFence", "installMailboxFence", "activate", "writerPass",
-		"takeover", "retireO", "absenceRetire", "tick", "expire", "restoreFanout", "stutter":
+	case "publish", "commitStep", "rebuildCommit", "installCopyFence", "installMailboxFence", "activate",
+		"writerCopy", "writerPass", "catchupWitness", "takeover", "retireO", "absenceRetire", "tick", "expire",
+		"restoreFanout", "stutter":
 	case "registerN":
 		// The library's registration of N, which the machine sends when the scope change
 		// subscribes N (startN): the catch-up service answers it under this step's state.
