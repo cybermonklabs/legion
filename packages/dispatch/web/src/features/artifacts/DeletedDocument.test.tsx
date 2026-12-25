@@ -84,7 +84,7 @@ test("a refused Restore shows the server's text without discarding typed or save
     const kept = await within(page).findByRole("region", { name: "Unsent edits" });
     const button = within(page).getByRole("button", { name: "Restore" });
     await user.click(button);
-    await waitFor(() => expect(restore.keys).toHaveLength(1));
+    await waitFor(() => expect(restore.keys).toEqual([expect.stringMatching(/\S/)]));
     const refusal = "CORE is outside the document restoration window.";
     await restore.reply(
       Response.json({ code: "RESTORE_NOT_AVAILABLE", error: refusal }, { status: 409 })
