@@ -68,7 +68,7 @@ func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 	if err != nil {
 		return err
 	}
-	ask, err := workflowstore.ReadWorkflowAsk(ctx, tx, issue, askID)
+	ask, err := readWorkflowAsk(ctx, tx, issue, askID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
