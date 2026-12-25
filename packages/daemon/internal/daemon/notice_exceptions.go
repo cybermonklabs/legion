@@ -126,14 +126,14 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return r.noReaderNoticeDelivered(ctx, row, payload, reholdMark(key, payload.Resends))
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:
 		notice = notice.WithPacingOf(payload)
-		reported := reportedNotice{issue: row.Issue, notice: notice, key: sentKey, architect: architect, claims: row.ID, end: r.endsTold(row)}
+		reported := reportedNotice{issue: row.Issue, notice: notice, key: sentKey, architect: architect, claims: row.ID, own: r.endsRow(row)}
 		if err := r.reholdNotice(ctx, reported, notDelivered.Reason, notDelivered.Holder); err != nil {
 			return fmt.Errorf("re-hold the notice for %s that its architect %s did not take: %w", row.Issue, architect, err)
 		}
 		return nil
 	case errors.As(published, &refused):
 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect,
-			"its architect's session does not take the notice's delivery mode", r.endsTold(row)); err != nil {
+			"its architect's session does not take the notice's delivery mode", r.endsRow(row)); err != nil {
 			return err
 		}
 		r.log.Warn("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
@@ -142,7 +142,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			"not delivered: its architect's session does not take the notice's delivery mode")
 	case errors.As(published, &denied):
 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect,
-			"the listener's NATS grant denied the forward to its architect", r.endsTold(row)); err != nil {
+			"the listener's NATS grant denied the forward to its architect", r.endsRow(row)); err != nil {
 			return err
 		}
 		r.log.Warn("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
@@ -172,7 +172,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, ended, r.endsTold(row)); err != nil {
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, ended, r.endsRow(row)); err != nil {
 			return err
 		}
 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
@@ -324,7 +324,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 			if err := r.writeUnheardTelling(ctx, issue, source, notice, key, reported.architect,
-				"the architect stopped with its finished tree", reported.end); err != nil {
+				"the architect stopped with its finished tree", reported.own); err != nil {
 				return err
 			}
 			if err := r.tellControllerOfKeptPod(ctx, issue, source, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
@@ -337,7 +337,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	if notice.Resends >= len(noticeReholdDelays) {
 		if err := r.writeUnheardTelling(ctx, issue, source, notice, key, reported.architect,
-			"the notice was sent again the most times a notice is", reported.end); err != nil {
+			"the notice was sent again the most times a notice is", reported.own); err != nil {
 			return err
 		}
 		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
@@ -459,7 +459,7 @@ type reportedNotice struct {
 	key       string
 	architect claim.Token
 	claims    int64
-	end       func(context.Context, pgx.Tx) error
+	own       ownRow
 }
 
 func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {

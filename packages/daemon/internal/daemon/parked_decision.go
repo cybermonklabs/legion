@@ -145,8 +145,10 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 
 const unheardTellingSource = "refresh-held-unheard"
 
+type ownRow func(context.Context, pgx.Tx) (taken bool, err error)
+
 func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string, end func(context.Context, pgx.Tx) error) error {
+	architect claim.Token, why string, own ownRow) error {
 	if notice.Kind != record.RefreshHeldNotice {
 		return nil
 	}
@@ -156,9 +158,16 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 	}
 	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if end != nil {
-			if err := end(ctx, tx); err != nil {
+		if own != nil {
+			taken, err := own(ctx, tx)
+			if err != nil {
 				return err
+			}
+			if taken {
+				pg.OnCommit(ctx, func() {
+					r.log.Info("outbox refresh-held telling not written on its issue: its architect took it before", args...)
+				})
+				return nil
 			}
 		}
 		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
@@ -200,12 +209,22 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 	return nil
 }
 
-func (r *outbox) endsTold(row record.OutboxRow) func(context.Context, pgx.Tx) error {
-	return func(ctx context.Context, tx pgx.Tx) error {
+func (r *outbox) keepsRow(row record.OutboxRow) ownRow {
+	return func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
-			return err
+			return false, err
 		}
-		return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+		return record.RoleNoticeAccepted(ctx, tx, row)
+	}
+}
+
+func (r *outbox) endsRow(row record.OutboxRow) ownRow {
+	return func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		taken, err := r.keepsRow(row)(ctx, tx)
+		if err != nil {
+			return false, err
+		}
+		return taken, r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
 	}
 }
 
