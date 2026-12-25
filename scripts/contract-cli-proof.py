@@ -65,7 +65,11 @@ def fixture(directory, schema=SCHEMA, pinned_schema=None, pinned_sources=None, b
     pinned.update(pinned_sources or {})
     tar(directory / 'pinned.tar', pinned)
     put(directory, 'sources', 'base\n')
-    tar(directory / 'files.tar', {'files/packages/envoy/empty.go': 'package envoy\n', **{'files/' + name: text for name, text in (base_sources or {}).items()}})
+    sources = directory / 'archive'
+    for name, text in {'packages/envoy/empty.go': 'package envoy\n', **(base_sources or {})}.items():
+        put(sources, 'files/' + name, text)
+    subprocess.run(['bash', 'bazel/change-base-archive.sh', str(sources)], check=True)
+    shutil.move(str(sources / 'files.tar'), directory / 'files.tar')
     return head, base
 
 
@@ -101,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='contract-cli-') as tmp:
         ('added-and-dropped-column', common + 'alter table entries add column scratch text; alter table entries drop column scratch', 0, ['edited-migrations: ok']),
         ('old-table-becomes-partition', "alter table entries rename to entries_legacy; create table entries(id bigint primary key,label varchar(80)) partition by range(id); alter table entries attach partition entries_legacy for values from (minvalue) to (maxvalue)", 0, ['edited-migrations: ok']),
     ]
-    for name, sql, expected, patterns in []:
+    for name, sql, expected, patterns in contract_cases:
         directory = root / name
         head, base = fixture(directory)
         put(head, M + '/0002_candidate.up.sql', '-- owner: alpha\n' + sql + ';')

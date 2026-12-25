@@ -103,9 +103,9 @@ func CheckReport(report Report, pinned Snapshot, baseFiles, pinnedFiles fs.FS) (
 	return refused, nil
 }
 
-// ReadTarSources loads non-test Go and SQL files under packages/envoy from a tar archive.
-// prefix is stripped when present (for example "files/" in change_base's files.tar).
-func ReadTarSources(archivePath, prefix string) (fstest.MapFS, error) {
+// ReadTarSources loads non-test Go and SQL files under packages/envoy from a tar archive, whose
+// names may start with ./ as those of change_base's files.tar do.
+func ReadTarSources(archivePath string) (fstest.MapFS, error) {
 	file, err := os.Open(archivePath)
 	if err != nil {
 		return nil, err
@@ -125,13 +125,6 @@ func ReadTarSources(archivePath, prefix string) (fstest.MapFS, error) {
 			continue
 		}
 		name := strings.TrimPrefix(path.Clean(header.Name), "./")
-		if prefix != "" {
-			var ok bool
-			name, ok = strings.CutPrefix(name, prefix)
-			if !ok {
-				continue
-			}
-		}
 		if !strings.HasPrefix(name, "packages/envoy/") {
 			continue
 		}
