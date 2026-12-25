@@ -1,9 +1,14 @@
 package proxy
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
+	"io"
 	"net"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,6 +165,37 @@ func TestAnOwnerLookupLineNamesItsCallerRouteAndRate(t *testing.T) {
 	}
 }
 
+// TestAnOwnerLookupGitHubRefusesForRateNamesTheClass: an owner lookup GitHub refuses for a
+// secondary rate limit, a 403 with requests remaining, names class secondary on its line, and the
+// lookup GitHub answers names none. Here acme's lookup of beta's pull request is refused and beta's
+// is answered, so the enqueue goes on. The named revert: proxy-call-line-names-no-refusal-class.
+func TestAnOwnerLookupGitHubRefusesForRateNamesTheClass(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
+	var refused atomic.Bool
+	rr.answerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
+		if strings.HasPrefix(seen.Path, "/repositories/") && refused.CompareAndSwap(false, true) {
+			w.Header().Set("X-RateLimit-Resource", "core")
+			w.Header().Set("X-RateLimit-Remaining", "4000")
+			w.Header().Set("X-RateLimit-Used", "1000")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+			return true
+		}
+		return rr.stand.Answer(w, request, seen)
+	})
+	enqueue := enqueueByID(proxyrulestest.GitHubNodeID("PR", 1900000202, 4))
+	if answer, body := rr.call(http.MethodPost, "/graphql", enqueue, rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the enqueue answered %d %q; want 200", answer.StatusCode, body)
+	}
+	lookups := rr.logs.ownerLookupsAtLeast(t, 2)[:2]
+	if got := lookups[0].fields["class"]; lookups[0].fields["upstream_status"] != int64(http.StatusForbidden) || got != "secondary" {
+		t.Errorf("the refused lookup's line names upstream_status %#v and class %#v; want 403 and secondary (line %v)", lookups[0].fields["upstream_status"], got, lookups[0].fields)
+	}
+	if got, named := lookups[1].fields["class"]; named {
+		t.Errorf("the answered lookup's line names class %#v; want none", got)
+	}
+}
+
 // A stored token sends its mutation directly, without a separate nodes lookup.
 func TestAStoredTokenMutationNamesItsCallerRouteAndRate(t *testing.T) {
 	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
@@ -299,5 +335,59 @@ func TestABoundAppCallLineNamesItsAccountInstallationAndGraphQLRoute(t *testing.
 				t.Errorf("%s: the call line's %s = %#v; want %#v", row.what, name, got, want)
 			}
 		}
+	}
+}
+
+// TestTheCallLineNamesTheClassOfARateLimitRefusal: a call GitHub refuses for a rate limit names
+// the limit as class, primary or secondary for a 403 or a 429 and graphql for a query's 200
+// whose errors name one, which neither the status nor ratelimit_remaining tells: a secondary 403
+// reads as a permission's and a query's RATE_LIMITED is a 200. Every other answer names no class,
+// and the command reads every answer's body as GitHub sent it. The named revert:
+// proxy-call-line-names-no-refusal-class.
+func TestTheCallLineNamesTheClassOfARateLimitRefusal(t *testing.T) {
+	const rateLimited = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7001."}]}`
+	const query = `{"query":"query { viewer { login } }"}`
+	var zipped bytes.Buffer
+	writer := gzip.NewWriter(&zipped)
+	_, _ = writer.Write([]byte(rateLimited))
+	_ = writer.Close()
+	long := `{"data":{"viewer":{"login":"` + strings.Repeat("a", 3*refusalPeek) + `"}}}`
+	for _, row := range []struct {
+		name, method, path, sent string
+		status                   int
+		header                   http.Header
+		body, class              string
+	}{
+		{"a 403 naming the secondary limit", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"4000"}, "X-Ratelimit-Used": {"1000"}},
+			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, "secondary"},
+		{"a 403 with no request remaining", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Used": {"5000"}},
+			`{"message":"API rate limit exceeded for installation ID 7001."}`, "primary"},
+		{"a 429", http.MethodGet, "/repos/acme/a", "", http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}}, `{"message":"slow down"}`, "secondary"},
+		{"a 403 for a permission", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"4000"}, "X-Ratelimit-Used": {"1000"}}, `{"message":"Resource not accessible by integration"}`, ""},
+		{"a query GitHub answers 200 RATE_LIMITED with no exhausted header", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, rateLimited, "graphql"},
+		{"a query's gzipped 200 RATE_LIMITED", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{"Content-Encoding": {"gzip"}}, zipped.String(), "graphql"},
+		{"a query GitHub answers", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, `{"data":{"viewer":{"login":"RATE_LIMITED"}}}`, ""},
+		{"a query's answer longer than the peek", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, long, ""},
+		{"a REST read's 200 holding the word", http.MethodGet, "/repos/acme/a", "", http.StatusOK, http.Header{}, rateLimited, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
+			r.answerWith(conditionalAnswer(row.status, row.header, row.body))
+			answer, body := r.do(r.client(workerPlaceholder), row.method, "https://"+boundHost+row.path, row.sent, "Authorization", "Bearer "+workerPlaceholder)
+			want := row.body
+			if answer.Uncompressed {
+				want = rateLimited
+			}
+			if answer.StatusCode != row.status || body != want {
+				t.Fatalf("the call answered %d %q; want GitHub's %d %q as sent", answer.StatusCode, body, row.status, want)
+			}
+			line := r.logs.callsAtLeast(t, 1)[0]
+			if got, named := line.fields["class"]; row.class == "" && named || row.class != "" && got != row.class {
+				t.Errorf("the call line's class = %#v (named %t); want %q (line %v)", got, named, row.class, line.fields)
+			}
+		})
 	}
 }

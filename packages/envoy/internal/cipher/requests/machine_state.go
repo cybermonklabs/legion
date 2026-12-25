@@ -474,9 +474,10 @@ type Machine struct {
 	// that minted it (NewScopeTokenReleases). nil counts nothing.
 	ScopeTokenReleases *metrics.Counter
 	// ScopeTokenCheck asks GitHub whether a scope's token it refused still works
-	// (secrets.GitHubApp.TokenLive): ScopeTokenRefused drops the token only once it answers that
-	// the token ended. nil drops none.
-	ScopeTokenCheck func(ctx context.Context, token string) (live bool, err error)
+	// (secrets.GitHubApp.TokenLive), naming the installation it was minted on, 0 where it names
+	// none: ScopeTokenRefused drops the token only once it answers that the token ended. nil drops
+	// none.
+	ScopeTokenCheck func(ctx context.Context, token string, installationID int64) (live bool, err error)
 	// ScopeTokenChecks counts each ScopeTokenCheck call by its result (NewScopeTokenChecks). nil
 	// counts nothing.
 	ScopeTokenChecks *metrics.Counter

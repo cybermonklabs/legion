@@ -278,6 +278,13 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 		graphQL: true, minted: true, scope: GraphQLInstallationScope(7), key: "7", kind: githubrate.ScopeInstallation, id: "7",
 		stops: githubrate.StopsResource, stopsName: githubrate.GraphQL, cause: githubrate.CausePrimaryLimit,
 	}, {
+		name: "a query GitHub answers RATE_LIMITED with no exhausted header",
+		answer: func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`)
+		},
+		graphQL: true, minted: true, scope: GraphQLInstallationScope(7), key: "7", kind: githubrate.ScopeInstallation, id: "7",
+		stops: githubrate.StopsResource, stopsName: githubrate.GraphQL, cause: githubrate.CausePrimaryLimit,
+	}, {
 		name:    "a query with a token no installation names, GitHub answers with its secondary limit",
 		answer:  func(w http.ResponseWriter, _ *http.Request) { githubtest.WriteSecondaryLimit(w, "60") },
 		graphQL: true, scope: GraphQLScope, key: app, kind: githubrate.ScopeApp, id: "4242",

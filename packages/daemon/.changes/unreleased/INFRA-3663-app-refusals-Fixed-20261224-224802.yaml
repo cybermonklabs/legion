@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The daemon counts a GitHub App call GitHub refuses for a rate limit under the App
+  (`installation="app-<id>"` in `github_api_rate_limit_refusals_total` and
+  `github_api_rate_limit_last_refusal_timestamp_seconds`): a call it signs with the App's key, which
+  it counted under no installation, and an App operation the secrets broker makes for it, which it
+  did not count at all.
+time: 2026-12-24T22:48:02Z
+custom:
+  Issue: INFRA-3663

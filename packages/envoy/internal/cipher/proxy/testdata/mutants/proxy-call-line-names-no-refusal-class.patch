@@ -1,0 +1,21 @@
+# proxy-call-line-names-no-refusal-class: the line of a call GitHub refuses for a rate limit, an
+# owner lookup's among them, names no class, so a reader of the log cannot tell a secondary 403 from
+# a permission's 403, or a query's RATE_LIMITED from a good 200.
+# must fail: TestTheCallLineNamesTheClassOfARateLimitRefusal
+# must fail: TestAnOwnerLookupGitHubRefusesForRateNamesTheClass
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -153,9 +153,8 @@
+ 	if rate.counted {
+ 		fields = append(fields, "ratelimit_remaining", rate.remaining, "ratelimit_used", rate.used)
+ 	}
+-	if rate.class != "" {
+-		fields = append(fields, "class", rate.class)
+-	}
++	// MUTANT: the call line names no class, so a secondary 403 reads as a permission's and a
++	// query's RATE_LIMITED as a good 200.
+ 	return fields
+ }
+ 

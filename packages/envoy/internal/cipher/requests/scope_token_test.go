@@ -161,8 +161,9 @@ type scopeFixture struct {
 	store   *numberedVersions
 	service *proxyrulestest.Service
 	stand   *proxyrulestest.GitHubStand
-	// confirms counts the machine's asks whether GitHub still honours a token it refused.
-	confirms atomic.Int64
+	// confirms counts the machine's asks whether GitHub still honours a token it refused, and
+	// confirmed is the installation the last ask named.
+	confirms, confirmed atomic.Int64
 
 	mu sync.Mutex
 	// gate, when set, holds every token request until it is closed, and confirmGate every ask
@@ -217,15 +218,16 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 		Replay:     replayer(st),
 		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
-		ScopeTokenCheck: func(ctx context.Context, token string) (bool, error) {
+		ScopeTokenCheck: func(ctx context.Context, token string, installationID int64) (bool, error) {
 			f.confirms.Add(1)
+			f.confirmed.Store(installationID)
 			f.mu.Lock()
 			gate := f.confirmGate
 			f.mu.Unlock()
 			if gate != nil {
 				<-gate
 			}
-			return app.TokenLive(ctx, token)
+			return app.TokenLive(ctx, token, installationID)
 		},
 	}
 	f.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, f.Policy)
@@ -691,13 +693,14 @@ func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
 // answers the broker's confirm 200, so nothing is dropped and the next release is served the same
 // token; a second refusal within ConfirmAgainAfter asks GitHub nothing. Once ConfirmAgainAfter has
 // passed, a confirm that gets no answer drops nothing either. Once it has passed again and GitHub
-// has ended the token, the next refusal asks GitHub again and drops it. The check counter counts
-// each of the three confirms, each a call to GitHub, by its result.
+// has ended the token, the next refusal asks GitHub again and drops it. Each confirm names the
+// installation the token was minted on. The check counter counts each of the three confirms, each a
+// call to GitHub, by its result.
 //
 // The named reverts: drop on GitHub's 401 without the confirm, and the token GitHub still honours
 // is dropped and minted again; confirm a token as soon as it is minted, and the first refusal asks
 // GitHub; trust a confirm forever, and the token GitHub ended later is never dropped; count no
-// confirm, and the counter serves no sample.
+// confirm, and the counter serves no sample; name no installation, and the confirm names 0.
 // If this test fails because it is brittle, delete it.
 func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 	t.Parallel()
@@ -718,8 +721,8 @@ func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 			t.Errorf("a refusal of a token GitHub honours dropped %v; want nothing", names)
 		}
 	}
-	if got := f.confirms.Load(); got != 1 {
-		t.Errorf("two refusals within a minute asked GitHub %d times; want once", got)
+	if got := f.confirms.Load(); got != 1 || f.confirmed.Load() != 42 {
+		t.Errorf("two refusals within a minute asked GitHub %d times, naming installation %d; want once, naming ada's 42", got, f.confirmed.Load())
 	}
 	if again := f.token(t, grantID, "GITHUB_READ"); again != token || f.mints() != 1 {
 		t.Errorf("the release after the refusal was served another token, or minted %d tokens; want the scope's one token", f.mints())

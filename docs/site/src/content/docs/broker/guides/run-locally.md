@@ -742,9 +742,12 @@ $ curl -s "$DEV_BROKER_METRICS_URL" | grep -v '^#'
 broker_policy_store_reads_total{read="describe"} 2
 broker_policy_store_reads_total{read="list"} 2
 broker_policy_store_reads_total{read="value"} 4
-broker_mint_attempts_total{type="github-app",outcome="ok",attempt="1"} 1
-broker_mint_attempts_total{type="github-app",outcome="ok",attempt="2"} 1
-broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="ok",attempt="1"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="ok",attempt="2"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="1"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="2"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="3"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="upstream",attempt="1"} 1
 broker_answers_total{outcome="refused",code="ACCOUNT_LACKS_POWER",caller_class="unauthenticated"} 1
 broker_answers_total{outcome="refused",code="SECRET_NAME_INVALID",caller_class="public"} 1
 broker_answers_total{outcome="served",code="HTTP_200",caller_class="public"} 2

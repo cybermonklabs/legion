@@ -37,6 +37,7 @@ go_test(
     name = "appauth_test",
     srcs = [
         "agent_secrets_stub_test.go",
+        "app_refusal_test.go",
         "appauth_test.go",
         "bundle_directory_test.go",
         "bundle_reach_test.go",

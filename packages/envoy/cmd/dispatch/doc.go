@@ -376,8 +376,15 @@
 // headers supplies no budget measurement.
 //
 // last_refusal_timestamp_seconds records only actual upstream refusals, by installation,
-// resource, source and class (primary or secondary), independent of the window slots. The
-// installation label is omitted when unknown, and an unknown resource is labelled unknown.
+// resource, source and class (primary or secondary), independent of the window slots, and
+// refusals_total counts them under the same labels from the process's start, served at 0 for
+// primary and secondary from a source's first observed answer, so its first refusal counts in
+// increase(). A refusal in a source's first answer, or before the first scrape, still opens its
+// series above 0, so a check that reads zero refusals also reads the github_quota_refusal lines
+// or last_refusal_timestamp_seconds, which no refusal-free source holds. The
+// installation label is omitted when unknown, and is app-<id> for a call signed with the App's
+// JSON Web Token, which no installation's budget pays for and no window slot holds; an unknown
+// resource is labelled unknown.
 // Each refusal also writes a github_quota_refusal record without request or response contents.
 // A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
 // envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.

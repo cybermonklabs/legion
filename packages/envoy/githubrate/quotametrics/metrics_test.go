@@ -20,9 +20,11 @@ func TestHandlerServesOnlyQuotaMetrics(t *testing.T) {
 		"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Limit": {"100"}, "X-Ratelimit-Used": {"82"},
 		"X-Ratelimit-Remaining": {"18"}, "X-Ratelimit-Reset": {"1100"},
 	}})
-	quota.ObserveResponse("", "/fixture", &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{
-		"X-Ratelimit-Resource": {"core"},
-	}})
+	for range 2 {
+		quota.ObserveResponse("", "/fixture", &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{
+			"X-Ratelimit-Resource": {"core"},
+		}})
+	}
 	server := httptest.NewServer(quotametrics.Handler(quota))
 	t.Cleanup(server.Close)
 	client := server.Client()
@@ -36,6 +38,7 @@ func TestHandlerServesOnlyQuotaMetrics(t *testing.T) {
 		"github_api_rate_limit_observed_timestamp_seconds":        false,
 		"github_api_rate_limit_latest_response_timestamp_seconds": false,
 		"github_api_rate_limit_last_refusal_timestamp_seconds":    false,
+		"github_api_rate_limit_refusals_total":                    false,
 		"github_api_rate_limit_window_overflow":                   false,
 	}
 	for _, row := range []struct {
@@ -98,7 +101,10 @@ func TestHandlerServesOnlyQuotaMetrics(t *testing.T) {
 			if _, ok := wantFamilies[name]; !ok {
 				t.Errorf("unexpected metric family %q", name)
 			}
-			if len(fields) == 4 && fields[0] == "#" && fields[1] == "TYPE" && fields[3] == "gauge" {
+			if len(fields) == 4 && fields[0] == "#" && fields[1] == "TYPE" {
+				if want := wantType(name); fields[3] != want {
+					t.Errorf("metric family %q is typed %s, want %s", name, fields[3], want)
+				}
 				if wantFamilies[name] {
 					t.Errorf("metric family %q is registered more than once", name)
 				}
@@ -114,15 +120,37 @@ func TestHandlerServesOnlyQuotaMetrics(t *testing.T) {
 			`github_api_rate_limit_latest_response_timestamp_seconds{installation="101",resource="core",source="response",window_slot="0"} 1000`,
 			`github_api_rate_limit_utilization_ratio{installation="101",resource="core",source="response",window_slot="0"} 0.82`,
 			`github_api_rate_limit_last_refusal_timestamp_seconds{resource="core",source="response",class="secondary"} 1000`,
+			`github_api_rate_limit_refusals_total{resource="core",source="response",class="secondary"} 2`,
+			`github_api_rate_limit_refusals_total{resource="core",source="response",class="primary"} 0`,
+			`github_api_rate_limit_refusals_total{installation="101",resource="core",source="response",class="primary"} 0`,
+			`github_api_rate_limit_refusals_total{installation="101",resource="core",source="response",class="secondary"} 0`,
 		} {
 			if !strings.Contains(body, sample+"\n") {
 				t.Errorf("scrape missing %s:\n%s", sample, body)
 			}
 		}
+		if served := strings.Count(body, `github_api_rate_limit_refusals_total{resource="core",source="response",class="secondary"} `); served != 1 {
+			t.Errorf("scrape serves the counted series %d times, want once:\n%s", served, body)
+		}
+		for _, absent := range []string{
+			`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101"`,
+			`github_api_rate_limit_last_refusal_timestamp_seconds{resource="core",source="response",class="primary"}`,
+		} {
+			if strings.Contains(body, absent) {
+				t.Errorf("scrape holds a refusal timestamp no refusal set, %s:\n%s", absent, body)
+			}
+		}
 	}
 	for name, declared := range wantFamilies {
 		if !declared {
-			t.Errorf("missing gauge declaration for %s", name)
+			t.Errorf("missing type declaration for %s", name)
 		}
 	}
+}
+
+func wantType(name string) string {
+	if strings.HasSuffix(name, "_total") {
+		return "counter"
+	}
+	return "gauge"
 }
