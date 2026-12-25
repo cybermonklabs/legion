@@ -1,7 +1,6 @@
 package pgmigrate
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -179,18 +178,7 @@ func names(parts []*pg_query.Node) pgx.Identifier {
 	return out
 }
 
-type rangeVar struct {
-	Catalogname string
-	Schemaname  string
-	Relname     string
-}
-
-func rangeVarOf(r *pg_query.RangeVar) rangeVar {
-	return rangeVar{Catalogname: r.GetCatalogname(), Schemaname: r.GetSchemaname(), Relname: r.GetRelname()}
-}
-
 type treeNames struct {
-	relations []rangeVar
 	setConfig bool
 }
 
@@ -206,11 +194,6 @@ func treeNamesOf(n *pg_query.Node) (treeNames, bool) {
 			unknown = true
 		}
 		switch node := msg.Interface().(type) {
-		case *pg_query.RangeVar:
-			relation := rangeVarOf(node)
-			if !slices.Contains(found.relations, relation) {
-				found.relations = append(found.relations, relation)
-			}
 		case *pg_query.FuncCall:
 			found.setConfig = found.setConfig || callsSetConfig(node.GetFuncname())
 		case *pg_query.CreateFunctionStmt:
@@ -224,9 +207,6 @@ func treeNamesOf(n *pg_query.Node) (treeNames, bool) {
 	if unknown {
 		return treeNames{}, false
 	}
-	slices.SortFunc(found.relations, func(a, b rangeVar) int {
-		return cmp.Or(strings.Compare(a.Catalogname, b.Catalogname), strings.Compare(a.Schemaname, b.Schemaname), strings.Compare(a.Relname, b.Relname))
-	})
 	return found, true
 }
 

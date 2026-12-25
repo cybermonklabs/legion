@@ -132,7 +132,7 @@ func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migrati
 	if err := c.readTarget(ctx, tg); err != nil {
 		t.Fatal(err)
 	}
-	j := judgement{Migration: m.Name, Statements: tg.Statements, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}}
+	j := judgement{Migration: m.Name, Statements: tg.Statements, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}, Catalog: tg.Catalog}
 	for _, name := range kept {
 		j.Kept[name] = true
 	}
@@ -143,13 +143,10 @@ func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migrati
 			t.Fatalf("a run of %s is on %s, which the schema does not hold", m.Name, r.relation)
 		}
 		options := runOptions{Kind: r.kind, Relation: relation, Holders: r.holders, Probes: r.kind != "discovery", Policy: r.policy, ReleaseAfter: r.releaseAfter}
-		var made runResult
 		if options.keepsHolders() {
 			options.RetryBudget = proofBudget(tg)
-			made = c.run(ctx, tg, options)
-		} else {
-			made = c.timedRun(ctx, tg, options)
 		}
+		made := c.timedRun(ctx, tg, options)
 		got.runs = append(got.runs, made)
 		j.Transactions = append(j.Transactions, made.Transactions...)
 		j.Probes = append(j.Probes, made.Probes...)
@@ -709,7 +706,16 @@ func runControl(t *testing.T, name string) judged {
 	rows := controlRows(questionMapOriginal.read(t), sendKeyOriginal.read(t), roleGrammarOriginal.read(t))
 	row := rows[slices.IndexFunc(rows, func(r controlRow) bool { return r.name == name })]
 	ctx := judgingContext(t)
-	shared := controlBase.of(t, func() fstest.MapFS { return controlBaseSet(t) })
+	var shared *sharedBase
+	switch row.name {
+	case "two_table_fill", "one_table_fill", "one_table_fill_with_foreign_keys",
+		"one_table_fill_changing_a_foreign_key", "trigger_writes_second", "new_and_existing",
+		"read_sleep_2", "trigger_sleep_1", "own_600_late_probe", "set_config_unknown",
+		"trigger_timeout_off", "two_table_row_locks", "held_while_waiting":
+		shared = fixtureBase.of(t, func() fstest.MapFS { return setOf(baseFiles) })
+	default:
+		shared = controlBase.of(t, func() fstest.MapFS { return controlBaseSet(t) })
+	}
 	c := checkerOn(t, shared.server, io.Discard)
 	c.runnerTimeout = cmp.Or(row.runnerTimeout, c.runnerTimeout)
 	template := c.server.nextName("r")
@@ -745,20 +751,14 @@ func TestTheControls(t *testing.T) {
 	t.Parallel()
 	for _, row := range controlRows("", "", "") {
 		if !slices.Contains(slices.Concat(atABound, exhausting), row.name) {
-			t.Run(row.name, func(t *testing.T) { runControl(t, row.name) })
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				runControl(t, row.name)
+			})
 		}
 	}
 }
 
-func TestTheControlsThatExhaustTheirAttempts(t *testing.T) {
-	t.Parallel()
-	for _, name := range exhausting {
-		t.Run(name, func(t *testing.T) { runControl(t, name) })
-	}
-}
-
-// The rows at the edge of a bound keep their verdicts beside as many retry proofs as a judging
-// target runs at once.
 func TestTheControlsAtABoundBesideTheProofs(t *testing.T) {
 	t.Parallel()
 	const table = "control_beside"
@@ -791,10 +791,15 @@ func TestTheControlsAtABoundBesideTheProofs(t *testing.T) {
 		}
 		return waiting, waiting >= len(proofs)
 	})
+	var measured sync.WaitGroup
 	for _, name := range atABound {
 		t.Run(name, func(t *testing.T) {
+			measured.Add(1)
+			done := sync.OnceFunc(measured.Done)
+			defer done()
 			t.Parallel()
 			got := runControl(t, name)
+			done()
 			beside.Wait()
 			for _, run := range got.runs {
 				spanning := 0
@@ -812,6 +817,13 @@ func TestTheControlsAtABoundBesideTheProofs(t *testing.T) {
 						spanning, run.Options.label(), run.Started.UTC().Format(runTime), run.Ended.UTC().Format(runTime), maxConcurrentProofs)
 				}
 			}
+		})
+	}
+	for _, name := range exhausting {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			measured.Wait()
+			runControl(t, name)
 		})
 	}
 }

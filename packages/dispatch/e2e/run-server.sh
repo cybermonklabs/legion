@@ -238,6 +238,7 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
 pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+roster_uncached="${DISPATCH_E2E_ROSTER_UNCACHED-1}"
 
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
@@ -376,7 +377,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
   DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
-  DISPATCH_TEST_ROSTER_UNCACHED=1 \
+  DISPATCH_TEST_ROSTER_UNCACHED="$roster_uncached" \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
   DISPATCH_WEB_DIST="$web_dist" \

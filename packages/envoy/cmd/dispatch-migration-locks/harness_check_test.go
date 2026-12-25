@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -36,9 +37,8 @@ type checker struct {
 	scratch          string
 	share, shares    int
 
-	mu     sync.Mutex
-	out    io.Writer
-	proofs chan struct{}
+	mu  sync.Mutex
+	out io.Writer
 }
 
 func (c *checker) say(format string, args ...any) {
@@ -56,18 +56,16 @@ func (c *checker) sayReport(r report) {
 }
 
 func (c *checker) timedRun(ctx context.Context, t *target, o runOptions) runResult {
+	waiting := time.Now()
 	timedRuns.Lock()
 	defer timedRuns.Unlock()
-	return c.run(ctx, t, o)
-}
-
-func (c *checker) proofSlots() chan struct{} {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.proofs == nil {
-		c.proofs = make(chan struct{}, maxConcurrentProofs)
+	waited := time.Since(waiting)
+	if c.runnerTimeout != pgmigrate.LockTimeout {
+		o.LockingTimeoutForTest = c.runnerTimeout
 	}
-	return c.proofs
+	result := c.run(ctx, t, o)
+	result.Stages = append(result.Stages, "timed-run queue "+waited.Round(time.Millisecond).String())
+	return result
 }
 
 const splitRemedy = "remedy: split the change, so that fewer migrations share this target's time"
@@ -111,22 +109,28 @@ func (c *checker) judgeChange(ctx context.Context, ch change) (passed bool, err 
 		return false, err
 	}
 	targets, unapplied, err := c.startingSchemas(ctx, base, ch, last)
-	if err != nil {
+	if err != nil && unapplied == "" {
 		return false, err
 	}
-	passed = true
-	var started []*judging
+	passed = err == nil
+	if err != nil {
+		c.say("starting-schema setup failed: %v", err)
+		c.say("first unrecorded migration in the setup batch: %s; this does not identify the failing SQL", unapplied)
+		err = nil
+	}
 	for _, t := range targets {
 		if t.Migration.Baseline != nil {
 			unjudged[t.Migration.Name] = false
-			continue
 		}
-		started = append(started, c.startJudging(ctx, t))
 	}
 	var finishing sync.WaitGroup
-	for _, g := range started {
-		c.runTables(ctx, g)
+	for _, t := range targets {
+		if t.Migration.Baseline != nil {
+			continue
+		}
+		g := c.startJudging(ctx, t)
 		finishing.Go(func() {
+			c.runTables(ctx, g)
 			result := g.finish()
 			if ctx.Err() != nil {
 				return
@@ -144,45 +148,128 @@ func (c *checker) judgeChange(ctx context.Context, ch change) (passed bool, err 
 
 func (c *checker) startingSchemas(ctx context.Context, base string, ch change, last int) (targets []*target, unapplied string, err error) {
 	started := time.Now()
+	var copies, prefixes, batches time.Duration
+	defer func() {
+		c.say("starting-schema stages: FILE_COPY %s; prefix files %s; setup children %s",
+			copies.Round(time.Millisecond), prefixes.Round(time.Millisecond), batches.Round(time.Millisecond))
+	}()
+	stageAt := time.Now()
 	progress := c.server.nextName("progress")
 	if err := c.server.create(ctx, progress, base); err != nil {
 		return nil, "", err
 	}
+	copies += time.Since(stageAt)
+	stageAt = time.Now()
 	set := maps.Clone(ch.Base)
+	progressSet, err := writeSet(c.scratch, "progress", set)
+	if err != nil {
+		return nil, "", err
+	}
+	prefixes += time.Since(stageAt)
+	pending := 0
 	for i, m := range ch.Added[:last+1] {
-		set["migrations/"+m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}
-		dir, err := writeSet(c.scratch, fmt.Sprintf("set-%d", i+1), set)
-		if err != nil {
-			return nil, "", err
+		if ctx.Err() != nil {
+			return targets, "", context.Cause(ctx)
 		}
-		if i%max(c.shares, 1) == c.share {
-			t := &target{Migration: m, Set: dir}
+		assigned := i%max(c.shares, 1) == c.share
+		if assigned || m.Baseline != nil {
+			stageAt = time.Now()
+			first, err := c.applySetupBatch(ctx, progress, progressSet, ch, pending, i)
+			batches += time.Since(stageAt)
+			if err != nil {
+				return targets, first, err
+			}
+			pending = i
+		}
+		file := "migrations/" + m.Name
+		stageAt = time.Now()
+		data := []byte(m.SQL)
+		set[file] = &fstest.MapFile{Data: data}
+		if err := os.WriteFile(filepath.Join(progressSet, filepath.FromSlash(file)), data, 0o644); err != nil {
+			return targets, "", err
+		}
+		prefixes += time.Since(stageAt)
+		if assigned && m.Baseline == nil {
+			stageAt = time.Now()
+			dir, err := writeSet(c.scratch, fmt.Sprintf("set-%d", i+1), set)
+			if err != nil {
+				return targets, "", err
+			}
+			prefixes += time.Since(stageAt)
+			t := &target{Migration: m, Set: dir, Template: c.server.nextName("start")}
+			stageAt = time.Now()
+			if err := c.server.create(ctx, t.Template, progress); err != nil {
+				return targets, "", err
+			}
+			copies += time.Since(stageAt)
 			targets = append(targets, t)
-			if m.Baseline == nil {
-				t.Template = c.server.nextName("start")
-				if err := c.server.create(ctx, t.Template, progress); err != nil {
-					return nil, "", err
-				}
-				if i == last {
-					break
-				}
+			if i == last {
+				break
 			}
 		}
-		applied, err := c.applyOnce(ctx, progress, dir, "progress "+m.Name)
-		if err != nil {
-			return nil, "", err
-		}
-		switch {
-		case applied.Exit != 0 && m.Baseline != nil:
-			return nil, "", fmt.Errorf("the added baseline %s was not recorded: %s", m.Name, applied.Error)
-		case applied.Exit != 0:
-			return targets, m.Name, nil
-		case m.Baseline != nil:
+		if m.Baseline != nil {
+			stageAt = time.Now()
+			if _, err := c.applySetupBatch(ctx, progress, progressSet, ch, i, i+1); err != nil {
+				return nil, "", fmt.Errorf("the added baseline %s was not recorded: %w", m.Name, err)
+			}
+			batches += time.Since(stageAt)
+			pending = i + 1
 			c.say("recorded %s, not judged: it is a baseline, and a database that records a version only records it", m.Name)
+			if assigned {
+				targets = append(targets, &target{Migration: m})
+			}
 		}
 	}
 	c.say("built the schemas that %d of the %d added migrations start from in %s", len(targets), len(ch.Added), time.Since(started).Round(time.Millisecond))
 	return targets, "", nil
+}
+
+func (c *checker) applySetupBatch(ctx context.Context, database, set string, ch change, from, to int) (string, error) {
+	if from == to {
+		return "", nil
+	}
+	run, err := c.applyOnce(ctx, database, set, "progress "+ch.Added[from].Name+" through "+ch.Added[to-1].Name)
+	if err != nil {
+		if run.Error != "" {
+			err = errors.Join(err, errors.New(run.Error))
+		}
+		return "", err
+	}
+	if run.Exit == 0 {
+		return "", nil
+	}
+	failure := errors.New(run.Error)
+	if !strings.HasPrefix(run.Error, "apply migration ") {
+		return "", failure
+	}
+	conn, err := c.server.connect(ctx, database)
+	if err != nil {
+		return "", failure
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	recorded, err := pgmigrate.ReadRecorded(ctx, conn, versionTable)
+	if err != nil || ctx.Err() != nil {
+		return "", failure
+	}
+	check := pgmigrate.CheckRecorded(slices.Concat(ch.BaseMigrations, ch.Added[:to]), recorded)
+	if !check.OK() || len(check.Backfills) != 0 || slices.ContainsFunc(recorded, func(row pgmigrate.Recorded) bool { return row.Applied == "" }) {
+		return "", failure
+	}
+	for _, name := range check.Pending {
+		if !slices.ContainsFunc(ch.Added[from:to], func(m pgmigrate.Migration) bool { return m.Name == name }) {
+			return "", failure
+		}
+	}
+	first := ""
+	for _, m := range ch.Added[from:to] {
+		committed := slices.ContainsFunc(recorded, func(row pgmigrate.Recorded) bool { return row.Version == m.Version })
+		if !committed && first == "" {
+			first = m.Name
+		} else if committed && first != "" {
+			return "", failure
+		}
+	}
+	return first, failure
 }
 
 func writeSet(scratch, name string, set fstest.MapFS) (string, error) {
@@ -310,10 +397,14 @@ func (c *checker) judgeMigration(ctx context.Context, t *target) migrationResult
 
 func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 	g := &judging{target: t, facts: judgement{Migration: t.Migration.Name, RunnerTimeout: c.runnerTimeout, List: c.list}}
-	if err := c.readTarget(ctx, t); err != nil {
+	reading := time.Now()
+	err := c.readTarget(ctx, t)
+	c.say("read target %s: statements and catalog in %s; error %v", t.Migration.Name, time.Since(reading).Round(time.Millisecond), err)
+	if err != nil {
 		return g.fail(err)
 	}
 	g.facts.Statements = t.Statements
+	g.facts.Catalog = t.Catalog
 	g.record(c.timedRun(ctx, t, runOptions{Kind: "discovery"}))
 	if len(g.facts.Failures) > 0 {
 		return g
@@ -327,6 +418,10 @@ func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 			c.say("already failed %s %s: %s %s: %s", t.Migration.Name, v.Rule, d.Relation, d.Mode, d.Detail)
 		}
 	}
+	if refusal := refusedBound(t); refusal != "" {
+		g.facts.Refusals = append(g.facts.Refusals, refusal)
+		return g
+	}
 	proof, note, err := c.proofOptions(t, g.result)
 	switch {
 	case err != nil:
@@ -337,18 +432,8 @@ func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 	if proof == nil {
 		return g
 	}
-	if refusal := refusedBound(t); refusal != "" {
-		g.facts.Refusals = append(g.facts.Refusals, refusal)
-		return g
-	}
-	slots := c.proofSlots()
 	g.proving.Go(func() {
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-			g.record(c.run(ctx, t, *proof))
-		case <-ctx.Done():
-		}
+		g.record(c.run(ctx, t, *proof))
 	})
 	return g
 }
@@ -378,6 +463,11 @@ func (c *checker) readTarget(ctx context.Context, t *target) error {
 			return fmt.Errorf("the concurrent-drop target %s is not an existing ordinary index in the template catalog", drop.Name)
 		}
 		t.Dropped = index
+	}
+	if t.Migration.NonTransactional && t.concurrentDrop().Name == "" {
+		if t.PreservedBuild, err = readPreservedBuild(ctx, conn, t.Migration.SQL); err != nil {
+			return err
+		}
 	}
 	t.VersionModes = map[string]bool{}
 	for _, s := range t.Statements {
@@ -412,8 +502,6 @@ func refusedBound(t *target) string {
 		for _, r := range s.Requests {
 			bound := fmt.Sprintf("a lock_timeout of %s", r.Timeout.Duration)
 			switch {
-			case r.Created:
-				continue
 			case !r.Timeout.Known:
 				bound = fmt.Sprintf("an unknown lock_timeout (%s)", r.Timeout.Reason)
 			case r.Timeout.Duration == 0:
@@ -423,6 +511,12 @@ func refusedBound(t *target) string {
 			}
 			return fmt.Sprintf("the statement %q requests %s on %s under %s, and the retry proof fits CI's limit for one test only under a known bound of %s or less; remedy: a lock_timeout of %[5]s or less, set in the migration before the statement",
 				firstLineOf(s.Text), modeName(r.Mode), r.Relation, bound, proofMaxBound)
+		}
+	}
+	for _, s := range t.Statements {
+		if s.Kind == "VariableSetStmt" && s.Timeout.Known && (s.Timeout.Duration == 0 || s.Timeout.Duration > proofMaxBound) {
+			return fmt.Sprintf("the statement %q sets a lock_timeout of %s, above the proof's limit of %s; remedy: a lock_timeout of %[3]s or less",
+				firstLineOf(s.Text), s.Timeout.Duration, proofMaxBound)
 		}
 	}
 	return ""
@@ -458,6 +552,10 @@ func (c *checker) proofOptions(t *target, result migrationResult) (*runOptions, 
 		drop := t.concurrentDrop()
 		if drop.Name != "" {
 			proof.ExpectPhase = phaseConcurrentDrop
+		}
+		if t.PreservedBuild != nil {
+			proof.Relation, proof.Holders = t.PreservedBuild.Table, []string{holdAccessExclusive}
+			return &proof, "", nil
 		}
 		if !drop.Absent {
 			proof.Holders = []string{holdRead, holdWrite}
@@ -599,7 +697,7 @@ const runTime = "2006-01-02T15:04:05.000000Z"
 
 func runLines(r runResult) []string {
 	timed := "timed run"
-	if r.Options.keepsHolders() {
+	if r.Options.ExpectRetries {
 		timed = "untimed run"
 	}
 	lines := []string{fmt.Sprintf("%s %s: from %s to %s", timed, r.Options.label(), r.Started.UTC().Format(runTime), r.Ended.UTC().Format(runTime))}
@@ -628,5 +726,8 @@ func runLines(r runResult) []string {
 		}
 	}
 	lines = append(lines, fmt.Sprintf("run %s: %d observations, %d transactions, %d probes", r.Options.label(), r.Polls, len(r.Transactions), len(r.Probes)))
+	if len(r.Stages) > 0 {
+		lines = append(lines, fmt.Sprintf("run %s: stages %s", r.Options.label(), strings.Join(r.Stages, "; ")))
+	}
 	return append(lines, r.Notes...)
 }

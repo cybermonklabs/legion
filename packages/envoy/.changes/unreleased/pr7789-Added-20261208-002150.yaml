@@ -5,6 +5,7 @@ body: >-
   The failure names the migration, table, lock, rule and remedy.
   Each migration also proves the runner's retries, its refusal at the end of its retry budget and a fresh process's completion; one that sets a `lock_timeout` above 10 s fails.
   The shared route analyzer reads the replay hook's request-key opt-out without exempting ordinary writes.
+  The browser proof retains complete request SQL and covers the stored roster read of a routed pinned issue.
 time: 2026-12-08T00:21:50.416764035Z
 custom:
     Issue: pr7789

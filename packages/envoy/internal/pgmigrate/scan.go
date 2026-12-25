@@ -17,6 +17,10 @@ func nonTransactionalHeader(sql string) bool {
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 func misplacedMarker(name, sql string, header int) error {
+	if at := strings.LastIndex(sql, directivePrefix); at < 0 ||
+		lineOf(sql, at) <= header && !strings.Contains(sql, nonTransactionalMarker) {
+		return nil
+	}
 	return scanSQL(sql, func(token sqlToken) error {
 		if token.kind != sqlComment {
 			return nil
