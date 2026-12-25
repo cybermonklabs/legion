@@ -1917,7 +1917,7 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
         eval_time: 0s
         exp_samples:
           - labels: '{partition="0"}'
@@ -1960,7 +1960,7 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
         eval_time: 10m
         exp_samples:
           - labels: '{partition="0"}'
@@ -1982,7 +1982,7 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
         eval_time: 10m
         exp_samples:
           - labels: '{partition="0"}'
@@ -2023,12 +2023,12 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
         eval_time: 18h10m
         exp_samples:
           - labels: '{partition="0"}'
             value: 172800
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
         eval_time: 18h10m30s
         exp_samples:
           - labels: '{partition="0"}'
@@ -10133,7 +10133,7 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 1x339'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
         eval_time: 11m
         exp_samples:
           - labels: '{partition="0"}'
@@ -10217,7 +10217,7 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
         eval_time: 0s
         exp_samples:
           - labels: '{partition="0"}'
@@ -10260,7 +10260,7 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
         eval_time: 10m
         exp_samples:
           - labels: '{partition="0"}'
@@ -10282,7 +10282,7 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
         eval_time: 10m
         exp_samples:
           - labels: '{partition="0"}'
@@ -10323,12 +10323,12 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
         eval_time: 18h10m
         exp_samples:
           - labels: '{partition="0"}'
             value: 172800
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
         eval_time: 18h10m30s
         exp_samples:
           - labels: '{partition="0"}'
@@ -12543,7 +12543,7 @@ tests:
       - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 1x339'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
         eval_time: 11m
         exp_samples:
           - labels: '{partition="0"}'

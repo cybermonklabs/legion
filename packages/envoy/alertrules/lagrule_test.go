@@ -44,7 +44,7 @@ var replicas = map[string]string{
 // gave plus the time since it, the higher where two reports are as new.
 func newestLag(series string) string {
 	newest := fmt.Sprintf("max_over_time(timestamp(%s)[24h55m:1m])", series)
-	return fmt.Sprintf("max by (partition) (last_over_time(%s[24h55m]) + time() - %s and (%s == on (partition) group_left max by (partition) (%s)))", series, newest, newest, newest)
+	return fmt.Sprintf("max by (partition) (last_over_time(%s[24h55m]) + time() - (%s == on (partition) group_left max by (partition) (%s)))", series, newest, newest)
 }
 
 // report is one replica's series of one partition, or its partition count where partition is
