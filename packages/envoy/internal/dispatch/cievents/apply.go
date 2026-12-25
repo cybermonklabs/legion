@@ -289,10 +289,22 @@ func payloadKind(payload string) string {
 // and applies nothing where that activation is no longer the lane's latest control (CheckLane),
 // since a suspension or a later activation followed it. Any other error is the whole batch's, which
 // the caller hands back: its transaction has to be rolled back.
+//
+// Before any row it takes the hold lock of every head its messages name (Handler.Head), sorted by
+// repository and commit (lockHeads), and only then each kind's Lock and each message's apply, so
+// every transaction that writes a head's CI rows or holds, a batch, a retry (ApplyAlone), a replay
+// (Replayer.Batch) and HoldHead, takes its heads' locks in one order and before any row lock.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
+	msgs := make([]Message, 0, len(batch))
 	for i, raw := range batch {
 		messages[i] = decodeRaw(raw)
+		if messages[i].err == nil {
+			msgs = append(msgs, messages[i].msg)
+		}
+	}
+	if err := lockHeads(ctx, tx, registry, msgs); err != nil {
+		return nil, err
 	}
 	if err := lockBatch(ctx, tx, registry, messages); err != nil {
 		return nil, err

@@ -13,12 +13,12 @@ import (
 
 // Two batches that replace statuses made before the activation at heads A and B, each a context
 // of its own, in opposite orders, in two transactions at once, never deadlock on the heads' hold
-// locks: the status handler's Lock takes the batch's head locks in one order, sorted by repository
-// and commit, before either batch's first savepoint. Each batch's handler waits after its first
+// locks: ApplyBatch takes the batch's head locks in one order, sorted by repository and commit,
+// before any row and either batch's first savepoint. Each batch's handler waits after its first
 // message until the other batch has applied its own first message, or three seconds, so without
 // the sorted locks each transaction holds one head's lock, taken as it holds the head after the
-// replaced status, and waits for the other's: the control, with the Lock left out, ends one of
-// them with Postgres's deadlock (SQLSTATE 40P01).
+// replaced status, and waits for the other's: the control, each message applied without the
+// batch's head locks and Lock step, ends one of them with Postgres's deadlock (SQLSTATE 40P01).
 //
 // Mutant (fails): a head's lock taken first as a replacement holds the head, in the batch's order
 // (the first case deadlocks).
@@ -27,7 +27,7 @@ func TestTwoBatchesReplacingStatusesAtTwoHeadsInOppositeOrdersNeverDeadlock(t *t
 	for _, tc := range []struct {
 		name string
 		lock bool
-	}{{"with the batch lock", true}, {"without it, the control", false}} {
+	}{{"with the batch's head locks", true}, {"without them, the control", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := testPool(t)
@@ -45,9 +45,6 @@ func TestTwoBatchesReplacingStatusesAtTwoHeadsInOppositeOrdersNeverDeadlock(t *t
 			var arrivals atomic.Int32
 			both := make(chan struct{})
 			handler := StatusHandler()
-			if !tc.lock {
-				handler.Lock = nil
-			}
 			apply := handler.Apply
 			handler.Apply = func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 				applied, err := apply(ctx, tx, msg)
@@ -63,6 +60,18 @@ func TestTwoBatchesReplacingStatusesAtTwoHeadsInOppositeOrdersNeverDeadlock(t *t
 				return applied, err
 			}
 			registry := NewRegistry(handler)
+			applyBatch := func(tx pgx.Tx, batch []Raw) error {
+				if tc.lock {
+					_, err := ApplyBatch(ctx, tx, registry, batch)
+					return err
+				}
+				for _, raw := range batch {
+					if _, err := applyOne(ctx, tx, registry, decodeRaw(raw), false); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 
 			errs := make(chan error, 2)
 			run := func(batch []Raw) {
@@ -71,7 +80,7 @@ func TestTwoBatchesReplacingStatusesAtTwoHeadsInOppositeOrdersNeverDeadlock(t *t
 					errs <- err
 					return
 				}
-				if _, err = ApplyBatch(ctx, tx, registry, batch); err == nil {
+				if err = applyBatch(tx, batch); err == nil {
 					err = tx.Commit(ctx)
 				}
 				_ = tx.Rollback(ctx)
@@ -99,10 +108,10 @@ func TestTwoBatchesReplacingStatusesAtTwoHeadsInOppositeOrdersNeverDeadlock(t *t
 				t.Fatalf("the batches failed: %v", others)
 			}
 			if tc.lock && len(deadlocks) > 0 {
-				t.Errorf("with the batch lock the two batches deadlocked: %v", deadlocks)
+				t.Errorf("with the batch's head locks the two batches deadlocked: %v", deadlocks)
 			}
 			if !tc.lock && len(deadlocks) != 1 {
-				t.Errorf("without the batch lock %d of the two batches deadlocked, want 1: the control shows nothing", len(deadlocks))
+				t.Errorf("without the batch's head locks %d of the two batches deadlocked, want 1: the control shows nothing", len(deadlocks))
 			}
 		})
 	}

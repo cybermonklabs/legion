@@ -41,11 +41,6 @@ func init() { Register(StatusHandler()) }
 //   - Every message of the context writes its facts: first_stored_at on insert, last_message_at
 //     (which D5's rule for a status older than a lane gap reads), a delivery's last delivery time,
 //     and an answer's read time, status and phase.
-//
-// Its Lock takes, before the batch's status rows, the hold lock of each head the batch's statuses
-// name (HoldHead), sorted by repository and commit, so a batch that holds two heads after replaced
-// statuses takes their locks in the one order every batch takes them, and two batches never
-// deadlock on them.
 func StatusHandler() Handler {
 	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses,
 		Head: statusHead}
@@ -58,42 +53,20 @@ func statusHead(msg Message) (string, string, bool) {
 
 type statusKey struct{ repo, sha, context string }
 
-func statusKeysOf(msgs []Message) []statusKey {
+func lockStatuses(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	keys := make([]statusKey, 0, len(msgs))
 	for _, msg := range msgs {
-		if msg.Kind != contracts.GithubStatusKind {
-			continue
-		}
 		if in, err := incomingStatusOf(msg); err == nil {
 			keys = append(keys, statusKey{strings.ToLower(in.repo), in.sha, in.context})
 		}
 	}
-	slices.SortFunc(keys, func(a, b statusKey) int {
-		return strings.Compare(a.repo+"\x00"+a.sha+"\x00"+a.context, b.repo+"\x00"+b.sha+"\x00"+b.context)
-	})
-	return slices.Compact(keys)
-}
-
-func lockStatusHeads(ctx context.Context, tx pgx.Tx, keys []statusKey) error {
-	for i, key := range keys {
-		if i > 0 && keys[i-1].repo == key.repo && keys[i-1].sha == key.sha {
-			continue
-		}
-		if err := lockHeadHoldsOf(ctx, tx, key.repo, key.sha); err != nil {
-			return fmt.Errorf("cievents: lock the holds of %s@%s: %w", key.repo, key.sha, err)
-		}
-	}
-	return nil
-}
-
-func lockStatuses(ctx context.Context, tx pgx.Tx, msgs []Message) error {
-	keys := statusKeysOf(msgs)
 	if len(keys) == 0 {
 		return nil
 	}
-	if err := lockStatusHeads(ctx, tx, keys); err != nil {
-		return err
-	}
+	slices.SortFunc(keys, func(a, b statusKey) int {
+		return strings.Compare(a.repo+"\x00"+a.sha+"\x00"+a.context, b.repo+"\x00"+b.sha+"\x00"+b.context)
+	})
+	keys = slices.Compact(keys)
 	repos, shas, contexts := make([]string, len(keys)), make([]string, len(keys)), make([]string, len(keys))
 	for i, key := range keys {
 		repos[i], shas[i], contexts[i] = key.repo, key.sha, key.context

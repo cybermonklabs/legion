@@ -313,10 +313,11 @@ type parkedRow struct {
 }
 
 // Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, and marks owed in
-// it the check states of the issues at each head the rows changed (MarkOwed). Before the first row
-// it takes the hold lock of each head its status rows name, sorted as the status handler's Lock
-// takes them, so it never deadlocks with a batch of the intake. An error other than a row's own
-// (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch back,
+// it the check states of the issues at each head the rows changed (MarkOwed). Once it has claimed
+// its parked rows, which only a replay locks and every other replay skips, and before any row of
+// the CI record, it takes the hold lock of each head its rows name, sorted as ApplyBatch takes them
+// (lockHeads), so it never deadlocks with a batch, a retry or a hold. An error other than a row's
+// own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch back,
 // leaving every row as it was.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (ReplayOutcome, error) {
 	outcome := ReplayOutcome{Applied: map[string]int{}}
@@ -340,7 +341,7 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 			msgs = append(msgs, msg)
 		}
 	}
-	if err := lockStatusHeads(ctx, tx, statusKeysOf(msgs)); err != nil {
+	if err := lockHeads(ctx, tx, r.registry, msgs); err != nil {
 		return outcome, err
 	}
 	var applied []Applied

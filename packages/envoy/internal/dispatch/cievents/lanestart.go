@@ -259,10 +259,10 @@ type HeadHold struct {
 // HoldHead reads the lane's latest control in its own transaction: where it is not the activation,
 // it writes nothing and answers ErrLaneChanged, so no hold names an activation that a later one does
 // not read. It then takes the head's hold lock, a transaction advisory lock keyed by the repository
-// and the commit, before it writes either hold table, as the intake does before its hold of a head
-// whose status a newer one replaced, so the two writers take the head's rows in one order and wait
-// for each other rather than deadlock. A hold it adds or ends changes what the head reads with no
-// fact of the head, so the same transaction advances the head's evidence generation
+// and the commit, before it writes any row, as the intake takes the locks of every head of a batch,
+// a retry or a replay before any row of its own (ApplyBatch), so each waits for the other on the
+// head's lock rather than deadlock on its rows. A hold it adds or ends changes what the head reads
+// with no fact of the head, so the same transaction advances the head's evidence generation
 // (ci_head_evidence), leaving no merge window view of it current, and marks owed the check states
 // of the issues that hold it open (check_states_owe_commit).
 func HoldHead(ctx context.Context, pool *store.Pool, hold HeadHold) error {
