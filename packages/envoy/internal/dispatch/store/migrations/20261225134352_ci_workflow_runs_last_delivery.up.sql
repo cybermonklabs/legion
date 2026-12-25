@@ -1,15 +1,16 @@
 -- pgmigrate:non-transactional
 -- 20261225134352_ci_workflow_runs_last_delivery.up.sql — the index the CI-results missing-run check
--- reads Dispatch's newest CI delivery through.
+-- reads Dispatch's newest CI delivery of each repository through.
 --
--- Each pass of the delivery reconcile asks whether the event store is behind Dispatch: whether
--- Dispatch received a GitHub delivery of a workflow run more than an hour after the store's newest
--- write of the CI stream (delivery.CIResultsMissingRunWait). It reads max(last_delivery_at) of
--- ci_workflow_runs, the publish time of the newest GitHub delivery of any run the CI record holds,
--- which every CI delivery moves whether the record is fed from the CI copies or from the
--- notification lane, and which a repair or backfill answer does not move. Without this index that
--- read is a scan of ci_workflow_runs, which holds every run of every repository the App sees; with
--- it, one read of the index's last entry.
+-- Each pass of the delivery reconcile asks, for each repository a project defaults to, whether the
+-- event store is behind Dispatch for that repository: whether Dispatch received a GitHub delivery of
+-- one of its workflow runs more than an hour after the store's newest write of the repository's CI
+-- events (delivery.CIResultsMissingRunWait). It reads max(last_delivery_at) of ci_workflow_runs
+-- where lower(repo) is the repository: the publish time of the newest GitHub delivery of any of its
+-- runs the CI record holds, which every CI delivery moves whether the record is fed from the CI
+-- copies or from the notification lane, and which a repair or backfill answer does not move.
+-- Without this index that read is a scan of ci_workflow_runs, which holds every run of every
+-- repository the App sees; with it, one read of the repository's last entry.
 --
 -- It is partial on last_delivery_at is not null: a stub row, and a row only a repair answer wrote,
 -- holds none, and the read asks for none.
@@ -18,4 +19,4 @@
 -- concurrent build leaves an INVALID index of this name, which the runner drops with DROP INDEX
 -- CONCURRENTLY and builds again on the next attempt.
 create index concurrently if not exists ci_workflow_runs_last_delivery
-    on ci_workflow_runs (last_delivery_at) where last_delivery_at is not null;
+    on ci_workflow_runs (lower(repo), last_delivery_at) where last_delivery_at is not null;

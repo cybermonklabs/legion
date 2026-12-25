@@ -15,11 +15,15 @@ import (
 // whose GitHub time (updated_at, else run_started_at) is at or after the read's since and whose run
 // id is above its bound, from events.ci_runs, and from each completed workflow_run marker of
 // events.ci_markers that a left join by its delivery to events.github_deliveries names; an attempt
-// that both name is two rows. Unresolved is each repository with such a marker received at or after
-// since that events.github_deliveries does not hold, so the store cannot say whose run it completed.
-// NewestWrittenAt is the newest write of a message of the CI stream (ENVOY_CI_EVENTS) in events.bus
-// in the last day, the zero time for none: the store holds every run whose events reached it before
-// then.
+// that both name is two rows. Runs also holds each attempt only events.ci_jobs holds: its jobs, at
+// least one of them at or after since, and no row of events.ci_runs of the attempt and no
+// workflow_run marker of the run, so the store cannot say its workflow. Unresolved is each
+// repository with such a marker received at or after since that events.github_deliveries does not
+// hold, so the store cannot say whose run it completed. NewestWrittenAt is the newest write of a row
+// of the repositories' CI events (events.ci_runs and events.ci_jobs above the bound, and
+// events.ci_markers) at or after since, the zero time for none: the store holds every run of them
+// whose events reached it before then, and none is coverage of the repositories no stored run
+// shows.
 type CIResultsRuns struct {
 	NewestWrittenAt time.Time
 	Runs            []CIResultsRun
@@ -31,7 +35,9 @@ type CIResultsRuns struct {
 // branch, whether GitHub sent its completed workflow_run (an action of events.ci_runs, or a
 // marker's), its run_started_at and updated_at (the zero time where GitHub sent none), and how many
 // of its jobs events.ci_jobs holds, how many of those completed, and the newest completed_at of
-// them (the zero time where none has one).
+// them (the zero time where none has one). An attempt only events.ci_jobs holds has no path, event
+// or head branch, is not completed, and takes its run_started_at and updated_at from its jobs: the
+// earliest started_at (else created_at) and the newest completed_at, started_at or created_at.
 type CIResultsRun struct {
 	Repository      string
 	RunID           int64
@@ -52,9 +58,10 @@ type CIResultsRun struct {
 // the read login, each read by the sort key of its table: the attempts of events.ci_runs, once, by
 // repository and run id above afterRunID, so the read does not grow with the store's history; the
 // jobs of those attempts' runs in events.ci_jobs, by repository and run id, ciJobsRunsPerRead runs a
-// read; the completed workflow_run markers of events.ci_markers with a left join to
-// events.github_deliveries; and the newest write of the CI stream in events.bus. afterRunID 0 reads
-// every attempt the store holds. No repository is no read.
+// read; the attempts of events.ci_jobs above afterRunID that events.ci_runs and events.ci_markers
+// name no run of; the completed workflow_run markers of events.ci_markers with a left join to
+// events.github_deliveries; and the newest write of the repositories' rows of the three CI tables.
+// afterRunID 0 reads every attempt the store holds. No repository is no read.
 func (r *Reader) CIResultsRuns(ctx context.Context, repositories []string, since time.Time, afterRunID int64) (CIResultsRuns, error) {
 	if len(repositories) == 0 {
 		return CIResultsRuns{}, nil
@@ -148,12 +155,38 @@ func (r *Reader) CIResultsRuns(ctx context.Context, repositories []string, since
 	if err != nil {
 		return CIResultsRuns{}, err
 	}
+	type jobOnlyRow struct {
+		Repository      string     `json:"repository"`
+		RunID           int64      `json:"run_id"`
+		Attempt         int64      `json:"run_attempt"`
+		Jobs            int64      `json:"jobs"`
+		JobsCompleted   int64      `json:"jobs_completed"`
+		JobsCompletedAt storedTime `json:"jobs_completed_at"`
+		FirstAt         storedTime `json:"first_at"`
+		LastAt          storedTime `json:"last_at"`
+	}
+	jobOnly, err := query[jobOnlyRow](ctx, r, "events.ci_jobs",
+		"SELECT repository, run_id, run_attempt, count() AS jobs, countIf(action = 'completed') AS jobs_completed, max(completed_at) AS jobs_completed_at,\n"+
+			"    min(coalesce(started_at, created_at)) AS first_at, max(coalesce(completed_at, started_at, created_at, received_at)) AS last_at\n"+
+			"FROM events.ci_jobs FINAL\n"+
+			"WHERE repository IN "+in+" AND run_id > "+after+"\n"+
+			"    AND (repository, run_id, run_attempt) NOT IN (SELECT repository, run_id, run_attempt FROM events.ci_runs WHERE repository IN "+in+" AND run_id > "+after+")\n"+
+			"    AND (repository, run_id) NOT IN (SELECT repository, object_id FROM events.ci_markers WHERE repository IN "+in+" AND event = 'workflow_run')\n"+
+			"GROUP BY repository, run_id, run_attempt\n"+
+			"HAVING last_at >= "+from+"\n"+
+			"ORDER BY repository, run_id, run_attempt")
+	if err != nil {
+		return CIResultsRuns{}, err
+	}
 	type freshRow struct {
 		Newest storedTime `json:"newest"`
 	}
-	fresh, err := query[freshRow](ctx, r, "events.bus",
-		"SELECT if(count() = 0, NULL, max(written_at)) AS newest FROM events.bus\n"+
-			"WHERE stream = 'ENVOY_CI_EVENTS' AND written_at >= now64(3, 'UTC') - INTERVAL 1 DAY")
+	fresh, err := query[freshRow](ctx, r, "the newest write of events.ci_runs, events.ci_jobs and events.ci_markers",
+		"SELECT if(count() = 0, NULL, max(written_at)) AS newest FROM (\n"+
+			"    SELECT written_at FROM events.ci_runs WHERE repository IN "+in+" AND run_id > "+after+" AND written_at >= "+from+"\n"+
+			"    UNION ALL SELECT written_at FROM events.ci_jobs WHERE repository IN "+in+" AND run_id > "+after+" AND written_at >= "+from+"\n"+
+			"    UNION ALL SELECT written_at FROM events.ci_markers WHERE repository IN "+in+" AND written_at >= "+from+"\n"+
+			")")
 	if err != nil {
 		return CIResultsRuns{}, err
 	}
@@ -167,6 +200,13 @@ func (r *Reader) CIResultsRuns(ctx context.Context, repositories []string, since
 			Repository: row.Repository, RunID: row.RunID, Attempt: row.Attempt, Path: row.Path, Event: row.Event, HeadBranch: row.HeadBranch,
 			Completed: row.Completed != 0, RunStartedAt: row.RunStartedAt.value(), UpdatedAt: row.UpdatedAt.value(),
 			Jobs: counted.Jobs, JobsCompleted: counted.JobsCompleted, JobsCompletedAt: counted.JobsCompletedAt.value(),
+		})
+	}
+	for _, row := range jobOnly {
+		answer.Runs = append(answer.Runs, CIResultsRun{
+			Repository: row.Repository, RunID: row.RunID, Attempt: row.Attempt,
+			RunStartedAt: row.FirstAt.value(), UpdatedAt: row.LastAt.value(),
+			Jobs: row.Jobs, JobsCompleted: row.JobsCompleted, JobsCompletedAt: row.JobsCompletedAt.value(),
 		})
 	}
 	unresolved := map[string]bool{}
