@@ -296,7 +296,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	yaml := func(body string, environ map[string]string) (config.Config, string) {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "legion.yaml")
-		header := "project: DEMO\nstate_dir: /var/lib/legion\nprojects:\n  DEMO: {}\ngates:\n  design: root-issues\nnats_urls: [nats://127.0.0.1:4222]\n"
+		header := "project: DEMO\nstate_dir: /var/lib/legion\nprojects:\n  DEMO: {}\nnats_urls: [nats://127.0.0.1:4222]\n"
 		if err := os.WriteFile(path, []byte(header+body), 0o600); err != nil {
 			t.Fatal(err)
 		}

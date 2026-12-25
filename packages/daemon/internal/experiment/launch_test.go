@@ -179,8 +179,6 @@ projects:
     experiments:
       baseline: {mode: on, unit: issue, starts_at: 2026-09-22T12:00:00Z, on_variant: shipped, variants: [{name: shipped, instructions: /etc/baseline.md}]}
       prompt-trial: {%s, unit: issue, starts_at: 2026-09-22T12:00:00Z, variants: [{name: treatment, instructions: /etc/trial.md}, {name: control}]}
-gates:
-  design: root-issues
 github_apps:
   implement: {app_id: "1", private_key: implement-test-key}
   review: {app_id: "2", private_key: review-test-key}
