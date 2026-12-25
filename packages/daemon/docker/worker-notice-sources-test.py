@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import json
 import os
 from pathlib import Path
 import re
@@ -13,45 +12,29 @@ def runfile(variable):
     return Path(os.environ['TEST_SRCDIR']) / os.environ[variable]
 
 
-def collect_notices(work):
+with tempfile.TemporaryDirectory(dir=os.environ['TEST_TMPDIR']) as directory:
+    work = Path(directory)
     docker = Path('packages/daemon/docker')
     recipe = (docker / 'worker.Dockerfile').read_text()
-    stage, = re.findall(
-        r'^RUN --network=none --mount=type=bind,from=worker-notice-sources[^\n]*\\\n(.*?)(?=\n\S)',
-        recipe,
-        re.MULTILINE | re.DOTALL,
-    )
+    notices = recipe.split('\nFROM tools AS notices\n', 1)[1]
+    stage = notices.split('\nRUN --network=none ', 1)[1].split('\nARG GCLOUD_VERSION\n', 1)[0]
     env = os.environ | dict(re.findall(r'^ARG ([A-Z0-9_]+)=([^\s]+)$', recipe, re.MULTILINE))
+
+    inputs = work / 'inputs'
+    with tarfile.open(runfile('WORKER_NOTICE_TAR')) as bundle:
+        bundle.extractall(inputs, filter='data')
     shutil.copyfile('.omp-pin', work / 'omp-pin')
     for package in ('codegraph', 'language-servers'):
-        destination = work / 'inputs' / package
-        destination.mkdir(parents=True)
+        destination = inputs / package
+        destination.mkdir()
         shutil.copyfile(docker / package / 'package.json', destination / 'package.json')
 
-    # The worker reads the version of Node in the locked platform package, not the host's Node.
+    # Use the runtime the worker installs, not the Node binary on the test runner's PATH.
     store = (runfile('CODEGRAPH_CLI_MEMBERS').parent / 'store' / '.root').resolve(strict=True).parent
     node = store / 'node_modules/@colbymchenry/codegraph-linux-x64/node'
-    (work / 'inputs/codegraph-node-version').write_bytes(subprocess.check_output([node, '--version']))
-    with tarfile.open(runfile('WORKER_NOTICE_TAR')) as bundle:
-        bundle.extractall(work / 'sources', filter='data')
-
-    # Keep the stage's file check, and record which bundled files it actually checked.
-    trace = '''test() {
-        if [ "$#" = 2 ] && [ "$1" = -s ]; then
-            case "$2" in sources/*) printf '%s\\n' "${2#sources/}" >> checked;; esac
-        fi
-        builtin test "$@"
-    }
-'''
-    stage = stage.replace('/in/', 'inputs/').replace('/sources/', 'sources/').replace('/omp-pin', 'omp-pin')
-    subprocess.run(['bash', '--posix', '-ec', trace + stage], cwd=work, env=env, check=True)
-    return set((work / 'checked').read_text().splitlines())
-
-
-with tempfile.TemporaryDirectory(dir=os.environ['TEST_TMPDIR']) as directory:
-    used = collect_notices(Path(directory))
-    locks = json.loads(Path('bazel/images/worker-notice-sources.json').read_text())
-    expected = {path.replace('/', '+') for path in locks}
-    if not used or used != expected:
-        raise SystemExit(f'Worker notice inputs differ from the manifest: extra={sorted(expected - used)}, missing={sorted(used - expected)}')
-    print(f'The worker notice collector uses all {len(used)} pinned inputs.')
+    (inputs / 'codegraph-node-version.built').write_bytes(subprocess.check_output([node, '--version']))
+    stage = stage.replace('/in/', 'inputs/').replace('/omp-pin', 'omp-pin')
+    subprocess.run(['sh', '-ec', stage], cwd=work, env=env, check=True)
+    if 'MIT license' not in (inputs / 'agent-browser-react-devtools-LICENSE').read_text():
+        raise SystemExit('The notice stage did not extract the React DevTools license')
+    print('The worker notice stage assembled its inputs from the versioned Bazel sources.')

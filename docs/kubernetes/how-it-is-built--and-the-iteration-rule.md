@@ -3,7 +3,7 @@
 Production builds run in `release.yaml` on pushes to `main`.
 The build exports an image archive without registry credentials.
 Both worker build workflows stage third-party notice sources from Bazel's repository cache.
-When you update a bundled tool, update its notice paths and SHA-256 digests in `bazel/images/worker-notice-sources.json`.
+When a bundled tool changes its notice bytes, update the source digest in `bazel/images/worker_notice_sources.bzl`.
 The protected job in `worker-image.yaml` publishes the npm packages and then publishes and attests the worker digest.
 It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
 

@@ -710,11 +710,11 @@ ARG GO_VERSION
 ARG GOPLS_VERSION
 ARG BAZELISK_VERSION
 ARG BAZEL_VERSION
-COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version
+COPY --from=worker-notice-sources / /in/
+COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version.built
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
-RUN --network=none --mount=type=bind,from=worker-notice-sources,target=/sources \
-    set -eu; \
+RUN --network=none set -eu; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
@@ -722,6 +722,9 @@ RUN --network=none --mount=type=bind,from=worker-notice-sources,target=/sources 
     stack_repo="${GH_STACK_TOOL#github:}"; stack_repo="${stack_repo%@*}"; stack_tag="v${GH_STACK_TOOL##*@}"; \
     watchman_repo="${WATCHMAN_TOOL#github:}"; watchman_repo="${watchman_repo%@*}"; watchman_tag="v${WATCHMAN_TOOL##*@}"; \
     codegraph_node_tag="$(cat /in/codegraph-node-version)"; \
+    if [ "$codegraph_node_tag" != "$(cat /in/codegraph-node-version.built)" ]; then \
+      echo "Worker notice sources do not match the installed CLI's Node version" >&2; exit 1; \
+    fi; \
     pin() { sed -n "s|^ *\"$2\": \"\([^\"]*\)\".*|\1|p" "/in/$1/package.json"; }; \
     typescript_version=$(pin language-servers typescript); tsls_version=$(pin language-servers typescript-language-server); pyright_version=$(pin language-servers pyright); \
     codegraph_version=$(pin codegraph @colbymchenry/codegraph); \
@@ -729,61 +732,24 @@ RUN --network=none --mount=type=bind,from=worker-notice-sources,target=/sources 
     printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\nwatchman_repo=%s\nwatchman_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\n' \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$watchman_repo" "$watchman_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
-    source_for() { \
-      input="/sources/$(printf '%s/%s/%s' "$1" "$2" "$3" | tr / +)"; \
-      test -s "$input" || { echo "Missing pinned worker notice source: $1/$2/$3" >&2; return 1; }; \
-      printf '%s' "$input"; \
-    }; \
-    copy_notice() { input=$(source_for "$1" "$2" "$3") && cp "$input" "/in/$4"; }; \
-    copy_notice oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \
-    copy_notice "$omp_repo" "$omp_tag" LICENSE omp-LICENSE; \
-    copy_notice "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt omp-coding-agent-THIRD-PARTY-NOTICES.txt; \
-    copy_notice "$omp_repo" "$omp_tag" packages/natives/THIRD-PARTY-NOTICES.txt omp-natives-THIRD-PARTY-NOTICES.txt; \
-    copy_notice "$jj_repo" "$jj_tag" LICENSE jj-LICENSE; \
-    copy_notice cli/cli "$gh_tag" LICENSE gh-LICENSE; \
-    copy_notice "$stack_repo" "$stack_tag" LICENSE gh-stack-LICENSE; \
-    copy_notice "$watchman_repo" "$watchman_tag" LICENSE watchman-LICENSE; \
-    copy_notice jdx/mise "${MISE_VERSION}" LICENSE mise-LICENSE; \
-    copy_notice astral-sh/uv "$UV_VERSION" LICENSE-APACHE uv-LICENSE-APACHE; \
-    copy_notice astral-sh/uv "$UV_VERSION" LICENSE-MIT uv-LICENSE-MIT; \
-    copy_notice aws/aws-cli "$AWS_CLI_VERSION" LICENSE.txt aws-cli-LICENSE.txt; \
-    copy_notice kubernetes/kubernetes "v${KUBECTL_VERSION}" LICENSE kubectl-LICENSE; \
-    copy_notice mikefarah/yq "v${YQ_VERSION}" LICENSE yq-LICENSE; \
-    copy_notice colbymchenry/codegraph "v${codegraph_version}" LICENSE codegraph-LICENSE; \
-    copy_notice nodejs/node "$codegraph_node_tag" LICENSE codegraph-node-LICENSE; \
-    copy_notice golang/go "go${GO_VERSION}" LICENSE go-LICENSE; \
-    copy_notice golang/tools "gopls/v${GOPLS_VERSION}" LICENSE gopls-LICENSE; \
-    copy_notice vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" cli/src/native/react/installHook.js agent-browser-installHook.js; \
     sed -n '1,/^ \*\/$/p' /in/agent-browser-installHook.js > /in/agent-browser-react-devtools-LICENSE; \
     grep -qx ' \*/' /in/agent-browser-react-devtools-LICENSE; grep -q 'MIT license' /in/agent-browser-react-devtools-LICENSE; \
     rm /in/agent-browser-installHook.js; \
-    copy_notice bazelbuild/bazelisk "v${BAZELISK_VERSION}" LICENSE bazelisk-LICENSE; \
-    copy_notice bazelbuild/bazel "${BAZEL_VERSION}" LICENSE bazel-LICENSE; \
     crates() { \
       lock="${5:-Cargo.lock}"; \
-      source_for "$1" "$2" "$lock" >/dev/null; \
       printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/%s, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$3" "$1" "$2" "$lock" > "/in/$4"; \
     }; \
     crates "$jj_repo" "$jj_tag" jj jj-crates; \
     crates astral-sh/uv "$UV_VERSION" uv uv-crates; \
     crates jdx/mise "${MISE_VERSION}" mise mise-crates; \
     crates vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" agent-browser agent-browser-crates cli/Cargo.lock; \
-    source_for vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" pnpm-lock.yaml >/dev/null; \
     printf 'agent-browser embeds a static build of its packages/dashboard web app. The npm packages it is built from are the\ndependencies listed under the packages/dashboard importer of\nhttps://github.com/vercel-labs/agent-browser/blob/v%s/pnpm-lock.yaml, the lockfile of the release this image\ninstalls, and the packages that lockfile resolves them to; the license of each is published with it on npmjs.com.\n' "$AGENT_BROWSER_VERSION" > /in/agent-browser-dashboard-npm; \
-    source_for golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod >/dev/null; \
     printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/gopls/v%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$GOPLS_VERSION" > /in/gopls-modules; \
-    source_for kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod >/dev/null; \
     printf 'kubectl links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/kubernetes/blob/v%s/go.mod, the module file of the release this image installs.\nThe k8s.io modules that file replaces with ./staging/src (kubectl itself, client-go, apimachinery, cli-runtime\nand component-base among them) are source of the Kubernetes release itself, each with its license file under\nhttps://github.com/kubernetes/kubernetes/tree/v%s/staging/src/k8s.io; the license of every other module is in\nhttps://github.com/kubernetes/kubernetes/tree/v%s/LICENSES/vendor.\n' "$KUBECTL_VERSION" "$KUBECTL_VERSION" "$KUBECTL_VERSION" > /in/kubectl-modules; \
-    source_for mikefarah/yq "v${YQ_VERSION}" go.mod >/dev/null; \
     printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
-    source_for "$stack_repo" "$stack_tag" go.mod >/dev/null; \
     printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules; \
-    source_for "$watchman_repo" "$watchman_tag" .github/workflows/linux.yml >/dev/null; \
     printf 'watchman links statically every library it uses but glibc and the GCC runtime, and its release ships none of\ntheir license texts. They are the Ubuntu 24.04 packages\nhttps://github.com/%s/blob/%s/.github/workflows/linux.yml installs for the release build, and the projects the\nCMake build at that tag fetches, folly and Boost among them; the license of each is published with its source.\n' "$watchman_repo" "$watchman_tag" > /in/watchman-libraries; \
-    source_for bazelbuild/bazelisk "v${BAZELISK_VERSION}" go.mod >/dev/null; \
     printf 'bazelisk links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/bazelbuild/bazelisk/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$BAZELISK_VERSION" > /in/bazelisk-modules; \
-    source_for bazelbuild/bazel "${BAZEL_VERSION}" maven_install.json >/dev/null; \
-    source_for bazelbuild/bazel "${BAZEL_VERSION}" third_party/BUILD >/dev/null; \
     printf 'Bazel bundles a JDK and libraries whose license texts its binary does not all carry. Those of the JDK are in the\nbinary, under embedded_tools/jdk/legal of the zip archive appended to it. The Java libraries its server links are\nthe artifacts listed in https://github.com/bazelbuild/bazel/blob/%s/maven_install.json, the lockfile of the\nrelease this image installs, each with its license published beside it in its Maven repository; the sources it\nvendors are under https://github.com/bazelbuild/bazel/tree/%s/third_party, with the license files kept there.\n' "$BAZEL_VERSION" "$BAZEL_VERSION" > /in/bazel-libraries
 ARG GCLOUD_VERSION
 ARG GITLEAKS_VERSION

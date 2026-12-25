@@ -10,11 +10,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-exports_files(
-    ["worker-notice-sources.json"],
-    visibility = ["//packages/daemon:__pkg__"],
-)
-
 all_files()
 
 ci_image_loaders()

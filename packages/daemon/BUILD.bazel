@@ -77,7 +77,6 @@ harness_test(
         "docker/language-servers/package.json",
         "docker/worker.Dockerfile",
         "//:.omp-pin",
-        "//bazel/images:worker-notice-sources.json",
         "//bazel/images:worker_notice_sources",
         "@codegraph_cli_checkout//:members.txt",
         "@codegraph_cli_checkout//:store",
@@ -148,6 +147,7 @@ exports_files(
     ],
     visibility = [
         "//bazel/go:__pkg__",
+        "//bazel/images:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
