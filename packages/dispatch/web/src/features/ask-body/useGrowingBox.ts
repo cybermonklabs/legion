@@ -5,7 +5,7 @@ import { drawnHeight } from "./block-question";
 const EASE_MS = 160;
 const LONGEST_EASE_MS = 400;
 const EASE_MS_PER_PX = 6;
-const HAND_OVER_MS = 1_000;
+const HAND_OVER_MS = 2_500;
 
 function easeMs(from: number, to: number): number {
   return Math.min(LONGEST_EASE_MS, Math.max(EASE_MS, Math.abs(to - from) * EASE_MS_PER_PX));
@@ -64,7 +64,8 @@ export function useGrowingBox(
       if (height === 0) {
         box.style.removeProperty("height");
       } else {
-        easeTo(box, Math.max(floor.current, height), reduced);
+        floor.current = Math.max(floor.current, height);
+        easeTo(box, floor.current, reduced);
       }
     };
     follow();
