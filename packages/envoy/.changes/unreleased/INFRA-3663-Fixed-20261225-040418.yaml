@@ -13,7 +13,7 @@ body: |-
   - a new session consumer with no resume record starts at the floor; when the session's own subject holds messages only below the floor, the start logs how many and counts them on `envoy_session_consumer_messages_below_floor_total`;
   - the session reaper counts a gone session's messages from the first message stored after its last registration, found by a `start_time` read that names no subject, and marks the count partial when that lies below the floor;
   - a stored copy behind a duplicate publish, a Legion handoff or a relay notice is read at its sequence alone;
-  - the oldest pending CI message after an ack floor below the read floor is the floor's store time.
+  - the oldest pending CI message after an ack floor below the read floor is the floor's store time, said to be the floor's bound rather than a message's own time: the CI intake keeps the last measured time as its `behind_since`, so the retention check still finds a message the durable owes that the stream drops at its age limit.
   The floor is read from the stream's state and a `start_time` read that names no subject, and is
   reused for five minutes. A read from at or below the stream's first sequence passes only when the
   whole stream lies within the bounds: the server finds a subject's first message through a

@@ -76,8 +76,8 @@ func (h *hubAtClocks) CIConsumerInfo(context.Context, string) (bus.CIConsumerSta
 	return h.consumer, nil
 }
 
-func (h *hubAtClocks) FirstStoredAfter(context.Context, uint64, []string) (time.Time, bool, error) {
-	return h.oldest, !h.oldest.IsZero(), nil
+func (h *hubAtClocks) FirstStoredAfter(context.Context, uint64, []string) (time.Time, bool, bool, error) {
+	return h.oldest, !h.oldest.IsZero(), false, nil
 }
 
 func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testing.T) {
@@ -252,13 +252,10 @@ func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 	}
 }
 
-// hubBelowTheReadFloor answers the oldest pending message the way the floored reader does: one
-// window behind the stream's clock, refreshed at every poll. Below the read floor that is the
-// floor's own store time, because no read reaches the owed message; above it, it is the message's
-// own store time.
 type hubBelowTheReadFloor struct {
 	now      time.Time
 	window   time.Duration
+	below    bool
 	consumer bus.CIConsumerState
 }
 
@@ -270,14 +267,18 @@ func (h *hubBelowTheReadFloor) CIConsumerInfo(context.Context, string) (bus.CICo
 	return h.consumer, nil
 }
 
-func (h *hubBelowTheReadFloor) FirstStoredAfter(context.Context, uint64, []string) (time.Time, bool, error) {
-	return h.now.Add(-h.window), true, nil
+func (h *hubBelowTheReadFloor) FirstStoredAfter(context.Context, uint64, []string) (time.Time, bool, bool, error) {
+	return h.now.Add(-h.window), true, h.below, nil
 }
 
 // TestAnOwedMessageBelowTheReadFloorStillRecordsItsRetentionGap polls the position watch across
-// twice MaxAge with a durable that acknowledges nothing. Below the read floor every answer is the
-// floor's store time, which moves up with the clock; the stored behind_since must not move with
-// it, or the message the stream owes ages out and no gap is ever recorded.
+// twice MaxAge with a durable that acknowledges nothing. Below the read floor the oldest pending
+// answer is bounded by the floor's store time, one window behind the clock and refreshed at every
+// poll; the stored behind_since must not move with it, or the owed message ages out of the stream
+// and no gap is ever recorded. Above the floor the answer is a message's own store time, which
+// behind_since follows. The dedicated copy stream reads its own retained head's store time
+// (readDedicatedCIStream), a measured time with its own retention-prefix check, so it stays
+// unbounded.
 func TestAnOwedMessageBelowTheReadFloorStillRecordsItsRetentionGap(t *testing.T) {
 	t.Parallel()
 	const window, poll, maxAge = 20 * time.Minute, 5 * time.Minute, time.Hour
@@ -293,7 +294,7 @@ func TestAnOwedMessageBelowTheReadFloorStillRecordsItsRetentionGap(t *testing.T)
 			t.Parallel()
 			pool := storetest.Open(t).Pool
 			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			hub := &hubBelowTheReadFloor{window: window, consumer: bus.CIConsumerState{
+			hub := &hubBelowTheReadFloor{window: window, below: row.below, consumer: bus.CIConsumerState{
 				Exists: true, Created: 7, NumPending: 2, AckFloorStreamSeq: 9, DeliveredStreamSeq: 9}}
 			behindSince := func() time.Time {
 				t.Helper()

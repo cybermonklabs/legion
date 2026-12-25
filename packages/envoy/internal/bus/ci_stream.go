@@ -88,34 +88,36 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 
 // FirstStoredAfter is the store time of the first message above seq the notification stream holds
 // under any of filters, and false when it holds none. Each filter is read through the floored
-// reader. When seq+1 lies below the read floor, the first such message may be older than anything
-// a read may reach, so the answer is the floor's store time, which no pending message there is
-// newer than; a floor whose message the stream no longer holds has no store time, which is an
-// error.
-func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {
+// reader. When seq+1 lies below the read floor, no read reaches the first such message, so the
+// answer is bounded: the floor's store time, which no pending message there is newer than, and not
+// a message's own store time. A caller that keeps an oldest pending time as its own position must
+// keep its last measured time instead, because the floor's store time moves up with the floor and
+// an age measured from it never grows. A floor whose message the stream no longer holds has no
+// store time, which is an error.
+func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found, bounded bool, err error) {
 	floor, err := c.CachedReadFloor(ctx, c.ciReadFloorBounds)
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("bus: read the read floor of %s: %w", Stream, err)
+		return time.Time{}, false, false, fmt.Errorf("bus: read the read floor of %s: %w", Stream, err)
 	}
 	if !floor.Admits(seq + 1) {
 		if floor.At.IsZero() {
-			return time.Time{}, false, fmt.Errorf("bus: the first message of %s above %d lies below the read floor %d, whose store time is unknown", Stream, seq, floor.Seq)
+			return time.Time{}, false, false, fmt.Errorf("bus: the first message of %s above %d lies below the read floor %d, whose store time is unknown", Stream, seq, floor.Seq)
 		}
-		return floor.At, true, nil
+		return floor.At, true, true, nil
 	}
 	for _, filter := range filters {
 		stored, err := c.NextStoredMessageAbove(ctx, floor, filter, seq+1)
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
 		case err != nil:
-			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
+			return time.Time{}, false, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
 		case stored.Time.IsZero():
-			return time.Time{}, false, fmt.Errorf("bus: first message of %s under %s above %d has no publish time", Stream, filter, seq)
+			return time.Time{}, false, false, fmt.Errorf("bus: first message of %s under %s above %d has no publish time", Stream, filter, seq)
 		case !found || stored.Time.Before(published):
 			published, found = stored.Time, true
 		}
 	}
-	return published, found, nil
+	return published, found, false, nil
 }
 
 // NotificationSequenceMissing asks the stream leader for exactly seq. Only
