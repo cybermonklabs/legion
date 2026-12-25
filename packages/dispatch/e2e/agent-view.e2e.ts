@@ -28,6 +28,7 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { test } from "./file-store-test";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
@@ -50,7 +51,7 @@ import {
   pastePicture,
   refusePosts,
 } from "./sends";
-import { expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, type TestInfo } from "./test";
 import { asUser } from "./users";
 
 const planner: FakeSession = {

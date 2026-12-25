@@ -31,10 +31,11 @@ import {
   placeCaret,
   selectTextIn,
 } from "./editor";
+import { test } from "./file-store-test";
 import { watchWritesUnder } from "./keyed-writes";
 import { requestRoundTrip } from "./round-trips";
 import { answeredPost, holdPosts } from "./sends";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
 
 const shot = { name: "shot.png", mimeType: "image/png", base64: PNG_RED };

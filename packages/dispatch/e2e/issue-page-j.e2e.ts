@@ -42,6 +42,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
+import { test } from "./file-store-test";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   seedNoChildren,
@@ -134,7 +135,7 @@ import { settledScrollTop } from "./mermaid-helpers";
 import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
-import { expect, test } from "./test";
+import { expect } from "./test";
 import { expectTintedShadow } from "./tinted-shadow";
 import {
   type ApiRequests,

@@ -11,9 +11,10 @@ import {
   selectEditorQuote,
   selectEditorText,
 } from "./editor";
+import { test } from "./file-store-test";
 import { viewportAt } from "./issue-page";
 import { expandedState } from "./settled";
-import { expect, type Page, test } from "./test";
+import { expect, type Page } from "./test";
 import { asUser } from "./users";
 
 test.use({ signedIn: READER });

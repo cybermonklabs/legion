@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,10 +22,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const browserFileStoreGuard = "DISPATCH_TEST_FILE_STORE_GUARD"
+
+func (s *server) fileStoreTestGuard() string {
+	if !s.deps.TestHooksEnabled {
+		return ""
+	}
+	return os.Getenv(browserFileStoreGuard)
+}
+
+func (s *server) refuseMissingFileStoreFixture(w http.ResponseWriter, r *http.Request, guard string) bool {
+	if guard == "" {
+		return false
+	}
+	message := "This spec uses binary file storage. Import test from ./file-store-test."
+	if _, err := os.Stat(guard); err == nil {
+		if s.deps.Files != nil {
+			return false
+		}
+		message = "The file-store fixture has no configured object store."
+	}
+	if err := os.WriteFile(guard+".denied", []byte(message+"\n"), 0o600); err != nil {
+		slog.Error("dispatch: record a missing browser file-store fixture", "error", err)
+	}
+	writeError(w, r, apicode.FileStoreUnconfigured, message)
+	return true
+}
+
 // made first, from the pool and locking nothing (refuseUploadBeforeItsObject, and refuseFileBase
 // closed or missing is refused before the body is spooled or parsed, refuseUploadToAClosedIssue):
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
-	if kind == "doc" || s.deps.Files == nil {
+	if kind == "doc" {
+		return true
+	}
+	guard := s.fileStoreTestGuard()
+	if s.deps.Files == nil && guard == "" {
 		return true
 	}
 	artifactID, err := s.refuseUploadBeforeItsObject(r.Context(), target, input.name, kind, input.precondition != nil)
@@ -41,6 +73,9 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 		if s.refuseFileBase(w, r, kind, input.name, input.precondition, standing) {
 			return false
 		}
+	}
+	if s.refuseMissingFileStoreFixture(w, r, guard) {
+		return false
 	}
 	if err := s.deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
 		if !accesslog.ClosedByClient(w, err) {
@@ -150,6 +185,9 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	if content != nil {
 		headers(int64(len(content)))
 		_, _ = w.Write(content)
+		return
+	}
+	if sha != nil && s.refuseMissingFileStoreFixture(w, r, s.fileStoreTestGuard()) {
 		return
 	}
 	if s.deps.Files == nil || sha == nil {

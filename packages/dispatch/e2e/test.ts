@@ -1,6 +1,8 @@
+import { rmSync, writeFileSync } from "node:fs";
 import { test as base } from "@playwright/test";
 
 import { launchFirefoxInMemory } from "./browser-profiles";
+import { stackValue } from "./harness-ports";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
@@ -12,13 +14,25 @@ type DispatchFixtures = {
   freshDatabase: undefined;
 };
 
-export const test = base.extend<DispatchOptions & DispatchFixtures>({
+export const test = base.extend<DispatchOptions & DispatchFixtures, { fileStore: boolean }>({
   signedIn: ["alice", { option: true }],
+  fileStore: [false, { scope: "worker", option: true }],
   freshDatabase: [
-    // biome-ignore lint/correctness/noEmptyPattern: the reset takes no other fixture.
-    async ({}, use) => {
-      await resetDatabase();
-      await use(undefined);
+    async ({ fileStore }, use) => {
+      const guard = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_GUARD");
+      if (guard !== undefined) {
+        if (fileStore && !process.env.DISPATCH_E2E_FILE_STORE_ENDPOINT) {
+          throw new Error("Start the file store before starting Dispatch for this test.");
+        }
+        if (fileStore) writeFileSync(guard, "");
+        else rmSync(guard, { force: true });
+      }
+      try {
+        await resetDatabase();
+        await use(undefined);
+      } finally {
+        if (guard !== undefined && fileStore) rmSync(guard, { force: true });
+      }
     },
     { auto: true },
   ],

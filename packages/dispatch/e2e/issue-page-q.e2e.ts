@@ -22,6 +22,7 @@ import {
   listComments,
   patchIssue,
 } from "./api";
+import { test } from "./file-store-test";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
@@ -73,7 +74,7 @@ import {
   seedDecisionsLayout,
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
-import { expect, test } from "./test";
+import { expect } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { asUser } from "./users";
 

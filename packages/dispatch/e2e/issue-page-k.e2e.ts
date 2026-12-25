@@ -20,6 +20,7 @@ import {
   getArtifact,
   getIssue,
 } from "./api";
+import { test } from "./file-store-test";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   type PlanOrderSeed,
@@ -61,7 +62,7 @@ import {
   stepLayouts,
 } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
-import { expect, test } from "./test";
+import { expect } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";

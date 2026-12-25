@@ -30,6 +30,7 @@ import {
   retractCheckResult,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { test } from "./file-store-test";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -86,7 +87,7 @@ import {
   verificationIssueRow,
   verificationUnreadable,
 } from "./issue-page-v";
-import { expect, type Request, type Route, test } from "./test";
+import { expect, type Request, type Route } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 
 const RESULTS_ROUTE = "**/api/v1/issues/*/results";

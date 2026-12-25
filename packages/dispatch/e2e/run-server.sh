@@ -175,6 +175,9 @@ if [ -n "${DISPATCH_E2E_FILE_STORE_ENDPOINT:-}" ]; then
     AWS_EC2_METADATA_DISABLED=true
   )
 fi
+if [ -n "${DISPATCH_E2E_FILE_STORE_GUARD:-}" ]; then
+  file_store_env+=(DISPATCH_TEST_FILE_STORE_GUARD="$DISPATCH_E2E_FILE_STORE_GUARD")
+fi
 
 fake_embedder=0
 fake_embedder_env=()

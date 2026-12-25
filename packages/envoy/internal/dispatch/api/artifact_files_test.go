@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -56,6 +58,48 @@ func requireClosedByClient(t *testing.T, logged *logBuffer, response *httptest.R
 	}
 	if response.Code != http.StatusBadGateway || responseCode(t, response) != "FILE_STORE_UNAVAILABLE" {
 		t.Errorf("answered %d %s, want 502 FILE_STORE_UNAVAILABLE", response.Code, response.Body.String())
+	}
+}
+
+//nolint:paralleltest // It sets the process-wide test-fixture path.
+func TestBrowserFileReadsRequireTheFileStoreFixture(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "worker")
+	t.Setenv(browserFileStoreGuard, marker)
+	memory := filestest.NewMemory()
+	body := []byte("saved bytes")
+	sha := files.SHA256(body)
+	if err := memory.Put(t.Context(), sha, "application/octet-stream", body); err != nil {
+		t.Fatal(err)
+	}
+	s := server{deps: Deps{Files: memory, TestHooksEnabled: true}}
+	read := func(content []byte, hash *string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/artifacts/example/versions/1", nil)
+		s.serveFileVersion(response, request, "example", "notes.bin", 1, false, content, nil, hash, nil)
+		return response
+	}
+	if denied := read(nil, &sha); denied.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(denied.Body.String(), "./file-store-test") {
+		t.Fatalf("unmarked read = %d %s, want the file fixture refusal", denied.Code, denied.Body.String())
+	}
+	if denial, err := os.ReadFile(marker + ".denied"); err != nil || len(denial) == 0 {
+		t.Fatalf("recorded denial = %q, %v", denial, err)
+	}
+	if inline := read(body, nil); inline.Code != http.StatusOK || inline.Body.String() != "saved bytes" {
+		t.Fatalf("inline read = %d %s, want the inline bytes without a store request", inline.Code, inline.Body.String())
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if allowed := read(nil, &sha); allowed.Code != http.StatusOK || allowed.Body.String() != "saved bytes" {
+		t.Fatalf("marked read = %d %s, want the saved bytes", allowed.Code, allowed.Body.String())
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	s.deps.TestHooksEnabled = false
+	if ordinary := read(nil, &sha); ordinary.Code != http.StatusOK || ordinary.Body.String() != "saved bytes" {
+		t.Fatalf("ordinary read = %d %s, want the stored bytes without the test guard", ordinary.Code, ordinary.Body.String())
 	}
 }
 

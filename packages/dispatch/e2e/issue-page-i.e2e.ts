@@ -54,6 +54,7 @@ import {
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
+import { test } from "./file-store-test";
 import {
   expectStillOnBody,
   nextFrames,
@@ -166,7 +167,7 @@ import {
   expectRunsPast,
   walkTabStops,
 } from "./scroll-box-stops";
-import { expect, test } from "./test";
+import { expect } from "./test";
 import {
   type ApiRequests,
   expectNothingLater,

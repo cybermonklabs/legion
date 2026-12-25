@@ -5,6 +5,7 @@
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-words";
 import { getIssue, getMyState, patchIssue, requestApproval } from "./api";
+import { test as dispatchTest } from "./file-store-test";
 import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -26,7 +27,7 @@ import { sql } from "./psql";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { seedLargestScaleCopy } from "./scale-seed";
 import { settledValue } from "./settled";
-import { type Browser, type BrowserContext, test as dispatchTest, expect, type Page } from "./test";
+import { type Browser, type BrowserContext, expect, type Page } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";

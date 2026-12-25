@@ -13,6 +13,7 @@ import {
 import { recordClipboard } from "./clipboard";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { test } from "./file-store-test";
 import {
   commentField,
   documentHit,
@@ -43,7 +44,7 @@ import {
 } from "./reference-surfaces";
 import { searchable, searchPath } from "./search";
 import { settledState } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
 const TINY_PNG =

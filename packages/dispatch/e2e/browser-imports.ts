@@ -481,9 +481,9 @@ export function groupClosure(
   );
 }
 
-export function harnessModules(e2e: string): string[] {
+function cachedDiskRead(): Read {
   const files = new Map<string, string | undefined>();
-  const read: Read = (path) => {
+  return (path) => {
     if (!files.has(path))
       files.set(
         path,
@@ -491,6 +491,10 @@ export function harnessModules(e2e: string): string[] {
       );
     return files.get(path);
   };
+}
+
+export function harnessModules(e2e: string): string[] {
+  const read = cachedDiskRead();
   const specs = specsIn(e2e);
   if (!specs.length) throw new Error(`No browser specs found in ${e2e}`);
   const cache = new Map<string, string[]>();
@@ -647,8 +651,28 @@ function writeGroupInputs(request: ClosureRequest, root: string): string[] {
   return inputs;
 }
 
+function selectedSpecsImport(module: string, specs: string[]): boolean {
+  const read = cachedDiskRead();
+  return groupClosure(
+    resolve("e2e"),
+    specs.map((spec) => resolve(spec)),
+    "real",
+    read
+  ).includes(resolve(module));
+}
+
 if (import.meta.main) {
-  const [requestPath] = process.argv.slice(2);
-  if (!requestPath) throw new Error("usage: bun browser-imports.ts <request.json>");
-  writeGroupInputs(JSON.parse(readFileSync(requestPath, "utf8")) as ClosureRequest, process.cwd());
+  const [requestPath, target, ...specs] = process.argv.slice(2);
+  if (requestPath === "--contains") {
+    if (!target || specs.length === 0) {
+      throw new Error("usage: bun browser-imports.ts --contains <module> <spec>...");
+    }
+    console.log(selectedSpecsImport(target, specs) ? "yes" : "no");
+  } else {
+    if (!requestPath) throw new Error("usage: bun browser-imports.ts <request.json>");
+    writeGroupInputs(
+      JSON.parse(readFileSync(requestPath, "utf8")) as ClosureRequest,
+      process.cwd()
+    );
+  }
 }

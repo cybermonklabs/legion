@@ -35,7 +35,7 @@ unset DISPATCH_BROWSER_SHARD_BODY
 
 usage() {
   echo "::error::usage: --target <n> <stub|real>" \
-    "[--web-dist <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
+    "[--web-dist <runfile>] [--import-closure <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
   exit 1
 }
 
@@ -53,6 +53,17 @@ if [ "$stack" = stub ]; then
     exit 1
   }
   export DISPATCH_E2E_WEB_DIST="$runfiles/$2"
+  shift 2
+fi
+closure=
+if [ "${1:-}" = --import-closure ]; then
+  [ "$stack" = real ] && [ "$#" -ge 3 ] || usage "$@"
+  runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
+  closure="$runfiles/$2/packages/dispatch"
+  [ -n "$runfiles" ] && [ -f "$closure/e2e/playwright.config.ts" ] || {
+    echo "::error::the browser import closure $2 is missing its Playwright config" >&2
+    exit 1
+  }
   shift 2
 fi
 shard_args=(--shard=1/1)
@@ -73,6 +84,26 @@ for spec in "$@"; do
   escaped=$(printf '%s' "$spec" | sed 's/[][(){}.^$*+?|\\]/\\&/g')
   specs+=("(^|/)$escaped\$")
 done
+
+needs_file_store=no
+if [ "$stack" = real ]; then
+  file_store_fixture=e2e/file-store-test.ts
+  if [ -n "$closure" ]; then
+    if [ -f "$closure/$file_store_fixture" ]; then
+      needs_file_store=yes
+    fi
+  else
+    needs_file_store=$(bun e2e/browser-imports.ts --contains "$file_store_fixture" "${input_specs[@]}")
+  fi
+  case "$needs_file_store" in
+    yes | no) ;;
+    *) echo "::error::invalid file-store fixture result: $needs_file_store" >&2; exit 1 ;;
+  esac
+  printf 'Browser shard %s imports the file-store fixture: %s\n' "$shard" "$needs_file_store"
+  if [ "$needs_file_store" = no ]; then
+    unset DISPATCH_E2E_FILE_STORE_ENDPOINT DISPATCH_E2E_FILE_STORE_BUCKET DISPATCH_E2E_FILE_STORE_STACK_BUCKETS
+  fi
+fi
 
 if [ "$stack" = real ]; then
   : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
@@ -161,6 +192,11 @@ finish() {
   if [ -n "$sampler" ]; then
     stop_owned_group "$sampler" TERM 5 sampler
   fi
+  for denied in "$RUNNER_TEMP"/file-store-guard/*.denied; do
+    [ -f "$denied" ] || continue
+    printf '::error::Browser shard %s: %s\n' "$shard" "$(cat "$denied")"
+    cleanup_status=1
+  done
   if [ -f "$RUNNER_TEMP/file-store-prepared" ]; then
     if [ "$#" -gt 0 ]; then
       check_step=check-log
@@ -216,6 +252,9 @@ setsid "$scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-
 sampler=$!
 if [[ "$stack" == real ]]; then
   : "${DISPATCH_E2E_PG_BIN:?Set the PostgreSQL 18 bin directory or run the Bazel shard target.}"
+  DISPATCH_E2E_FILE_STORE_GUARD_DIR="$RUNNER_TEMP/file-store-guard"
+  export DISPATCH_E2E_FILE_STORE_GUARD_DIR
+  mkdir -p "$DISPATCH_E2E_FILE_STORE_GUARD_DIR"
 fi
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
@@ -251,7 +290,7 @@ store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
 
 workers=4
 
-if [ "$stack" = real ]; then
+if [ "$needs_file_store" = yes ]; then
 
 export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
 export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files

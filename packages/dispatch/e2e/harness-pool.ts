@@ -427,6 +427,12 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         stackOwnBus = await bus?.start(index, logDir, stopping.signal);
         const own: Record<string, string> = {};
         own.DISPATCH_E2E_STACK_COUNT = String(count);
+        if (env.DISPATCH_E2E_FILE_STORE_GUARD_DIR) {
+          own.DISPATCH_E2E_FILE_STORE_GUARD = join(
+            env.DISPATCH_E2E_FILE_STORE_GUARD_DIR,
+            String(index)
+          );
+        }
         const url = database?.url ?? given;
         if (url !== "") own.DATABASE_URL = url;
         if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;

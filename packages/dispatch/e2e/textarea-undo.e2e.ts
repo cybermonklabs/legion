@@ -26,11 +26,12 @@ import {
   patchIssue,
   publishAgentStreamFrame,
 } from "./api";
+import { test } from "./file-store-test";
 import { askCard, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { highlightedRow, pickerRows, refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
-import { expect, type Page, test } from "./test";
+import { expect, type Page } from "./test";
 import {
   approvalReasonBox,
   BEFORE_QUOTE,

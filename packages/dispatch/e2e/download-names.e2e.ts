@@ -14,9 +14,10 @@ import {
   getArtifactVersion,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import { test } from "./file-store-test";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page } from "./test";
 
 interface UploadFile {
   buffer: Buffer;

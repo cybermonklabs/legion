@@ -15,7 +15,8 @@ import {
   uploadFixture,
   versionPath,
 } from "./file-kinds";
-import { expect, type Locator, type Page, test } from "./test";
+import { test } from "./file-store-test";
+import { expect, type Locator, type Page } from "./test";
 import { withAlice } from "./users";
 
 function fileView(page: Page, file: UploadedFile): Locator {

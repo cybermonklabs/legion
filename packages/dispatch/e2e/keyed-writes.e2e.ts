@@ -22,6 +22,7 @@ import {
   slowWrites,
   userHeaders,
 } from "./api";
+import { test } from "./file-store-test";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
@@ -42,7 +43,7 @@ import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
 
 test("a routed answer whose fetch fails reaches the server once and is listed as failed", async ({

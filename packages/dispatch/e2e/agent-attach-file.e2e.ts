@@ -6,10 +6,11 @@ import { writeFile } from "node:fs/promises";
 
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
 import { listAgentMessages } from "./api";
+import { test } from "./file-store-test";
 import { watchWrites } from "./keyed-writes";
 import { expectUncovered } from "./layout";
 import { frontLiveView } from "./live-views";
-import { expect, test } from "./test";
+import { expect } from "./test";
 
 // SLOW(>=2s): it loads the live view, writes a file and uploads it through the real chooser into
 test("Attach file adds a saved file to the live draft before Send delivers its reference @phone", async ({

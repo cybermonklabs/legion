@@ -32,6 +32,7 @@ import {
 } from "./dashboard-seed";
 import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor, setSheet } from "./editor";
+import { test } from "./file-store-test";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { nextFrames } from "./frames";
@@ -56,7 +57,7 @@ import { openedRecord, threadsPath } from "./issue-page-threads";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page } from "./test";
 import { type ApiRequests, expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 
 const BODY = "[data-ask-body]";

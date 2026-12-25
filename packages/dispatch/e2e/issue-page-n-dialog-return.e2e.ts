@@ -4,6 +4,7 @@
  *  rows of the tree drawn from its answer, on which the row drives a thread row's Copy reference
  *  and the command palette. */
 
+import { test } from "./file-store-test";
 import { seedWholeIssue } from "./issue-layout-seed";
 import { gotoIssue, phase } from "./issue-page";
 import {
@@ -13,7 +14,7 @@ import {
   focusRow,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { expect, test } from "./test";
+import { expect } from "./test";
 
 // SLOW(>=2s): it seeds a whole issue, loads the page, unfolds every branch and drives the palette.
 test("a dialog opened from a row's act gives the focus back to the row", async ({ browser }) => {

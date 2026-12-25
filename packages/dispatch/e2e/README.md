@@ -28,6 +28,11 @@ place of each row's own HOME, and the directory and its variable go when the
 run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
 makes none.
 
+Import `test` from `./file-store-test` when a spec uploads or reads bytes through the object store.
+The real shard starts SeaweedFS before Dispatch only if the selected specs import that fixture.
+An undeclared object-store operation fails instead of storing the bytes in Postgres.
+Direct Playwright runs retain the normal inline fallback unless they enable the shard guard.
+
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads

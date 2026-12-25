@@ -25,6 +25,7 @@ import {
 } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { test } from "./file-store-test";
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { answerTo } from "./keyed-writes";
@@ -41,7 +42,6 @@ import {
   type Request,
   type Response,
   type TestInfo,
-  test,
 } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";

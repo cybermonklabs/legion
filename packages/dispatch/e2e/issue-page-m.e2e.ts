@@ -79,6 +79,7 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { test } from "./file-store-test";
 import { tabWalk } from "./focus";
 import {
   expectStillOnBody,
@@ -205,7 +206,6 @@ import {
   type Locator,
   type Page,
   type Response,
-  test,
 } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";

@@ -17,10 +17,11 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
+import { test } from "./file-store-test";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page, type Response, test } from "./test";
+import { expect, type Locator, type Page, type Response } from "./test";
 import { asUser } from "./users";
 
 const agentSession = {

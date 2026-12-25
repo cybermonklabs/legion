@@ -20,6 +20,7 @@ import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { wordsOf } from "../web/src/features/refs/tree-fragment";
 import { setLiveSessions } from "./agents";
 import { createComment, deleteComment, getAsk, getIssue, listComments } from "./api";
+import { test } from "./file-store-test";
 import { nextFrames } from "./frames";
 import { seedReviewList } from "./issue-layout-seed";
 import {
@@ -57,7 +58,7 @@ import {
 } from "./issue-page-g";
 import { answerTo } from "./keyed-writes";
 import { expectIssueReference } from "./reference-surfaces";
-import { expect, test } from "./test";
+import { expect } from "./test";
 import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 

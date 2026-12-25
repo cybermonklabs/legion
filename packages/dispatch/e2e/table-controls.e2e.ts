@@ -59,6 +59,7 @@ import {
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
+import { test } from "./file-store-test";
 import {
   barAction,
   control,
@@ -137,7 +138,7 @@ import {
   focusPlace,
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
-import { expect, type Page, test } from "./test";
+import { expect, type Page } from "./test";
 import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 

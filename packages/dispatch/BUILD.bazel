@@ -789,7 +789,10 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         ] + ([
             "--web-dist",
             "$(rlocationpath :web_dist)",
-        ] if group["mode"] == "stub" else []) + ([
+        ] if group["mode"] == "stub" else [
+            "--import-closure",
+            "$(rlocationpath :e2e_%s_closure)" % group["id"],
+        ]) + ([
             "--split",
             group["split"],
         ] if group["split"] else []) + ["--"] + group["specs"],
