@@ -269,7 +269,33 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
+//
+// Where q begins transactions, as a pool does, the read is one repeatable-read, read-only
+// transaction, so the lane's state, its holds of the head among it, and the head's facts are of one
+// moment: a hold committed before the answers it protects is never read without them. A transaction
+// q is read as it stands.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
+	beginner, ok := q.(snapshotBeginner)
+	if !ok {
+		return readHeadRecord(ctx, q, repo, sha)
+	}
+	tx, err := beginner.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Head{}, fmt.Errorf("cievents: begin the read of %s@%s: %w", repo, sha, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	head, err := readHeadRecord(ctx, tx, repo, sha)
+	if err != nil {
+		return Head{}, err
+	}
+	return head, tx.Commit(ctx)
+}
+
+type snapshotBeginner interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
+func readHeadRecord(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
 	lane, err := laneOf(ctx, q, repo, sha)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
