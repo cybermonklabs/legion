@@ -65,8 +65,8 @@ Witnesses: `deposedWriteCopied`, `fencedEndLanded`, `fencedApplyLanded`, `create
   `tombstoneFanoutAloneTest`); one run for each fault; contract v3's case for F2's history, `otherBindingReturnTest`:
   binding 1's mark ends and its claims go; binding 2, whose suspend numbers start again at 1, takes the kept record
   again with N=1; its claims stay while that mark stands; its end releases them; the record goes; and
-  `replayOverLiveCopyTest`, which reaches the state of open question Q1 in REPORT-r5b.md. Every run checks every
-  invariant after every step.
+  `replayOverLiveCopyTest` with `replayOverLiveCopyTwinTest` and `fanoutRepairAfterMarksRepairTest`, which reach the
+  states of open questions Q1 and Q2 in REPORT-r5b.md. Every run checks every invariant after every step.
 - `faults/*.patch` named in `tools/copy-faults.json` (from `tools/mkcopyfaults.py`): each plants one control of the
   sources, with the property it violates and the run that fails on it; `claims-end-by-n-alone` is the v3 case's control.
   `tools/runcopyfaults.sh` applies each in a copy and runs its run.

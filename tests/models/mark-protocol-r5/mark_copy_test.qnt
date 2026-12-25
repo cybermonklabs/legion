@@ -30,6 +30,11 @@ module mark_copy_test {
     nondet f = w.flights.filter(f => f.s == s).oneOf()
     flightLost(f),
   }
+  /// A state check that changes nothing.
+  action check(p: bool): bool = all {
+    p,
+    w' = w, gh' = gh, act' = act, bk' = bk, qp' = qp, now' = now, budget' = budget,
+  }
 
   /// Check case: a deposed owner's create lands after a takeover's write-back of that create to its `prior` and
   /// before the new owner's fenced write; a live head names the owner and binding and no end of that N stands.
@@ -1208,5 +1213,221 @@ module mark_copy_test {
   run replayOverLiveCopyTest = replayOverLiveCopyTest_3
     .then(fanWriteBack).expect(allInvariants)
     .expect(cpy("S").key == "none" and not(rec("S").has) and w.flights != Set())
+
+  /// Question Q1, continued: the owner hears refused and puts end (a) of that N; room frees and the deposed create
+  /// lands, so binding 2's mark stands until that end applies (copy rules v7 CR43's cover); the end then ends it.
+  action replayOverLiveCopyTwinTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerEnd("S")).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action replayOverLiveCopyTwinTest_2 = replayOverLiveCopyTwinTest_1
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
+    .then(fanDelete("S")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action replayOverLiveCopyTwinTest_3 = replayOverLiveCopyTwinTest_2
+    .then(headRetires("S")).expect(allInvariants)
+    .then(sessionReturns("S")).expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(takeover).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fills).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action replayOverLiveCopyTwinTest_4 = replayOverLiveCopyTwinTest_3
+    .then(fanWriteBack).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(roomFrees).expect(allInvariants)
+    .then(land("S")).expect(allInvariants)
+    .then(reconLists).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(plainFinishes).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+  run replayOverLiveCopyTwinTest = replayOverLiveCopyTwinTest_4
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .expect(rec("S").has and rec("S").g == 2 and rec("S").ended and rec("S").kind == "a")
+
+  /// Open question Q2, continued: the forward write moves the returned record's end clock to its own time (spec v19
+  /// line 122), so fan-out cannot delete it until EndKeyKeep after that write; it then goes.
+  action fanoutRepairAfterMarksRepairKeepTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerEnd("S")).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action fanoutRepairAfterMarksRepairKeepTest_2 = fanoutRepairAfterMarksRepairKeepTest_1
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(takeBackup).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
+    .then(fanDelete("S")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+  action fanoutRepairAfterMarksRepairKeepTest_3 = fanoutRepairAfterMarksRepairKeepTest_2
+    .then(fanRecord).expect(allInvariants)
+    .then(repairMarks).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .then(repairFanout).expect(allInvariants)
+  action fanoutRepairAfterMarksRepairKeepTest_4 = fanoutRepairAfterMarksRepairKeepTest_3
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .then(check(rec("S").has and now < rec("S").endAt + KEEP)).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+  run fanoutRepairAfterMarksRepairKeepTest = fanoutRepairAfterMarksRepairKeepTest_4
+    .then(tick).expect(allInvariants)
+    .then(check(rec("S").has and now < rec("S").endAt + KEEP)).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(fanDelete("S")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .expect(not(rec("S").has) and cpy("S").key == "tomb")
+
+  /// Open question Q2, inferred case of CR11: T's record is deleted and a backup holds its tombstone; a repair of
+  /// envoy_session_marks follows; the tombstone goes at its keep, and T returns and is marked again (a create
+  /// with no copy key, version 1); envoy_fanout is then repaired from the backup, which fan-out takes as a change
+  /// of both stores, so the restored tombstone, of a higher version, meets T's later standing record.
+  action fanoutRepairTombDeletesLaterTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("T")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("T")).expect(allInvariants)
+    .then(ownerEnd("T")).expect(allInvariants)
+    .then(fanEnd("T", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action fanoutRepairTombDeletesLaterTest_2 = fanoutRepairTombDeletesLaterTest_1
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("T")).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(fanEndKeyGoes("T", "own")).expect(allInvariants)
+    .then(fanDelete("T")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action fanoutRepairTombDeletesLaterTest_3 = fanoutRepairTombDeletesLaterTest_2
+    .then(tick).expect(allInvariants)
+    .then(takeBackup).expect(allInvariants)
+    .then(repairMarks).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+  action fanoutRepairTombDeletesLaterTest_4 = fanoutRepairTombDeletesLaterTest_3
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(fanTombGoes("T")).expect(allInvariants)
+    .then(headRetires("T")).expect(allInvariants)
+    .then(sessionReturns("T")).expect(allInvariants)
+    .then(ownerSuspend("T")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  run fanoutRepairTombDeletesLaterTest = fanoutRepairTombDeletesLaterTest_4
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("T")).expect(allInvariants)
+    .then(repairFanout).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .expect(true)
+
+  /// Open question Q2, inferred case of CR12: a backup taken between a refused raise's copy and its write-back; a
+  /// repair of envoy_session_marks follows; envoy_fanout is then repaired from the backup, which fan-out takes as
+  /// a change of both stores, so the raise's copy, newer than its record, is written forward.
+  action fanoutRepairRefusedRaiseForwardTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerEnd("S")).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action fanoutRepairRefusedRaiseForwardTest_2 = fanoutRepairRefusedRaiseForwardTest_1
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fills).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(takeBackup).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanWriteBack).expect(allInvariants)
+    .then(roomFrees).expect(allInvariants)
+  action fanoutRepairRefusedRaiseForwardTest_3 = fanoutRepairRefusedRaiseForwardTest_2
+    .then(repairMarks).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .then(repairFanout).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+  run fanoutRepairRefusedRaiseForwardTest = fanoutRepairRefusedRaiseForwardTest_3
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .expect(true)
 
 }

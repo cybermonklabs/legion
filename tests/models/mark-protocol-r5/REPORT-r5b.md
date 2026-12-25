@@ -24,11 +24,14 @@ simulation or a scripted run; nothing is exhaustive. One quint process ran at a 
 
 ## Result
 
-No counterexample against the governing sources. Every invariant held in every scripted run, in random simulation and
-in focused simulation from the deposed-owner, refusal and recovery paths; every planted fault fails its run with its
-target property. Round 5b's earlier finding F2 (`taken.<sid>` names N alone) was found against contract v88; contract v3
-has no `taken.<sid>`, so F2 is withdrawn, and its history stands as contract v3's case `otherBindingReturnTest`, with
-the control `claims-end-by-n-alone` failing it.
+No counterexample against contract v3's rows. Two open questions against INFRA-9512's spec v19 and copy rules v7, each
+with a scripted run: Q1, a create's `prior` over a deposed process's live copy, which loses an older binding's
+tombstone early; and Q2, a repair of `envoy_fanout` from a backup older than a repair of `envoy_session_marks`, which
+brings a deleted record back, ended, against CR10. Every invariant held in every scripted run, in random simulation and
+in the final focused simulation; the first focused runs found seven faults of the model, each fixed and listed below.
+Every planted fault fails its run with its target property. Round 5b's earlier finding F2 (`taken.<sid>` names N
+alone) was found against contract v88; contract v3 has no `taken.<sid>`, so F2 is withdrawn, and its history stands as
+contract v3's case `otherBindingReturnTest`, with the control `claims-end-by-n-alone` failing it.
 
 ## What the model checks
 
@@ -41,7 +44,7 @@ and restores.
 
 ## Scripted runs
 
-`quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7`: 35 passing (exit 0). The
+`quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7`: @@TESTS@@. The
 deposed-owner cases: `deposedCreateAppliedTest`, `deposedCreateAfterEndTest`, `fencedEndBeatsDeposedRaiseTest`,
 `noLiveHeadCaseMTest`, `notOwnerThenDeposedCreateTest`, `plainStartEndWaitsTest`, `crashRaiseBeforeRecordTest`. The
 refusals and retries: `refusedRaiseRewritesCopyTest`, `crashRefusedRaiseTakeoverTest`, `endRefusedRetriedTest`,
@@ -49,8 +52,8 @@ refusals and retries: `refusedRaiseRewritesCopyTest`, `crashRefusedRaiseTakeover
 `marksRepairDeletesRestoredTest`, `restoreEndsRepublishTest`, `forcedBothKeepsEndTest`,
 `fanoutRepairRewritesCopiesTest`, `tombstoneFanoutAloneTest`, `lateMarkAtTombstoneTest`. The rules that round 5b
 changed: `activationTermCopyTest`, `notOwnerTest`, `mEndNoHeadTest`, `moveBackCaseMTest`, `sessionEndsCaseCTest`,
-`endBOverATest`, `refusedFullUnderGateTest`. One run for each fault, `otherBindingReturnTest`, and
-`replayOverLiveCopyTest` (open question Q1).
+`endBOverATest`, `refusedFullUnderGateTest`. One run for each fault, `otherBindingReturnTest`, and the open questions'
+runs: `replayOverLiveCopyTest` and `replayOverLiveCopyTwinTest` (Q1), `fanoutRepairAfterMarksRepairTest` (Q2).
 
 ## Faults
 
@@ -106,10 +109,18 @@ a tombstone; the model takes `prior` absent. `replayOverLiveCopyTest` reaches th
 deleted and its tombstone kept; the session returns under binding 2, whose first mark's create copy holds that
 tombstone as `prior`; a takeover follows; the replay creates again over the live copy with `prior` absent; the full
 bucket refuses it, and the write-back removes the copy key. Binding 1's tombstone is gone before its keep ends, while
-the deposed put is still in flight. Every invariant holds in the run. The model cannot draw a later mark of binding 1
-after the return (its late mark uses the current binding), so what such a mark then meets is not checked. Options: the
-new create's `prior` is the live copy's own `prior`; or the replay waits for the reconcile where a live copy of an
-earlier term has no record.
+the deposed put is still in flight. Every invariant holds in the run. `replayOverLiveCopyTwinTest` goes on: the owner
+hears refused and puts end (a) of that N, room frees, the deposed create lands, and binding 2's mark stands only until
+that end applies (CR43's cover), so the deposed twin does no harm.
+
+The harm: binding 1's tombstone, kept 96 hours so that a late or redelivered mark of binding 1 at or below its N is
+answered ended (copy rules line 33, CR6), is gone early, and such a mark then meets no record and no tombstone. What it
+gets then rests on spec v19 line 139's owner-and-binding check, which the model does not draw; the model cannot put a
+late mark of binding 1 on the stream after the return (its late mark uses the current binding), so that part is not
+checked. A repair of `envoy_session_marks` that brings binding 1's record back still deletes it (copy rules lines
+62-68, CR19). Sources: spec v19 lines 125, 135 and 139; copy rules v7 lines 23, 29-33 and 75-80, CR6 and CR43; contract
+v3 row 3 (line 17). Options: the new create's `prior` is the live copy's own `prior`; or the replay waits for the
+reconcile where a live copy of an earlier term has no record.
 
 ## Open question Q2 (for INFRA-9512)
 
@@ -122,12 +133,20 @@ missing. `fanoutRepairAfterMarksRepairTest` scripts it: S's mark ends (a); a bac
 deletes the record, leaving its tombstone; `envoy_session_marks` is repaired from the backup, and the reconcile deletes
 the restored record by its tombstone and writes `marks-reconciled` (M5's case); `envoy_fanout` is then repaired from
 the same backup, which holds S's copy ended (a) and no tombstone; the reconcile writes that copy forward, and the
-deleted record comes back, ended (a). With the repairs' backup bounds (72 hours for `envoy_session_marks`, 24 hours for
-`envoy_fanout`) the backup cannot predate an end whose record fan-out deleted (`EndKeyKeep` is 96 hours), so the record
-comes back ended, not standing, and fan-out deletes it again once its time has passed: a slot is held meanwhile. The
-model does not bound the age of a repair of `envoy_fanout` and does not check that bound. Options: a repair of
-`envoy_fanout` keeps `marks-identity` at the current identity of `envoy_session_marks` where that store's reconcile
-already finished (for example by reading `fanout-identity` and `marks-reconciled` in `envoy_session_marks`); or the
+deleted record comes back, ended (a).
+
+The harm: the deleted, ended record holds a cap slot, and an operator's listing of `mark.*` shows it as an ended mark,
+until fan-out deletes it again; its end key is gone and `EndKeyKeep` has passed, so the model's delete guard lets it go
+once the gate opens (not timed). It cannot come back standing: a repair's backup is at most 24 hours old (copy rules
+line 42), and fan-out deletes a record no sooner than `EndKeyKeep`, 96 hours, after its end, so the backup holds the
+end; the model does not bound the age of a repair of `envoy_fanout`. Decisions while it stands: the role service
+releases binding 1's claims on ended as on absent; a late mark of binding 1 at or below its N is answered ended from the
+record instead of the tombstone; an owner's republished end (a) of that N is answered "ended" instead of "removed", both
+saying the end took effect; a returned session's first mark under a new binding takes the record again instead of
+creating one, applied either way. The one decision that changes: with the bucket at its cap, another session's mark is
+refused full while this record holds the slot. Sources: copy rules v7 lines 30, 42, 60, 92 and 101, CR6 and CR10; spec
+v19 line 135; contract v3 rows 3 (line 17) and 15 (line 29). Options: a repair of `envoy_fanout` writes
+`marks-identity` as the current identity of `envoy_session_marks` where that store's reconcile already finished; or the
 contract accepts the ended record's return as a loss of the repair.
 
 ## Open work that this round does not carry

@@ -42,7 +42,9 @@ module mark_copy {
   /// end.<owner>.<sid> and end.<owner>.<sid>.op: `at` when written, `ans` the time of fan-out's answer (-1 none).
   type EndKey = { has: bool, g: int, n: int, at: int, ans: int, kind: str }
   /// envoy_session_marks. `prev` is each record before its last write, which a forced recovery can fall back to.
-  type Marks = { recs: str -> MarkRec, prev: str -> MarkRec, fidSeen: int, seq: int, id: int }
+  /// `fidSeen` is `fanout-identity`, and `fidMid` the identity of `envoy_session_marks` under which partition 0 wrote it
+  /// (INFRA-9512's architect, dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea, Q2).
+  type Marks = { recs: str -> MarkRec, prev: str -> MarkRec, fidSeen: int, fidMid: int, seq: int, id: int }
   /// envoy_fanout: the copies, `marks-identity` (midSeen), `marks-reconciled` (recMid, recFid), the ends identity it
   /// last saw, the partition's owner key (its revision `okRev`, its takeover counter `ctr`) and its checkpoint `cp`.
   type Fan = {
@@ -89,7 +91,7 @@ module mark_copy {
     appliedAfterAbandon: bool, appliedNoHead: bool, endedUntrue: bool, recordBeforeKey: bool, versionLowered: bool,
     deposedCopy: bool, releasedWhileStanding: bool, mEndWithHead: bool, refusedForward: bool,
     refused: Set[(str, int, int)], refusedExempt: Set[(str, int, int)], deleted: str -> Set[(int, int)],
-    realEnded: str -> Set[(int, int)], copyLost: Set[str], paths: Set[str],
+    realEnded: str -> Set[(int, int)], copyLost: Set[str], paths: Set[str], acrossRestore: Set[str], priorDropped: bool,
   }
 
   pure val NOREC: MarkRec = { has: false, g: 0, n: 0, ended: false, kind: "", endAt: 0, ver: 0, term: 0, rev: 0 }
@@ -118,7 +120,7 @@ module mark_copy {
   var gh: Ghost
 
   pure val W0: World = {
-    mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), fidSeen: 1, seq: 0, id: 1 },
+    mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), fidSeen: 1, fidMid: 1, seq: 0, id: 1 },
     fn: { copies: SESSIONS.mapBy(s => NOCOPY), prev: SESSIONS.mapBy(s => NOCOPY), midSeen: 1, recMid: 1, recFid: 1,
           endsSeen: 1, seq: 0, id: 1, okRev: 0, ctr: 0, cp: 0 },
     en: { own: SESSIONS.mapBy(s => NOEND), op: SESSIONS.mapBy(s => NOEND), id: 1 },
@@ -142,7 +144,7 @@ module mark_copy {
       versionLowered: false, deposedCopy: false, releasedWhileStanding: false, mEndWithHead: false,
       refusedForward: false,
       refused: Set(), refusedExempt: Set(), deleted: SESSIONS.mapBy(s => Set()), realEnded: SESSIONS.mapBy(s => Set()),
-      copyLost: Set(), paths: Set(),
+      copyLost: Set(), paths: Set(), acrossRestore: Set(), priorDropped: false,
     },
   }
 
@@ -167,8 +169,9 @@ module mark_copy {
   /// Section 3: a partition is gated while `marks-reconciled` does not name both current identities.
   pure def gatedIn(x: World): bool = not(x.fn.recMid == x.mk.id and x.fn.recFid == x.fn.id)
   def gated: bool = gatedIn(w)
-  /// The store whose identity changed decides (section 2).
-  def marksChanged: bool = w.fn.midSeen != w.mk.id
+  /// The store whose identity changed decides (section 2). Where `fanout-identity` was written under the current
+  /// identity of `envoy_session_marks`, that store counts as unchanged whatever `marks-identity` says (the Q2 decision).
+  def marksChanged: bool = w.fn.midSeen != w.mk.id and w.mk.fidMid != w.mk.id
   def fanoutChanged: bool = w.mk.fidSeen != w.fn.id
   /// The readers' marks are current: the gate is open and no reconcile under a new identity runs.
   pure def currentIn(x: World): bool = not(gatedIn(x)) and x.fo.recon != "del" and x.fo.recon != "fwd"
@@ -189,12 +192,19 @@ module mark_copy {
 
   pure def copyOf(r: MarkRec, t: int): Copy =
     { ...NOCOPY, key: "live", g: r.g, n: r.n, ended: r.ended, kind: r.kind, endAt: r.endAt, ver: r.ver, term: t }
-  pure def recOf(c: Copy, t: int): MarkRec =
-    { has: true, g: c.g, n: c.n, ended: c.ended, kind: c.kind, endAt: c.endAt, ver: c.ver, term: t, rev: 0 }
+  /// The record written from a copy: by the reconcile's forward write or the end's retry. An ended record's clock is
+  /// the stored time of the write that ended it, which a forward write moves later (spec v19 line 122).
+  pure def recOf(c: Copy, t: int, at: int): MarkRec =
+    { has: true, g: c.g, n: c.n, ended: c.ended, kind: c.kind, endAt: if (c.ended) at else c.endAt, ver: c.ver, term: t, rev: 0 }
   pure def tombOf(r: MarkRec, ver: int, t: int, at: int): Copy =
     { ...NOCOPY, key: "tomb", g: r.g, n: r.n, ended: true, kind: r.kind, endAt: r.endAt, ver: ver, term: t, delAt: at }
+  /// A create's `prior`: the older tombstone (one that holds `pending` too), or, over a live create copy with no
+  /// record, that copy's own `prior`; a key that holds only `pending` counts as no copy (the Q1 decision,
+  /// dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea).
   pure def priorOf(c: Copy): Prior =
-    if (c.key == "tomb") { tomb: true, g: c.g, n: c.n, ver: c.ver, term: c.term, delAt: c.delAt } else NOPRIOR
+    if (c.key == "tomb") { tomb: true, g: c.g, n: c.n, ver: c.ver, term: c.term, delAt: c.delAt }
+    else if (c.key == "live" and c.hasPrior) c.prior
+    else NOPRIOR
   /// The copy that a write-back to `prior` leaves; a reconcile's write-back keeps `pending` in it.
   pure def fromPrior(p: Prior, pd: Pend): Copy =
     if (p.tomb) { ...NOCOPY, key: "tomb", g: p.g, n: p.n, ended: true, ver: p.ver, term: p.term, delAt: p.delAt, pend: pd }
@@ -431,8 +441,11 @@ module mark_copy {
       w.fo.up, k.has, k.step == "copy",
       if (copyOk(w.fn, k.s, k.copyRev, w.fo.okRev)) {
         val f = putCopy(w.fn, k.s, k.copy)
+        val old = cpy(k.s)
         emit(B("fanCopies", k.op, k.s, k.copy.n),
-          { ...w, fn: f, fo: { ...w.fo, okRev: f.okRev, work: { ...k, step: "rec", copyRev: f.copies.get(k.s).rev } } }, gh)
+          { ...w, fn: f, fo: { ...w.fo, okRev: f.okRev, work: { ...k, step: "rec", copyRev: f.copies.get(k.s).rev } } },
+          { ...gh, priorDropped: gh.priorDropped or (k.copy.hasPrior and old.key == "live" and old.hasPrior and old.prior.tomb
+                                                     and k.copy.prior != old.prior) })
       } else emit(B("fanCopyRefused", k.op, k.s, k.copy.n), withWork(w, NOWORK), gh)
     }
   }
@@ -581,8 +594,8 @@ module mark_copy {
     val c = cpy(s)
     all {
       free, canAct(s), not(w.mkFull), c.key == "live", c.ended, not(c.pend.has), endAhead(r, c) or not(r.has),
-      recOk(w.mk, s, r.rev, recOf(c, w.fo.term)),
-      val x = { ...w, mk: putRec(w.mk, s, recOf(c, w.fo.term)) }
+      recOk(w.mk, s, r.rev, recOf(c, w.fo.term, now)),
+      val x = { ...w, mk: putRec(w.mk, s, recOf(c, w.fo.term, now)) }
       val key = if (ownKey(s).has and ownKey(s).g == c.g and ownKey(s).n == c.n and ownKey(s).ans < 0) "own" else "op"
       val k = if (key == "op") opKey(s) else ownKey(s)
       emit(A("fanEndRetryLands", s, c.n),
@@ -681,7 +694,7 @@ module mark_copy {
           realEnded: if (fl.rec.ended) gh.realEnded.set(fl.s, gh.realEnded.get(fl.s).union(Set((fl.rec.g, fl.rec.n)))) else gh.realEnded })
     else
       emit(A("deposedCopyLands", fl.s, fl.copy.n), { ...w, fn: putCopy(w.fn, fl.s, fl.copy), flights: w.flights.exclude(Set(fl)) },
-        { ...addPath(gh, "deposedCopyLanded"), deposedCopy: gh.deposedCopy or w.fo.up }),
+        { ...addPath(gh, "deposedCopyLanded"), deposedCopy: gh.deposedCopy or (w.fo.up and not(gh.acrossRestore.contains(fl.s))) }),
   }
   action flightRefused(fl: Flight): bool = all {
     not(flightOk(fl)),
@@ -754,8 +767,8 @@ module mark_copy {
       else if (b == "forward")
         if (w.mkFull) emit(A("reconForwardRefusedFull", s, c.n), w, addPath(gh, "forwardWaitsFull"))
         else all {
-          recOk(w.mk, s, r.rev, recOf(c, w.fo.term)),
-          emit(A("reconWritesForward", s, c.n), { ...w, mk: putRec(w.mk, s, recOf(c, w.fo.term)), fo: done },
+          recOk(w.mk, s, r.rev, recOf(c, w.fo.term, now)),
+          emit(A("reconWritesForward", s, c.n), { ...w, mk: putRec(w.mk, s, recOf(c, w.fo.term, now)), fo: done },
             { ...addPath(gh, if (plain) "plainForwardEnd" else "forwardUnderGate"),
               refusedExempt: if (marksChanged) gh.refusedExempt.union(Set((s, c.g, c.n))) else gh.refusedExempt,
               refusedForward: gh.refusedForward or (not(marksChanged) and not(c.ended) and gh.refused.contains((s, c.g, c.n))),
@@ -794,7 +807,7 @@ module mark_copy {
     val wake = marksChanged
     emit(A("reconWritesMarksReconciled", "", w.mk.id * 10 + w.fn.id),
       { ...w, fn: { ...w.fn, midSeen: w.mk.id, recMid: w.mk.id, recFid: w.fn.id },
-              mk: { ...w.mk, fidSeen: w.fn.id }, fo: { ...w.fo, recon: "", settled: Set() },
+              mk: { ...w.mk, fidSeen: w.fn.id, fidMid: w.mk.id }, fo: { ...w.fo, recon: "", settled: Set() },
               ow: if (wake) w.ow.keys().mapBy(s => { ...own(s), wake: true }) else w.ow },
       if (wake) addPath(gh, "restoreWakeStored") else gh),
   }
@@ -855,6 +868,10 @@ module mark_copy {
   /// A store restore or repair takes a writer hold, during which fan-out writes nothing: it stops first.
   pure def stopped(x: World): World =
     { ...x, flights: inFlight(x), fo: { ...x.fo, up: false, work: NOWORK, pendv: SESSIONS.mapBy(s => NOPEND) } }
+  /// A copy batch in flight across a restore, repair or forced recovery of `envoy_fanout` can land on a reused revision
+  /// of the owner key, since the new stream's sequences start again from the backup's (copy rules v7 line 151, CR3):
+  /// the term then settles it, and `noDeposedCopy` does not count it.
+  def acrossFanout(x: World): Set[str] = x.flights.filter(f => f.kind == "copy").map(f => f.s)
   /// A record of session s at or below the N of one of s's records that fan-out deleted before.
   def deletedRec(s: str, r: MarkRec): bool = r.has and gh.deleted.get(s).exists(d => d._1 == r.g and r.n <= d._2)
   /// A repair of `envoy_session_marks` alone, from a backup at most 72 hours older than the hold's start. Where an
@@ -872,20 +889,19 @@ module mark_copy {
   action emptyMarks: bool = all {
     val x = stopped(w)
     emitD(A("emptyMarks", "", x.ids + 1),
-      { ...x, mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), fidSeen: 0, seq: 0, id: x.ids + 1 },
+      { ...x, mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), fidSeen: 0, fidMid: 0, seq: 0,
+                    id: x.ids + 1 },
         ids: x.ids + 1 }, gh),
   }
-  /// A repair of `envoy_fanout` alone. Its losses of copy writes count as the copy's where the copy store is then not
-  /// current: an earlier repair of `envoy_session_marks` already brought back a record that fan-out deleted, or the
-  /// backup's `marks-identity` names an older identity of `envoy_session_marks`, so fan-out takes the repair as a
-  /// change of both stores and writes its restored copies forward (open question Q2 in REPORT-r5b.md; copy rules v7
-  /// line 101: a repair of `envoy_fanout` rolls the copies back).
+  /// A repair of `envoy_fanout` alone. Where an earlier repair of `envoy_session_marks` already brought back a record
+  /// that fan-out deleted, before its reconcile ran, this repair's loss of its tombstone counts as the copy's.
   action repairFanout: bool = all {
     bk.has,
     val x = stopped(w)
     emitD(A("repairFanout", "", x.ids + 1), { ...x, fn: { ...bk.fn, id: x.ids + 1 }, ids: x.ids + 1 },
-      { ...addPath(gh, "fanoutRepaired"), copyLost: gh.copyLost.union(SESSIONS.filter(s =>
-          bk.fn.copies.get(s) != w.fn.copies.get(s) and (bk.fn.midSeen != w.mk.id or deletedRec(s, w.mk.recs.get(s))))) }),
+      { ...addPath(gh, "fanoutRepaired"), acrossRestore: gh.acrossRestore.union(acrossFanout(x)),
+        copyLost: gh.copyLost.union(SESSIONS.filter(s =>
+          bk.fn.copies.get(s) != w.fn.copies.get(s) and deletedRec(s, w.mk.recs.get(s)))) }),
   }
   /// A forced recovery after a lost quorum: a new identity, and the store falls back to the quorum point.
   action forcedRecovery(marks: bool, fanout: bool): bool = all {
@@ -895,7 +911,8 @@ module mark_copy {
     val f2 = if (fanout) { ...qp.fn, id: x.ids + (if (marks) 2 else 1) } else x.fn
     emitD(A("forcedRecovery", if (marks and fanout) "both" else if (marks) "marks" else "fanout", 0),
       { ...x, mk: m2, fn: f2, ids: x.ids + (if (marks and fanout) 2 else 1) },
-      { ...gh, copyLost: if (fanout) gh.copyLost.union(SESSIONS.filter(s => qp.fn.copies.get(s) != x.fn.copies.get(s))) else gh.copyLost }),
+      { ...gh, acrossRestore: if (fanout) gh.acrossRestore.union(acrossFanout(x)) else gh.acrossRestore,
+        copyLost: if (fanout) gh.copyLost.union(SESSIONS.filter(s => qp.fn.copies.get(s) != x.fn.copies.get(s))) else gh.copyLost }),
   }
   /// The whole-store restore: the three stores from one backup, at one point.
   action wholeRestore: bool = all {
@@ -903,7 +920,7 @@ module mark_copy {
     val x = stopped(w)
     emitD(A("wholeRestore", "", x.ids + 1),
       { ...x, mk: { ...bk.mk, id: x.ids + 1 }, fn: { ...bk.fn, id: x.ids + 2 }, en: { ...bk.en, id: x.ids + 3 }, ids: x.ids + 3 },
-      { ...gh, copyLost: SESSIONS }),
+      { ...gh, copyLost: SESSIONS, acrossRestore: gh.acrossRestore.union(acrossFanout(x)) }),
   }
   action restoreEnds: bool = all {
     bk.has,
@@ -991,9 +1008,11 @@ module mark_copy {
   val caseMOnlyWithoutHead = not(gh.mEndWithHead)
   /// A refused mark's copy is never written forward unless `envoy_session_marks` has a new identity.
   val refusedNotForward = not(gh.refusedForward)
+  /// A create over a live create copy keeps the older tombstone that copy holds as its `prior` (the Q1 decision).
+  val priorKeepsTombstone = not(gh.priorDropped)
   val allInvariants = settledAgree and appliedOnlyLive and endedIsTrue and believedMarkStands and clearedEndHolds
     and refusedNeverStands and tombstoneHolds and claimsKeptWhileStanding and recordAfterKey and versionRises
-    and noDeposedCopy and caseMOnlyWithoutHead and refusedNotForward
+    and noDeposedCopy and caseMOnlyWithoutHead and refusedNotForward and priorKeepsTombstone
 
   // ===== Witnesses =====
   val deposedWriteCopied = gh.paths.contains("deposedWriteCopied")

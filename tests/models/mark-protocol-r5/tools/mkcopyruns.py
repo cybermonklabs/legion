@@ -22,6 +22,10 @@ GATED = ['fanStarts', 'reconSettle("S")', 'reconSettle("T")', 'reconNextPass', '
 WRITE = ['fanCopy', 'fanRecord', 'fanAnswer']
 # S's record deleted: its end taken, `EndKeyKeep` passed since the end and its key, the tombstone written.
 DELETE = ['tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")', 'fanDelete("S")', 'fanCopy', 'fanRecord']
+# The same three for session T.
+MARK_T = [x.replace('"S"', '"T"') for x in MARK]
+END_T = [x.replace('"S"', '"T"') for x in END]
+DELETE_T = [x.replace('"S"', '"T"') for x in DELETE]
 
 # name: (doc, steps, final expectation, target: None, an invariant name, or "CX")
 RUNS = {
@@ -243,6 +247,38 @@ RUNS = {
         MARK + END + DELETE + ['headRetires("S")', 'sessionReturns("S")', 'ownerSuspend("S")', 'fanMark', 'fanCopy',
                                'takeover', 'fanMark', 'fills', 'fanCopy', 'fanRecord', 'fanWriteBack'],
         'cpy("S").key == "none" and not(rec("S").has) and w.flights != Set()', None),
+    "replayOverLiveCopyTwinTest": (
+        "Question Q1, continued: the owner hears refused and puts end (a) of that N; room frees and the deposed create\n"
+        "  /// lands, so binding 2's mark stands until that end applies (copy rules v7 CR43's cover); the end then ends it.",
+        MARK + END + DELETE + ['headRetires("S")', 'sessionReturns("S")', 'ownerSuspend("S")', 'fanMark', 'fanCopy',
+                               'takeover', 'fanMark', 'fills', 'fanCopy', 'fanRecord', 'fanWriteBack', 'hear("S")',
+                               'roomFrees', 'land("S")'] + SETTLE + ['fanEnd("S", "own")', 'fanCopy', 'fanRecord',
+                                                                     'fanAnswer'],
+        'rec("S").has and rec("S").g == 2 and rec("S").ended and rec("S").kind == "a"', None),
+    "fanoutRepairAfterMarksRepairKeepTest": (
+        "Open question Q2, continued: the forward write moves the returned record's end clock to its own time (spec v19\n"
+        "  /// line 122), so fan-out cannot delete it until EndKeyKeep after that write; it then goes.",
+        MARK + END + ['tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+                      'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED + ['repairFanout'] + GATED
+        + ['check(rec("S").has and now < rec("S").endAt + KEEP)', 'tick', 'tick', 'tick',
+           'check(rec("S").has and now < rec("S").endAt + KEEP)', 'tick', 'fanDelete("S")', 'fanCopy', 'fanRecord'],
+        'not(rec("S").has) and cpy("S").key == "tomb"', None),
+    "fanoutRepairTombDeletesLaterTest": (
+        "Open question Q2, inferred case of CR11: T's record is deleted and a backup holds its tombstone; a repair of\n"
+        "  /// envoy_session_marks follows; the tombstone goes at its keep, and T returns and is marked again (a create\n"
+        "  /// with no copy key, version 1); envoy_fanout is then repaired from the backup, which fan-out takes as a change\n"
+        "  /// of both stores, so the restored tombstone, of a higher version, meets T's later standing record.",
+        MARK_T + END_T + DELETE_T + ['tick', 'takeBackup', 'repairMarks'] + GATED
+        + ['tick', 'tick', 'tick', 'fanTombGoes("T")', 'headRetires("T")', 'sessionReturns("T")'] + MARK_T
+        + ['repairFanout'] + GATED,
+        'true', None),
+    "fanoutRepairRefusedRaiseForwardTest": (
+        "Open question Q2, inferred case of CR12: a backup taken between a refused raise's copy and its write-back; a\n"
+        "  /// repair of envoy_session_marks follows; envoy_fanout is then repaired from the backup, which fan-out takes as\n"
+        "  /// a change of both stores, so the raise's copy, newer than its record, is written forward.",
+        MARK + END + ['ownerSuspend("S")', 'fills', 'fanMark', 'fanCopy', 'takeBackup', 'fanRecord', 'fanWriteBack',
+                      'roomFrees', 'repairMarks'] + GATED + ['repairFanout'] + GATED,
+        'true', None),
 }
 
 HEADER = '''// -*- mode: Bluespec; -*-
@@ -276,6 +312,11 @@ module mark_copy_test {
     w.flights.exists(f => f.s == s),
     nondet f = w.flights.filter(f => f.s == s).oneOf()
     flightLost(f),
+  }
+  /// A state check that changes nothing.
+  action check(p: bool): bool = all {
+    p,
+    w' = w, gh' = gh, act' = act, bk' = bk, qp' = qp, now' = now, budget' = budget,
   }
 '''
 
