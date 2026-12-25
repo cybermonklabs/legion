@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { pageSize } from "../../../shared/contract";
 import type { PullHold } from "./holds";
 import {
   at,
@@ -707,7 +708,7 @@ test("a call with a limit above the default page returns every row with no conti
   };
   await publishRows(rows, ({ holds }) => {
     const paged = holds();
-    expect(paged.open.rows).toHaveLength(50);
+    expect(paged.open.rows).toHaveLength(pageSize);
     expect(paged.open.next).not.toBeNull();
     const all = holds({ limit: Number.MAX_SAFE_INTEGER });
     expect(all.open.rows.map(({ number }) => number).sort()).toEqual(numbers);
