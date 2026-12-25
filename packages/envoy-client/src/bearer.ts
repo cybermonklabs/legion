@@ -87,7 +87,7 @@ export async function fileBearer(
   url: string,
   section: BearerSection,
   env: EnvoyConfigEnvironment,
-  commands: CommandMode = "run"
+  commands: CommandMode | (() => CommandMode) = "run"
 ): Promise<string> {
   const named = httpUrl(url)?.origin;
   const paired = httpUrl(bearer.server)?.origin;

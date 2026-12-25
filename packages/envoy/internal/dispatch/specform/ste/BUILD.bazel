@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# keep
+exports_files(
+    ["LICENSE"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
 go_library(
     name = "ste",
     srcs = ["ste.go"],
@@ -15,6 +21,7 @@ go_test(
         "parity_test.go",
         "ste_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specform/ste/ste_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":ste"],
 )

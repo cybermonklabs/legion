@@ -21,22 +21,11 @@ import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
-// These scenarios exercise the live event feed fanning updates into other open tabs, so
-// the counterparty ("bob") is an autonomous session acting through the bearer API —
-// only alice's browser needs to be real, since that is what proves the live update.
 const bob = { actor: { kind: "session" as const, id: "bob" }, as: "agent" as const };
 let renames = 0;
 
-// The reader's dwell on a conversation card before its read mark is written: `DWELL_MS`,
-// `web/src/features/shell/useDwell.ts`, which exports nothing a spec can import.
 const DWELL_MS = 1_000;
 
-/**
- * bob renames the open issue, again every 2 s, until its header shows the new name from a read
- * of `GET /api/v1/issues/<key>` the page sent after the write (`reads` counts them). Only the
- * page's event feed can bring either, so past this the feed is subscribed and every event
- * written before the rename has been handled.
- */
 async function renameUntilShown(
   header: Locator,
   key: string,
@@ -69,14 +58,9 @@ test("live: bob's ask updates alice's Inbox and project badges without reload", 
   await inboxPage.goto("/");
   await expect(inboxPage.getByText("Nothing needs you")).toBeVisible();
 
-  // The badges below are a second read of the count of asks waiting on alice and of the project
-  // list, which the scheduler holds back for `MIN_REFETCH_INTERVAL_MS`: this page's clock fires
-  // them rather than waiting.
   const issuePage = await alice.newPage();
   await issuePage.clock.install();
   await issuePage.goto(`/issues/${readingIssue.key}`);
-  // The sidebar now provides project navigation; an open ask updates its Inbox and
-  // project badges without changing the issue route in the other tab.
   const navigation = issuePage.getByRole("navigation", { name: "Navigation" });
   await expect(navigation.locator('a[href="/projects/CORE"]')).toBeVisible();
 
@@ -91,8 +75,6 @@ test("live: bob's ask updates alice's Inbox and project badges without reload", 
   await expect(navigation.locator('a[href="/projects/CORE"]')).toContainText("1");
   expect(issuePage.url()).toContain(readingIssue.key);
 
-  // The question arrives as a row of the list, carrying its first line; from 1280 px the
-  // reading column beside it is showing that same row's card (INFRA-575).
   const arrived = inboxRow(inboxPage, ask.id);
   await expect(arrived).toBeVisible();
   await expect(arrived.getByText("Ship it?")).toBeVisible();
@@ -124,7 +106,6 @@ test("live: answering an ask updates the Inbox and project badges immediately", 
   const alice = await asUser(browser, "alice");
   const inboxPage = await alice.newPage();
   await inboxPage.goto("/");
-  // As the row above: the badges' refetch is held back by `MIN_REFETCH_INTERVAL_MS`.
   const issuePage = await alice.newPage();
   await issuePage.clock.install();
   await issuePage.goto(`/issues/${readingIssue.key}`);
@@ -140,9 +121,6 @@ test("live: answering an ask updates the Inbox and project badges immediately", 
   await expect(inboxPage.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await issuePage.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
 
-  // The answer happened on a different tab (inboxPage) than the one displaying the
-  // sidebar (issuePage), so both badges changing proves the update came from the
-  // stream rather than from the mutation's optimistic cache update.
   await expect(navigation.getByRole("link", { name: "Inbox" })).toHaveText("Inbox");
   await expect(navigation.locator('a[href="/projects/CORE"]')).not.toContainText("1");
   expect(issuePage.url()).toContain(readingIssue.key);
@@ -184,31 +162,16 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
       page.getByRole("navigation", { name: "Navigation" }).locator('a[href="/projects/CORE"]')
     ).toBeVisible();
     const viewedHeader = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
-    // The first rename proves the feed is subscribed, so the message below reaches this page.
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
-    // Anything the first rename scheduled fires on this clock, and is then cleared with the
-    // counters below; the margin is for the request reaching Playwright's counter.
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS);
-    // The margin that paragraph names: a read the jump above set going leaves the page at once,
-    // and this window in Node is for it to reach Playwright's counter before the counters are
-    // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
     expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
     countReads = 0;
     pinnedReads = 0;
 
     await createMessage(otherIssue.key, { body: "Unviewed issue update" }, bob);
-    // Events reach the page in order, so once a rename written after the message shows, the
-    // message's event has been handled too. A rename moves neither read: the issue has no pinned
-    // row, and a title moves no count of asks.
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
-    // The page's own timers: the 100 ms event batch and a refresh the scheduler holds back for
-    // `MIN_REFETCH_INTERVAL_MS` both fall due inside this jump, so a read either owed is sent and
-    // counted; the margin is for the request reaching Playwright's counter.
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a read either timer owed leaves the page in the jump
-    // above, and this window in Node is for it to reach Playwright's counter, which the page's
-    // own clock cannot move it to. A read that never happens marks nothing else to wait on.
     await sleep(100);
 
     expect([countReads, pinnedReads]).toEqual([0, 0]);
@@ -286,7 +249,6 @@ test("live: resolving an ask updates its pinned issue's open-ask count", async (
     }
   });
   try {
-    // The pinned refetch the resolve below asks for is held back by `MIN_REFETCH_INTERVAL_MS`.
     await page.clock.install();
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
@@ -344,9 +306,6 @@ test("live: new events on the open issue appear in Conversation and mark it read
   await createMessage(issue.key, { body: "Live message from bob" }, bob);
 
   await expect(page.getByText("Live message from bob")).toBeVisible();
-  // The mark is written once the reader has dwelt on the newest card (`DWELL_MS`), a page timer
-  // the page's own clock spends; the jump repeats because the timer is armed only once the
-  // observer has reported the card.
   await expect
     .poll(
       async () => {
@@ -379,9 +338,6 @@ test("live: the stream recovers after the connection drops", async ({ browser },
   const socket = await socketOpened;
   await expect(page.getByText("Reconnecting")).toHaveCount(0);
 
-  // D10: the pill must never move the reading surface. It has to render as an
-  // overlay (not push content in flow), so the main heading's box stays put both
-  // while it appears and after it goes away.
   const heading = page.locator("main").getByRole("heading", { name: "Inbox" });
   const boundsBeforeOutage = await heading.boundingBox();
 
@@ -396,9 +352,6 @@ test("live: the stream recovers after the connection drops", async ({ browser },
     { options: [{ label: "Yes" }, { label: "No" }], question: "Missed while offline?" },
     bob
   );
-  // Nothing can arrive: the context is offline. The window is the margin a stray delivery would
-  // need, not an outage long enough to be worth waiting out - what the row proves is that the ask
-  // written during the outage arrives on the reconnect below.
   await sleep(250);
   await expect(page.getByText("Missed while offline?")).toHaveCount(0);
 
@@ -414,7 +367,6 @@ test("live: the stream recovers after the connection drops", async ({ browser },
 });
 
 // SLOW(>=2s): two live sockets, each with its own subscribe and replay, and the two messages
-// written across the forced disconnect between them.
 test("live: a forced server disconnect resumes from the last event id", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Disconnect target" });
@@ -422,8 +374,6 @@ test("live: a forced server disconnect resumes from the last event id", async ({
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  // Each live socket the page opens, in order: the id of every event frame it received, the
-  // resume of every event feed subscribe it sent, and each events_start's `replay_complete`.
   const sockets: {
     readonly events: string[];
     readonly resumes: (string | undefined)[];
@@ -463,12 +413,10 @@ test("live: a forced server disconnect resumes from the last event id", async ({
     (response) => new URL(response.url()).pathname === "/auth/whoami" && response.ok()
   );
 
-  // The reconnect draw the disconnect below arms is spent on the page's clock.
   await page.clock.install();
   await page.goto(`/issues/${issue.key}/conversation`);
   const head: string = (await (await whoami).json()).event_head;
   await expect(page.getByText("Before disconnect")).toBeVisible();
-  // The first subscription resumes from the sign-in check's head.
   await expect.poll(() => sockets[0]?.resumes).toEqual([head]);
   await createMessage(issue.key, { body: "Seen live before disconnect" }, bob);
   await expect(page.getByText("Seen live before disconnect")).toBeVisible();
@@ -476,10 +424,6 @@ test("live: a forced server disconnect resumes from the last event id", async ({
   if (first === undefined) throw new Error("the page opened no live socket");
   expect(first.events.length).toBeGreaterThan(0);
 
-  // A 1012 restart opens the socket after a draw from [0, RECONNECT_SPREAD_MS) and resumes the
-  // event feed after the last event the closed socket carried, which Dispatch's log still holds:
-  // its start says the replay covers the gap, so the page refreshes nothing for it. The draw is
-  // spent on the page's clock, which can only happen once the close has reached the page.
   const closed = first.socket.waitForEvent("close");
   await disconnectLiveSockets();
   await closed;
@@ -497,9 +441,6 @@ test("live: a forced server disconnect resumes from the last event id", async ({
   await alice.close();
 });
 
-// The page's first live socket fails its opening handshake. A change committed before the next one
-// opens still reaches the page, with no reload: the page tries again, and its event feed resumes
-// from the sign-in check's head, so Dispatch replays the change on it.
 test("live: a change committed while the first live socket fails to open is shown without a reload", async ({
   browser,
 }) => {
@@ -509,9 +450,6 @@ test("live: a change committed while the first live socket fails to open is show
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Every document the page fetched for itself: its first load, and a reload if there were one.
-    // The `load` event is not that count - Playwright's Firefox fires one for the initial
-    // `about:blank` - while a reload is a navigation request of the main frame in every engine.
     const loaded: string[] = [];
     page.on("request", (request) => {
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
@@ -519,7 +457,6 @@ test("live: a change committed while the first live socket fails to open is show
       }
     });
     let opens = 0;
-    // The event feed's subscribes the second socket carried to Dispatch, in order.
     const resumes: (string | undefined)[] = [];
     const refused = Promise.withResolvers<void>();
     const committed = Promise.withResolvers<void>();
@@ -548,8 +485,6 @@ test("live: a change committed while the first live socket fails to open is show
       (response) => new URL(response.url()).pathname === "/auth/whoami" && response.ok()
     );
 
-    // The second socket waits a draw from [0, RECONNECT_SPREAD_MS) armed when the first
-    // handshake failed (`web/src/api/live-socket.ts`), which the page's own clock spends.
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     const head: string = (await (await whoami).json()).event_head;
@@ -557,7 +492,6 @@ test("live: a change committed while the first live socket fails to open is show
     await refused.promise;
     await patchIssue(issue.key, { title: "Committed while the socket was down" }, bob);
     committed.resolve();
-    // The jump repeats because the draw is armed only once the refusal has reached the page.
     await expect
       .poll(
         async () => {
@@ -571,8 +505,6 @@ test("live: a change committed while the first live socket fails to open is show
     await expect(
       page.getByText("Committed while the socket was down", { exact: true })
     ).toBeVisible();
-    // The first subscribe the page ever sent rode the second socket, and resumed from the sign-in
-    // check's head: the patch is above it, so Dispatch replayed it there.
     expect(resumes[0]).toBe(head);
     expect(opens).toBe(2);
     expect(loaded).toHaveLength(1);
@@ -594,7 +526,6 @@ test("live: a fresh page load opens the socket without reading the event backlog
   const page = await alice.newPage();
   const eventBacklogReads: string[] = [];
   page.on("request", (request) => {
-    // Called for every request of the cold load, so the cheap string test comes before the parse.
     const raw = request.url();
     if (!raw.includes("/api/v1/events")) return;
     const url = new URL(raw);
@@ -609,7 +540,6 @@ test("live: a fresh page load opens the socket without reading the event backlog
   await expect(page.getByText("Backlog message 4")).toBeVisible();
   await socketOpened;
 
-  // The sign-in check carries the event head, so the socket needs no event-backlog read.
   expect(eventBacklogReads).toEqual([]);
 
   await alice.close();
@@ -619,8 +549,6 @@ test("live: the Reconnecting pill never covers the phone margin sheet toggle @ph
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
-  // #844 hides the margin sheet's `<aside>` (and its toggle) entirely when no
-  // issue is open, so the toggle only exists on an issue page.
   const issue = await createIssue({ project: "CORE", title: "Margin toggle target" });
 
   const alice = await asUser(browser, "alice");
@@ -634,9 +562,7 @@ test("live: the Reconnecting pill never covers the phone margin sheet toggle @ph
   const pill = page.getByTestId("connection-pill");
   await expect(pill).toBeVisible();
 
-  // The waits above drew the toggle and the pill, and a drawn element has a box, so it is there.
   const toggleBox = await toggle.boundingBox();
-  // The pill was waited for above as well, so its box is there as the toggle's is.
   const pillBox = await pill.boundingBox();
   expect(toggleBox).not.toBeNull();
   expect(pillBox).not.toBeNull();
@@ -663,8 +589,6 @@ test("live: an event during a project list's first load fetches it again once th
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "OLDTITLE" });
-  // Pinned, so the sidebar's pinned row shows each rename: the one sign on this page that the
-  // event was handled while the list's first load is still held.
   await putIssueState(issue.key, { pinned: true });
 
   const alice = await asUser(browser, "alice");
@@ -686,8 +610,6 @@ test("live: an event during a project list's first load fetches it again once th
     };
     page.on("requestfinished", settle);
     page.on("requestfailed", settle);
-    // The list's first request is answered by the server now and held on the wire, so the body
-    // that eventually lands is genuinely older than the event below.
     await page.route(listUrl, async (route) => {
       listRequests += 1;
       if (listRequests > 1) {
@@ -707,8 +629,6 @@ test("live: an event during a project list's first load fetches it again once th
       .getByRole("link", { name: issue.key });
     await expect(pinnedRow).toContainText("OLDTITLE");
     await inFlight;
-    // Renamed, again every 2 s, until the pinned row shows it: the feed is open and the event
-    // was handled while the held first load was still in flight.
     let newTitle = "";
     for (let attempt = 1; attempt <= 10 && newTitle === ""; attempt += 1) {
       await patchIssue(issue.key, { title: `NEWTITLE ${attempt}` }, bob);
@@ -722,24 +642,16 @@ test("live: an event during a project list's first load fetches it again once th
       }
     }
     expect(newTitle).not.toBe("");
-    // The event did not start a second request beside the held one.
     expect(listRequests).toBe(1);
     release();
 
-    // The held body predates the rename; the list is fetched again once it lands.
     await expect(
       page.getByRole("row", { name: `${issue.key} ${newTitle}`, exact: true })
     ).toBeVisible();
     await expect(page.getByRole("row", { name: `${issue.key} OLDTITLE`, exact: true })).toHaveCount(
       0
     );
-    // The 100 ms event batch and the refresh the scheduler holds back for
-    // `MIN_REFETCH_INTERVAL_MS` fire inside this jump, so a third request would already be
-    // counted; the margin is for the request reaching Playwright's counter.
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a third request would leave the page inside the jump
-    // above, and this window in Node is for it to reach Playwright's counter; a request that is
-    // never made marks nothing else the row could wait on.
     await sleep(100);
     expect([listRequests, mostInFlight]).toEqual([2, 1]);
   } finally {

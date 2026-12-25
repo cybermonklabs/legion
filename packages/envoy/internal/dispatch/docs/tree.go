@@ -27,54 +27,27 @@ const marksMapName = "marks"
 const outsideSchemaRepair = "A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document"
 
 var (
-	ErrInvalidMarkdown = errors.New("markdown is not a Proof document")
-	ErrDocSchema       = errors.New("document is outside the Proof schema")
-	// ErrDocOutsideSchema is the tree a document holds - not one an operation just produced -
-	// refused by the Proof schema's reader or renderer. A replacement from markdown repairs it, so
-	// every route answers it alike (OutsideSchemaError), and its message names what that
-	// replacement discards.
-	ErrDocOutsideSchema = errors.New(ErrDocSchema.Error() + ". " + outsideSchemaRepair)
-	// ErrDocumentUnloadable is a document whose stored history does not decode, so nothing can read
-	// or open it. A rebuild from its latest saved version (RebuildDocument) restores it and discards
-	// every edit made after that version, so a person decides it.
+	ErrInvalidMarkdown    = errors.New("markdown is not a Proof document")
+	ErrDocSchema          = errors.New("document is outside the Proof schema")
+	ErrDocOutsideSchema   = errors.New(ErrDocSchema.Error() + ". " + outsideSchemaRepair)
 	ErrDocumentUnloadable = errors.New("the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document")
-	// ErrDocumentLive is a rebuild refused because the document is resident in this server or in
-	// another Dispatch process.
-	ErrDocumentLive = errors.New("document is live")
-	// ErrDocumentLoads is a rebuild refused because the document's stored history loads. A
-	// rebuild is only for a history that cannot load, so its message offers no repair and tells
-	// the caller to stop and ask a person.
-	ErrDocumentLoads = errors.New("this document's stored history loads, so Dispatch refused the rebuild. Dispatch rebuilds only a document whose stored history cannot load. Stop. Ask a person what to do with this document")
-	// ErrDocNewerContent is the tree a document holds refused because it holds an element this
-	// build does not know (pmdoc.ErrUnknownElement): two builds serve one database during a
-	// release, and a newer build wrote it. It is not ErrDocSchema: no repair applies, and a
-	// replacement from markdown or a rebuild would delete the element (NewerContentError), so the
-	// message tells the caller to use neither.
-	ErrDocNewerContent = errors.New("this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document")
+	ErrDocumentLive       = errors.New("document is live")
+	ErrDocumentLoads      = errors.New("this document's stored history loads, so Dispatch refused the rebuild. Dispatch rebuilds only a document whose stored history cannot load. Stop. Ask a person what to do with this document")
+	ErrDocNewerContent    = errors.New("this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document")
 )
 
-// OutsideSchemaError is ErrDocOutsideSchema with the refusal that names what is wrong. treeOf and
-// documentMarkdown classify a document's tree by it where they read or render it, so an operation
-// that starts from that tree - a read, an edit, a version - fails with it whatever route called
-// the operation and whatever the route wrapped it in, and its message is the same on every route.
 type OutsideSchemaError struct{ Cause error }
 
 func (e *OutsideSchemaError) Error() string {
 	return ErrDocSchema.Error() + ": " + e.Cause.Error() + ". " + outsideSchemaRepair
 }
 
-// Is makes it ErrDocOutsideSchema and ErrDocSchema both: a check that a tree is outside the
-// schema holds whoever classified it.
 func (e *OutsideSchemaError) Is(target error) bool {
 	return target == ErrDocOutsideSchema || target == ErrDocSchema
 }
 
 func (e *OutsideSchemaError) Unwrap() error { return e.Cause }
 
-// NewerContentError is ErrDocNewerContent with the refusal that names the element. treeOf and
-// documentMarkdown classify a document's tree by it where they read or render it, as they do an
-// OutsideSchemaError, so every route answers it alike. An operation that would repair a tree
-// outside the schema refuses it as it refuses any other error.
 type NewerContentError struct {
 	Cause    error
 	Elements []string
@@ -89,8 +62,6 @@ func (e *NewerContentError) Error() string {
 	return ErrDocNewerContent.Error() + " (" + e.Cause.Error() + ")"
 }
 
-// Is makes it ErrDocNewerContent alone: not ErrDocSchema or ErrDocOutsideSchema, which a repair
-// answers.
 func (e *NewerContentError) Is(target error) bool { return target == ErrDocNewerContent }
 
 func (e *NewerContentError) Unwrap() error { return e.Cause }
@@ -126,8 +97,6 @@ var refusalClasses = []pmdoc.Refusal{
 	pmdoc.SentinelRefusal(ErrDocNewerContent),
 }
 
-// LoggedError logs a document refusal by its fixed class and other errors unchanged.
-// The error returned to the writer keeps its full message.
 func LoggedError(err error) slog.Value {
 	if class := RefusalClass(err); class != "" {
 		return slog.StringValue(class)
@@ -135,7 +104,6 @@ func LoggedError(err error) slog.Value {
 	return slog.AnyValue(err)
 }
 
-// RefusalClass returns the fixed class of a document refusal, or an empty string for other errors.
 func RefusalClass(err error) string {
 	return pmdoc.RefusalClass(err, refusalClasses...)
 }
@@ -148,6 +116,8 @@ var roomFailureClasses = [...]struct {
 	{"panic", pmdoc.ErrPanic},
 	{"room_behind_head", ErrRoomBehindHead},
 	{"room_reloading", errRoomReloading},
+	{"store_late", errStoreLate},
+	{"store_dropped", errStoreDropped},
 	{"unobserved_commit", errUnobservedCommit},
 	{"service_unavailable", ErrServiceUnavailable},
 	{"document_unloadable", ErrDocumentUnloadable},
@@ -205,17 +175,8 @@ func sqlStateShaped(code string) bool {
 	return true
 }
 
-// ErrDocumentTooLarge is the refusal of a write that would leave a document larger than the server
-// stores: past what one upload of it may hold (refuseGrowth), with a live state ygo could not decode
-// (refuseUndecodable), or holding more items than one document update can store (ygo's cap of
-// 1,048,576, maxUpdateItems). It is served as 413 CAP_EXCEEDED, as markdown making more elements
-// than one write may (pmdoc.ErrTooManyElements) is.
 var ErrDocumentTooLarge = errors.New("document too large to store")
 
-// IsTooLarge reports a refusal of a write too large to store: markdown making more elements than
-// one write may (pmdoc.ErrTooManyElements), or a document larger than the server stores
-// (ErrDocumentTooLarge). Every route serves it as 413 CAP_EXCEEDED in its own words, which say
-// what to shorten.
 func IsTooLarge(err error) bool {
 	return errors.Is(err, ErrDocumentTooLarge) || errors.Is(err, pmdoc.ErrTooManyElements)
 }

@@ -1,41 +1,3 @@
-/** Every committed recording of the stubbed layer, held to the generated contract.
- *
- *  dispatch://INFRA-1406's generated types make a response shape a compiler reads, so a shape
- *  that changes breaks the client in the same commit. A recording is not code: its bodies are
- *  JSON in a file nothing compiles, so a changed shape would leave every recording stale and
- *  every stubbed row green until the nightly re-records. This test is what closes that window -
- *  it runs in every merge group whose change touches packages/dispatch, and the drift fails
- *  before the commit that causes it merges rather than hours later.
- *
- *  What it refuses, per entry: a path that matches no route of
- *  `packages/contracts/schemas/dispatch-openapi.json`, a method that route does not take, a
- *  status that operation does not declare, a JSON body that fails that status's schema, and a
- *  200 that answers a stored text without the display tree the contract declares beside it, or
- *  with a tree that holds nothing to draw. An event carries its trees in a map of its own, keyed
- *  by the path of the text each was read from rather than in a property beside that text, so a
- *  200 that answers a list of events is read a second way: every text an event's payload holds
- *  is demanded under the path that map keys it by.
- *
- *  The GitHub proxy (`/api/github/rest/...`) is no route of that document: it forwards GitHub's
- *  own answer. Its entries are held to the proxy's contract instead -
- *  `packages/envoy/internal/dispatch/githubapi/testdata/proxy-contract.json`, which a Go test of
- *  that package holds to the proxy's own declarations: its prefix, the paths it forwards, the
- *  query a workflow-runs read may carry, its error codes and the fields it trims a workflow-runs
- *  answer to - and to the shapes the dashboard reads of each other answer
- *  (`web/src/features/issue/GitHubLink.tsx`, `web/src/features/refs/Unfurl.tsx`).
- *
- *  Those last ones are what keep the stubbed rows reading Go's tree. The dashboard asks for the
- *  trees on every request it makes, and draws one wherever it is given one; where it is given
- *  none it parses the markdown itself, which is the fallback a rolling deploy needs and which
- *  every row recorded against a server that sends no tree would silently be proving instead.
- *  A recording is the whole server those rows see, so a tree missing from one is a row that
- *  reads the browser's parse while its spec says it reads the server's.
- *
- *  The schema is reached by a JSON pointer into the document itself, never copied out of it: a
- *  response schema is almost always a `$ref` into `components`, and a copy would carry the
- *  reference without the components it points at.
- */
-
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -47,6 +9,7 @@ import {
   issueClaimEventPayloadFields,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
 import {
@@ -56,7 +19,14 @@ import {
   TREE_PAIRS,
 } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
-import { bodyUnread, type Har, type HarEntry } from "../stub/recording";
+import {
+  bodyUnread,
+  captureReads,
+  type Har,
+  type HarEntry,
+  normalise,
+  recordable,
+} from "../stub/recording";
 import {
   familyOf,
   recordingFamily,
@@ -73,33 +43,52 @@ interface OpenApiOperation {
   responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
 }
 
-const documentPath = fileURLToPath(
-  new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
-);
-const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
+function readDocument(file: string): OpenApiDocument {
+  const path = fileURLToPath(new URL(`../../../contracts/schemas/${file}`, import.meta.url));
+  return JSON.parse(readFileSync(path, "utf8")) as OpenApiDocument;
+}
+
+interface Contract {
+  /** The id each Ajv instance below holds the document under. */
+  readonly id: string;
+  /** Every path under this prefix is a route of `document`. */
+  readonly prefix: string;
+  readonly document: OpenApiDocument;
+  readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
+  /** The `$ref` of each schema in `document` that is an event with its display trees. */
+  readonly eventRefs: ReadonlySet<string>;
+}
+
+function contractOf(id: string, prefix: string, document: OpenApiDocument): Contract {
+  const routes = Object.keys(document.paths).map((route) => ({
+    route,
+    segments: route.split("/"),
+  }));
+  const eventRefs = new Set(
+    Object.entries(document.components?.schemas ?? {})
+      .filter(([, schema]) => carriesEventTrees(schema))
+      .map(([name]) => `#/components/schemas/${name}`)
+  );
+  return { document, eventRefs, id, prefix, routes };
+}
+
+const v1 = contractOf("dispatch", "/api/v1/", readDocument("dispatch-openapi.json"));
+const v2 = contractOf("dispatch-v2", "/api/v2/", readDocument("dispatch-openapi-v2.json"));
+const contracts: readonly Contract[] = [v1, v2];
+
+function contractFor(path: string): Contract | undefined {
+  return contracts.find(({ prefix }) => path.startsWith(prefix));
+}
 
 const recordings = recordingsDirectory();
 
-/** Every committed recording, by its path relative to that directory. */
 const files = recordingsUnder(recordings);
 
-/** The document's routes with their segments, split once. `routeOf` runs for every entry of
- *  every recording - thousands over a hundred and fifty routes - and splitting the table inside
- *  it cost 424 ms of this test's run against 67 ms with the split hoisted. */
-const routeTable = Object.keys(document.paths).map((route) => ({
-  route,
-  segments: route.split("/"),
-}));
-
-/** The templated route of the document that `path` is an instance of, or undefined where none
- *  is. A route's `{name}` segment takes one path segment, which is what the Go route table
- *  writes and what the generator copies. The route with the most literal segments wins, so a
- *  path that two routes match is read as the more specific one's. */
-function routeOf(path: string): string | undefined {
+function routeOf({ routes }: Contract, path: string): string | undefined {
   const wanted = path.split("/");
   let best: string | undefined;
   let bestLiterals = -1;
-  for (const { route, segments } of routeTable) {
+  for (const { route, segments } of routes) {
     if (segments.length !== wanted.length) continue;
     let literals = 0;
     let matches = true;
@@ -119,14 +108,10 @@ function routeOf(path: string): string | undefined {
   return best;
 }
 
-/** One step of a JSON pointer, escaped as RFC 6901 writes it. */
 function step(name: string): string {
   return name.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-/** The pointer at one operation's response schema inside the document registered as `root`. Two
- *  describes below read the same schema under two registrations, so the pointer is written once:
- *  a second spelling of it would fail as "the contract holds no schema" rather than as a typo. */
 function schemaPointer(root: string, route: string, method: string, code: string): string {
   return (
     `${root}#/paths/${step(route)}/${method}/responses/${step(code)}` +
@@ -134,62 +119,15 @@ function schemaPointer(root: string, route: string, method: string, code: string
   );
 }
 
-/** One stored text the document declares a display tree beside: the schema that declares the
- *  pair, and the text's own field. The two together name the tree a body has to answer, and a
- *  field name alone does not: half a dozen schemas declare a `text`, and a tree taken off one
- *  of them leaves the name standing in the others. */
 interface TreePair {
   schema: string;
   field: string;
 }
 
-/** The pairs whose text the server reads a tree of on some of the records their schema shapes
- *  and not on the rest, each with what tells those records apart: the demand below is made of
- *  such a record alone, and the rest answer the text with no tree because there is none to read.
- *
- *  A priority's history states every change to the priority in acts of one shape, and the only
- *  act whose `value` is a stored text is the one stating its description: every other states a
- *  title, an owner, a rank, a state, a visibility or an issue, none of which any writer stores a
- *  tree of (`displaymodel.PriorityAct`'s own words, `api/priorities.go`'s `shapePriorityActs`,
- *  and `descriptionAct` of `api/display_trees_routes_test.go`, which holds the Go rows to the
- *  same line).
- *
- *  Each is a narrowing of one pair's demand and never of another's, and the canary below holds
- *  every one of them to a pair the walk demands, so a condition on a pair the contract no longer
- *  declares fails here rather than narrowing nothing in silence. */
 const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
   "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
 };
 
-/** The document again, with one demand added at every schema that declares such a pair - a
- *  property whose name is another property's with `_tree` on the end: a body that answers the
- *  text must answer its tree beside it, and that tree must hold content. A text the server
- *  stored as nothing has no tree to read and the server sends none, so the demand is made of a
- *  non-empty string alone, and a field that is absent or null demands nothing. The content is
- *  demanded because the contract's tree schema takes `{"type":"doc"}`, the empty document a row
- *  draws as nothing: a tree that holds no node answers a text that holds one with nothing, which
- *  is the row reading its own parse under another name. A pair `TREED_WHERE` holds a condition
- *  for demands its tree of the records that condition names and of no other.
- *
- *  A list of texts declares its trees as a list beside it, `_trees` on the end - an answer's
- *  chosen labels and `selected_trees` - one tree for each text at its own index. A body that
- *  answers a list holding a text must answer that list of trees, each holding content. That
- *  each text has its own tree at its own index is the Go rows' to hold
- *  (`api/chosen_label_trees_test.go`): a schema cannot compare two lists' lengths.
- *
- *  A pair whose tree its schema carries for some kinds of member alone (`TREE_PAIR_KINDS`, a
- *  reference target's name) is demanded of a member of those kinds alone, and a member of any
- *  other kind must carry no tree of it, so a kind the server starts or stops reading that tree
- *  for fails every recording that holds a member of it.
- *
- *  Every pair demanded is appended to `demanded`, named by the node that declared it, which for
- *  every pair this contract holds today is a schema of `components.schemas`. The canary below
- *  asserts that list, so what the rows validate against and what a reader is told they cover are
- *  the one derivation and cannot drift apart.
- *
- *  The demand is an `allOf` branch and never a rewritten `required`, so everything else the
- *  schema says is left as the generator wrote it and every `$ref` still resolves: ajv reads this
- *  document as it reads the first, under the pointer the first is read by. */
 function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unknown {
   if (node === null || typeof node !== "object") return node;
   if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded));
@@ -211,8 +149,6 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
     const trees = one ? `${field}_tree` : `${field}_trees`;
     const pair = `${name}.${field}`;
     const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
-    // The kinds are read where the member names one: a member that names no kind, or a schema
-    // that stopped declaring one, is demanded the tree as any other pair's member is.
     const holdsText = {
       properties: {
         [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
@@ -223,9 +159,6 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
     const where = TREED_WHERE[pair];
     demands.push({
       if: where === undefined ? holdsText : { allOf: [holdsText, where] },
-      // `then` here is JSON Schema's own keyword beside `if`, and this object is handed to ajv
-      // rather than awaited: the rule guards against an object a `await` would mistake for a
-      // promise, which nothing here does.
       // biome-ignore lint/suspicious/noThenProperty: the JSON Schema keyword, never a thenable
       then: {
         properties: {
@@ -247,21 +180,16 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
   return { ...copied, allOf: [...held, ...demands] };
 }
 
-/** Every pair the walk above demanded a tree of, filled as it builds the document below. */
 const demandedPairs: TreePair[] = [];
 
-// `demandingTrees` walks every node of the document and so answers `unknown`; the document it
-// was given is an object, so its clone is one. The root itself stands under no name and declares
-// no property, so the empty name it is walked with is recorded against nothing.
-const demandedDocument = demandingTrees(document, "", demandedPairs) as Record<string, unknown>;
 const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-withTrees.addSchema({ $id: "trees", ...demandedDocument });
-
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-ajv.addSchema({ $id: "dispatch", ...document });
+for (const contract of contracts) {
+  const demanded = demandingTrees(contract.document, "", contract === v1 ? demandedPairs : []);
+  withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
+  ajv.addSchema({ $id: contract.id, ...contract.document });
+}
 
-/** The GitHub proxy's contract, which `contract_test.go` in its package holds to the proxy's own
- *  declarations, as the OpenAPI document is held to the route table. */
 interface ProxyContract {
   prefix: string;
   readable: string;
@@ -294,9 +222,6 @@ const githubReadable = new RegExp(proxyContract.readable);
 const checkRunsParameter = new RegExp(proxyContract.checkRunsQuery);
 const workflowRunsParameter = new RegExp(proxyContract.workflowRunsQuery);
 
-/** `queryHolds` of proxy.go: whether `query` carries only parameters `allowed` matches, each at
- *  most once, and carries `required` unless it is empty. An empty query carries none. The
- *  contract carries the proxy's own verdicts on a set of queries, which this is held to below. */
 function queryHolds(query: string, allowed: RegExp, required: string): boolean {
   if (query === "") return required === "";
   const seen = new Set<string>();
@@ -310,19 +235,14 @@ function queryHolds(query: string, allowed: RegExp, required: string): boolean {
   return required === "" || seen.has(required);
 }
 
-/** The proxy's rule for a workflow-runs read's query: one commit, by its full sha, and its page. */
 function workflowRunsOfOneCommit(query: string): boolean {
   return queryHolds(query, workflowRunsParameter, proxyContract.workflowRunsCommit);
 }
 
-/** The proxy's rule for a check-runs read's query: its page alone. */
 function checkRunsByPage(query: string): boolean {
   return queryHolds(query, checkRunsParameter, "");
 }
 
-/** A JSON schema of exactly the fields the contract lists: "integer" or "string" for a field, a
- *  one-entry list holding an element's fields for a list, and `{"$nullable": fields}` for a field
- *  that is null when GitHub gives none. */
 function exactSchema(fields: unknown): Record<string, unknown> {
   if (typeof fields === "string") return { type: fields };
   if (Array.isArray(fields)) return { items: exactSchema(fields[0]), type: "array" };
@@ -339,12 +259,6 @@ function exactSchema(fields: unknown): Record<string, unknown> {
   };
 }
 
-/** What the dashboard reads of each answer the proxy forwards, as a schema of the members it
- *  reads: a pull request's or issue's answer passes through whole, so a member the dashboard does
- *  not read may be there or not. A check-runs or workflow-runs answer is held to exactly the
- *  members the proxy's `checkRuns` or `workflowRuns` struct keeps, the members the dashboard
- *  reads: the proxy trims both, and the workflow runs' trim also keeps a run's commit message and
- *  author from the browser. */
 const githubShapes = {
   reference: {
     properties: {
@@ -416,46 +330,6 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
   ).toBe(true);
 }
 
-/** Every member of a payload that can hold a stored text: the field of every pair (`TREE_PAIRS`,
- *  which the row below holds to the pairs the document declares). An event's trees stand in a
- *  map of their own, so the demand above reaches none of them and the rule below reads an event's
- *  payload with these names instead.
- *
- *  The document declares no schema of a payload (`Event`'s `payload` is any value), so the rule
- *  matches a member to a schema of its pair as the dashboard's test matches a read: a field that
- *  values of another kind also hold (`TREE_HOLDERS`) only under a member whose type names a
- *  schema of its pair - an ask option's `label` under `options` - and every other field by its
- *  name alone. So an `issue.created`'s `title` and a `result.recorded`'s `verdict`, at the top of
- *  a payload whose own schema (an issue's, a check result's) declares no tree of either, demand
- *  none, and neither does an artifact event's `name` (`payload.name`, `payload.artifact.name`),
- *  the artifact's file name, which the app writes into a line as a string
- *  (`features/activity/activity-model.ts`) and the server reads no tree for.
- *
- *  The server reads a payload only for the fields the event's own type can hold - a body for the
- *  comment, message and suggestion families, an ask's own texts for the ask family, and nothing
- *  at all for any other type (`packages/envoy/internal/dispatch/api/event_trees.go`'s
- *  `eventPayloadTexts`). A recording is read for every field instead, because a payload that
- *  gains a text the server answers no tree for is the drift this is here to refuse. Run over the
- *  174 recordings committed today, that wider reading demands a tree in thirteen places - the
- *  body of a `comment.created`, a `message.created` and a `message.answered`, an `ask.opened`'s
- *  question, its three option labels and two of its option descriptions, and an `ask.answered`'s
- *  question and its three option labels - and every one of them is answered, so it is kept as it
- *  stands rather than narrowed to the families that file names.
- *
- *  A member holding a list of texts - an answer's `selected` - is no string, and demands nothing
- *  here: an event carries the trees of the labels a replaced answer chose, which the Activity
- *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
- *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
- *
- *  An event's `reason` is read as a word and not a text where `reasonWords` names its event type
- *  and the word: an issue claim event's while it holds one of the words `claimReasons` lists; a
- *  check state event's while it holds one of the words `checkStateReasons` lists (`no_result`,
- *  `fail` and the rest, the cause Dispatch computed for the state, for which the server answers no
- *  tree since a `check.state_changed` holds no body and no ask: `eventPayloadTexts`); and an
- *  attribution move's whatever it holds, a fixed description of the deciding input that the server
- *  answers no tree for and the event's line draws as characters (`attribution-move-reason`,
- *  `rendered: false`, in `DISPATCH_READING_SURFACES`).
- *  None of them changes how this guard reads a person's Markdown, such as an ask's resolution. */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -464,9 +338,6 @@ const checkStateReasons = new Set<string>(
   CheckStateChangedEventPayloadSchema.unwrap().shape.reason.options
 );
 
-/** The words each event type's `payload.reason` may hold where it is a word and carries no tree,
- *  or `"any"` where every reason that type holds is one. A type it does not name has no such
- *  word: its reason is a written text, which carries its tree. */
 const reasonWords: Readonly<Record<string, ReadonlySet<string> | "any">> = {
   "issue.claimed": claimReasons,
   "issue.released": claimReasons,
@@ -484,8 +355,6 @@ function isReasonWord(event: RecordedEvent, at: string): boolean {
   return typeof payload.reason === "string" && words.has(payload.reason);
 }
 
-/** Whether this schema is an event's: one that declares a `payload` beside the `trees` map
- *  holding the display tree of every text that payload carries (model.Event's `Trees`). */
 function carriesEventTrees(schema: unknown): boolean {
   if (schema === null || typeof schema !== "object" || !("properties" in schema)) return false;
   const properties = schema.properties;
@@ -493,25 +362,13 @@ function carriesEventTrees(schema: unknown): boolean {
   return Object.hasOwn(properties, "payload") && Object.hasOwn(properties, "trees");
 }
 
-/** The `$ref` of every such schema, so a response that answers a list of events is found by what
- *  the document declares and not by the routes that answer one today. */
-const eventRefs = new Set(
-  Object.entries(document.components?.schemas ?? {})
-    .filter(([, schema]) => carriesEventTrees(schema))
-    .map(([name]) => `#/components/schemas/${name}`)
-);
-
-/** Whether this response schema answers a list of events. The three routes that answer one - an
- *  issue's feed, an artifact's and the project log - each declare it as an array of `$ref`s into
- *  `components`, which is how the generator writes a slice of a named type. */
-function isEventList(schema: unknown): boolean {
+function isEventList({ eventRefs }: Contract, schema: unknown): boolean {
   if (schema === null || typeof schema !== "object" || !("items" in schema)) return false;
   const items = schema.items;
   if (items === null || typeof items !== "object" || !("$ref" in items)) return false;
   return typeof items.$ref === "string" && eventRefs.has(items.$ref);
 }
 
-/** One event of such a list, as far as the rule below reads it. */
 interface RecordedEvent {
   id: number;
   type: string;
@@ -519,10 +376,6 @@ interface RecordedEvent {
   trees?: Record<string, unknown>;
 }
 
-/** Every stored text an event's payload holds, by the path its tree is keyed under: the field's
- *  own path rooted at the envelope, which is what the server keys the map by - `payload.body` for
- *  a comment's, `payload.options.0.label` for an ask option's. `holder` is the member `node`
- *  stands under, a list's own name for each of its items (`storedTextFields`). */
 function eventTextPaths(node: unknown, at: string, holder: string, found: string[]): string[] {
   if (node === null || typeof node !== "object") return found;
   if (Array.isArray(node)) {
@@ -543,30 +396,23 @@ function eventTextPaths(node: unknown, at: string, holder: string, found: string
   return found;
 }
 
-/** Whether a display tree holds anything a row can draw: a `content` with a node in it. The
- *  empty document is what a text of no length reads as, and a row handed one for a text that has
- *  length draws nothing where its spec says it draws what the server read. */
 function holdsContent(tree: unknown): boolean {
   if (tree === null || typeof tree !== "object" || !("content" in tree)) return false;
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
-/** Holds every 200 answer of the recording `file` to the document that demands a tree beside
- *  every stored text, and every event such an answer lists to a tree that draws each text its
- *  payload holds. Returns how many events it read. */
 function checkTrees(file: string): number {
   let events = 0;
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
-    // A 200 alone: an error body carries no stored text of the issue the row reads, and the
-    // rows of the first describe are what hold every other status to its own schema. An entry
-    // this passes over - a route the contract does not cover, an answer that is no JSON - is one
-    // they have already refused, so nothing is left unguarded by the quiet `continue`s here.
     if (entry.response.status !== 200) continue;
-    const route = routeOf(new URL(entry.request.url).pathname);
+    const path = new URL(entry.request.url).pathname;
+    const contract = contractFor(path);
+    if (contract === undefined) continue;
+    const route = routeOf(contract, path);
     if (route === undefined) continue;
     const method = entry.request.method.toLowerCase();
-    const declared = document.paths[route]?.[method]?.responses ?? {};
+    const declared = contract.document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
     const schema = declared[code]?.content?.["application/json"]?.schema;
     const body = entry.response.content.text;
@@ -578,18 +424,18 @@ function checkTrees(file: string): number {
     ) {
       continue;
     }
-    const validate = withTrees.getSchema(schemaPointer("trees", route, method, code));
+    const validate = withTrees.getSchema(
+      schemaPointer(`trees-${contract.id}`, route, method, code)
+    );
     if (validate === undefined) continue;
-    const where = `${entry.request.method} ${new URL(entry.request.url).pathname} in ${file}`;
+    const where = `${entry.request.method} ${path} in ${file}`;
     const answered: unknown = JSON.parse(body);
     expect(
       validate(answered),
       `${where}: a stored text is answered without a display tree that draws it, so the row ` +
         `that reads it reads the browser's own parse - ${withTrees.errorsText(validate.errors)}`
     ).toBe(true);
-    if (!isEventList(schema)) continue;
-    // The list answered the schema above, so each of its entries holds the members an event
-    // declares; what it answers beside them is whatever the recorded server sent.
+    if (!isEventList(contract, schema)) continue;
     for (const event of answered as RecordedEvent[]) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
@@ -605,9 +451,115 @@ function checkTrees(file: string): number {
   return events;
 }
 
+// The one answer that carries a credential in plaintext: a minted personal token.
+const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
+
+function answersMintedToken(answer: unknown): boolean {
+  return JSON.stringify(answer ?? {}).includes(MINTED_TOKEN);
+}
+
+function mintedTokenRoutes(): string[] {
+  return contracts
+    .flatMap(({ document }) =>
+      Object.entries(document.paths).flatMap(([route, operations]) =>
+        Object.entries(operations ?? {})
+          .filter(([, operation]) => answersMintedToken(operation?.responses))
+          .map(([method]) => `${method.toUpperCase()} ${route}`)
+      )
+    )
+    .sort();
+}
+
+function checkContract(har: Har, file: string): void {
+  for (const entry of har.log.entries) {
+    const url = new URL(entry.request.url);
+    const where = `${entry.request.method} ${url.pathname} in ${file}`;
+    expect(url.origin, `${where}: a committed recording names the placeholder origin`).toBe(
+      recordedOrigin
+    );
+    if (url.pathname.startsWith(githubPrefix)) {
+      checkGithubRead(entry, url, where);
+      continue;
+    }
+    const contract = contractFor(url.pathname);
+    if (contract === undefined) {
+      expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
+      continue;
+    }
+    expect(
+      recordable(entry.request.method, entry.request.url),
+      `${where}: a recording holds the reads alone of /api/v2, which are all the replay answers`
+    ).toBe(true);
+    const route = routeOf(contract, url.pathname);
+    expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
+    if (route === undefined) continue;
+    const method = entry.request.method.toLowerCase();
+    const operation = contract.document.paths[route]?.[method];
+    expect(operation, `${where}: the route declares no such method`).toBeDefined();
+    const status = String(entry.response.status);
+    const declared = operation?.responses ?? {};
+    const code = declared[status] === undefined ? "default" : status;
+    expect(
+      declared[code],
+      `${where}: the operation declares no ${status} and no default`
+    ).toBeDefined();
+    expect(
+      answersMintedToken(declared[code]),
+      `${where}: the answer carries a minted token in plaintext, and a recording is committed to ` +
+        "a public repository"
+    ).toBe(false);
+    if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
+    // The page dropped this request before it was answered (`status` -1), or the browser never
+    // read the body, so the recording holds no answer to check: the layout rows, which read their
+    // answers, refuse the second below.
+    if (entry.response.status <= 0 || bodyUnread(entry)) continue;
+    const body = entry.response.content.text ?? "";
+    const mime = entry.response.content.mimeType ?? "";
+    expect(
+      body.trim(),
+      `${where}: the contract declares a JSON answer and the recording holds an empty body`
+    ).not.toBe("");
+    expect(
+      mime,
+      `${where}: the contract declares a JSON answer and the recording's is ${mime}`
+    ).toContain("json");
+    const pointer = schemaPointer(contract.id, route, method, code);
+    const validate = ajv.getSchema(pointer);
+    expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
+    if (validate === undefined) continue;
+    expect(
+      validate(JSON.parse(body)),
+      `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
+    ).toBe(true);
+  }
+}
+
+function answered(method: string, url: string, status: number, body: unknown): HarEntry {
+  const text = JSON.stringify(body);
+  return {
+    request: { headers: [], method, url },
+    response: {
+      content: { mimeType: "application/json", size: text.length, text },
+      headers: [],
+      status,
+    },
+  };
+}
+
+const MINTED = {
+  created_at: "2026-12-24T00:00:00Z",
+  expires_at: null,
+  id: "00000000-0000-4000-8000-000000000001",
+  last_used_at: null,
+  name: "planted",
+  prefix: "dsp_planted",
+  projects: [],
+  revoked_at: null,
+  scopes: ["person"],
+  token: "dsp_planted_0123456789abcdef",
+};
+
 describe("every committed recording answers what the generated contract declares", () => {
-  // An empty recordings directory is the state of this tree before the first family moved, and a
-  // suite that passed over it silently would also pass over a directory a rename emptied.
   test("there is at least one recording to check", () => {
     expect(files.length).toBeGreaterThan(0);
   });
@@ -629,8 +581,6 @@ describe("every committed recording answers what the generated contract declares
     ]) {
       expect(githubReadable.test(refused), refused).toBe(false);
     }
-    // The ports of the proxy's query rules give each verdict the proxy's own give, as the Go test
-    // wrote them into the contract.
     for (const [rule, verdicts] of [
       [workflowRunsOfOneCommit, proxyContract.workflowRunsQueries],
       [checkRunsByPage, proxyContract.checkRunsQueries],
@@ -664,7 +614,7 @@ describe("every committed recording answers what the generated contract declares
     expect(githubValidators.checkRuns({ check_runs: [{ id: 1, name: "ci" }] })).toBe(false);
     expect(githubValidators.checkRuns({ check_runs: [{ ...checkRun, html_url: "" }] })).toBe(false);
     expect(githubValidators.checkRuns({ check_runs: [], total_count: 0 })).toBe(false);
-    const run = { check_suite_id: 6, event: "push", name: "CI" };
+    const run = { check_suite_id: 6, event: "push", path: ".github/workflows/ci.yml" };
     expect(githubValidators.workflowRuns({ total_count: 1, workflow_runs: [run] })).toBe(true);
     expect(
       githubValidators.workflowRuns({ total_count: 1, workflow_runs: [{ ...run, actor: {} }] })
@@ -726,17 +676,16 @@ describe("every committed recording answers what the generated contract declares
     }
   });
 
-  // A layout row reads what the page draws, and an answer whose body the recording never read
-  // (`bodyUnread`) replays as an empty body the page cannot parse: the shell then draws "Could not
-  // load navigation." in place of its sidebar, and the reading measures that page
-  // (dispatch://INFRA-5200: a re-record left 42 such answers in the layout recordings before
-  // `normalise` preferred an answer with its body). The family is read the one way the stubbed
-  // layer reads it, so a changed path scheme matches no file and fails here rather than passing.
   test("no layout recording replays an answer whose body it never read", () => {
-    const layout = files.filter(
-      (file) => recordingFamily(file) === familyOf("layout-rule.stub.e2e.ts")
-    );
-    expect(layout.length, "the layout rows' recordings this guard reads").toBeGreaterThan(0);
+    const layout = [
+      "layout.stub.e2e.ts",
+      "issue-header-layout.stub.e2e.ts",
+      "inbox-approval-layout.stub.e2e.ts",
+    ].flatMap((spec) => {
+      const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
+      expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
+      return family;
+    });
     const unread = layout.flatMap((file) =>
       (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
         .filter(bodyUnread)
@@ -745,88 +694,162 @@ describe("every committed recording answers what the generated contract declares
     expect(unread, "answers whose body the recording never read").toEqual([]);
   });
 
+  test("each recorded /api/v1 and /api/v2 read is held to its own version's document", () => {
+    const board = "/api/v2/projects/INFRA/issues";
+    expect(contractFor(board)).toBe(v2);
+    expect(routeOf(v2, board)).toBe("/api/v2/projects/{key}/issues");
+    expect(contractFor("/api/v1/projects/INFRA/issues")).toBe(v1);
+    expect(contractFor("/api/v3/projects/INFRA/issues")).toBeUndefined();
+    expect(contractFor("/auth/whoami")).toBeUndefined();
+    const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
+    const page = ajv.getSchema(pointer);
+    expect(page, pointer).toBeDefined();
+    expect(page?.({ items: [], limit: 50, offset: 0, total: 0 })).toBe(true);
+    expect(page?.({ items: [] })).toBe(false);
+  });
+
+  const boardRow =
+    "stub/hover-preview/hovering-a-board-card-previews-the-issue-and-moving-onto-the-card-keeps-it-open.har";
+  const boardRecording = (): { har: Har; read: HarEntry } => {
+    const har = JSON.parse(readFileSync(join(recordings, boardRow), "utf8")) as Har;
+    const read = har.log.entries.find(
+      ({ request, response }) =>
+        new URL(request.url).pathname === "/api/v2/projects/CORE/issues" && response.status === 200
+    );
+    if (read === undefined) throw new Error(`${boardRow} holds no Board column read`);
+    return { har, read };
+  };
+
+  test("a Board recording as written passes, and each planted fault in it fails", () => {
+    expect(() => checkContract(boardRecording().har, boardRow)).not.toThrow();
+
+    const empty = boardRecording();
+    empty.read.response.content = { ...empty.read.response.content, size: 0, text: "" };
+    expect(() => checkContract(empty.har, boardRow)).toThrow("holds an empty body");
+
+    const write = boardRecording();
+    write.read.request = { ...write.read.request, method: "PATCH" };
+    expect(() => checkContract(write.har, boardRow)).toThrow("reads alone of /api/v2");
+
+    // `/api/v1` records its writes; a mint under `/api/v2` already fails the reads-alone check.
+    const minted = boardRecording();
+    minted.har.log.entries.push(
+      answered("POST", `${recordedOrigin}/api/v1/me/agent-tokens`, 201, MINTED)
+    );
+    expect(() => checkContract(minted.har, boardRow)).toThrow("minted token in plaintext");
+  });
+
+  test("the normaliser writes no answer the contract declares to carry a minted token", () => {
+    const routes = mintedTokenRoutes();
+    expect(routes).toEqual(["POST /api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"]);
+    const live = "http://127.0.0.1:4319";
+    const write = (path: string) =>
+      normalise({ log: { entries: [answered("POST", `${live}${path}`, 201, MINTED)] } }, live);
+    // `/api/v1` records its writes, so the normaliser refuses the mint; `/api/v2` records its
+    // reads alone, so the mint never reaches the refusal.
+    expect(() => write("/api/v1/me/agent-tokens")).toThrow("minted token in plaintext");
+    expect(write("/api/v2/me/agent-tokens").log.entries).toEqual([]);
+  });
+
+  test("a recording run sends a mint and a /api/v2 write on unkept, and keeps the rest", async () => {
+    let handle: ((route: Route) => Promise<unknown>) | undefined;
+    const page = {
+      route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
+        handle = handler;
+      },
+    };
+    const captured = await captureReads(page as unknown as Pick<Page, "route">);
+    const live = "http://127.0.0.1:4319";
+    const done: string[] = [];
+    for (const [method, path] of [
+      ["GET", "/api/v2/projects/CORE/issues?status=todo"],
+      ["PATCH", "/api/v2/issues/CORE-1"],
+      ["POST", "/api/v2/me/agent-tokens"],
+      ["POST", "/api/v1/me/agent-tokens"],
+      ["GET", "/api/v1/me/agent-tokens"],
+      ["PATCH", "/api/v1/issues/CORE-1"],
+    ] as const) {
+      const answer = Buffer.from(JSON.stringify(method === "POST" ? MINTED : {}));
+      const route = {
+        abort: async () => done.push(`abort ${method} ${path}`),
+        continue: async () => done.push(`continue ${method} ${path}`),
+        fetch: async () => ({
+          body: async () => answer,
+          headers: () => ({ "content-type": "application/json" }),
+          headersArray: () => [{ name: "content-type", value: "application/json" }],
+          status: () => 200,
+          statusText: () => "OK",
+        }),
+        fulfill: async () => done.push(`fulfill ${method} ${path}`),
+        request: () => ({
+          headersArray: async () => [],
+          headerValue: async () => "application/json",
+          method: () => method,
+          postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
+          url: () => `${live}${path}`,
+        }),
+      };
+      await handle?.(route as unknown as Route);
+    }
+    expect(done).toEqual([
+      "fulfill GET /api/v2/projects/CORE/issues?status=todo",
+      "continue PATCH /api/v2/issues/CORE-1",
+      "continue POST /api/v2/me/agent-tokens",
+      "continue POST /api/v1/me/agent-tokens",
+      "fulfill GET /api/v1/me/agent-tokens",
+      "fulfill PATCH /api/v1/issues/CORE-1",
+    ]);
+    expect(
+      captured.log.entries.map(
+        ({ request }) => `${request.method} ${request.url.slice(live.length)}`
+      )
+    ).toEqual([
+      "GET /api/v2/projects/CORE/issues?status=todo",
+      "GET /api/v1/me/agent-tokens",
+      "PATCH /api/v1/issues/CORE-1",
+    ]);
+    expect(JSON.stringify(captured)).not.toContain(MINTED.token);
+  });
+
+  test("the normaliser keeps every /api/v1 request and the reads alone of /api/v2", () => {
+    const live = "http://127.0.0.1:4319";
+    const har: Har = {
+      log: {
+        entries: [
+          answered("GET", `${live}/api/v2/projects/CORE/issues?status=todo`, 200, {}),
+          answered("PATCH", `${live}/api/v2/issues/CORE-1`, 200, {}),
+          answered("PATCH", `${live}/api/v1/issues/CORE-1`, 200, {}),
+        ],
+      },
+    };
+    expect(
+      normalise(har, live).log.entries.map(
+        ({ request }) => `${request.method} ${new URL(request.url).pathname}`
+      )
+    ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
+  });
+
   for (const file of files) {
     test(file, () => {
-      const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
-      for (const entry of har.log.entries) {
-        const url = new URL(entry.request.url);
-        const where = `${entry.request.method} ${url.pathname} in ${file}`;
-        expect(url.origin, `${where}: a committed recording names the placeholder origin`).toBe(
-          recordedOrigin
-        );
-        if (url.pathname.startsWith(githubPrefix)) {
-          checkGithubRead(entry, url, where);
-          continue;
-        }
-        if (!url.pathname.startsWith("/api/v1/")) {
-          expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
-          continue;
-        }
-        const route = routeOf(url.pathname);
-        expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
-        if (route === undefined) continue;
-        const method = entry.request.method.toLowerCase();
-        const operation = document.paths[route]?.[method];
-        expect(operation, `${where}: the route declares no such method`).toBeDefined();
-        const status = String(entry.response.status);
-        const declared = operation?.responses ?? {};
-        const code = declared[status] === undefined ? "default" : status;
-        expect(
-          declared[code],
-          `${where}: the operation declares no ${status} and no default`
-        ).toBeDefined();
-        const body = entry.response.content.text;
-        const mime = entry.response.content.mimeType ?? "";
-        if (
-          declared[code]?.content?.["application/json"]?.schema === undefined ||
-          body === undefined ||
-          body.trim() === "" ||
-          !mime.includes("json")
-        ) {
-          continue;
-        }
-        const pointer = schemaPointer("dispatch", route, method, code);
-        const validate = ajv.getSchema(pointer);
-        expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
-        if (validate === undefined) continue;
-        expect(
-          validate(JSON.parse(body)),
-          `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
-        ).toBe(true);
-      }
+      checkContract(JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har, file);
     });
   }
 });
 
 describe("every committed recording answers the display tree of every stored text", () => {
-  // The demand above is only as wide as the pairs the document declares, and a derivation that
-  // found none would make every row below pass over every recording. These are the pairs it
-  // demanded, each named by the schema that declares the text and the text's own field, read
-  // out of the walk itself rather than derived a second way so that what the rows validate
-  // against is what the list says (`TREE_PAIRS`, which the dashboard's test reads too and holds
-  // to the generated contract). A commit that adds a tree adds its pair there, and one that
-  // takes a tree away has to say so there rather than leave the rows guarding nothing.
   test("the contract declares which stored texts carry a tree", () => {
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
       ...TREE_PAIRS,
     ]);
   });
 
-  // A condition that named a pair the contract no longer declares would narrow nothing, and the
-  // text it excuses would go on being demanded of every record or of none with nothing said.
   test("every condition on a demand names a pair the contract declares", () => {
     const pairs = new Set(demandedPairs.map(({ schema, field }) => `${schema}.${field}`));
     expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
   });
 
-  // The event branch of `checkTrees` is reached through `isEventList`, and that is derived from the
-  // document too: `eventRefs` is every schema declaring a `payload` beside the `trees` map, and
-  // a list of events is an array whose items `$ref` one of them. A generator that renamed the
-  // map, or wrapped the list in an envelope of its own, would leave the branch matching nothing
-  // and every recording would pass it in silence - the drift the row above refuses for the
-  // demand. So the ref it keys on is named here, as the pairs are.
   test("the contract declares which schema an event is", () => {
-    expect([...eventRefs].sort()).toEqual(["#/components/schemas/Event"]);
+    expect([...v1.eventRefs].sort()).toEqual(["#/components/schemas/Event"]);
   });
 
   for (const file of files) {
@@ -835,10 +858,6 @@ describe("every committed recording answers the display tree of every stored tex
     });
   }
 
-  // A branch that read no event would hold no recording to anything, however well the refs
-  // above are named. The rows above run in random order, and this row may run before any of
-  // them or alone, under a `-t` filter that leaves them out. So it reads the recordings itself,
-  // in their sorted order, until one yields an event, whatever ran before it.
   test("the rows above read the events the recordings answer", () => {
     let checkedEvents = 0;
     for (const file of files) {
@@ -944,7 +963,6 @@ describe("recorded event reasons keep the display-tree boundary", () => {
         ])
       ).toThrow("(check.state_changed) answers payload.details.reason without a display tree");
 
-      // Use actual recorded prose and its display tree in the resolution field that takes prose.
       const resolution = AskResolutionSchema.parse({
         kind: "resolved",
         reason: ask.payload.question,

@@ -18,10 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Serialize side effects for this run across processes. This transaction owns
-// only the advisory lock: the canonical route owns its own target transaction.
 func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -35,8 +34,7 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 }
 
 func lockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id)
 }
 
 var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]bool) {
@@ -74,7 +72,6 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 		if row.State != "approved" {
 			continue
 		}
-		// Do not disclose edited arguments if access changed since the review.
 		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
 			return nil, err
 		}
@@ -91,8 +88,6 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if request.Row == nil || request.Step < 1 || request.Call < 1 {
 		return denied("a write needs an approved row and a positive call key")
 	}
-	// A token can keep the run alive, but only the person who approved it can
-	// renew the sign-in that permits the write. Do that outside the write lock.
 	if err := a.s.renewGoingApproval(ctx, request.Run, request.Row.Plan, admitted.actor.ID, &request.Row.Row); err != nil {
 		switch {
 		case errors.Is(err, identity.ErrSignInUnavailable):
@@ -259,8 +254,6 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
-	// The route may have committed even if its response was lost. Use the landing,
-	// not an in-memory callback or a subsequent observation, to decide that.
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
@@ -286,8 +279,6 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		case err != nil && (!documentConflict || !errors.As(err, &refused)):
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
-		// A document precondition can also refuse an edit whose target or
-		// precondition is no longer usable. There is no new proposal to show.
 	}
 	if answer.Status < 400 || answer.Status >= 500 || answer.Cut {
 		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
@@ -378,8 +369,6 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	return goingAgentRefusal(agentwire.CodeRowWaits, "the target changed after approval; review the updated plan")
 }
 
-// The original grant still limits the worker. The presenter's separate sign-in
-// must also remain live; a bearer that started the run cannot approve itself.
 func (s *server) confirmGoingApproval(ctx context.Context, q queryer, run string, plan int, login string) error {
 	approval, err := readGoingApproval(ctx, q, run, plan, login, nil)
 	if err != nil {
@@ -399,8 +388,6 @@ func (s *server) renewGoingApproval(ctx context.Context, run string, plan int, l
 	pool := s.deps.Store.Pool
 	approval, err := readGoingApproval(ctx, pool, run, plan, login, row)
 	if row != nil && errors.Is(err, pgx.ErrNoRows) {
-		// A replay or a call without an approved row needs no renewal.
-		// The transactional checks still decide whether to answer it.
 		return nil
 	}
 	if err != nil || approval.kind != goingGrantSignIn {
@@ -447,8 +434,6 @@ func goingWriteRoute(method, pattern string) bool {
 	return goingWriteRoutes[[2]string{method, pattern}]
 }
 
-// Keep the underived worker history separate from authorization. Only the
-// committed server record is accepted as evidence for an earlier write step.
 func (a *AgentListener) savedGoingWrite(ctx context.Context, run string, step int) (bool, error) {
 	var found bool
 	err := a.s.deps.Store.Pool.QueryRow(ctx, `select exists(select from going_plan_landings where run_id = $1::uuid and step = $2)`, run, step).Scan(&found)

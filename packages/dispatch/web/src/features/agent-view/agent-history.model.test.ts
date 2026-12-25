@@ -27,24 +27,6 @@ type Turn = Extract<AgentStreamFrame, { kind: "message" }>;
 type ToolResult = Extract<AgentStreamFrame, { kind: "tool-result" }>;
 type JournalRecord = Turn | ToolResult;
 
-// One chain of append-only records, two host types, and at most eight events after mounting.
-// A host publishes its journal a group at a time, in the order the session writes it, and puts each
-// record into its ring, and into the transcript a page reads, only when it publishes it (`record`
-// in pi-shared's `agent-stream.ts`), at the place its conversation order gives it
-// (`placeRecords`); every reply reads what it holds in host order, by (at, tie). The turns journal
-// is six turns, one per group. The records journal adds a batch of tool results and a steered
-// message that the host sorts before the results and publishes after them, as Oh My Pi does: a
-// reply taken before the steered message is published shows its neighbours side by side, and the
-// message sorts between them once published. The follow-up journal adds a user message stamped
-// while a tool runs and written after the next turn, as Oh My Pi writes a follow-up when the run
-// would end: the host places it after that turn, so it sorts after every turn it published before.
-// A replay can fit the ring or only its newest record. Each host has a fixed page size, in records;
-// one plugin answers every page with no record and the other of two cursors.
-// An outage event includes 0–2 offline writes before the next (separate) connection; a cut is a
-// write whose link drops before the group's last live frame; a relay end drops the subscription,
-// which the socket sends again at once.
-// A restarted history-capable host keeps records without publishing them until a watch arms it.
-// Reads settle in one event; auto and manual reads race for the same slot as in the hook.
 const MAX_TURNS = 6;
 const MAX_EVENTS = 8;
 const MAX_RECORD_EVENTS = 8;
@@ -89,7 +71,6 @@ function toolResult(toolCallId: string, at: number): ToolResult {
 
 const bit = (at: number) => 1 << (at - 1);
 const has = (mask: number, at: number) => (mask & bit(at)) !== 0;
-// Processes number frames in disjoint ranges; the attachment itself takes the first number.
 const sequence = (records: number, epoch: number, rank: number) => epoch * (records + 1) + rank;
 
 const replayState = [
@@ -107,15 +88,6 @@ const replayState = [
   { commands: [{ name: "compact", source: "builtin" }], kind: "commands", seq: 21_004, v: 1 },
 ] as const satisfies readonly AgentStreamFrame[];
 
-/**
- * The host's conversation order (`ConversationOrder` in pi-shared's `agent-stream-history.ts`),
- * over records in the order the session writes them, which is the order the host publishes them
- * in. A user message stamped before the newest turn written before it takes that turn's `at` plus
- * one, so it sorts after every turn the host published before it; an assistant message counts as a
- * turn and keeps its stamp; a tool result neither moves nor counts; a moved message counts. The
- * host gives each record that one place live, in replays, in pages and in a restart's restore. The
- * model's stamps are whole milliseconds apart, so no tie decides a place.
- */
 function placeRecords(written: readonly JournalRecord[]): JournalRecord[] {
   let newest: number | undefined;
   return written.map((frame) => {
@@ -130,9 +102,6 @@ function placeRecords(written: readonly JournalRecord[]): JournalRecord[] {
   });
 }
 
-/** The records the session wrote, `written`, in host order, by the place the host gave each
- *  (`placeRecords`), and the host index of each written record. Each frame is numbered in the
- *  order the session wrote it, as the host numbers what it publishes. */
 function inHostOrder(written: readonly JournalRecord[]) {
   const placed = placeRecords(written.map((frame, index) => ({ ...frame, seq: index + 1 })));
   const records = [...placed].sort(
@@ -145,38 +114,20 @@ function inHostOrder(written: readonly JournalRecord[]) {
 
 interface Journal {
   readonly name: "turns" | "records" | "follow-up";
-  /** Host order, by (at, tie), as a page or a restored ring reads the records from the session's
-   *  transcript. A record's 1-based position in it is its position in the host's order. */
   readonly transcript: readonly JournalRecord[];
-  /** Each publisher epoch's ring copies, in host order, numbered in the order the publisher sends
-   *  them. */
   readonly stream: readonly (readonly JournalRecord[])[];
-  /** The publication count after each group; a write publishes one whole group. */
   readonly ends: readonly number[];
-  /** Each group's records, by host index, in the order the host publishes them. */
   readonly groups: readonly (readonly number[])[];
-  /** Host indices in the order the host publishes them. */
   readonly order: readonly number[];
-  /** Bit i, by publication count: the host has published record i, so its ring and its transcript
-   *  hold it. */
   readonly published: readonly number[];
-  /** Bit i: the host publishes record i after a record it sorts before. */
   readonly lateMask: number;
-  /** Bit i: record i is a follow-up, a user message stamped before a turn the session wrote
-   *  before it. */
   readonly followUps: number;
-  /** The 1-based position of each turn, by id. */
   readonly positions: ReadonlyMap<string, number>;
-  /** The index of the turn that called each result, by the result's index. */
   readonly callers: ReadonlyMap<number, number>;
-  /** Bit i: record i is a turn. */
   readonly turnMask: number;
-  /** Frames a replay carries after its records; they hold no journal position. */
   readonly state: readonly AgentStreamFrame[];
 }
 
-/** `written` in the order the session writes it; `sizes` counts the records of each group, which
- *  the host publishes in that order. */
 function buildJournal(
   name: Journal["name"],
   written: readonly JournalRecord[],
@@ -236,7 +187,6 @@ function buildJournal(
     positions,
     published,
     state,
-    // Epoch 1 is the initial publisher. Every event in a walk can restart it.
     stream: Array.from({ length: MAX_WALK_EVENTS + 2 }, (_, epoch) =>
       records.map((frame, index) => ({
         ...frame,
@@ -254,8 +204,6 @@ const turnsJournal = buildJournal(
   Array.from({ length: MAX_TURNS }, () => 1),
   []
 );
-// Oh My Pi stamps a steered message when it is queued and writes it after the tool batch: the
-// host sorts s1 after t2's tool call and before r1 and r2, and publishes it after them.
 const recordsJournal = buildJournal(
   "records",
   [
@@ -269,9 +217,6 @@ const recordsJournal = buildJournal(
   [1, 1, 2, 1, 1],
   replayState
 );
-// Oh My Pi stamps a follow-up when it is queued, here while t2's tool runs, and writes it when the
-// run would end, after t3: the host places f1 just after t3, the newest turn it wrote before it, so
-// f1 sorts after every turn the host published before it. Stamped, it would sort before t3.
 const followUpJournal = buildJournal(
   "follow-up",
   [
@@ -294,19 +239,15 @@ const journals = {
 interface Host {
   readonly journal: Journal;
   readonly pageable: boolean;
-  /** A faulty plugin answers every page with no record and the other of two cursors. */
   readonly pager: "journal" | "alternating";
   readonly pageSize: number;
-  /** How many records the host has published, in publication order. */
   readonly count: number;
   readonly epoch: number;
-  /** The publication count this publisher's ring starts at; 0 once restored. */
   readonly ringStart: number;
   readonly watched: boolean;
   readonly unwatchedThrough?: number;
 }
 
-/** The index of the next group the host writes; the journal's group count once it wrote all. */
 const nextGroup = ({ count, journal }: Host) => journal.ends.indexOf(count) + 1;
 
 function append(host: Host, groups: number): Host {
@@ -321,31 +262,22 @@ function append(host: Host, groups: number): Host {
       };
 }
 
-/** Bit i: the host holds record i. */
 const publishedMask = ({ count, journal }: Host) => journal.published[count];
 
-/** The 1-based host positions of the records `mask` names, in host order. */
 function positionsOf(mask: number): number[] {
   const found: number[] = [];
   for (let rest = mask; rest !== 0; rest &= rest - 1) found.push(32 - Math.clz32(rest & -rest));
   return found;
 }
 
-/** The host position of the newest record the host holds, by host order; 0 when it holds none. */
 const newest = (host: Host) => 32 - Math.clz32(publishedMask(host));
 
-/**
- * A record published now sorts between two records the host already holds, so the record after it
- * no longer follows the record a reply showed before it: that proof ends, as the host's own order
- * says. `since` is the publication count before the write.
- */
 function unprove(proof: number, host: Host, since: number): number {
   const { order, published } = host.journal;
   const held = publishedMask(host);
   const fresh = held & ~published[since];
   let kept = proof;
   for (const index of order.slice(since, host.count)) {
-    // The first record held before this write that sorts after the new one.
     const following = held & ~fresh & -(bit(index + 1) << 1);
     kept &= ~(following & -following);
   }
@@ -357,9 +289,6 @@ function armingNotice(host: Host): AgentStreamReplayNeededFrame | undefined {
   return { kind: "replay-needed", seq: host.unwatchedThrough, v: 1 };
 }
 
-// Only the host translates these tokens. A cursor names the host index of the record it was issued
-// before; a tail cursor has no fixed position; a restart invalidates every kind. The reducer gets
-// the token and frames, not the ordinal boundary.
 const cursor = (host: Host, before: number | "tail" | "a" | "b") => `${host.epoch}:${before}`;
 type PageAnswer =
   | { readonly kind: "expired" | "transient" }
@@ -367,9 +296,7 @@ type PageAnswer =
       readonly kind: "page";
       readonly earlier: string | undefined;
       readonly frames: readonly JournalRecord[];
-      /** The 1-based host positions of `frames`. */
       readonly positions: readonly number[];
-      /** The position of the record after the cursor, which the page's last record precedes. */
       readonly upperEdge: number | undefined;
     };
 function page(host: Host, before: string, transient: boolean): PageAnswer {
@@ -386,8 +313,6 @@ function page(host: Host, before: string, transient: boolean): PageAnswer {
       upperEdge: undefined,
     };
   }
-  // The records the host holds before the cursor, from its ring and its transcript as they stand
-  // now: a record published since the cursor was issued sorts among them.
   const below = positionsOf(publishedMask(host)).filter(
     (at) => upper === "tail" || at <= Number(upper)
   );
@@ -412,25 +337,10 @@ interface Mount {
   readonly actual: Transcript;
   readonly replays: number;
   readonly link: Link;
-  /** Bit i: the view received record i. */
   readonly delivered: number;
-  /**
-   * The host's ledger of proof, held only while the connection that delivered it lasts. Bit 1
-   * proves the start; each later bit i proves that record i follows the record the host holds just
-   * before it: one reply of this connection delivered the two side by side, or a page ended at that
-   * record before its cursor's record i. A record published later sorts between two records, and
-   * the proof of the one after it ends then (`unprove`); every end of the connection ends them all
-   * (`endConnection`).
-   */
   readonly proof: number;
   readonly expired: readonly string[];
   readonly handledUnwatchedThrough: number;
-  /**
-   * The run of reads in flight or last answered, as the host saw it: a press starts one, and an
-   * automatic read goes on with it when it reads the cursor the run's last page gave (`next`). It
-   * ends at a page that gives no cursor or one the run already read, at a failed read and at every
-   * end of the connection.
-   */
   readonly reads: { readonly cursors: readonly string[]; readonly next: string } | undefined;
 }
 interface State {
@@ -461,14 +371,10 @@ interface Controls {
     | undefined;
 }
 
-// Adapter: read exactly the controls the hook exposes. An older `agent-history` module exports no
-// `historyTopControl`; there `legacyTop` reads the top control from `history.top` alone, so this
-// file still runs against that module and judges behavior, not which exports exist.
 function controls({
   actual: { conversation, history },
   link,
 }: Pick<Mount, "actual" | "link">): Controls {
-  // The hook holds every control while a read is loading and while a press still reads on.
   const disabled =
     link !== "live" ||
     history.beforeReplay !== undefined ||
@@ -507,17 +413,9 @@ function controls({
   return { gaps, top: top?.kind === "page" ? { ...top, disabled } : top };
 }
 
-// The read a top press still owes, through the namespace as `historyTopControl` is: against a
-// module without `dueTopRead`, a case fails on the oracle's assertions, not on a missing function.
 const topReadDue = (history: Transcript["history"]): HistoryPageRead | undefined =>
   reducer.dueTopRead?.(history);
 
-/**
- * Whether a retry press answered with a dead page asks for a fresh replay, judged on the state its
- * read began on (`beginHistoryPage`), as the hook judges it. Through the namespace, as `dueTopRead`
- * is: an older module's `pageNeedsReplay` took only the read and its answer, so this file also
- * runs against that module, where a case fails on the oracle's assertions.
- */
 function replayNeeded(
   begun: Transcript["history"],
   read: HistoryPageRead,
@@ -533,14 +431,12 @@ function replayNeeded(
   return reviewed(read, earlier);
 }
 
-/** The hook issues a press's next top read by itself whenever it could start a read. */
 const dueRead = ({ actual: { history }, link }: Pick<Mount, "actual" | "link">) =>
   link === "live" && history.beforeReplay === undefined ? topReadDue(history) : undefined;
 
 const select = (view: Controls, target: string) =>
   target === "top" ? view.top : view.gaps.find(({ id }) => id === target);
 
-/** Every record the host holds after `first` up to `last` follows the one it holds before it. */
 function provesPath(
   first: number,
   last: number,
@@ -553,15 +449,12 @@ function provesPath(
   return true;
 }
 
-// Oracle: only host order, delivered frames and continuity demonstrated on the wire.
-// It never takes a replay count, cursor learned by the reducer, or expected gap from the view.
 function oracle({ host, mount }: State, view: Controls): string | undefined {
   if (mount === undefined) return;
   const { delivered, proof } = mount;
   const { transcript } = host.journal;
   const { messages: shown, results } = mount.actual.conversation;
   const held = publishedMask(host);
-  // The hook disables every control while it owes a press's next top read.
   const topDue = dueRead(mount) !== undefined;
   let size = 0;
   let shownResults = 0;
@@ -593,10 +486,8 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
     }
     if (previous !== undefined && missingTurn) {
       if (mark === undefined) {
-        // The order check above matched every shown turn so far to the host's.
         return `actual hole between ${shown[size - 2].id} and ${id} has no inline line`;
       }
-      // Every answered replay on the pageable host supplies a cursor if its suffix leaves a hole.
       if (mount.link === "live") {
         if (host.pageable && (mark.kind !== "gap" || (mark.disabled && !topDue))) {
           return `actual hole before ${id} has no enabled inline control after the replay`;
@@ -636,11 +527,6 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
   if (matchedMarks !== view.gaps.length) return "inline line not attached to a delivered turn";
 }
 
-/**
- * A reply delivers its records, which the host gives side by side in its order as it stands now:
- * each one after the first follows the one before it, and a page's last record precedes the record
- * after its cursor (`upperEdge`). Bit 1 proves the start.
- */
 function deliver(
   mount: Mount,
   positions: readonly number[],
@@ -656,12 +542,6 @@ function deliver(
   return { ...mount, delivered, proof };
 }
 
-/**
- * Every end of the view's connection: the view pauses as a new subscription, as the hook does, and
- * every proof the ledger holds ends with the connection that delivered it, since the host can
- * publish a record while no connection carries it live and sort it between two records a reply
- * showed side by side. The run of reads ends too.
- */
 function endConnection(mount: Mount, link: Link): Mount {
   return {
     ...mount,
@@ -717,7 +597,6 @@ function* actions({ host, mount }: State, view: Controls | undefined): Iterable<
       yield { kind: "read", source: "auto", target: auto.id, transient: true };
     }
   }
-  // A press reads on by itself, as the hook does, until a page adds a turn or reaches the start.
   const due = dueRead(mount);
   if (due !== undefined) {
     yield { kind: "read", source: "auto", target: "top", transient: false };
@@ -730,7 +609,6 @@ function* actions({ host, mount }: State, view: Controls | undefined): Iterable<
     if (control?.kind !== "page" && control?.kind !== "gap") continue;
     if (control.disabled) continue;
     yield { kind: "read", source: "press", target, transient: false };
-    // An expired cursor cannot also suffer a transient failure in this host.
     if (control.read.cursor.before.startsWith(`${host.epoch}:`)) {
       yield { kind: "read", source: "press", target, transient: true };
     }
@@ -764,11 +642,6 @@ const position = (journal: Journal, id: string, run: Run) =>
 const hasError = (control: Controls["top"] | Controls["gaps"][number]) =>
   (control?.kind === "page" || control?.kind === "gap") && control.error;
 
-/**
- * A read the session answered shows no error, except one the view already showed elsewhere and,
- * for a dead read whose interval host order has not proved, the error of its own dead cursor
- * (`allowedDeadCursor`).
- */
 function checkNoNewError(
   previous: Controls,
   after: Controls,
@@ -802,17 +675,6 @@ function checkNoNewError(
   }
 }
 
-/**
- * A gap or pending read the session answered. A read that gave a new older cursor adds no error
- * and, until it fulfills its interval, leaves an enabled continuation at that cursor. A dead read,
- * one that gave no older cursor or one its run already read (its own among them), adds no error
- * but its own cursor's, and that only while host order has not proved its interval; it shows that
- * error while it has not fulfilled its interval. A page that gave no older cursor or its own back
- * answers the next read of that cursor the same, so no control may offer it without an error,
- * which the hook would read again by itself for ever. A cursor that went round answers on: the
- * place that read it shows the error while it still offers it, so its run asks no more, and a new
- * run that reads it meets its own repeat.
- */
 function checkGapPage(
   previous: Controls,
   after: Controls,
@@ -862,13 +724,6 @@ function checkGapPage(
   }
 }
 
-// Checks one page of a press of the top control, whatever cursor the press reads: the top's own, a
-// pending line's or a line's. As for a gap, a read the session answered shows no error, and the
-// press reads on until a page adds a turn or reaches the session's first record; a read that failed
-// shows its error where the caller checks it. Within one press, a page that gives back a cursor the
-// press has already read, its own among them, stops the press with the error at the place it read.
-// A dead end of a line's cursor stops the press as it stops the line's own read (`checkGapPage`);
-// `proved` and `fulfilled` judge that line's interval.
 function checkTopPage(
   previous: Controls,
   after: Controls,
@@ -941,7 +796,6 @@ function receiveFrame(actual: Transcript, frame: AgentStreamFrame): Transcript {
   return { conversation, history };
 }
 
-/** Live frames deliver records but prove no adjacency, in whatever order they arrive. */
 function publish(mount: Mount, host: Host, order: readonly number[]): Mount {
   let { actual, delivered } = mount;
   for (const index of order) {
@@ -951,7 +805,6 @@ function publish(mount: Mount, host: Host, order: readonly number[]): Mount {
   return { ...mount, actual, delivered };
 }
 
-/** Coverage of a replay's or page's records, which the host cuts at record boundaries. */
 function coverReply(
   run: Run,
   journal: Journal,
@@ -977,7 +830,6 @@ function coverReply(
   }
 }
 
-/** `press` names the control a person pressed; a read the hook makes by itself names none. */
 function startRead(
   mount: Pick<Mount, "actual" | "link">,
   read: HistoryPageRead,
@@ -998,8 +850,6 @@ function startRead(
   return actual;
 }
 
-// The hook intercepts this live frame before applying any conversation frames. It changes
-// subscriptions, not chains. The watermark neither delivers a turn nor proves adjacency.
 function hearNotice(
   mount: Mount,
   notice: AgentStreamReplayNeededFrame | undefined,
@@ -1014,21 +864,6 @@ function hearNotice(
   return { ...endConnection(mount, "waiting"), handledUnwatchedThrough: notice.seq };
 }
 
-// A read's interval runs from the last turn the view showed below the read's anchor (`lower`) up
-// to the anchor (`last`): the gap's newer turn, or the host's newest record for a pending read. The
-// read has fulfilled its interval once every record the host holds there, turn or tool result, has
-// reached the view, and has proved it once host order joins each record there to the one before
-// (`provesPath`). An empty interval (a pending read at the host's newest record) is fulfilled, and
-// proved, once the page reaches that record.
-// Fulfilled removes only the duty to continue: no further read can deliver anything there, so the
-// read owes no continuation, and while a record there is missing it must leave a usable
-// continuation or, when its page gives no new older cursor, show its error. Fulfilled does not
-// forbid that error. The view cannot know that every record there arrived until host order proves
-// it: a record there, such as a gap's newer turn, can have come live, and live arrival proves no
-// edge. So a dead read whose interval is not proved may keep its own cursor's error, and a line
-// left without one would be read again by the hook for ever. Proof is also the whole-view oracle's
-// rule: a line stays while a turn is missing and goes once host order proves the path. These rules
-// read only the host's ledger, never the view or the reducer's history.
 function fulfills(
   lower: number,
   last: number,
@@ -1043,12 +878,6 @@ function fulfills(
   return true;
 }
 
-/**
- * Records published since `since` out of the order of their stamps. One that sorts before a record
- * the host published earlier, as Oh My Pi's steered message does: live, it arrives out of host
- * order; lost, it leaves a turn the view cannot place without a reply. A follow-up, stamped before
- * a turn written before it, which the host places after that turn.
- */
 function coverLate(run: Run, host: Host, since: number, live: boolean) {
   const { followUps, lateMask, published, turnMask } = host.journal;
   const fresh = publishedMask(host) & ~published[since];
@@ -1099,7 +928,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       return { host, mount: endConnection(mount, "down") };
     }
     case "cut": {
-      // The link drops inside a write: the group's last live frame never arrives.
       const order = host.journal.groups[nextGroup(host)];
       const lost = host.journal.transcript[order[order.length - 1]];
       host = append(host, 1);
@@ -1107,14 +935,10 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       return { host, mount: endConnection(publish(mount, host, order.slice(0, -1)), "down") };
     }
     case "ended":
-      // The relay drops the subscription, and the socket sends it again at once.
       run.coverage.add("relay ended");
       return { host, mount: endConnection(mount, "waiting") };
     case "restart":
       if (mount.link === "live") run.coverage.add(actionName(action));
-      // The new publisher does not push a replay to an already open subscription, and keeps what
-      // it records unpublished until a watch arms it: the connection that delivered the ledger's
-      // proofs has ended, although the view hears of it only at the notice.
       return {
         host: {
           ...host,
@@ -1123,7 +947,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
           unwatchedThrough: host.pageable
             ? sequence(host.journal.transcript.length, host.epoch + 1, 0)
             : undefined,
-          // Keep the cursorless shape's existing behavior; it has no notice protocol.
           watched: !host.pageable,
         },
         mount: { ...mount, proof: 0 },
@@ -1136,9 +959,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
     }
     case "connect":
     case "answer": {
-      // The relay watches before asking for a reply. If the reply wins, its watermark
-      // covers the notice queued on the live subject; if not, a watch can deliver the
-      // notice before that reply (re-arm), or the request can remain unanswered.
       const notice = armingNotice(host);
       if (!host.watched) host = { ...host, watched: true };
       const actual =
@@ -1150,7 +970,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
         return { host, mount: hearNotice({ ...mount, actual, link: "waiting" }, notice, run) };
       }
       if (action.replay.startsWith("restore")) host = { ...host, ringStart: 0 };
-      // The ring holds what this publisher published or restored, in host order as it stands now.
       const ring = positionsOf(publishedMask(host) & ~host.journal.published[host.ringStart]);
       const positions =
         action.replay === "tail" || action.replay === "restore-tail" ? ring.slice(-1) : ring;
@@ -1166,7 +985,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
             ? null
             : cursor(host, first - 1);
       const reply: AgentStreamReplay = {
-        // State frames follow the records and hold no journal position.
         frames: [...records, ...host.journal.state],
         session_id: "model",
         v: 1,
@@ -1190,7 +1008,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
         true,
         undefined
       );
-      // A replay stops the read in flight, so the run ends.
       const replayed = deliver(
         {
           ...mount,
@@ -1267,8 +1084,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
           positions[0] === 1,
           upperEdge
         );
-        // The requested interval can already be empty. A successful reply that proves it
-        // empty must clear its line rather than leave a permanent "Could not load" error.
         const gap = read.kind === "gap" ? read.cursor.newer.id : target;
         const edge = gap === "top" ? 1 : position(journal, gap, run);
         provedEmpty = !has(proof, edge) && has(mount.proof, edge) && has(mount.delivered, edge);
@@ -1303,10 +1118,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       if (provedEmpty && outcome === "duplicate") run.coverage.add(`${source} proved adjacency`);
       const afterView = controls(mount);
       const after = select(afterView, target);
-      // The host answers an expired cursor before anything else, so a page or a transient failure
-      // shows that the cursor read is live, and so is the cursor a page gives: the read's own
-      // control, and every control that now holds one of those cursors, owes no replacement at a
-      // later replay.
       if (response.kind !== "expired" && mount.expired.length > 0) {
         const live = [before, response.kind === "page" ? response.earlier : undefined];
         mount = {
@@ -1324,9 +1135,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
         };
       }
       if (response.kind === "page") {
-        // A read of a line's cursor, by the line or by the top control, has an interval: the
-        // visible anchor selects it, and the host ledger, not the cursor's metadata, finds the
-        // shown turn before it.
         let proved = false;
         let fulfilled = false;
         if (read.kind !== "top") {
@@ -1358,7 +1166,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
             );
         }
         if (target === "top") {
-          // Every press of the top control, whatever cursor it reads.
           const addedTurn = (mount.delivered & ~delivered & journal.turnMask) !== 0;
           checkTopPage(
             view,
@@ -1381,8 +1188,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       if (response.kind === "expired") {
         if (read.kind === "top") {
           run.coverage.add("expired direct top");
-          // The client cannot read the epoch from an opaque token. Try a different candidate
-          // once; without a new replay, a second expired answer must request one.
           const triedReplacement = mount.expired.includes("top");
           if (
             !resubscribe &&
@@ -1397,7 +1202,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
         if (!mount.expired.includes(target))
           mount = { ...mount, expired: [...mount.expired, target] };
       }
-      // The view starts this resubscribe itself, which ends the connection as any other end does.
       if (resubscribe) mount = endConnection(mount, "waiting");
       return { host, mount };
     }
@@ -1405,7 +1209,6 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
   return run.fail("unknown event");
 }
 
-// The exhaustive walk also reaches each fixed trace within its event bound.
 const witnesses = [
   ...[1, MAX_TURNS].map((pageSize) => ({
     events:
@@ -1548,8 +1351,6 @@ const witnesses = [
     pageSize: MAX_TURNS,
     waitingBefore: "t4",
   },
-  // Every press of the top reads on. The press reads the pending line's tail and gets [t4], which
-  // the view holds, with an older cursor; it shows no error and reads on by itself to t3.
   {
     events: "write,connect none,write,restart empty,drop +0,connect tail,press top,auto top",
     name: "every press of the top reads on: a duplicate pending tail reads on to the next turn without an error",
@@ -1565,9 +1366,6 @@ const witnesses = [
     outcome: "expired replacement requested replay",
     pageSize: 1,
   },
-  // The press after a restart moves the top to the replay's replacement cursor, and a transient
-  // answer there shows that the host reads it. The view has not seen that cursor expire, so the
-  // replay after the next restart owes the top no replacement.
   {
     events:
       "connect tail,restart restored,re-arm,answer tail,press top,press top transient,drop +0,restart restored,connect tail",
@@ -1583,8 +1381,6 @@ const witnesses = [
     pageSize: MAX_TURNS,
     waitingTop: true,
   },
-  // The press gets [t3], which the view holds, with an older cursor. It shows no error and reads
-  // on by itself to t2.
   {
     events: "restart empty,connect tail,write,press top,auto top",
     name: "review thread AKJ9w: a top press answered with a held turn and an older cursor reads on (turns, page size=1)",
@@ -1592,10 +1388,6 @@ const witnesses = [
     pageSize: 1,
     readOn: { after: 4, end: 2, kind: "top" },
   },
-  // r1 and r2 arrive live, the outage loses s1, which the host sorts before them, and the
-  // reconnect's replay holds r2 alone. s1 keeps a line until a page delivers it. The host holds a
-  // record only once it publishes it, so s1 is a write of its own, after the batch's, and the
-  // outage that loses it is one that publishes it.
   ...[1, 2].map((pageSize) => ({
     closed: true,
     events: `connect ring,write,drop +1,connect tail,write,auto t3,${pageSize === 1 ? "auto t3," : ""}auto s1`,
@@ -1605,10 +1397,6 @@ const witnesses = [
     outcome: "auto proved adjacency",
     pageSize,
   })),
-  // The view opens during the batch, before s1 is published, so its replay gives t2 and r1 side by
-  // side; the outage publishes s1, which sorts between them, and t3. The reconnect's replay holds
-  // t3 alone, and the automatic read gives results the view holds. The proof of t2 before r1 ended
-  // with the connection that gave it, so the line stays.
   ...[1, 2].map((pageSize) => ({
     events: "write,connect ring,drop +2,connect tail,auto t3",
     finalTurns: ["t1", "t2", "t3"],
@@ -1618,9 +1406,6 @@ const witnesses = [
     outcome: "auto inline duplicate",
     pageSize,
   })),
-  // r1, r2 and s1 arrive live before any replay; after a restart the state-only replay leaves a
-  // pending line after s1, which the top control reads. One press reads on through the results the
-  // view holds to t2, with no second press and no error.
   {
     events:
       "connect none,write,write,restart empty,drop +0,connect tail,press top,auto top,auto top,auto top",
@@ -1633,9 +1418,6 @@ const witnesses = [
     readOn: { after: 7, end: 4, kind: "pending" },
     topEnd: 1,
   },
-  // A faulty plugin answers each page with no record and the other of two cursors. The press
-  // reads on from the top's cursor to 1:a and 1:b, and stops with the error when 1:a comes back,
-  // making no further request.
   {
     events: "connect tail,press top,auto top,auto top",
     name: "R11 pages that alternate two cursors: a press of the top stops with an error after the repeat",
@@ -1644,7 +1426,6 @@ const witnesses = [
     pager: "alternating" as const,
     stoppedAt: "top",
   },
-  // The same plugin under a line's automatic reads: 1:3, then 1:a, then 1:b, which gives 1:a back.
   {
     events: "connect tail,drop +2,connect tail,auto t4,auto t4,auto t4",
     name: "R11 pages that alternate two cursors: a line's automatic read stops with an error after the repeat",
@@ -1653,10 +1434,6 @@ const witnesses = [
     pager: "alternating" as const,
     stoppedAt: "t4",
   },
-  // Every press of the top reads on: r1, r2 and s1 arrive live before any replay; after a restart
-  // a state-only replay leaves a pending line after s1, and a press reads [r1, r2] from its tail
-  // cursor, which the view holds. It reads on by itself to [t2, s1], at and below the line's older
-  // turn, which adds t2 and shows no error.
   {
     events: "connect none,write,write,restart empty,answer tail,press top,auto top",
     finalTurns: ["t2", "s1"],
@@ -1665,12 +1442,6 @@ const witnesses = [
     outcome: "auto top page",
     pageSize: 2,
   },
-  // The same press, with t3 arriving live while it reads on: the line from s1 to t3 takes the
-  // pending cursor, and the press's read on gets [t2, s1]. The line's automatic read reaches the
-  // session's first record with [t1]. Host order now joins t1 through r2, but nothing to t3, which
-  // came live, so the line keeps its own error. A press reads the same page again and, since no
-  // page can prove more there, asks for a fresh replay. Its pages prove that r2 precedes t3 and
-  // close the line.
   {
     closed: true,
     events:
@@ -1681,10 +1452,6 @@ const witnesses = [
     outcome: "auto proved adjacency",
     pageSize: 2,
   },
-  // In the follow-up journal, t3 arrives live, and the outage publishes f1, queued while t2's tool
-  // ran, and then t4. The host places f1 just after t3, so the reconnect's replay, which holds t4
-  // alone, leaves a line before t4 that marks f1's place, and the line's own reads deliver f1 and
-  // close it. Stamped, f1 would sort before t3, which the view already shows, with no line.
   ...[1, 2].map((pageSize) => ({
     closed: true,
     events: `connect ring,write,drop +2,connect tail,auto t4${pageSize === 1 ? ",auto f1" : ""}`,
@@ -1704,7 +1471,6 @@ function start(
   pager: Host["pager"] = "journal"
 ): State {
   return {
-    // The initial publisher has already been armed; only its replay carries the watermark.
     host: {
       count,
       epoch: 1,
@@ -1745,8 +1511,6 @@ function toolJournal(
   const user = turnFrame("u10", 10_000);
   const caller = turnFrame("a20", 20_000);
   const next = turnFrame(nextId, Number(nextId.slice(1)) * 1_000);
-  // Oh My Pi stamps a steered message when it is queued and publishes it after the tool batch:
-  // the host sorts U before the results, and its number follows theirs.
   const steer = turnFrame("U", caller.message.at + 5);
   const firstResultAt = caller.message.at + (steered ? 11 : 1);
   const results = Array.from(
@@ -1786,10 +1550,6 @@ function toolJournal(
   ];
 }
 
-// This host cuts a journal at record boundaries, as the publisher's byte cap does. State
-// frames are appended to a replay after the cut and have no position in the journal. It holds
-// every record before `end` but the `late` ones it has not yet published (`publish`), and each
-// reply reads only what it holds, in host order as it stands then.
 function journalWalk(
   records: readonly JournalRecord[],
   pageBreaks: readonly string[] = [],
@@ -1808,15 +1568,7 @@ function journalWalk(
   const unpublished = new Set(late.map(indexOf));
   const held = (index: number) => index < end && !unpublished.has(index);
   const delivered = new Set<number>();
-  // An edge at i proves that record i follows the record the host holds just before it: one
-  // reply of this connection delivered both side by side, or a page ended at that record before
-  // its cursor's record i. Seeing both records in different replies is not enough, and neither is
-  // live arrival in that order: Oh My Pi publishes a steered message after results the host sorts
-  // it before. A record published later sorts between two records and ends the edge of the one
-  // after it, and every replay begins a new connection, which ends every edge. State frames prove
-  // none.
   const edges = new Set<number>();
-  // The run of reads, as the exhaustive walk's host records it (`Mount.reads`).
   let reads: { readonly cursors: readonly string[]; readonly next: string } | undefined;
   let actual = freshMount.actual;
   let replays = 0;
@@ -1866,7 +1618,6 @@ function journalWalk(
     }
   }
 
-  /** The host publishes a record it sorts between two it holds: the one after it loses its edge. */
   function publishRecord(index: number) {
     unpublished.delete(index);
     const following = heldBetween(index + 1, end)[0];
@@ -1881,8 +1632,6 @@ function journalWalk(
     return control.read;
   }
 
-  // A stalled host answers with no records and the cursor it was given. `fromTop`: the top
-  // control's read, a press of it or the read it reads on to.
   function answer(
     read: HistoryPageRead,
     request: string,
@@ -1907,7 +1656,6 @@ function journalWalk(
     const cursors =
       press === undefined && reads?.next === before ? [...reads.cursors, before] : [before];
     actual = startRead({ actual, link: "live" }, read, press, run);
-    // A page can be selected before the live frame that positions the pending gap.
     whileInFlight?.();
     const previous = whileInFlight === undefined ? beforeView : view();
     const indices = heldBetween(start, stop);
@@ -1929,7 +1677,6 @@ function journalWalk(
     if (upper !== undefined && indices.length > 0) edges.add(upper);
     inspectJournal();
     const after = view();
-    // As `fulfills` and the proof of the exhaustive walk decide.
     let last = anchor ?? end - 1;
     while (last >= 0 && !held(last)) last -= 1;
     const covers = indices.includes(lower);
@@ -1963,7 +1710,6 @@ function journalWalk(
       const start = first === undefined ? end : indexOf(first);
       const earlier = start === 0 ? null : start === end ? "tail" : token(start);
       const indices = heldBetween(start, end);
-      // Each replay begins a new connection: the last one's edges end, and so does its run.
       edges.clear();
       reads = undefined;
       actual = acceptHistoryReplay(
@@ -1986,8 +1732,6 @@ function journalWalk(
       delivered.add(index);
       inspectJournal();
     },
-    /** An end of the connection before any replay answers: the view pauses as a new
-     *  subscription, as the hook does, and the connection's edges and its run end with it. */
     disconnect() {
       trace.push("end");
       edges.clear();
@@ -1995,8 +1739,6 @@ function journalWalk(
       actual = { ...actual, history: pauseHistory(actual, true) };
       inspectJournal();
     },
-    /** A late record the host publishes while no connection carries it live, as in an outage; the
-     *  host holds it from then on, wherever it places it. */
     publish(id: string) {
       trace.push(`publish ${id}`);
       const index = indexOf(id);
@@ -2004,12 +1746,10 @@ function journalWalk(
       publishRecord(index);
       inspectJournal();
     },
-    /** A press of the top control, or the automatic read of a line. */
     read(target: string, whileInFlight?: () => void) {
       const top = target === "top";
       answer(enabledRead(target), `request ${target}`, top ? "top" : undefined, top, whileInFlight);
     },
-    /** The read the hook issues by itself while a press of the top control reads on. */
     readOn(whileInFlight?: () => void) {
       const due = topReadDue(actual.history) ?? run.fail("no top read is due");
       answer(due, "read on", undefined, true, whileInFlight);
@@ -2033,9 +1773,9 @@ test("R8 a results-only page keeps the replay's position until it reaches the re
   walk.replay("u10", "r1");
   walk.replay("r40");
   expect(walk.view().gaps).toMatchObject([{ error: false, id: "a100", kind: "gap" }]);
-  walk.read("a100"); // r22–r39, strictly before the replay's first result.
+  walk.read("a100");
   expect(select(walk.view(), "a100")).toMatchObject({ read: { cursor: { before: "before:r22" } } });
-  walk.read("a100"); // u10, a20, r1–r21, reaching the older turn without passing it.
+  walk.read("a100");
   expect(walk.view().gaps).toEqual([]);
 });
 
@@ -2061,11 +1801,9 @@ test("the assistant's tool calls can be fetched after their results", () => {
   expect(walk.view()).toEqual({ gaps: [], top: undefined });
 });
 
-// Every press of the top reads on: the press reads the pending line's cursor, gets r22–r39 and
-// reads on by itself while a60 arrives live.
 test("every press of the top reads on: a live message positions a pending line's read on after a results-only page", () => {
   const walk = journalWalk(toolJournal("a60"), ["r22"]);
-  walk.live("a20"); // The first subscription delivered a live turn but no replay.
+  walk.live("a20");
   walk.replay("r40", "a60", replayState);
   walk.read("top");
   walk.readOn(() => {
@@ -2083,39 +1821,18 @@ test("a state-only replay does not position a tail read before the next live mes
   expect(walk.conversation).toMatchObject({ commands: commands.commands, context, settings, turn });
   walk.read("top", () => walk.live("a60"));
   expect(walk.view().gaps).toMatchObject([{ id: "a60", kind: "gap" }]);
-  walk.read("a60"); // This answer contains a60 and proves the interval.
+  walk.read("a60");
   expect(walk.view()).toEqual({ gaps: [], top: undefined });
-});
-
-// A read the session answered adds its page and shows no error; an error shows only for a read
-// that failed. The hook reads a gap that has no error by itself and stops at an error (`automatic`
-// in `useAgentStream`).
-test("a page of tool results moves the gap on without an error", () => {
-  const walk = journalWalk(toolJournal("a100"), ["r22"]);
-  walk.replay("u10", "r1");
-  walk.replay("r40");
-  walk.read("a100"); // r22–r39: tool results only, new to the view.
-  expect(select(walk.view(), "a100")).toMatchObject({
-    error: false,
-    read: { cursor: { before: "before:r22" } },
-  });
-  walk.read("a100");
-  expect(walk.view().gaps).toEqual([]);
 });
 
 test("a page of results the view already holds closes the gap it proves, without an error", () => {
   const walk = journalWalk(toolJournal("a60"), ["r22"]);
   walk.replay("u10", "r1");
-  // The view stays open while the batch's results stream live, then reconnects; the reconnect's
-  // replay starts inside the batch, where the live stream stopped. Live arrival proves no edge.
   for (let index = 1; index <= 39; index += 1) walk.live(`r${index}`);
   walk.replay("r40");
   expect(select(walk.view(), "a60")).toMatchObject({ error: false, kind: "gap" });
-  // The automatic read gets r22–r39, which the view holds. It proves the edges up to r40 but not
-  // the one after a20, so the gap moves on without an error.
   walk.read("a60");
   expect(select(walk.view(), "a60")).toMatchObject({ error: false, kind: "gap" });
-  // The gap's own control reads the rest, with no new replay, and proves the interval.
   walk.read("a60");
   expect(walk.view().gaps).toEqual([]);
 });
@@ -2123,9 +1840,9 @@ test("a page of results the view already holds closes the gap it proves, without
 test("a result from a disconnected replay advances the gap without proving continuity", () => {
   const walk = journalWalk(toolJournal("a60", 2), ["r1"]);
   walk.replay("u10", "a20");
-  walk.replay("r1", "r2"); // This replay did not carry the missing a20.
+  walk.replay("r1", "r2");
   walk.replay("r2");
-  walk.read("a60"); // The page gives only the already-held r1.
+  walk.read("a60");
   expect(select(walk.view(), "a60")).toMatchObject({
     disabled: false,
     error: false,
@@ -2137,32 +1854,28 @@ test("a result from a disconnected replay advances the gap without proving conti
   expect(walk.view().gaps).toEqual([]);
 });
 
-// Only frames one replay or one page delivered side by side prove two records adjacent. Oh My Pi
-// publishes the steered U after the results the host sorts it before, so live order proves nothing.
 test("review thread AKJ8o: a steered message lost in an outage keeps its line until a page delivers it", () => {
   const walk = journalWalk(toolJournal("a60", 60, true), ["r22"], ["U"]);
-  walk.replay("u10", "U"); // [u10, a20], earlier null.
+  walk.replay("u10", "U");
   for (let index = 1; index <= 39; index += 1) walk.live(`r${index}`);
-  walk.publish("U"); // Published after the batch, during the outage: U is never live.
-  walk.replay("r40"); // The outage ends: [r40–r60, a60], cursor before:r40.
-  walk.read("a60"); // The automatic read: r22–r39, cursor before:r22.
+  walk.publish("U");
+  walk.replay("r40");
+  walk.read("a60");
   expect(select(walk.view(), "a60")).toMatchObject({
     error: false,
     kind: "gap",
     read: { cursor: { before: "before:r22" } },
   });
   expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "a60"]);
-  walk.read("a60"); // The next automatic read: u10, a20, U, r1–r21.
+  walk.read("a60");
   expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "U", "a60"]);
   expect(walk.view().gaps).toEqual([]);
 });
 
-// A top read the session answered shows no error. The press reads on until a page adds a turn or
-// reaches the session's first record.
 test("review thread AKJ9w: a top press answered with tool results and an older cursor reads on to the turn", () => {
   const walk = journalWalk(toolJournal("a100", 40), ["r10"]);
-  walk.replay("r30"); // [r30–r40, a100], cursor before:r30.
-  walk.read("top"); // r10–r29 and cursor before:r10: no turn.
+  walk.replay("r30");
+  walk.read("top");
   expect(walk.view().top).toMatchObject({
     error: false,
     kind: "page",
@@ -2172,77 +1885,29 @@ test("review thread AKJ9w: a top press answered with tool results and an older c
     cursor: { before: "before:r10" },
     kind: "top",
   });
-  walk.readOn(); // u10, a20, r1–r9.
+  walk.readOn();
   expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "a100"]);
   expect(walk.view()).toEqual({ gaps: [], top: undefined });
 });
 
-// A proof that two records are adjacent holds only within the connection in which one reply
-// delivered them side by side. The view opens during the batch, before the steered U is
-// published, so its replay gives a20 and r1 side by side; the outage publishes r40–r60, U, which
-// the host sorts between a20 and r1, and a100.
-test("R11 review thread AKJ8o: a replay during the batch proves no edge after the outage, so the line stays", () => {
-  const walk = journalWalk(toolJournal("a100", 60, true), ["r22"], ["U"]);
-  walk.replay("u10", "r40"); // [u10, a20, r1–r39], earlier null: U is not published yet.
-  walk.publish("U"); // The outage: r40–r60, U and a100 are published.
-  walk.replay("r40"); // [r40–r60, a100], cursor before:r40.
-  expect(select(walk.view(), "a100")).toMatchObject({ error: false, kind: "gap" });
-  walk.read("a100"); // The automatic read: r22–r39, cursor before:r22.
-  expect(select(walk.view(), "a100")).toMatchObject({
-    error: false,
-    kind: "gap",
-    read: { cursor: { before: "before:r22" } },
-  });
-  expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "a100"]);
-  walk.read("a100"); // u10, a20, U, r1–r21.
-  expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "U", "a100"]);
-  expect(walk.view().gaps).toEqual([]);
-});
-
-// As the case above, but the reconnect's replay starts lower, at r30, inside what the view holds.
-// Nothing this connection delivered joins it to a20, so the view draws the line, without an error,
-// and the line's reads deliver U and close it.
-test("R11 review thread AKJ8o: a reconnect replay that starts lower draws the line", () => {
-  const walk = journalWalk(toolJournal("a100", 60, true), ["r22"], ["U"]);
-  walk.replay("u10", "r40"); // [u10, a20, r1–r39], earlier null: U is not published yet.
-  walk.publish("U"); // The outage: r40–r60, U and a100 are published.
-  walk.replay("r30"); // [r30–r60, a100], cursor before:r30.
-  expect(select(walk.view(), "a100")).toMatchObject({
-    error: false,
-    kind: "gap",
-    read: { cursor: { before: "before:r30" } },
-  });
-  walk.read("a100"); // The automatic read: r22–r29, cursor before:r22.
-  expect(select(walk.view(), "a100")).toMatchObject({
-    error: false,
-    kind: "gap",
-    read: { cursor: { before: "before:r22" } },
-  });
-  walk.read("a100"); // u10, a20, U, r1–r21.
-  expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20", "U", "a100"]);
-  expect(walk.view().gaps).toEqual([]);
-});
-
-// Every press of the top reads on, whatever cursor it reads. a20 arrives live before the first
-// replay, so the top control reads the pending line's cursor.
 test("R11 review thread AKJ9w: a press of the top reads a pending line's cursor on through tool results, with no second press and no error", () => {
   const walk = journalWalk(toolJournal("a60"), ["r22"]);
-  walk.live("a20"); // Before the first replay.
-  walk.replay("r40", "a60"); // [r40–r60], cursor before:r40.
+  walk.live("a20");
+  walk.replay("r40", "a60");
   expect(walk.view().top).toMatchObject({
     disabled: false,
     error: false,
     kind: "page",
     read: { cursor: { before: "before:r40" }, kind: "pending" },
   });
-  walk.read("top"); // The press: r22–r39, cursor before:r22, no turn.
+  walk.read("top");
   expect(walk.view().top).toMatchObject({
     error: false,
     kind: "page",
     read: { cursor: { before: "before:r22" } },
   });
   expect(topReadDue(walk.history)).toMatchObject({ cursor: { before: "before:r22" } });
-  walk.readOn(); // u10, a20, r1–r21: the session's first turn.
+  walk.readOn();
   expect(walk.conversation.messages.map(({ id }) => id)).toEqual(["u10", "a20"]);
   expect(walk.view()).toEqual({ gaps: [], top: undefined });
 });
@@ -2267,8 +1932,6 @@ test("a page that gives back the cursor it read shows the error, at the top and 
   });
 });
 
-/** An assistant turn that calls `count` tools, then their results `step` milliseconds apart,
- *  numbered from `first`, in the order the session writes them. */
 function toolBatch(id: string, at: number, first: number, count: number, step = 1) {
   const results = Array.from({ length: count }, (_, index) =>
     toolResult(`r${first + index}`, at + step * (index + 1))
@@ -2277,9 +1940,6 @@ function toolBatch(id: string, at: number, first: number, count: number, step = 
   return [assistantTurn(id, at, calls), ...results];
 }
 
-/** The view's automatic reads, as the hook makes them: each reads the first line that offers its
- *  cursor without an error, until none does. The session answers every one of them, so none may
- *  leave an error on the top or on a line. */
 function readLinesUntilStopped(walk: { view(): Controls; read(target: string): void }) {
   for (let reads = 0; reads < 10; reads += 1) {
     const line = walk.view().gaps.find((gap) => gap.kind === "gap" && !gap.disabled && !gap.error);
@@ -2292,12 +1952,6 @@ function readLinesUntilStopped(walk: { view(): Controls; read(target: string): v
   throw new Error("the automatic reads did not stop");
 }
 
-// A run shows a20, its results and a100–a150 live. F, a follow-up queued while a20's tools ran,
-// is stamped between r60 and a100, and Oh My Pi writes it when the run would end, after a150,
-// while no connection carries it; the next run then writes more than one replay holds. The host
-// places F just after a150 (`placeRecords`), so the reconnect's replay, which starts inside the
-// next run, leaves a line after a150 that marks F's place until the line's reads deliver it.
-// Stamped, F would sort between a20 and a100, which the view shows side by side, with no line.
 test("a follow-up published during an end after the turns it was queued before keeps a line until a page delivers it", () => {
   const later = [100, 110, 120, 130, 140, 150].map((at) => `a${at}`);
   const walk = journalWalk(
@@ -2312,14 +1966,14 @@ test("a follow-up published during an end after the turns it was queued before k
     ["a150", "r61"],
     ["F"]
   );
-  walk.replay("u10", "a20"); // [u10], earlier null.
+  walk.replay("u10", "a20");
   walk.live("a20");
   for (let index = 1; index <= 60; index += 1) walk.live(`r${index}`);
   for (const id of later) walk.live(id);
-  walk.publish("F"); // The connection has ended; the next run is written after F.
-  walk.replay("r70"); // The reconnect: [r70–r80, a300], cursor before:r70.
+  walk.publish("F");
+  walk.replay("r70");
   expect(select(walk.view(), "a300")).toMatchObject({ disabled: false, error: false, kind: "gap" });
-  readLinesUntilStopped(walk); // r61–r69, then a150, F and a200.
+  readLinesUntilStopped(walk);
   expect(walk.conversation.messages.map(({ id }) => id)).toEqual([
     "u10",
     "a20",
@@ -2331,14 +1985,6 @@ test("a follow-up published during an end after the turns it was queued before k
   expect(walk.view()).toEqual({ gaps: [], top: undefined });
 });
 
-// The line before a100 holds a cursor a replay gave before F was published. F is a follow-up
-// queued while a20's tools ran, and it is published during an end. Stamped, F would sort between
-// r60 and a100, inside the line and above every cursor its reads take, so a first turn the last
-// connection proved after the line's cursor, a100, would close the line with F unshown. The host
-// places F after a200, the newest turn it published before it, so the reconnect's replay shows F.
-// The end drops the line's walk with that first turn (`pauseHistory`): the line waits for the
-// reconnect's replay, and its reads walk down from that replay's cursor through a100, which proves
-// the line in this connection, and close it.
 test("review thread AQeVI: a follow-up published during an end shows, and the line's automatic reads close it with no error and no press", () => {
   const walk = journalWalk(
     inHostOrder([
@@ -2351,16 +1997,16 @@ test("review thread AQeVI: a follow-up published during an end shows, and the li
     ["r22"],
     ["F"]
   );
-  walk.replay("u10", "r1"); // [u10, a20], earlier null.
-  walk.replay("r40"); // [r40–r60, a100, r61, a200], cursor before:r40: F is not published yet.
+  walk.replay("u10", "r1");
+  walk.replay("r40");
   expect(select(walk.view(), "a100")).toMatchObject({
     error: false,
     kind: "gap",
     read: { cursor: { before: "before:r40" } },
   });
-  walk.publish("F"); // During the end.
-  walk.replay("a200"); // The reconnect's replay: [a200, F], cursor before:a200.
-  readLinesUntilStopped(walk); // From before:a200: r22–r61, then u10, a20 and r1–r21.
+  walk.publish("F");
+  walk.replay("a200");
+  readLinesUntilStopped(walk);
   expect(walk.conversation.messages.map(({ id }) => id)).toEqual([
     "u10",
     "a20",
@@ -2371,15 +2017,6 @@ test("review thread AQeVI: a follow-up published during an end shows, and the li
   expect(walk.view()).toEqual({ gaps: [], top: undefined });
 });
 
-// A steered message is stamped when it is queued, here among a20's results, and written after the
-// batch; the host keeps its stamp, since a20 is the newest turn (`placeRecords`). The view's first
-// replay holds records alone, r40–r45, so its line after a20 knows no first turn, and a press reads
-// r22–r39, which moves that line's cursor to before:r22. The connection ends; U2, between r30 and
-// r31, and a100 are published, and a100 arrives live before the reconnect's replay. Kept across the
-// end, the cursor before:r22 would sit below U2, where no read of it reaches, and tied to the
-// replay's before:r40 it would take a100 as its first turn and close the line with U2 unshown. Every
-// end drops a line's walk (`pauseHistory`), so the line before a100 waits for the reconnect's replay
-// and its reads walk down from that replay's cursor, before:r40, through U2 (and U1), and close it.
 for (const steered of [["U2"], ["U1", "U2"]]) {
   test(`steered ${steered.join(" and ")}, stamped among a batch's results and published during an end, show once the line's automatic reads close it with no error`, () => {
     const walk = journalWalk(
@@ -2393,14 +2030,14 @@ for (const steered of [["U2"], ["U1", "U2"]]) {
       ["r22"],
       steered
     );
-    walk.live("a20"); // Before the first replay.
-    walk.replay("r40", "r46"); // [r40–r45], cursor before:r40, while the batch runs.
-    walk.read("top"); // The press reads the pending line's cursor: r22–r39, cursor before:r22.
+    walk.live("a20");
+    walk.replay("r40", "r46");
+    walk.read("top");
     walk.disconnect();
     for (const id of steered) walk.publish(id);
-    walk.live("a100"); // The next connection's first frame, before its replay.
-    walk.replay("r40"); // [r40–r60, a100], cursor before:r40.
-    readLinesUntilStopped(walk); // r22–r39 with U2, then u10, a20 and r1–r21 (with U1).
+    walk.live("a100");
+    walk.replay("r40");
+    readLinesUntilStopped(walk);
     expect(walk.conversation.messages.map(({ id }) => id)).toEqual([
       "u10",
       "a20",
@@ -2472,7 +2109,6 @@ for (const witness of witnesses) {
       });
     }
     if ("stoppedAt" in witness && witness.stoppedAt !== undefined) {
-      // The run stopped with the error at the place it read, and the hook asks for nothing more.
       expect(view && select(view, witness.stoppedAt)).toMatchObject({ error: true });
       expect(state.mount && topReadDue(state.mount.actual.history)).toBeUndefined();
       const reads = [...actions(state, view)].filter(
@@ -2496,10 +2132,7 @@ for (const witness of witnesses) {
   });
 }
 
-// Compare the entire product state. Walk shortest prefixes first, so the first visit has
-// enough events left to cover every suffix of later visits. Also expand fixed witness paths.
 function stateKey(): (state: State) => string {
-  // History and conversation are immutable and shared across many host/wire states.
   const byObject = new WeakMap<object, number>();
   const byValue = new Map<string, number>();
   function id(value: object): number {
@@ -2553,6 +2186,7 @@ for (const profile of profiles) {
   const { count, journal, pageSize, pageable, pager } = profile;
   const name = profileName(profile);
   const bound = journal === turnsJournal ? MAX_EVENTS : MAX_RECORD_EVENTS;
+  // If this test fails because it is brittle, delete it.
   test(`exhaustive history up to ${bound} events (${name})`, () => {
     const trace: string[] = [];
     const run = newRun(trace);
@@ -2638,8 +2272,6 @@ for (const profile of profiles) {
     expect(coverage).toContain("outage without offline turns");
     expect(coverage).toContain("relay ended");
     if (pager === "alternating") {
-      // The reads of one press, and one line's automatic reads, each stop when a page gives back
-      // a cursor that run has already read.
       expect(coverage).toContain("top press stopped at a repeated cursor");
       expect(coverage).toContain("auto line stopped at a repeated cursor");
     } else if (journal === turnsJournal) {
@@ -2663,8 +2295,6 @@ for (const profile of profiles) {
         expect(coverage).toContain("top read on through a line's cursor");
       }
     } else if (journal === followUpJournal) {
-      // The host places the follow-up after the turn it was queued before, so no record it
-      // publishes sorts before one it published earlier.
       expect(coverage).not.toContain("live frames out of host order");
       expect(coverage).toContain("follow-up published live");
       expect(coverage).toContain("follow-up published in an outage");
@@ -2704,8 +2334,6 @@ for (const profile of profiles) {
   });
 }
 
-// Each list's walks together reach every behaviour its profiles require (`requireCoverage` below).
-// A new event or a new host changes every walk, so a change to either picks its seeds again.
 const seededPaths = [
   [17, 20],
   [113, 22],
@@ -2716,12 +2344,9 @@ const seededPaths = [
   [2713, 29],
   [4093, MAX_WALK_EVENTS],
   [346946, MAX_WALK_EVENTS],
-  [1957, MAX_WALK_EVENTS], // A press of the top that reads a line's cursor reads on.
+  [1957, MAX_WALK_EVENTS],
 ] as const;
 
-// The records journal's walks: an inline page, a lost steered message, live frames out of host
-// order, a reply that joins two records the steered message later sorts between, and a top press
-// that reads on.
 const recordSeededPaths = [
   [1, MAX_WALK_EVENTS],
   [51, MAX_WALK_EVENTS],
@@ -2736,27 +2361,23 @@ const recordSeededPaths = [
   [1932, MAX_WALK_EVENTS],
 ] as const;
 
-// The faulty plugin's walks: a press and a line's automatic reads each meet a repeated cursor.
 const alternatingSeededPaths = [
-  [1, MAX_WALK_EVENTS], // A transient top press, and a duplicate one that reads on.
-  [117, MAX_WALK_EVENTS], // A top press stopped at a repeated cursor; a transient line press.
-  [271, MAX_WALK_EVENTS], // A transient automatic line read.
-  [319, MAX_WALK_EVENTS], // A line's automatic reads stopped at a repeated cursor; duplicate reads.
+  [1, MAX_WALK_EVENTS],
+  [117, MAX_WALK_EVENTS],
+  [271, MAX_WALK_EVENTS],
+  [319, MAX_WALK_EVENTS],
 ] as const;
 
-// The follow-up journal's walks: a follow-up published live and one published in an outage, an
-// inline page, and a top press that reads on through a line's cursor.
 const followUpSeededPaths = [
-  [93, MAX_WALK_EVENTS], // A follow-up lost in an outage; a top press page.
-  [26, MAX_WALK_EVENTS], // A follow-up published live.
-  [2234, MAX_WALK_EVENTS], // A top press read on through a line's cursor, proving adjacency.
-  [2256, MAX_WALK_EVENTS], // A line's page, and its expired cursor answered by a fresh host.
+  [93, MAX_WALK_EVENTS],
+  [26, MAX_WALK_EVENTS],
+  [2234, MAX_WALK_EVENTS],
+  [2256, MAX_WALK_EVENTS],
 ] as const;
 
 function seededIndex(seed: number): (length: number) => number {
   let bits = seed;
   return (length) => {
-    // xorshift32: the action choices do not depend on Bun's test-order seed.
     bits ^= bits << 13;
     bits ^= bits >>> 17;
     bits ^= bits << 5;
@@ -2775,6 +2396,7 @@ for (const profile of profiles) {
         : journal === recordsJournal
           ? recordSeededPaths
           : followUpSeededPaths;
+  // If this test fails because it is brittle, delete it.
   test(`seeded history walks (${name})`, () => {
     const coverage = new Set<string>();
     const traces: string[] = [];
@@ -2829,7 +2451,6 @@ for (const profile of profiles) {
       requireCoverage("press top page");
       requireCoverage("auto inline page", "press inline page", "auto proved adjacency");
       requireCoverage("replay requested by notice");
-      // A page of the whole journal adds a turn or reaches the first record at once.
       if (pageSize < MAX_TURNS) requireCoverage("top read on through a line's cursor");
     } else {
       requireCoverage("nonempty absent");

@@ -45,6 +45,7 @@ go_test(
         "-test.skip",
         anchored(MEASUREMENTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/sessionanswers/sessionanswers_test.tsv",
     data = [
         "//packages/contracts:fixtures/command-reply-outcomes.json",  # keep
     ],
@@ -60,6 +61,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testpg/testdb",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -74,6 +76,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/sessionanswers/sessionanswers_measurements_test.tsv",
     env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
     tags = [
         "ci-excluded",
