@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
-import { Y } from "@legion/proof-editor/sync-wire";
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
+import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
+import { documentFrame } from "../document-frames";
+import { versionReceipt } from "../tools/raw-document-socket";
 import { decodeEvidence } from "./decode-updates";
 import { prepareSafeDeleteRun } from "./production-delete-preflight";
 import {
@@ -26,6 +29,21 @@ import {
 
 const page = "a0000000-0000-4000-8000-000000000001";
 const cli = "b0000000-0000-4000-8000-000000000002";
+
+test("only an exact wire prefix is accepted as a socket write receipt", () => {
+  const receipt = (value: string) => {
+    const encoder = createEncoder();
+    writeVarString(encoder, page);
+    writeVarUint(encoder, MessageType.Stateless);
+    writeVarString(encoder, value);
+    return versionReceipt(
+      documentFrame(Buffer.from(toUint8Array(encoder)), "server", 0, 0).stateless
+    );
+  };
+  expect(receipt("dispatch-stored-update:6")).toBe("6");
+  expect(receipt("\uFEFFdispatch-stored-update:6")).toBeUndefined();
+});
+
 const checks = [
   "A stored before delete",
   "B saved offline at count 0",
@@ -841,6 +859,29 @@ test("staging fleet passes when every pod matches the selected S2 release", () =
   const decoded = decodeStagingFleet(stagingFleet);
   expect(decoded.status, decoded.stderr).toBe(0);
   expect(decoded.stdout.trim()).toBe("PASS");
+});
+
+test("production rejects a global flag despite a matching observed fleet", () => {
+  const scenario = structuredClone(stagingFleet);
+  scenario.deployment.health.document_delete = "on";
+  for (const pod of scenario.deployment.health.fleet_pods) pod.document_delete = "on";
+  const decoded = decodeStagingFleet(scenario);
+  expect(decoded.status, decoded.stderr).toBe(3);
+  expect(decoded.stderr).toContain(
+    "the health delete flag is not valid for the scenario mode and project"
+  );
+});
+
+test("production rejects a skipped Kubernetes read", () => {
+  const scenario = {
+    ...stagingFleet,
+    deployment: { ...stagingFleet.deployment, kubernetes: { context: "none", skipped: true } },
+  };
+  const decoded = decodeStagingFleet(scenario);
+  expect(decoded.status, decoded.stderr).toBe(3);
+  expect(decoded.stderr).toContain(
+    "the deployed scenario does not enumerate the healthy replica count"
+  );
 });
 
 type StagingDeployment = typeof stagingFleet.deployment;
