@@ -240,8 +240,6 @@ func keyedPodPrefix(t claim.Token) string {
 	return dnsName(SandboxName(t), maxNameLength-len("-pod-")-keyedPodHashLength) + "-pod-"
 }
 
-// keyedPodName is the Sandbox of a task's own pod: a Kubernetes name holds 63 characters, and a
-// task's id can hold more, so the name keeps the issue's and hashes the issue and task.
 func keyedPodName(t claim.Token, issue, task string) string {
 	sum := sha256.Sum256([]byte(issue + "\x00" + task))
 	return keyedPodPrefix(t) + hex.EncodeToString(sum[:keyedPodHashLength/2])
