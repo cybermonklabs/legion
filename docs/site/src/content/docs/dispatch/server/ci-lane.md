@@ -160,17 +160,24 @@ Gather the record this way:
    For example, a ready pod whose start line reads `ENVOY_GITHUB_CI_COPIES unset: …` goes in the record as `{"id": "<replica-2>", "copies": false, "terminating": false}`, and `ci-lane activate` refuses the record, with exit 2 and `receiver <receiver> replica <replica-2> does not copy CI deliveries`, until that pod copies.
 
 Record the activation only where every replica of every path publishes the copies and none is terminating.
+Record it also only once every listener replica that stores copies, and every Dispatch process, runs a release that stores each receipt before its copy, and after that roll has finished: a lane gap clears only under an activation newer than that release's migration, more than 5 minutes before the gap's copies ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
+Dispatch also checks the writers itself: such a release marks every receipt it stores `receipt_first`, and a receipt without that mark stored from 5 minutes before the activation on keeps every gap under that activation marked, until a new activation after the last such writer has gone.
+Gaps clear only once Dispatch's ledger of committed receipts reaches back past the receipt stream's first retained receipt: create the `dispatch-ci-receipts` durable again from the topology after the Dispatch roll, or wait out the receipt stream's 72-hour retention.
+Before rolling either the listener or Dispatch back past that release, and before replacing `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`, follow [A planned shutdown of the copies](#a-planned-shutdown-of-the-copies) in order: switch to legacy, suspend, then drain.
+After a stream replacement, follow [Recovery](#recovery), whose activation is the one the replacement's gaps clear under.
 
 ## A planned shutdown of the copies
 
-Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
+Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`, and before a roll back of Dispatch past the release that stores each receipt before its copy or the replacement of `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`:
 
 1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
    This changes serving only; copies still arrive and the intake still stores them.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
-3. Only then turn the copies off, or roll the listener back.
+3. Drain: turn the copies off, and check that every listener pod that started with copies on has exited, so no publish of it is still in flight.
+
+4. Only then roll the listener or Dispatch back, or replace the stream.
 
 ## Recovery
 
@@ -181,6 +188,8 @@ When the copies are to carry every delivery again:
 2. Write your evidence record from those reads.
 
 3. Run `ci-lane activate --generation <N> --id <id> --evidence <file>`, and wait for it to exit 0.
+   Run it more than 5 minutes after Dispatch's migration to the release that stores receipts before copies: an activation published earlier exits 0 but never lets a covered loss range clear a lane gap.
+   If you activated earlier, suspend the lane and activate it again.
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.

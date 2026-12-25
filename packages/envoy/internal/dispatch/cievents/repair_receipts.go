@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,15 @@ const receiptNeed = "11"
 func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	var applied Applied
 	r := msg.Receipt
+	rawStream := r.RawStream
+	if rawStream == "" {
+		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
+	}
+	if rawStream == cievidence.CopiesStream && !r.ReceiptFirst {
+		if err := recordCopyFirstReceipt(ctx, tx, msg.PublishedAt); err != nil {
+			return applied, err
+		}
+	}
 	attempt := int32(0)
 	switch r.Kind {
 	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind:
@@ -46,29 +57,70 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 		msg.StreamSeq > math.MaxInt64 || r.RawSequence > math.MaxInt64 {
 		return applied, nil
 	}
-	rawStream := r.RawStream
-	if rawStream == "" {
-		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
+	var statusCreated *time.Time
+	var statusID *int64
+	if r.Kind == contracts.GithubStatusKind && r.StatusID <= math.MaxInt64 {
+		if created, err := time.Parse(time.RFC3339, r.StatusCreatedAt); err == nil {
+			created, id := created.UTC(), int64(r.StatusID)
+			statusCreated, statusID = &created, &id
+		}
 	}
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			received_at, claimed_through, answered_through, receipt_seq, raw_stream)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13
+			received_at, claimed_through, answered_through, receipt_seq, raw_stream, status_created_at, status_id)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13, $15, $16
 		from (
 			select coalesce(max(claimed_through), 0) as claimed, coalesce(max(answered_through), 0) as answered
 			from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
 				and context = $6 and attempt = $7 and stream_epoch = $9 and raw_stream = $13
+				and (status_created_at, coalesce(status_id, 0)) is not distinct from ($15::timestamptz, coalesce($16::bigint, 0))
 		) held
 		where not exists (
 			select 1 from applied_deliveries a where a.delivery_id = $8 and a.effect = 'ci_' || $4
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
-		on conflict do nothing`,
+			and not exists (
+				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
+					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
+					and o.raw_seq <= o.answered_through)
+		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
+			set raw_seq = case when ci_receipt_debts.raw_seq > greatest(ci_receipt_debts.answered_through, ci_receipt_debts.claimed_through)
+					and excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.raw_seq else ci_receipt_debts.raw_seq end,
+				receipt_seq = case when ci_receipt_debts.raw_seq > greatest(ci_receipt_debts.answered_through, ci_receipt_debts.claimed_through)
+					and excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.receipt_seq else ci_receipt_debts.receipt_seq end,
+				status_created_at = coalesce(ci_receipt_debts.status_created_at, excluded.status_created_at),
+				status_id = coalesce(ci_receipt_debts.status_id, excluded.status_id),
+				answered_through = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
+					then 0 else ci_receipt_debts.answered_through end,
+				claimed_through = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
+					then 0 else ci_receipt_debts.claimed_through end
+			where $14 and ci_receipt_debts.raw_stream = excluded.raw_stream
+				and ((ci_receipt_debts.raw_seq > greatest(ci_receipt_debts.answered_through, ci_receipt_debts.claimed_through)
+					and excluded.raw_seq < ci_receipt_debts.raw_seq)
+					or (ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null))`,
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
-		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream)
+		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream,
+		rawStream == cievidence.CopiesStream, statusCreated, statusID)
 	if err == nil && tag.RowsAffected() > 0 {
 		applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
 	}
 	return applied, err
+}
+
+func recordCopyFirstReceipt(ctx context.Context, tx pgx.Tx, publishedAt time.Time) error {
+	var tainted bool
+	if err := tx.QueryRow(ctx, `with prior as (select coalesce((select published_at from ci_lane_copy_first), '-infinity') as at),
+		stored as (insert into ci_lane_copy_first (one, published_at) values (true, $1)
+			on conflict (one) do update set published_at = greatest(ci_lane_copy_first.published_at, excluded.published_at)
+			returning published_at)
+		select exists (select from ci_lane_controls c, prior, stored
+			where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
+				and prior.at < c.recorded_at - interval '5 minutes' and stored.published_at >= c.recorded_at - interval '5 minutes')`,
+		publishedAt).Scan(&tainted); err != nil || !tainted {
+		return err
+	}
+	slog.Warn("dispatch ci lane: a listener that stores copies before their receipts wrote under the latest activation; " +
+		"no lane gap clears until the lane is suspended and activated again after every such listener has gone")
+	return MarkOpenHeadsOwed(ctx, tx)
 }
 
 type receiptDebt struct {
@@ -90,7 +142,7 @@ func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha s
 		gap.Reason = GapCICopyNotApplied
 		h.Missing = append(h.Missing, gap)
 		if gap.Name != "" {
-			h.Statuses = slices.DeleteFunc(h.Statuses, func(st cievidence.Status) bool { return st.Context == gap.Name })
+			h.Statuses = slices.DeleteFunc(h.Statuses, func(st cievidence.Status) bool { return strings.EqualFold(st.Context, gap.Name) })
 		}
 	}
 	return nil
@@ -104,31 +156,70 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	}
 	legacy := r.BoundaryEpoch == msg.StreamEpoch && r.Boundary < msg.StreamSeq
 	dedicated := r.Need == receiptNeed
-	if !legacy && !dedicated {
+	coldStatus := r.Reason == contracts.RepairColdStart && r.Kind == contracts.GithubStatusKind
+	if !legacy && !dedicated && !coldStatus {
 		return nil
 	}
 	i := slices.IndexFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA })
-	if i < 0 || !receiptAnswerMatches(r.Kind, r.ObjectID, r.Attempt, r.ObjectName, r.HeadSHA, r.Body) {
+	if i < 0 {
+		return nil
+	}
+	matches, newest, newestID := receiptAnswerMatches(r.Kind, r.ObjectID, r.Attempt, r.ObjectName, r.HeadSHA, r.Body)
+	if !matches {
 		return nil
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
 		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
-			and ((raw_stream = $9 and $10) or
+			and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
+				(status_created_at = $15 and ($16::bigint is null or coalesce(status_id, 0) <= $16)))))
+			and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
 				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
 					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
-		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream))
+		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus, newest, newestID)
 	if err == nil && tag.RowsAffected() > 0 {
 		applied[i].Changed = true
 	}
 	return err
 }
 
-func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, body json.RawMessage) bool {
+// receiptAnswerMatches reports whether the answer holds the receipt's object, and for a commit
+// status the creation time of the newest status of that context the answer holds, with its GitHub
+// id where the answer names one. A REST list (cold start, statuses-only backfill) names an id for
+// each status, and the newest is taken by (created_at, id). GitHub's GraphQL status context (the
+// loss repair) names only the context's current status and no numeric id, so its newest carries a
+// nil id, which settles any receipt whose status GitHub created no later, since the current status
+// is the receipt's status or a newer one.
+func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, body json.RawMessage) (bool, *time.Time, *int64) {
 	if kind == contracts.GithubStatusKind {
 		a, err := contracts.DecodeStatusListAnswer(body)
-		return err == nil && slices.ContainsFunc(a.Statuses, func(s contracts.StatusObservation) bool { return s.Context == name })
+		if err != nil {
+			return false, nil, nil
+		}
+		var newest *time.Time
+		var newestID *int64
+		found := false
+		for _, s := range a.Statuses {
+			if s.Context != name {
+				continue
+			}
+			created, err := time.Parse(time.RFC3339, s.CreatedAt)
+			if err != nil {
+				continue
+			}
+			found = true
+			created = created.UTC()
+			var statusID *int64
+			if parsed, idErr := strconv.ParseInt(s.ID, 10, 64); idErr == nil {
+				statusID = &parsed
+			}
+			if newest == nil || created.After(*newest) ||
+				created.Equal(*newest) && statusID != nil && (newestID == nil || *statusID > *newestID) {
+				newest, newestID = &created, statusID
+			}
+		}
+		return found, newest, newestID
 	}
 	var answer struct {
 		ID      int64  `json:"id"`
@@ -136,8 +227,9 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 		HeadSHA string `json:"head_sha"`
 		Status  string `json:"status"`
 	}
-	return json.Unmarshal(body, &answer) == nil && answer.ID == id && answer.HeadSHA == sha && answer.Status != "" &&
+	matched := json.Unmarshal(body, &answer) == nil && answer.ID == id && answer.HeadSHA == sha && answer.Status != "" &&
 		(attempt == 0 || answer.Attempt == attempt)
+	return matched, nil, nil
 }
 
 func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
@@ -172,8 +264,10 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	a := answer.Answers[0]
-	if a.Status == http.StatusOK && !a.TooLarge && !receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body) {
-		return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+	if a.Status == http.StatusOK && !a.TooLarge {
+		if matches, _, _ := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body); !matches {
+			return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+		}
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	if a.Status != http.StatusOK || a.TooLarge {
@@ -212,7 +306,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 			and d.raw_stream = $14
 			and exists (select 1 from ci_event_positions p where p.durable = $13 and p.worker = 0 and p.stream_epoch = $7)
 			and ($11 or exists (select 1 from ci_loss_recovery l where l.stream_epoch = $7 and l.phase = 'ready'
-				and $8 between l.first_seq and l.last_seq))
+				and $8 <= l.last_seq and ($8 >= l.first_seq or $14 = $15)))
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = $1
 				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
@@ -226,7 +320,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and u.raw_stream = $14
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
-		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream())
+		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}

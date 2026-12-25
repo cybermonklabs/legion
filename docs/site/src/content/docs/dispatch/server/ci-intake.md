@@ -12,9 +12,10 @@ Undecodable or poison messages are parked with their payload and error and are n
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
-Three writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
+Four writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
+a loss range of the [CI repair](/legion/dispatch/server/ci-repair/) whose receipt coverage becomes proved, or that becomes unknown after it was, since a gap that a covered range holds marks no status;
 and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
 After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
 and the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
@@ -42,7 +43,9 @@ The record keeps the newest status of each context at a commit (`ci_commit_statu
 It keeps no creator: nothing reads one.
 A newer status replaces the row whole.
 Only statuses from the webhook of the listener's App reach the lane.
-A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while its last message came before the greatest `gap_to` of the recorded lane gaps; any later message of the context clears that, an older status delivered again or a repair or backfill answer included.
+A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while the time its state is known at came before the greatest `gap_to` of the recorded lane gaps that no covered loss range holds ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
+That time (`known_at`) is the latest of GitHub's `created_at` of a status the record took for the context and the start of a successful read whose answer held the context at the held status or a newer one; a message's arrival moves it nothing, so an older status, a status created before the gap and delivered after it, a failed or empty read, a read that answers an older status than the held one, and a read begun before the gap clear nothing. It belongs to the status the record holds: a status that replaces the held one takes its own creation time, never the time a read confirmed the status it replaced. The record keeps which status it was proved for (`known_status_created_at`, `known_status_id`) and reads `known_at` only while that is the status it holds, so a write by a Dispatch of the release before this one, which leaves those columns as they were, drops the confirmation with the status it replaced. A known time exists only with the status it was proved for: where the pair names another status, the record drops both, so no later message, a failed read among them, can hand that time to a status no read confirmed.
+A context with a receipt in a covered gap that no answer has covered yet reads `ci_copy_not_applied` instead.
 
 Only one Dispatch process holds the intake lease at a time.
 It creates a missing consumer but never deletes or changes an existing consumer on takeover.
@@ -68,12 +71,12 @@ A process that loses the hold sets all three to 0, so the largest value across D
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
-`envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_NOTIFICATIONS` by stream sequence, not by subject, under a writer hold (`envoy-infra hold`): a purge is a rare operator act.
-It removes every message below its cutoff, of every subject, CI and not:
-`--seq <n>` every message before sequence `<n>`, and `--all` every message the stream holds when the command inspects it.
-The stream is shared, and every other consumer of it loses those messages too:
-the sessions' consumers, the retention keeper, ClickHouse's durable, Dispatch's own delivery and Legion-state durables, and any other reader of `ENVOY_NOTIFICATIONS` (`nats consumer ls ENVOY_NOTIFICATIONS` lists them all).
-Before you run the command, confirm that each of them can lose the messages below the cutoff.
+`envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold (`envoy-infra hold`): a purge is a rare operator act.
+It removes every message below its cutoff, of every subject:
+`--seq <n>` every copy before sequence `<n>`, and `--all` every copy the stream holds when the command inspects it.
+Every other consumer of the copy stream loses those messages too: Dispatch's `dispatch-ci-copies` durable, any session follower of the copies, and any other reader (`nats consumer ls ENVOY_CI_COPIES` lists them all).
+The receipts of the copies it removes stay in `ENVOY_CI_RECEIPTS`, so the repair reads their objects where a covered loss range reaches them.
+Before you run the command, confirm that each of those readers can lose the messages below the cutoff.
 It is the only purge that writes gap rows.
 The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, none under `dispatch-ci`'s filters.
 The command connects as the deployment's operator:
