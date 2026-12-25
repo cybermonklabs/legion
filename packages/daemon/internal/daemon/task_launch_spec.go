@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -36,7 +37,14 @@ func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
 
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
-	if d := task.Definition; d.RolePrompt != nil && d.Role == string(c.Role) && !stepplan.IsLegionName(d.Role) {
+	d := task.Definition
+	if c.Role == claim.RoleRetro && d.Role == string(claim.RoleRetro) &&
+		d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/") {
+		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
+			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
+				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil
+		}
+	} else if d.RolePrompt != nil && d.Role == string(c.Role) && !stepplan.IsLegionName(d.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
 		}
