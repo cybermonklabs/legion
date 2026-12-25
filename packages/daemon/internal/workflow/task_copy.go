@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -56,41 +57,79 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 		return err
 	}
 	task, _ := s.plan.TaskOf(id)
-	if joinWaited && unprepared(s.plan, task) {
-		prepared, err := e.preparedByItsPullRequest(ctx, tx, task)
-		if err != nil {
-			e.logOnCommit(ctx, "workflow: the head of a joined task's pull request could not be read; the task stops as one whose branch nobody prepared",
-				"issue", issue.Key, "task", id, "error", err)
-		}
-		if !prepared {
-			if stopped, err := e.stopUnjoined(ctx, tx, s); err != nil || stopped {
-				return err
-			}
-		}
-	}
 	if restart == nil {
 		restart = &task.WaitedStart
 	}
-	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh})
+	begun, role, marks := *restart, s.walk.endingRole(s.walk.placePhase()), startMarks{freshSession: restart.StartFresh}
+	if joinWaited && unprepared(s.plan, task) {
+		pr, err := e.preparedPull(ctx, tx, s, task)
+		if err != nil {
+			return err
+		}
+		if pr != nil {
+			begun.StartFirst = false
+			return e.startWith(ctx, tx, s, role, begun, marks, decidedPull(pr))
+		}
+		if stopped, err := e.stopUnjoined(ctx, tx, s); err != nil || stopped {
+			return err
+		}
+	}
+	return e.startWaited(ctx, tx, s, role, begun, marks)
 }
 
-func (e *Engine) preparedByItsPullRequest(ctx context.Context, tx pgx.Tx, task record.PlanTask) (bool, error) {
-	if e.cfg.HeadContains == nil {
-		return false, nil
+const joinedPullDeadline = 30 * time.Second
+
+func (e *Engine) preparedPull(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask) (*record.PullRequest, error) {
+	if e.cfg.HeadContains == nil || len(task.JoinedInputs) == 0 {
+		return nil, nil
 	}
+	read, cancel := context.WithTimeout(ctx, joinedPullDeadline)
+	defer cancel()
+	pr, err := e.joinedPull(ctx, read, tx, s, task)
+	if err != nil || pr == nil {
+		return nil, err
+	}
+	holds, err := e.cfg.HeadContains(read, pr.Repo, pr.HeadSHA, task.JoinedInputs)
+	if err != nil {
+		e.logOnCommit(ctx, "workflow: whether a joined task's pull request holds its inputs could not be read; the task stops as one whose branch nobody prepared",
+			"issue", s.issue.Key, "task", task.Task, "pullRequest", prName(pr.Repo, pr.Number), "error", err)
+		return nil, nil
+	}
+	if !holds {
+		return nil, nil
+	}
+	return pr, nil
+}
+
+func (e *Engine) joinedPull(ctx, read context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask) (*record.PullRequest, error) {
 	pr, err := e.store.PullRequestRowOfTask(ctx, tx, task.ID)
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
-		return false, err
+	if err != nil {
+		return nil, err
 	}
-	inputs := make(map[string]string, len(task.Needs))
-	for _, id := range task.Needs {
-		head := task.JoinedInputs[id]
-		if head == "" {
-			return false, nil
-		}
-		inputs[id] = head
+	if pr != nil && pr.State == record.PullRequestOpen && pr.HeadSHA != "" {
+		return pr, nil
 	}
-	return e.cfg.HeadContains(ctx, pr.Repo, pr.HeadSHA, inputs)
+	if e.cfg.OpenPullRequestOn == nil {
+		return nil, nil
+	}
+	branch, err := e.store.AssignTaskBranch(ctx, tx, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	found, err := e.cfg.OpenPullRequestOn(read, s.issue.Repo, branch)
+	if err != nil {
+		e.logOnCommit(ctx, "workflow: the open pull request of a joined task's branch could not be read; the task stops as one whose branch nobody prepared",
+			"issue", s.issue.Key, "task", task.Task, "branch", branch, "error", err)
+		return nil, nil
+	}
+	if found == nil || found.HeadSHA == "" {
+		return nil, nil
+	}
+	found.Issue, found.Task, found.Generation, found.State = s.issue.Key, task.Task, int64(s.issue.Generation), record.PullRequestOpen
+	if err := e.putPullRequest(ctx, tx, *found); err != nil {
+		return nil, err
+	}
+	return e.store.PullRequestRowOfTask(ctx, tx, task.ID)
 }
 
 func (e *Engine) stopUnjoined(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {

@@ -53,6 +53,7 @@ type Config struct {
 	ReadMergeState       func(pr PullRequestKey)
 	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
 	HeadContains         func(ctx context.Context, repo, head string, inputs map[string]string) (bool, error)
+	OpenPullRequestOn    func(ctx context.Context, repo, branch string) (*record.PullRequest, error)
 	ReadBaseMergeStates  func(repo, base string, reads []BaseRead)
 	BasePushed           func(repo, branch, before, after string)
 	HoldCatchUp          func(id int64, issue string)

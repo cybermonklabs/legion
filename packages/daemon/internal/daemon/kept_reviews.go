@@ -9,12 +9,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (w *workflowRuntime) keptFactsConfig(cfg *workflow.Config) {
 	cfg.ResolveReview = w.resolveKeptReview
 	cfg.HeadContains = w.headContains
+	cfg.OpenPullRequestOn = w.openPullRequestOn
+}
+
+func (w *workflowRuntime) openPullRequestOn(ctx context.Context, repository, branch string) (*record.PullRequest, error) {
+	repo, err := ghrepo.Parse("the repository of an issue", repository)
+	if err != nil {
+		return nil, err
+	}
+	github, err := implementClient(ctx, w.tokens, w.githubAPI, w.repositories.serving(repo))
+	if err != nil {
+		return nil, err
+	}
+	open, err := github.OpenPullRequestsOn(ctx, repo.Owner(), branch)
+	if err != nil {
+		return nil, fmt.Errorf("list the open pull requests of %s on %s: %w", branch, repo, err)
+	}
+	if len(open) != 1 {
+		if len(open) > 1 {
+			w.log.Warn("workflow: a joined task's branch has several open pull requests; none is taken as its prepared one",
+				"repo", repo.String(), "branch", branch, "open", len(open))
+		}
+		return nil, nil
+	}
+	pull := open[0]
+	return &record.PullRequest{Repo: repo.String(), Number: pull.Number, Branch: pull.Head.Ref, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA,
+		Draft: pull.Draft, Failing: []string{}, Cancelled: []string{}, Mergeability: record.MergeabilityUnknown, MergeState: record.MergeStateUnknown}, nil
 }
 
 func (w *workflowRuntime) headContains(ctx context.Context, repository, head string, inputs map[string]string) (bool, error) {
@@ -22,8 +49,6 @@ func (w *workflowRuntime) headContains(ctx context.Context, repository, head str
 	if err != nil {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
-	defer cancel()
 	github, err := implementClient(ctx, w.tokens, w.githubAPI, w.repositories.serving(recorded))
 	if err != nil {
 		return false, err
