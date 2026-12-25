@@ -80,6 +80,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- The kept values that the agent, mark and comment lists read (`agent_activity`, `agent_roster`, `user_agent_unread`, `comment_anchor_artifacts`) are written only by their triggers and their fills, which run as release passes, so they always equal the live reads they replace.
+  Every commit that settles them takes their locks in one order, which `kept_values_settle` defines.
+
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
@@ -98,6 +101,13 @@ The three share one module, which pins their dependency versions, and one image;
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+
+- Dispatch sends each `controller.feed` copy only to the project's controller role.
+  It publishes no copy on an owner topic, issue route or follower's subject.
+  A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
+  Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
+  A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
+  An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
@@ -156,6 +166,14 @@ The three share one module, which pins their dependency versions, and one image;
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 
+- A session's interest row is deleted only once the session is gone, save a row this build cannot decode, which a removal of every topic deletes: a removal that empties a row stores it with no topics.
+  Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
+  So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
+  The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
+
+- A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
+  A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
+
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
@@ -167,8 +185,13 @@ The three share one module, which pins their dependency versions, and one image;
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
+  A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
+
+- For a stopped legacy workload, only Dispatch reads the prior registration from the known-session leader, and only the configured watch can record the exact source and destination assignment.
+  The watch puts prior-key evidence on the attested destination Sandbox, not in a request from the pod.
+  For a keyed move the leader fences the cleared registration to that destination until its new key is recorded, so a failed write cannot leave the old identity available to register again.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
@@ -182,7 +205,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers and the role service's chain request and answer) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role lease read and the role service's chain request and answer) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.

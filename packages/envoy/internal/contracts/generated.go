@@ -492,6 +492,7 @@ var DispatchEventTypes = []string{
 	"comment.edited",
 	"comment.reopened",
 	"comment.resolved",
+	"controller.feed",
 	"decision.kept",
 	"deploy.recorded",
 	"deploy.written",
@@ -854,7 +855,7 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages/{id}", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
 			return true
 		}
 	case "POST":

@@ -768,6 +768,16 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		if err := verify(t, verifier, elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) {
 			t.Errorf("a proof for %s, which no setting names, answered %v, want ErrProofInvalid", elsewhere, err)
 		}
+		const deploys = "a-deploys-token-the-broker-issued"
+		broker.Says(deploys, ciphertoken.Introspection{
+			Active: true, Session: "example-deploys", Service: "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main",
+			ProjectScope: ciphertoken.ProjectScopeDeploys, Scope: ciphertoken.ScopeDeploys,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		})
+		decided, err := verifier.Verify(t.Context(), caller.Signed(t, http.MethodGet, public+route, deploys))
+		if err != nil || !decided.DeploysOnly {
+			t.Errorf("the verifier main builds answered a deploys token %+v, %v; want a caller marked deploys-only", decided, err)
+		}
 	})
 
 	t.Run("a served address and a former one", func(t *testing.T) {
@@ -2691,6 +2701,22 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 	if !strings.Contains(explained.Error(), "deployment's bootstrap") {
 		t.Errorf("explainMigrateError(%v) = %v, want it to name the deployment bootstrap", original, explained)
+	}
+}
+
+func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied to create role",
+		Detail: "Only roles with the CREATEROLE attribute may create roles."}
+	original := fmt.Errorf("apply migration 20261224052013: execute migration: migration 20261224052013_dispatch_reader_columns.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"dispatch_reader", "deployment's bootstrap"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
 	}
 }
 

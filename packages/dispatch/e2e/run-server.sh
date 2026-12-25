@@ -285,9 +285,18 @@ else
 fi
 
 stacks="${DISPATCH_E2E_STACK_COUNT:-1}"
+cpu_budget="${DISPATCH_E2E_CPU_BUDGET:-}"
+if [[ -n "$cpu_budget" && ! "$cpu_budget" =~ ^[1-9][0-9]*$ ]]; then
+  echo "run-server.sh: DISPATCH_E2E_CPU_BUDGET must be a positive CPU reservation" >&2
+  exit 2
+fi
 gomaxprocs_env=()
-if [ "$stacks" -gt 1 ]; then
-  gomaxprocs=$(( $(nproc) / stacks ))
+if [[ "$stacks" -gt 1 || -n "$cpu_budget" ]]; then
+  available=$(nproc)
+  if [[ -n "$cpu_budget" ]] && (( cpu_budget < available )); then
+    available=$cpu_budget
+  fi
+  gomaxprocs=$(( available / stacks ))
   [ "$gomaxprocs" -ge 1 ] || gomaxprocs=1
   gomaxprocs_env=(GOMAXPROCS="$gomaxprocs")
 fi
@@ -311,6 +320,7 @@ done
 
 app_pem="$(openssl genrsa 2048 2>/dev/null)"
 
+migrate_database="$(cd "$(dirname "$0")" && pwd)/migrate-database.sh"
 cd "$(dirname "$0")/../../envoy"
 if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
@@ -322,14 +332,7 @@ if [ "$migrate_step" = "1" ]; then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi
-  (
-    export DATABASE_URL="$database_url" DISPATCH_WEB_DIST="$web_dist"
-    export DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
-    export DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
-    export HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
-    [ "${#parent_status_rule_env[@]}" -eq 0 ] || export "${parent_status_rule_env[@]}"
-    exec "$server_bin" migrate
-  )
+  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
 

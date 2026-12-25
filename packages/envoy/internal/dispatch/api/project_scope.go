@@ -387,8 +387,13 @@ func addressesOneSession(route apiRoute) bool {
 }
 
 // check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
-func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	deploysScope := route.DeploysScope
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !deploysScope && deploysOnlyRequest(r) {
+			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
+			return
+		}
 		service, required := s.signInRequired(r)
 		if !required {
 			handler(w, r)
@@ -403,13 +408,20 @@ func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.Handle
 
 func (s *server) signInRequired(r *http.Request) (string, bool) {
 	actor, resolved := s.brokerCredentialActor(r)
-	if !resolved || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
+	if !resolved {
+		return "", false
+	}
+	return signInRequiredOf(actor)
+}
+
+func signInRequiredOf(actor model.Actor) (string, bool) {
+	if actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
 		return "", false
 	}
 	return *actor.Service, true
 }
 
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic}
+var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)

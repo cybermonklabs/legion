@@ -45,42 +45,45 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		sql      string
 		args     []any
 		index    string
+		orIndex  string
 		relation string
 		noSortOn string
 	}{
-		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread_covering", "user_threads", ""},
-		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread_covering", "user_threads", ""},
-		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread_covering", "user_threads", ""},
-		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
-		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
-		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed_covering", "user_threads", ""},
+		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread_covering", "", "user_threads", ""},
+		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread_covering", "", "user_threads", ""},
+		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread_covering", "", "user_threads", ""},
+		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "", "user_threads", ""},
+		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "", "user_threads", ""},
+		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed_covering", "", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
-			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed_covering", "user_threads", "",
+			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed_covering", "", "user_threads", "",
 		},
 		{
 			"the agent rows under state=inbox", myAgentInboxRowsQuery, agentArgs(everyRow),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed_login_message",
+			"user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
 			"the agent rows and total under state=inbox", myAgentCountedInboxRowsQuery, agentArgs(everyRow),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed_login_message",
+			"user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
 			"the agent rows under state=dismissed", myAgentDismissedRowsQuery, agentArgs(&dismissedPage),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_thread_dismissed_login_dismissed_at", "", "user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
 			"an agent page under state=dismissed from its cursor", myAgentDismissedFromQuery,
 			agentArgs(&dismissedPage, cursorAt, cursorThread),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_thread_dismissed_login_dismissed_at", "", "user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
 			"the clear trigger's delete",
 			`delete from user_agent_thread_dismissed
 				where message_id = $1::text::uuid`,
 			[]any{cursorThread},
-			"user_agent_thread_dismissed_pkey", "user_agent_thread_dismissed", "",
+			"user_agent_thread_dismissed_pkey", "", "user_agent_thread_dismissed", "",
 		},
 	} {
 		t.Run(query.name, func(t *testing.T) {
@@ -92,8 +95,8 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			if explaintest.SeqScansRelation(t, plan, query.relation) {
 				t.Fatalf("plan scans %s:\n%s", query.relation, planJSON)
 			}
-			if !planReadsIndex(t, plan, query.index) {
-				t.Fatalf("plan does not read %s:\n%s", query.index, planJSON)
+			if !planReadsIndex(t, plan, query.index) && (query.orIndex == "" || !planReadsIndex(t, plan, query.orIndex)) {
+				t.Fatalf("plan reads neither %s nor %q:\n%s", query.index, query.orIndex, planJSON)
 			}
 			for _, key := range planSortKeys(t, plan) {
 				if query.noSortOn == "" {

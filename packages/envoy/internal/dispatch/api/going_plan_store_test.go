@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -1300,7 +1301,18 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			base := storetest.Open(t)
+			seedExec(t, base, "install the plan lease clock", `
+				create schema e4_plan_clock;
+				create table e4_plan_clock.moment (stamp timestamptz not null);
+				insert into e4_plan_clock.moment values (pg_catalog.clock_timestamp());
+				create function e4_plan_clock.clock_timestamp() returns timestamptz language sql stable
+					as $$ select stamp from e4_plan_clock.moment $$;
+			`)
+			timed := storetest.Reopened(t, base, func(config *pgxpool.Config) {
+				config.ConnConfig.RuntimeParams["search_path"] = "e4_plan_clock, pg_catalog, public"
+			})
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{store: timed})
 			first := createTestIssue(t, mux, "OPEN", "First issue in the held proposal")
 			second := createProjectIssue(t, mux, "OPEN", "Second issue in the held proposal", "")
 			id := e4StartRun(t, mux, db, "alice")
@@ -1325,10 +1337,14 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 			if expire {
-				testwait.Until(t, "the held worker lease's PostgreSQL deadline to pass", func() (bool, bool) {
-					expired := readExpired()
-					return expired, expired
-				})
+				if _, err := db.Pool.Exec(ctx, `update e4_plan_clock.moment set stamp = (
+					select lease_ends_at from going_runs where id=$1 and lease_token=$2 and state='working'
+				)`, id, req.LeaseToken); err != nil {
+					t.Fatalf("advance the clock to the held lease's deadline: %v", err)
+				}
+				if !readExpired() {
+					t.Fatal("lease was still live after the clock reached its deadline")
+				}
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release the plan event insert: %v", err)

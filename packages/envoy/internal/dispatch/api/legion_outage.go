@@ -51,11 +51,18 @@ func (s *server) legionOutage(w http.ResponseWriter, r *http.Request, recovery r
 		return
 	}
 	project := r.PathValue("key")
+	provenDaemon := writer.provesProjectDaemon(project)
+	if input.Action == "join" && !provenDaemon {
+		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, project, false, false); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if covers, scoped := s.callerProject(r); scoped && covers != project {
 		s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 		return
 	}
-	if !writer.provesProjectDaemon(project) {
+	if !provenDaemon {
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven daemon of this project can write its outage")
 		return
 	}

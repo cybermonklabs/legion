@@ -32,9 +32,11 @@ const (
 var questionMapRevisionsFirstText []byte
 
 // OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
-// 20261203165018 and the nine migrations above it that create its triggers, 20261203165019 to
-// 20261203165027, as a database where those versions are pending holds them. Each call clones a
-// template made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
+// 20261203165018, the nine migrations above it that create its triggers, 20261203165019 to
+// 20261203165027, readRoleColumnsVersion, which grants the columns of the tables 20261203165018
+// makes, and requestKeysHolderVersion, whose own grant readRoleColumnsVersion would revoke if it ran
+// later, as a database where those versions are pending holds them. Each call clones a template
+// made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
 // (migrateWith). A later Migrate applies the pending versions as the next release's boot does. It
 // skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
@@ -65,12 +67,6 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 	})
 }
 
-// questionMapRevisionsSet is the embedded set without the question revision version and its nine
-// trigger migrations (questionMapRevisionsVersion to questionMapRevisionTriggersLast), or, for
-// firstText, the set through that version with its first text. It leaves out the set's baselines
-// (pgmigrate.WithoutBaselines), since the database it stands for applied each file. It refuses an
-// embedded set with no file of either end of the versions to leave out or no forward file to
-// replace.
 func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(embedded, "migrations")
@@ -83,7 +79,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
-		if !firstText && version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast {
+		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version == readRoleColumnsVersion || version == requestKeysHolderVersion) {
 			leftOut[version] = true
 			continue
 		}
@@ -105,8 +101,8 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	if firstText && !replaced {
 		return nil, fmt.Errorf("the embedded migrations hold no %s forward file to replace with its first text", questionMapRevisionsVersion)
 	}
-	if !firstText && (!leftOut[questionMapRevisionsVersion] || !leftOut[questionMapRevisionTriggersLast]) {
-		return nil, fmt.Errorf("the embedded migrations hold no file of %s or of %s to leave out", questionMapRevisionsVersion, questionMapRevisionTriggersLast)
+	if !firstText && (!leftOut[questionMapRevisionsVersion] || !leftOut[questionMapRevisionTriggersLast] || !leftOut[readRoleColumnsVersion]) {
+		return nil, fmt.Errorf("the embedded migrations hold no file of %s, of %s or of %s to leave out", questionMapRevisionsVersion, questionMapRevisionTriggersLast, readRoleColumnsVersion)
 	}
 	return set, nil
 }

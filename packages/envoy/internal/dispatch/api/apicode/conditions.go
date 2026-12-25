@@ -160,6 +160,14 @@ var (
 	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
+	// IssueChecksUnpassed means another kind of non-passing answer makes a close non-retryable.
+	IssueChecksUnpassed = Condition{"the issue has a merged pull request and a check of its Verification document does not pass for a reason other than a failed read"}
+	// IssueChecksUnread means every non-passing answer is missing because its read failed.
+	IssueChecksUnread = Condition{"the issue has a merged pull request and each check of its Verification document that does not pass is one whose read failed"}
+	// IssueCloseChecksChanged means the stored inputs moved on every close attempt.
+	IssueCloseChecksChanged = Condition{"the stored inputs to the issue's Verification checks changed during every close attempt"}
+	// IssueCloseBasisMoves means the request would change which pull requests decide the checks.
+	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
@@ -362,6 +370,8 @@ var (
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
 	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployRecorderRowNotGranted is a deploy-only credential writing outside its assigned rows.
+	DeployRecorderRowNotGranted = Condition{"deploy recorder is not granted the requested repository and program"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
@@ -822,6 +832,10 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
+	// AgentRosterNotStored is a page of GET /api/v2/agents whose request accepted a listener
+	// answer the database has not stored: the page is read from the rows the roster's store
+	// keeps, which are older, and is refused rather than answered from an older roster.
+	AgentRosterNotStored = Condition{"agent roster not stored"}
 	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
 	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.
@@ -949,7 +963,11 @@ var (
 	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
 	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
 	// SessionMoveStale is a report or retry superseded by a more recent assignment.
-	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveStale                      = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveLegacyWatchRequired        = Condition{"the caller is not the configured legacy move watch"}
+	SessionMoveLegacyRegistryUnavailable  = Condition{"Dispatch cannot confirm the stopped Envoy registration for a legacy move"}
+	SessionMoveLegacyRegistrationConflict = Condition{"the stopped registration is neither keyless and untagged nor keyed to the configured legacy account"}
+	SessionMoveLegacyBoxReserved          = Condition{"the session has a live box reservation"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

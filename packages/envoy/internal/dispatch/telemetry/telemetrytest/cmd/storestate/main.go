@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,8 +36,13 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
+	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives data, access and keeper")
+	memory := flag.Int64("memory", 0, "the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
 	flag.Parse()
+	if *memory <= 0 {
+		return errors.New("-memory is required: the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
+	}
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
 		"fixture-config": fixtureConfig, "fixture-users": fixtureUsers, "out": out}
 	for name, path := range paths {
@@ -48,6 +54,13 @@ func run() error {
 			return err
 		}
 		*path = absolute
+	}
+	if *fill != "" {
+		absolute, err := filepath.Abs(*fill)
+		if err != nil {
+			return err
+		}
+		*fill = absolute
 	}
 	logs, err := os.MkdirTemp("", "storestate")
 	if err != nil {
@@ -70,7 +83,7 @@ func run() error {
 		"CLICKHOUSE=" + *clickhouse, "CLICKHOUSE_CONFIG=" + *config, "CLICKHOUSE_BASE_USERS=" + *users,
 		"CLICKHOUSE_FIXTURE_CONFIG=" + *fixtureConfig, "CLICKHOUSE_FIXTURE_USERS=" + *fixtureUsers, "CLICKHOUSE_FIXTURE_REPLICA=",
 		"CLICKHOUSE_HTTP_PORT=" + ports[0], "CLICKHOUSE_NATIVE_PORT=" + ports[1], "CLICKHOUSE_INTERSERVER_PORT=" + ports[2],
-		"CLICKHOUSE_KEEPER_PORT=" + ports[3], "CLICKHOUSE_RAFT_PORT=" + ports[4], "CLICKHOUSE_MEMORY=858993459",
+		"CLICKHOUSE_KEEPER_PORT=" + ports[3], "CLICKHOUSE_RAFT_PORT=" + ports[4], "CLICKHOUSE_MEMORY=" + strconv.FormatInt(*memory, 10),
 		"LEGION_REPLICA=", "MALLOC_CONF=dirty_decay_ms:0,percpu_arena:disabled,narenas:2"}
 	url := "http://127.0.0.1:" + ports[0]
 	ctx := context.Background()
@@ -80,12 +93,32 @@ func run() error {
 			return err
 		}
 		schema := telemetry.NewClient(url, telemetrytest.Schema)
+		var err error
 		if *before > 0 {
-			_, err := telemetry.MigrateBefore(ctx, schema, *before)
+			_, err = telemetry.MigrateBefore(ctx, schema, *before)
+		} else {
+			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+		}
+		if err != nil {
 			return err
 		}
-		_, err := telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-		return err
+		if err := withoutInsertSyncs(ctx, admin); err != nil || *fill == "" {
+			return err
+		}
+		text, err := os.ReadFile(*fill)
+		if err != nil {
+			return err
+		}
+		statements, err := telemetry.Statements(string(text))
+		if err != nil {
+			return err
+		}
+		for _, statement := range statements {
+			if err := admin.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("fill the store from %s: %w", *fill, err)
+			}
+		}
+		return nil
 	}
 	settle := func() error {
 		deadline := time.Now().Add(2 * time.Minute)
@@ -211,6 +244,20 @@ func freePorts(count int) ([]string, error) {
 		ports = append(ports, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 	}
 	return ports, nil
+}
+
+func withoutInsertSyncs(ctx context.Context, admin *telemetry.Client) error {
+	tables, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' ORDER BY name FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("list the store's tables: %w", err)
+	}
+	for _, table := range strings.Fields(tables) {
+		statement := "ALTER TABLE events.`" + table + "` MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("turn off the store's insert syncs: %s: %w", statement, err)
+		}
+	}
+	return nil
 }
 
 func withLog(err error, path string) error {

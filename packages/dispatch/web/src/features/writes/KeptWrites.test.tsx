@@ -251,8 +251,9 @@ test("Discard pressed with the pointer on the sign-in page's kept list moves no 
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const row = kept.querySelector(`[data-kept-write="${first}"]`) as HTMLElement;
     const discard = within(row).getByRole("button", { name: "Discard" });
+    const selectorTest: { matches(selectors: string): boolean } = discard;
     const matches = discard.matches.bind(discard);
-    spyOn(discard, "matches").mockImplementation(
+    spyOn(selectorTest, "matches").mockImplementation(
       (selectors: string) => selectors !== ":focus-visible" && matches(selectors)
     );
 

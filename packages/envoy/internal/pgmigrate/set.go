@@ -155,7 +155,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, err)
 			continue
 		}
-		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
+		migration.NonTransactional = NonTransactionalHeader(migration.SQL)
 		var declaredLine int
 		if migration.StatementTimeout, declaredLine, err = statementTimeoutDeclaration(name, migration.SQL); err != nil {
 			problems = append(problems, err)

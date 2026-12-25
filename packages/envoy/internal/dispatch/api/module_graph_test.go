@@ -152,7 +152,7 @@ func listModule(info *types.Info) (string, *moduleImporter, error) {
 	}, nil
 }
 
-var unlinkedHarnesses = []string{guardDispatch + "legion/legionbench"}
+var unlinkedHarnesses = []string{guardDispatch + "legion/legionbench", guardDispatch + "store/storetest/listseed"}
 
 func newLockGraph(root string, modules *moduleImporter, constants map[string]string) *lockGraph {
 	graph := &lockGraph{

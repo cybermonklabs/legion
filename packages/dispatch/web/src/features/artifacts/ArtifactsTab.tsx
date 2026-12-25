@@ -1,9 +1,17 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
-import { useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
+import { Button } from "@legion/design/ui";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import { issueArtifactsQuery } from "../../api/queries";
+import {
+  issueReferenceCountsQuery,
+  issueReferencesPageQuery,
+  type ReferenceCountsRead,
+  type ReferenceDirection,
+  type ReferenceDisclosureItem,
+} from "../../api/reference-reads";
 import type {
   Artifact,
   ArtifactWithTrees,
@@ -31,12 +39,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  parseIssuePath,
-  unknownToShell,
-} from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
@@ -144,13 +147,20 @@ function ReferencesDisclosure({
   children,
   count,
   label,
+  onOpenChange,
 }: {
   children: ReactNode;
   count: number;
   label: "References" | "Referenced by";
+  onOpenChange?: (open: boolean) => void;
 }): ReactNode {
   return (
-    <details className={`rounded-lg border p-3 ${borderDefault}`}>
+    <details
+      className={`rounded-lg border p-3 ${borderDefault}`}
+      onToggle={
+        onOpenChange === undefined ? undefined : (event) => onOpenChange(event.currentTarget.open)
+      }
+    >
       <summary
         className={`min-h-11 cursor-pointer text-sm font-semibold ${textSecondaryOnSurface}`}
       >
@@ -284,10 +294,33 @@ function MemberReferences({
 }
 
 const References = memo(function References({
+  issueKey,
   references,
 }: {
-  references: IssueReferencesAnswer;
+  issueKey: string;
+  references: IssueReferencesAnswer | ReferenceCountsRead;
 }): ReactNode {
+  if ("references_count" in references) {
+    if (references.references_count === 0 && references.referenced_by_count === 0) return null;
+    return (
+      <div className="space-y-3" key={issueKey}>
+        {references.references_count > 0 ? (
+          <PagedReferenceDisclosure
+            count={references.references_count}
+            direction="out"
+            issueKey={issueKey}
+          />
+        ) : null}
+        {references.referenced_by_count > 0 ? (
+          <PagedReferenceDisclosure
+            count={references.referenced_by_count}
+            direction="in"
+            issueKey={issueKey}
+          />
+        ) : null}
+      </div>
+    );
+  }
   if (references.links === undefined) {
     return <MemberReferences references={references} />;
   }
@@ -333,6 +366,73 @@ const References = memo(function References({
     </div>
   );
 });
+
+function PagedReferenceDisclosure({
+  count,
+  direction,
+  issueKey,
+}: {
+  readonly count: number;
+  readonly direction: ReferenceDirection;
+  readonly issueKey: string;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const page = useInfiniteQuery({
+    ...issueReferencesPageQuery(issueKey, direction),
+    enabled: open,
+  });
+  const label = direction === "out" ? "References" : "Referenced by";
+  const rows = useMemo(() => {
+    const byKey = new Map<string, ReferenceDisclosureItem>();
+    for (const answer of page.data?.pages ?? []) {
+      for (const row of answer.items ?? []) byKey.set(graphNodeKey(row.row.node), row);
+    }
+    return [...byKey.values()];
+  }, [page.data]);
+  return (
+    <ReferencesDisclosure count={count} label={label} onOpenChange={setOpen}>
+      {open ? (
+        <section aria-label={label} className="mt-3 space-y-2">
+          {rows.length > 0 ? (
+            <ul className="space-y-2">
+              {rows.map(({ row, also_references }) => (
+                <ReferenceLinkRow
+                  alsoReferences={also_references}
+                  key={graphNodeKey(row.node)}
+                  near={direction === "out" ? "via" : "to"}
+                  row={row}
+                />
+              ))}
+            </ul>
+          ) : page.isPending ? (
+            <p className={textMutedOnSurface} role="status">
+              Loading references…
+            </p>
+          ) : null}
+          {page.isError ? (
+            <QueryError
+              error={page.error}
+              message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
+              onRetry={() =>
+                void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
+              }
+              retrying={page.isFetching}
+            />
+          ) : page.hasNextPage ? (
+            <Button
+              onClick={() => void page.fetchNextPage()}
+              pending={page.isFetching}
+              type="button"
+              variant="ghost"
+            >
+              Show more references
+            </Button>
+          ) : null}
+        </section>
+      ) : null}
+    </ReferencesDisclosure>
+  );
+}
 
 function ArtifactRow({
   artifact,
@@ -436,7 +536,7 @@ const UPLOAD_LABEL = "Upload";
 
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   const { pathname } = usePageAddress();
-  const route = unknownToShell(pathname) ? undefined : parseIssuePath(pathname);
+  const route = parseIssuePath(pathname);
   const issueKey = route?.key;
   const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();
@@ -449,16 +549,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     ...issueArtifactsQuery(issueKey),
     enabled: issueKey !== undefined,
   });
-  const references = useQuery({
-    enabled: issueKey !== undefined,
-    queryKey: ["issue", issueKey, "references"],
-    queryFn: () => {
-      if (issueKey === undefined) {
-        throw new Error("Issue references require an issue route.");
-      }
-      return api.getIssueReferences(issueKey);
-    },
-  });
+  const references = useQuery(issueReferenceCountsQuery(issueKey));
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -536,7 +627,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
           retrying={references.isFetching}
         />
       ) : references.data === undefined ? null : (
-        <References references={references.data} />
+        <References issueKey={issueKey} references={references.data} />
       )}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (

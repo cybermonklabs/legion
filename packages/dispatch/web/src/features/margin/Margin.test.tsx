@@ -1240,7 +1240,7 @@ test.each([
               onVersionChange={() => {}}
               owner={{ key: issue.key, kind: "issue" }}
               showDiff={false}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
+              user={{ kind: "user", login: "alice" }}
             />
           </KeymapProvider>
         </DocumentRuntime.Provider>

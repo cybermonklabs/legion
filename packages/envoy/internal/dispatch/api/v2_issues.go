@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -272,13 +273,16 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	fields := body.updateIssueInput
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
-		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
+		fields.Assignee != nil ||
 		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
-	input := statusChangeInput{ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor}
+	input := statusChangeInput{
+		ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor,
+		ExternalLinks: fields.ExternalLinks, Repo: fields.Repo, Parent: fields.Parent,
+	}
 	if fields.Status != nil {
 		input.Status = *fields.Status
 	}
@@ -1234,7 +1238,7 @@ func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingI
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
-		reason := pmdoc.LineFeeds(stored.Rating.Reason)
+		reason := lineending.ToLF(stored.Rating.Reason)
 		held.Rating, held.RatingReason = &stored.Rating.Rating, &reason
 	}
 	return held

@@ -182,9 +182,8 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 		}
 	}
 	if err := writeUnder(ctx, st, &scope, "",
-		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`,
-		`insert into core_outage_origins values ('workflow', 'TEST', 1, 'B-1')`); err != nil {
-		t.Fatalf("write the project row and an outage origin in another tree: %v", err)
+		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`); err != nil {
+		t.Fatalf("write the project row in another tree: %v", err)
 	}
 }
 
@@ -343,10 +342,11 @@ var openTables = map[string]string{
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
+	"wake_ack_floors":             "the separate project wake durable's contiguous floor for each stream incarnation",
+	"wake_trust":                  "the write-once wake activation boundary for the project, independent of any issue tree",
 	"leader":                      "one writer epoch per project, serialized by the project writer's epoch lock",
 	"intake_consumers":            "logical consumer names and their provisioning revisions",
 	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
-	"core_outage_origins":         "the originating issue of a project outage, serialized by the project obligation row's lock",
 	"kept_pull_request_facts":     "intake stores a fact under the pull request identity lock before its issue may be known",
 	"agent_conversations":         "the answer loop's per-session conversation records",
 	"answer_questions":            "the answer loop's independently claimed question deliveries",

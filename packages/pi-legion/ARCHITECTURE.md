@@ -31,6 +31,11 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - A prompt names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`, the forms the daemon's boot gate checks (`skills/AGENTS.md`, "Links and names").
 
+- The vendor base prompt trial is off unless `LEGION_VENDOR_BASE_TRIAL` names a trial file, and its prompt text lives only in the module that file names, which the operator mounts: this public repository holds none of it.
+  Its arm is the issue key's, so every role of an issue and every subagent share one arm; from the file's `holdbackEndsAt`, every issue takes the vendor arm.
+  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
+  It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
+
 ## Decisions
 
 - The manifest declares no `omp.skills`, since Oh My Pi would then give every session every skill shipped here: `resources_discover` returns a private directory holding the row instead.

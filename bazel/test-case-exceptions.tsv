@@ -1,9 +1,4 @@
 public_target	runner	case_id	cap_seconds	from
-//bazel/release:release_concurrency_test	go	["TestProductionPushAndDispatchOverlap"]	300	["//.github/scripts:release_concurrency_test","go",["TestProductionPushAndDispatchOverlap"]]
-//bazel/release:release_concurrency_test	go	["TestProductionSlotCoversAllPublishersBeforeAnyBuild"]	300	["//.github/scripts:release_concurrency_test","go",["TestProductionSlotCoversAllPublishersBeforeAnyBuild"]]
-//bazel/release:release_concurrency_test	go	["TestRealLatestGuardRejectsLateOlderAndDivergentImages"]	300	["//.github/scripts:release_concurrency_test","go",["TestRealLatestGuardRejectsLateOlderAndDivergentImages"]]
-//bazel/release:release_concurrency_test	go	["TestRealOffMainCandidateReceiverHasNoProductionSlot"]	300	["//.github/scripts:release_concurrency_test","go",["TestRealOffMainCandidateReceiverHasNoProductionSlot"]]
-//bazel/release:release_concurrency_test	go	["TestTakenTagRefusalAndFreshVersionUseGitState"]	300	["//.github/scripts:release_concurrency_test","go",["TestTakenTagRefusalAndFreshVersionUseGitState"]]
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/answers-claude.test.ts","compaction: after `/compact` in stream-json, the next Messages request carries the list"]	240	-
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real mod link: a configuration directory too deep for the socket links under the home, and a NATS Send's row reaches the router"]	150	-
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference"]	150	-
@@ -318,7 +313,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestGhRunWatchArgsReadsTheIntervalAsPflagDoes"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestGhTellsAVisibilityRead404AsNotFound"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestGhTellsAVisibilityRead404AsNotFound"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]]
@@ -413,6 +407,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhLookupFixtureReadsFormattedJSON"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhLookupFixtureReadsFormattedJSON"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPassesAHelpCallAndOpensNothing"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhPassesAHelpCallAndOpensNothing"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPassesARunWatchHelpCall"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestLegionGhRunWatchHelpGetsNoInterval"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoCredentialARemotesURLCarries"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhPrintsNoCredentialARemotesURLCarries"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrivateNamesAlias"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhPrivateNamesAlias"]]
@@ -432,14 +427,13 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAReadWhoseGuardCannotRun"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestLegionGhRefusesAReadWhoseGuardCannotRun"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAReadWhoseGuardIsStopped"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestLegionGhRefusesAReadWhoseGuardIsStopped"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestLegionGhRunWatchIntervalFloor"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesDuplicateRESTHistoryKeys"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestLegionGhRefusesDuplicateRESTHistoryKeys"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesUnscannedTypedRESTField"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestLegionGhRefusesUnscannedTypedRESTField"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesUnseenPrivateNamesInput"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhRefusesUnseenPrivateNamesInput"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunWatchHelpGetsNoInterval"]	300	-
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunWatchIntervalFloor"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhRunWatchIntervalFloor"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsAWriteWithNoRuleFile"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhRunsAWriteWithNoRuleFile"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsItsGuardUnderTheCallersDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhRunsItsGuardUnderTheCallersDeadline"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsOneGhProcessForARepeatedAPICall"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestLegionGhRunsOneGhProcessForARepeatedAPICall"]]
@@ -847,12 +841,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]]
+//packages/daemon/internal/admit:admit_test	go	["TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]	300	-
+//packages/daemon/internal/admit:admit_test	go	["TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker"]]
@@ -1710,7 +1704,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun"]]
 //packages/daemon/internal/api:api_test	go	["TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro"]]
 //packages/daemon/internal/api:api_test	go	["TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed"]]
-//packages/daemon/internal/api:api_test	go	["TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried"]]
 //packages/daemon/internal/api:api_test	go	["TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability"]]
 //packages/daemon/internal/api:api_test	go	["TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned"]]
 //packages/daemon/internal/api:api_test	go	["TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]]
@@ -3182,7 +3175,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAPassTheGateHoldsEndsItsRunPassedAtOnce"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAPointCannotApplyOnAnotherIssueOfItsProject"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAPointRowDueInThePastTellsTheOwnerOnce"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAPostARoleMessageAndATellReachTheirRows"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAProjectStateOfAnotherShapeIsRefused"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn"]	300	-
@@ -3206,8 +3198,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestATaskTheStepStartsGetsItsBranch"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestATestersMoveBackCountsOnePassAndItsPair"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAWorkPointFiresAfterTheObligationTablesWayBackAndASecondUpgrade"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAlertPointQueuesTheIssueMessageAndOneAlert"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAnAttestationReadIsQueuedOnce"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAnAwaitAgentStartsOnceFromTheCoresWait"]	300	-
@@ -3223,9 +3213,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestComposedApplyReplaysItsResultUnderItsTreeFence"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestComposedProjectBootstrapRetriesUnderTheExclusiveBarrier"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestConcurrentIssuesKeepDistinctOriginalStartIdentities"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestConcurrentIssuesShareOneProjectOutageAcrossRestart"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestDeliveryBeforeTheWorkPointCancelsEveryPoint"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestEndingAnObligationClearsOnlyItsOwnStartFailure"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestEveryFieldOfTheCompletionReachesTheReport"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestEveryFieldTheStepReadsIsTheRecords"]	300	-
@@ -3235,18 +3223,14 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestLoadOnlyIncludesTasksOfTheCurrentGeneration"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestLoadReadsBothRunningAgentIdentities"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestLoadedMergingStepsNeverImplement"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestNoRecordedStartFailureStillJoinsTheOutage"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestOneSettleMovesOnACarriedTaskWhoseDigestOnlyReadStands"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestOneSettleMovesOnWhatItsOwnMoveMadeMovable"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestOneSettleRunsAChainOfThreeToItsEnd"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestReloadOwesOnlyWhatTheObligationTableHolds"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestRunnerKeepsObligations"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestRunnerStoresAPointsDueAsItsSourceTime"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestRunnerStoresEachEventsSourceTime"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestSweepReportsCommittedPointsBeforeACarrierFailure"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTellCloseHoldsTellsEachHoldingLinkOnce"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheAlertPointCarriesTheRecordedStartError"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheBackfillCompletesEachRowThatHoldsACompletion"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheBackfillKeepsTheReportAMoveCarries"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheBackfillsWayBackFindsARowTheCoreWroteAgain"]	300	-
@@ -3262,14 +3246,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheOpenChildrenAndTheWorkBeneathAreTheTrees"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheOwedTasksWorkPointSurvivesRunnerRestart"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheOwnersAcceptanceLoadsItsRunWithNoEntry"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheOwnersSignOffIsTheAcceptanceStepsCompletion"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestThePlansFactsAndTheWorkflowStatusAreTheRecords"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheRetrosRatingAndALateReportReachTheirStepRecords"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheSameReportAgainIsAnsweredAlreadyRecorded"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestWorkPointQueuesTheBoundOwnersNotice"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestWriteMoveRefusesANonRunningMoveThatIsNotARelease"]	300	-
 //packages/daemon/internal/corerun:corerun_test	go	["TestACarrierSeesEveryEffectItsApplyKeeps"]	300	-
 //packages/daemon/internal/corerun:corerun_test	go	["TestACarriersApplyToItsOwnSubjectMintsAfterTheOuterApply"]	300	-
@@ -3493,8 +3475,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestADrainingDriftOpensNoRound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_65","go",["TestADrainingDriftOpensNoRound"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_95","go",["TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_3","go",["TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestADueWorkPointTellsTheOwnerInARunningDaemon"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_90","go",["TestADueWorkPointTellsTheOwnerInARunningDaemon"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_92","go",["TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestADuplicatedMergeEventRecordsOneMerge"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_6","go",["TestADuplicatedMergeEventRecordsOneMerge"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_88","go",["TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAFactNakedBehindItsOpenedIsKeptAndApplied"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_103","go",["TestAFactNakedBehindItsOpenedIsKeptAndApplied"]]
@@ -4148,7 +4128,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_59","go",["TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_75","go",["TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_107","go",["TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSweep"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSweep"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_90","go",["TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_82","go",["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWorkerStartRunsOnItsLaneWithoutASweep"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_16","go",["TestAWorkerStartRunsOnItsLaneWithoutASweep"]]
@@ -4335,7 +4314,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_36","go",["TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestControllerTickOfABootedWorkflowNamesTheSilentWorker"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_35","go",["TestControllerTickOfABootedWorkflowNamesTheSilentWorker"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestControllerTickReadsChildrenOfAnotherProject"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_24","go",["TestControllerTickReadsChildrenOfAnotherProject"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestCoreObligationNoticeKeepsItsOriginalOwner"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_85","go",["TestCoreObligationNoticeKeepsItsOriginalOwner"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_55","go",["TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_28","go",["TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_2","go",["TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires"]]
@@ -4677,7 +4655,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_14","go",["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSlotAndRoleWaitsAreDatedAndNamed"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestSlotAndRoleWaitsAreDatedAndNamed"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_85","go",["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_20","go",["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_89","go",["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]]
@@ -4857,7 +4834,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_4","go",["TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_66","go",["TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_17","go",["TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_50","go",["TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheOwedPassTimer"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_16","go",["TestTheOwedPassTimer"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheOwedReportsReachTheDaemonOnceTheRepairLands"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_24","go",["TestTheOwedReportsReachTheDaemonOnceTheRepairLands"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText"]]
@@ -4876,7 +4852,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_26","go",["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePlansSlotDriftOpensARoundThroughTheSweep"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_93","go",["TestThePlansSlotDriftOpensARoundThroughTheSweep"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePodWentMessageStatesTheRestatedTerms"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_87","go",["TestThePodWentMessageStatesTheRestatedTerms"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_93","go",["TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePostPauseSweepKeepsAPodStillNeededByAClaim"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestThePostPauseSweepKeepsAPodStillNeededByAClaim"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_9","go",["TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_64","go",["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]]
@@ -5128,27 +5103,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/ghbranch:ghbranch_test	go	["TestHeadReadsTheCommitABranchStandsAt"]	300	-
 //packages/daemon/internal/ghbranch:ghbranch_test	go	["TestHoldsAgreesWithGitsAncestryOverRandomHistories"]	300	-
 //packages/daemon/internal/ghbranch:ghbranch_test	go	["TestReadIsTheRepositoryAsGitHubNamesIt"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestDirNamesIsSorted"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestEmptyBundleEmptiesARootThatIsALinkWithoutFollowingOne"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestGhAnswersGitFromAnOwnersDirectory"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestGhReadsTheRenderedFilesWithoutWriting"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestHostsRoundTripsThroughTokenFromHosts"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestIsOwnerTakesALowercasedLoginAndNothingNarrower"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestParsePairsRefusesALineThatIsNoPair"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestRouteDirRoutesAMovedRepositoryToItsNewOwner"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestTokenFromHostsNamesTheMissingKey"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestTokenFromHostsReadsGhsPre240Shape"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestValidateRefusesABundleThatCannotNameItsDirectories"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBringsTheDirectoryToTheRender"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleCleansARootReachedThroughALink"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundlePrunesTheRepositoryDirectoriesAnOlderRunLeft"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteBundleWritesThePairsTheWrappersRouteBy"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteOpensNoFileThatIsNoRegularFile"]	300	-
-//packages/daemon/internal/ghconfig:ghconfig_test	go	["TestWriteStallsOnNoPipeSwappedInWhileItRuns"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestAHelpReadThatTimesOutStopsWhatGhStarted"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestCaptureGhHelpWalk"]	300	-
@@ -5448,7 +5402,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestApplyHandlersCarriesTheStartedRole"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestBaselineReviewEventsAcceptCarryProvenance"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestCapturedIssueUpdatedEnvelopeDecodes"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestClearingAnIntakeFailureCountsAsSupervision"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt"]	300	-
@@ -12125,7 +12078,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionExcludesTheCodegraphDirectoryFromEveryWorkspaceOfTheClone"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionFailsWhenTheCheckoutOutlivesItsBound"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestProvisionFailsWhenTheCheckoutOutlivesItsBound"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionFinishesACheckoutThatNeverRan"]	300	-
-//packages/daemon/internal/workspace:workspace_test	go	["TestProvisionForgetsRegisteredMissingWorkspace"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionHoldsACheckoutPlaceAroundTheCheckoutAlone"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestProvisionHoldsACheckoutPlaceAroundTheCheckoutAlone"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionHoldsTheStoreLockForEverythingButTheCheckout"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestProvisionHoldsTheStoreLockForEverythingButTheCheckout"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut"]]
@@ -12359,7 +12311,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexLogsOneSuccessLine"]	300	-
-//packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexNowRepairsOnceForEachDaemon"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestWarmCodegraphIndexNowRepairsOnceForEachDaemon"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexReadsAnUnreadableRecordAsNone"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestWarmCodegraphIndexReadsAnUnreadableRecordAsNone"]]
@@ -12918,8 +12869,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestASizeThePreviousBuildKeepsOnEditReadsOnThisBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestASizeThisBuildWritesSurvivesThePreviousBuildsUpload"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120	-
@@ -12985,8 +12934,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestASizeThePreviousBuildKeepsOnEditReadsOnThisBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestASizeThisBuildWritesSurvivesThePreviousBuildsUpload"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120	-
@@ -13041,7 +12988,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	go	["TestIssueCreateReceiverLive"]	180	-
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	go	["TestCodeSurvivalLive"]	120	-
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	go	["TestGitFactsLive"]	120	-
-//packages/envoy/cmd/listener:event_store_containers_test	go	["TestOneRecordThroughTheListener"]	180	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABatchFailureAnswersItsOwnStatusWithWhatItWrote"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestABatchFailureAnswersItsOwnStatusWithWhatItWrote"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABoundDurableNeverFailsItsProbe"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestABoundDurableNeverFailsItsProbe"]]
@@ -13743,7 +13689,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestPruneEdgeInterestsSkipsAnUnadmittedSession"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestTheEdgeStartsAndServesUnderItsRenderedGrant"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart"]	120	-
-//packages/envoy/cmd/listener:listener_serverchange_test	go	["TestServerChange"]	150	-
 //packages/envoy/cmd/listener:listener_test	go	["TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval"]	270	["//packages/envoy/cmd/listener:listener_test_shard_6","go",["TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth"]	270	["//packages/envoy/cmd/listener:listener_test_shard_18","go",["TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration"]	270	["//packages/envoy/cmd/listener:listener_test_shard_7","go",["TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration"]]
@@ -14760,7 +14705,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestListenerSenderMessageLimit"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestListenerWaitForHealthy"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestListenerWatchdogOnAnotherPortMovesOnlyItsTwoPortLines"]	900	-
-//packages/envoy/infra/host:host_pulumilive_test	go	["TestListenerWatchdogTextsAreTheDockerHostProgramsByteForByte"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestLiveAdoptionPreviewsClean"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestLiveGoConsumersCanUseTheSDK"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider"]	900	-
@@ -16921,7 +16865,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_44","go",["TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_43","go",["TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_21","go",["TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStoredSizeInEitherSpellingReadsAsOneNumber"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestAStoredSizeInEitherSpellingReadsAsOneNumber"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStoredUnitFormSizeReadsAsTheCountItSpells"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_6","go",["TestAStoredUnitFormSizeReadsAsTheCountItSpells"]]
@@ -18811,7 +18754,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_5","go",["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_37","go",["TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestOneEventForEachChangeOfAStateOrResultReference"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestOneExpressionDecidesWhoWaits"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestOneExpressionDecidesWhoWaits"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestOneJobsResultIsPublishedWhileAnotherJobRuns"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestOneJobsResultIsPublishedWhileAnotherJobRuns"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_8","go",["TestOnePassDrainsAQueueDeeperThanOneBatch"]]
@@ -19365,8 +19308,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_6","go",["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheActivityFeedsETagChangesWithItsPagingQuery"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestTheActivityFeedsETagChangesWithItsPagingQuery"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheAgentsLastActivityAnswersWhatMainsStatementDid"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestTheAgentsLastActivityAnswersWhatMainsStatementDid"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_8","go",["TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheAgentsListStillAnswersAsBefore"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestTheAgentsListStillAnswersAsBefore"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice"]]
@@ -20439,7 +20380,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAClosedPullRequestRetiresItsRunningSuiteVerifyEpisode"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestACompletedReadKeepsTheListenerAttributionOfEachCheck"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestACurrentPullRequestKeepsItsRunningSuiteVerifyRequest"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestADailySweepCutShortGoesOnFromItsOwnPosition"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAFailedWriteOfTheReadLeavesNoAnswerUntilALaterOneLands"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAForkHeadsRerunOnItsOwnBranchIsReadThoughAnotherAppsSuiteRunsOnItsPullRef"]	300	-
@@ -20462,7 +20402,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestALimitInForceEndsThePassBeforeItReadsGitHub"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAMovedPullRequestRetiresItsRunningSuiteVerifyEpisode"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHeadAtEachPass"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestANewProcessBesideAListenerThatMarkedARecordInTheLastHourClearsNoStamp"]	300	-
@@ -20470,31 +20409,24 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassBeforeItsProcessIsRegisteredRecordsNothing"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassCancelledByItsCallerRecordsThatItWasCancelled"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassCutShortGoesOnFromWhereItStopped"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassHeldOpenReadsAsRunning"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassKeysRecordsByTheNameGitHubGivesTheRepository"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassReadsAtMostCIResultsReadsPerPassRuns"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassRecordsACIResultsRunNoEventBrought"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassWhoseCallerIsAlreadyCancelledStillRecordsTheCancellation"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassWithNoReaderListsNoCIResultsRun"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFirstPass"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessThatServedBesideTheOlderListenerReadsAgainTheHeadsItsPassesStampedBesideAMarkingListener"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIResultsRunInItsFirstPass"]	300	-
+//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadInItsFirstPass"]	300	["//packages/envoy/internal/dispatch/cireconcile:cireconcile_test","go",["TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIResultsRunInItsFirstPass"]]
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessThatStartsBehindMoreRecordsThanItsBoundReadsRepairsTheOlderRecordsThatWaitOnAnEnd"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPass"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoStamp"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARateLimitEndsAPassAtTheCIResultsRuns"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAReRunIsQueuedFromItsOwnStart"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAReadOfAHeadWhoseRunStillRunsIsStampedOnlyWhereItLandsInAMarkedRecord"]	300	-
@@ -20516,18 +20448,13 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARequestPurgedWithNoMarkerLeavesTheListingOnceItsDeleteFindsItGone"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARequiredStatusThatLandsBeforeTheLastRunEndsIsInTheSettlement"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARestartedDispatchBoundsItsRunningSuiteCurrentnessReads"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAResumedSweepNeverReachesPastCIResultsSweepReach"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARetirementCommitsBeforeDeletingItsRequest"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARollupQueryCanceledWaitingForItsSlotIsNotCounted"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARunLeftQueuedThatGitHubNoLongerHoldsHoldsNothing"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARunNamesItsPullRequestOnlyThroughItsOwnSuite"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARunQueuedLessThanADayStillHoldsTheListing"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestARunWriteThatDidNotLandLeavesTheHeadUnread"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestASecondPassListsCIResultsRunsFromTheWatermark"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestASnapshotChangeAndReturnUnderATTLOldStopNeedsANewAnswer"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAStaggeredHandoverStartsItsOwnCurrentnessReadBound"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingListener"]	300	-
@@ -20537,8 +20464,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAStartReadWhoseMarksReadFailedJudgesOnlyAHeadItsRowsSpellingFindsCarried"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAStopAtTheJobsListingLeavesTheRunHolding"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestASweepPassesARunGitHubLeftQueuedWithNoJob"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestATTLOldRunningSuiteRetirementStaysStopped"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestATakeUpLimitedOrCanceledAfterItsWholeReadKeepsTheStop"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce"]	300	-
@@ -20556,11 +20481,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListenerIsReadAgain"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnAbandonedRunThatCompletesIsReadByTheNextSweep"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnEmptyCompleteVerifyReadAnswersTheRequest"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnOldRunGitHubDidNotAbandonStillHoldsTheListing"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRestOfThem"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestIsListed"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits"]	300	-
@@ -20586,23 +20509,17 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestRunningSuiteRetirementIsPerPullRequestNotPerSHA"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestRunningSuiteRetirementPreservesAMarkedListenerRecord"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestStoppedHeadReactivationRequiresConclusiveFreshEvidence"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheCIResultsListingNeverReachesPastItsFloors"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestThePassBoundAtTheJobsListingLeavesTheRunHolding"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestThePassLeavesOutNonHoldingSuites"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheRecordSurvivesARestartOfTheProcessThatWroteIt"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheStartReadLooksUnderEverySpellingOfARepositoryTheBucketHolds"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheStopIsInThePassLine"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheWatermarkPassesAnAbandonedRunInsideTheRetention"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyAnswersOpenHeadsFirst"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyRequestsListsARequestWrittenAgainDuringTheRead"]	300	-
@@ -23295,7 +23212,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFoldIdleTimeAnswersEachRoleItsPartsHold"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFoldSlotWaitMergesTheDaysSamplesOfItsCut"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOutOfATurn"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestInsertCostQuantiles"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestKeptForgetsTheIssuesUsedLongestAgo"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestNoQueueOrParkedHourEntersTheWorkTime"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson"]	300	-
@@ -26208,7 +26124,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesBuiltAssets"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesDistDirectorySpelledThroughDotDot"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesFaviconIcoAsSvg"]	300	-
-//packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesIndexAtRoot"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesSpaShellForBrowserDeepLink"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesSpaShellForUnknownRoute"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap"]	300	-
@@ -27635,29 +27550,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/natscred:natscred_test	go	["TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser"]	300	-
 //packages/envoy/positions:positions_test	go	["TestEachWriteRefusesWhatNamesNoOneKeyBeforeAnyRequest"]	300	-
 //packages/envoy/presence:presence_test	go	["TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestARelayWithRootsTrustsNoSystemRoot"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestAnInactiveTokenIsDroppedAndTradedAgain"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestRewriteRouteMovesEveryProviderToTheRelay"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestRewriteRoutePreservesModelSettingsAndCatalogOverrides"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestRewriteRouteRefusesAProviderWithNoBaseURL"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestRewriteRouteRefusesRoutesThatCannotShareTheRelay"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestServeReleasesItsListenerWhenCanceled"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheDefaultTokenTransportDoesNotUseGatewayRefusals"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheDoorsNameIsTrustedOnlyThroughItsCA"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayDialsOnlyItsUpstream"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayDoesNotWarnAfterCallerCancellation"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayPresentsTheSessionsCredentialWithAProof"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayRefusesANonLoopbackListen"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayRefusesMissingOrPlainHTTPOrigins"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayReportsForwardingFailuresWithoutLoggingCredentials"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayStreams"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayStripsTheAgentsCredentialHeaders"]	300	-
 //packages/pi-envoy:bun_test_stall	bun	["packages/pi-envoy/extensions/envoy.test.ts","against a real natsd and Envoy listener","a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once"]	120	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's message that the listener hands from the controller's dead session to the session replacing it reaches the new session's model"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a re-read that Dispatch refuses says that the records could not be read, and the next request reads them again"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start claim never answers"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start command never runs"]	300	-
@@ -30829,16 +30724,6 @@ public_target	runner	case_id	cap_seconds	from
 //tools/moves/gosplit:gosplit_test	go	["TestSplitAndJoin"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestSplitAndJoinBlocks"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestSplitRefuses"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesEmptySide"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesOneStageEntry"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesSentinelBase"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesThreeStages"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestDetectTakesTheInnermostCheckout"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestGitAdapter"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestJJAdapter"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestJJMissingOriginTargetSaysToFetch"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestRunQuotesGitArgumentsAndStderr"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestWholeSplitRecoveryNext"]	300	-
 //tools/quality/internal/tools:tools_docker_test	go	["TestDockerCancellationRemovesOnlyItsOwnedContainer"]	180	-
 //tools/quality/internal/tools:tools_docker_test	go	["TestIntegrationDockerMountReadsARootHoldingAColon"]	180	-
 //tools/tagged-tests:tagged-tests_test	go	["TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns"]	60	["//tools/bazelci/cmd/tagged-tests:tagged-tests_test","go",["TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns"]]

@@ -43,6 +43,9 @@ const (
 	sessionTitlesReleasePass
 	versionCountsReleasePass
 	issueSessionsReleasePass
+	agentProjectionReleasePass
+	userAgentUnreadReleasePass
+	commentAnchorArtifactsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -91,6 +94,45 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled issue_sessions", "rows", filled)
 			}
 			return err
+		},
+	},
+	agentProjectionReleasePass: {
+		Name: readiness.PassAgentProjectionFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillAgentProjection(ctx)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled agent_activity for the sessions stored before this release", "sessions", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassAgentProjectionFill, env.Build)
+		},
+	},
+	userAgentUnreadReleasePass: {
+		Name: readiness.PassUserAgentUnreadFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillUserAgentUnread(ctx)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled user_agent_unread for the direct conversations stored before this release", "pairs", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassUserAgentUnreadFill, env.Build)
+		},
+	},
+	commentAnchorArtifactsReleasePass: {
+		Name: readiness.PassCommentAnchorArtifactsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			passed, err := env.Database.FillCommentAnchorArtifacts(ctx)
+			if err != nil {
+				return err
+			}
+			if passed > 0 {
+				slog.Info("dispatch: filled comment_anchor_artifacts for the comments stored before this release", "comments", passed)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassCommentAnchorArtifactsFill, env.Build)
 		},
 	},
 	decisionsReleasePass: {

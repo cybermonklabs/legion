@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
@@ -163,6 +164,7 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = "test:harness",
+    tools = ["node"],
 )
 
 bun_test(
@@ -220,47 +222,22 @@ mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
 """
 
-bun_build(
-    name = "typecheck_app_checkpoint",
-    srcs = _TYPECHECK_WEB_DATA,
-    command = [
-        "bun",
-        "x",
-        "--bun",
-        "tsc",
-        "-p",
-        "web/tsconfig.app.json",
-        "--noEmit",
-        "--tsBuildInfoFile",
-        "typecheck_app_checkpoint/app.tsbuildinfo",
-    ],
-    memory = 2700,
-    out_dir = "typecheck_app_checkpoint",
-    overlay = API_GENERATED,
-)
-
 bun_script_test(
     name = "typecheck_app",
     size = "small",
-    before = """
-cd packages/dispatch
-chmod u+w typecheck_app_checkpoint/app.tsbuildinfo
-bun scripts/rebase-app-checkpoint.mjs
-""",
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.app.json",
         "--noEmit",
-        "--tsBuildInfoFile",
-        "typecheck_app_checkpoint/app.tsbuildinfo",
     ],
-    data = _TYPECHECK_WEB_DATA + [":typecheck_app_checkpoint"],
+    data = _TYPECHECK_WEB_DATA,
     overlay = API_GENERATED,
     tags = ["resources:memory:2700"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -287,8 +264,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.test.json",
         "--noEmit",
@@ -296,6 +273,7 @@ bun_script_test(
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:4400"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -304,8 +282,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "e2e/tsconfig.json",
         "--noEmit",
@@ -313,6 +291,7 @@ bun_script_test(
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:3200"],
+    tools = ["node"],
 )
 
 _ROUTE_BUDGET_DATA = [
@@ -687,6 +666,7 @@ _BROWSER_GROUPS = [
         "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
         "number": number,
         "seconds": BROWSER_SPLIT_SPECS[spec]["seconds"] // len(BROWSER_SPLIT_SPECS[spec]["shards"]),
+        "size": BROWSER_SPLIT_SPECS[spec].get("size", "medium"),
         "specs": [spec],
         "split": "%d/%d" % (
             index + 1,
@@ -766,6 +746,7 @@ filegroup(
 _REAL_BROWSER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
+    "e2e/migrate-database.sh",
     "e2e/run-server.sh",
     "//packages/dispatch:e2e/tools/dispatch-browser-wait-for-store.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -775,10 +756,17 @@ _REAL_BROWSER_DATA = [
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
+_BROWSER_BUILT_RUNFILES = {
+    "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+}
+
+_FULL_SHARD_WORKERS = 4
+
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
-        size = "medium",
+        size = group.get("size", "medium"),
         command = [
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [
@@ -812,6 +800,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+            "DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS),
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         } if group["mode"] == "real" else {}),
@@ -824,10 +813,9 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         overlay = ":e2e_%s_closure" % group["id"],
         tags = [
             "browser",
-            "cpu:16",
+            "cpu:%d" % _FULL_SHARD_WORKERS,
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = ["node"] + ([
@@ -867,6 +855,12 @@ _STUB_ENGINE_SPECS = {
         _STUB_ENGINE_SPEC,
         "e2e/nav.stub.e2e.ts",
     ],
+}
+
+_STUB_ENGINE_CPUS = {
+    "stub-firefox": 3,
+    "stub-webkit": 2,
+    "stub-webkit-iphone": 3,
 }
 
 [
@@ -923,8 +917,8 @@ filegroup(
         overlay = ":" + project.replace("-", "_") + "_closure",
         tags = [
             "browser",
+            "cpu:%d" % _STUB_ENGINE_CPUS[project],
             "e2e-project:" + project,
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = [
@@ -967,9 +961,8 @@ bun_script_test(
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
+        "cpu:4",
         "e2e-project:chromium-alone",
-        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -992,12 +985,12 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + ["e2e/answer-parties.bus.e2e.ts"],
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
+        "cpu:2",
         "e2e-project:chromium-bus",
-        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -1024,9 +1017,8 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "browser",
-        "cpu:16",
+        "cpu:3",
         "e2e-project:firefox-alone",
-        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -1057,9 +1049,8 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "browser",
-        "cpu:16",
+        "cpu:4",
         "e2e-project:webkit-alone",
-        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -1092,8 +1083,7 @@ bun_script_test(
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1115,11 +1105,11 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + ["e2e/search-tiers.e2e.ts"],
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
         "requires-userns",
         "x86_64",
     ],
@@ -1171,6 +1161,11 @@ _MULTIPROCESS_PHASES = [
     (
         "define_recovery",
         ["define-recovery"],
+        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+    ),
+    (
+        "define_repeated_recovery",
+        ["define-repeated-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
     ),
     (
@@ -1249,37 +1244,100 @@ bun_script_test(
     ],
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:9",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# If this test fails because it is brittle, delete it.
-bun_script_test(
-    name = "e2e_cross_build_previous",
-    size = "small",
-    command = _BUILT + ["e2e/cross-build-run.sh"],
-    data = _MULTIPROCESS_DATA + [
-        "e2e/cross-build.multiprocess.e2e.ts",
-        "e2e/cross-build-run.sh",
-        _MULTIPROCESS_RELEASE,
-    ],
-    directory = "packages/dispatch",
-    env = _BUILT_RUNFILES | {
-        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+e2e_import_closure(
+    name = "e2e_cross_build_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = {
+        path: modules
+        for path, modules in _E2E_READERS.items()
+        if path != "e2e/shard-weights.json"
     },
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:2",
-        "release-comparison",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["cc"],
+    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
+    stack = "real",
 )
+
+_CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
+
+_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a document holding newer content|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
+
+_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!returning tab:)"
+
+_CROSS_BUILD_RETURNING_TAB = "safe delete: flag and capability: returning tab:"
+
+_CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows: a page of|three texts)"
+
+_CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
+
+_CROSS_BUILD_TRANSPORT = "works against the server"
+
+_CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
+
+_CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
+
+_CROSS_BUILD_MOVED = [
+    (
+        suffix,
+        "^(?!.*(?:" + _CROSS_BUILD_ROLLBACK + ")).*(?:" + pattern + ")",
+    )
+    for suffix, pattern in [
+        ("_compatibility", _CROSS_BUILD_COMPATIBILITY),
+        ("_safe_delete", _CROSS_BUILD_SAFE_DELETE),
+        ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
+        ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
+        ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
+        ("_transport", _CROSS_BUILD_TRANSPORT),
+        ("_store", _CROSS_BUILD_STORE),
+        ("_reload", _CROSS_BUILD_RELOAD),
+    ]
+]
+
+_CROSS_BUILD_PHASES = [
+    (
+        "",
+        "--grep-invert",
+        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+    ),
+] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
+
+# If this test fails because it is brittle, delete it.
+[
+    bun_script_test(
+        name = "e2e_cross_build_previous" + suffix,
+        size = "small",
+        command = _BUILT + [
+            "e2e/cross-build-run.sh",
+            filter_flag,
+            shell.quote(pattern),
+        ],
+        data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+            "e2e/cross-build-run.sh",
+            ":e2e_group_inputs",
+            _MULTIPROCESS_RELEASE,
+            "//packages/contracts:dist",
+        ],
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+        },
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = ":e2e_cross_build_closure",
+        tags = [
+            "cpu:2",
+            "release-comparison",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["cc"],
+    )
+    for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
+]
 
 bun_script_test(
     name = "e2e_github_bodies",
@@ -1305,11 +1363,13 @@ bun_script_test(
     ],
     deadline = 59,
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_VERIFIED_GITHUB_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
+    },
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1347,11 +1407,13 @@ bun_script_test(
     ] + glob(["e2e/__screenshots__/**"]),
     deadline = 210,
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_VISUAL_RUNTIME": "$(rlocationpath :e2e_visual_runtime)",
+    },
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:2",
         "x86_64",
     ],
     tools = [
@@ -1410,10 +1472,9 @@ _LAYOUT_SHARDS = 26
         overlay = API_GENERATED,
         tags = [
             "browser",
-            "cpu:16",
+            "cpu:8",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1477,6 +1538,31 @@ filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["e2e/acceptance/outside-agent-codex-install.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "verification_results_proof",
+    srcs = glob(
+        [
+            "e2e/fake-github*.ts",
+            "e2e/harness-*.ts",
+            "e2e/testdata/github-provider/**/*.json",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "e2e/configurations.ts",
+        "e2e/fake-envoy.ts",
+        "e2e/fake-envoy-publish.ts",
+        "e2e/loopback-listener.ts",
+        "e2e/playwright-argv.ts",
+        "package.json",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["e2e/fake-listener-account-token"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(

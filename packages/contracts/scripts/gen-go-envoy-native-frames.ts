@@ -107,8 +107,11 @@ import {
   STREAM_ID_PATTERN,
 } from "../src/envoy-native-frames";
 import {
+  ROLE_RECEIPT_HOLD_ENDING_REFUSALS,
   ROLE_RECEIPT_OUTCOMES,
   ROLE_RECEIPT_PROTOCOL,
+  ROLE_RECEIPT_REASON_MAX_BYTES,
+  ROLE_RECEIPT_REASON_PATTERN,
   ROLE_RECEIPT_REFUSALS,
 } from "../src/envoy-native-receipts";
 import { DIGEST_HEX_LENGTH, RANDOM_ID_HEX_LENGTH } from "../src/envoy-native-text";
@@ -262,6 +265,7 @@ ${wordList("catchupGapKinds", "GapKind", CATCHUP_GAP_KINDS)}
 	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
 ${wordList("coveredCopyStates", "CoveredCopy", COVERED_COPY_STATES)}
 ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
+${wordList("receiptHoldEndingRefusals", "ReceiptRefusal", ROLE_RECEIPT_HOLD_ENDING_REFUSALS)}
 )
 
 ${constBlock(
@@ -289,11 +293,15 @@ ${constBlock(
     ["NotificationsSourceLimitMinBytes", NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES],
   ]
 )}
-${constBlock("// The words of a role receipt answer (receipt.go).", [
-  ["RoleReceiptProtocol", ROLE_RECEIPT_PROTOCOL],
-  ...words("ReceiptOutcome", ROLE_RECEIPT_OUTCOMES),
-  ...words("ReceiptRefusal", ROLE_RECEIPT_REFUSALS),
-])}
+${constBlock(
+  "// The words of a role receipt answer, and the most bytes of a refusal's reason (receipt.go).",
+  [
+    ["RoleReceiptProtocol", ROLE_RECEIPT_PROTOCOL],
+    ...words("ReceiptOutcome", ROLE_RECEIPT_OUTCOMES),
+    ...words("ReceiptRefusal", ROLE_RECEIPT_REFUSALS),
+    ["ReceiptReasonMaxBytes", ROLE_RECEIPT_REASON_MAX_BYTES],
+  ]
+)}
 ${constBlock(
   "// The keys of a context's records in envoy_context_records and of a session's slot and read\n// fence there, the domain tags of a context's ckey, of the topic digest and of a binding's\n// history, and the version every form of the context operation carries (context_records.go).",
   [
@@ -356,5 +364,7 @@ ${constBlock(
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
+
+var receiptReasonPattern = ${goRegexp(ROLE_RECEIPT_REASON_PATTERN)}
 `;
 }

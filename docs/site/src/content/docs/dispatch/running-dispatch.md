@@ -511,10 +511,11 @@ order:
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
   this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
-  build's receipt is missing), `pass parent-status-repair` (with a project in
-  `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
-  `pass project-owners`.
+  its table is missing, with or without a dashboard build), `pass agent-projection-fill`,
+  `pass user-agent-unread-fill` and `pass comment-anchor-artifacts-fill` (each while this build's
+  receipt is missing), `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass parent-status-repair` (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while
+  this build's receipt is missing) and `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
 - `database` when Postgres cannot be read.
 
@@ -996,9 +997,13 @@ REST resource, so an installation's REST-only limit is three holds, of `core`, `
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
 an earlier message carried it comes again under the same id with the later end. Every time is RFC
-3339 in UTC. Each message stays in an in-memory buffer until the stream acknowledges it. Each pass
-first reads ClickHouse's durable `clickhouse-notifications`, and buffers each minute's message
-while none of its filters covers `notifications.envoy.github_rate.>`. Once the durable reads the
+3339 in UTC. A message takes at most 65,536 bytes in the stream, its subject, headers and checksum
+included: a minute whose one message would take more goes as parts, each a message of its own under
+the next `seq`, the first with the windows, then whole callers, then whole holds, every part with
+the minute's `read_at` and `leaving`. Each message stays in an in-memory buffer until the stream
+acknowledges it. Each pass first reads ClickHouse's durable `clickhouse-notifications`, and buffers
+each minute's messages while none of its filters covers `notifications.envoy.github_rate.>`. Once
+the durable reads the
 lane, the buffered messages are published in order with their original read times and sequence
 numbers. A message the stream does not take stays buffered with every message after it, and the
 next pass sends it again under the same message id, so the stream keeps one copy even where it
@@ -1385,7 +1390,9 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
+   `artifact_version_counts` fill, the `issue_sessions` fill, the agents projection fill
+   (`agent_activity` and `agent_roster`), the `user_agent_unread` fill, the
+   `comment_anchor_artifacts` fill, the decisions step's first phase, the
    parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1438,6 +1445,10 @@ What the release passes leave, and how each one fails:
 - The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
   `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
   the Legion board read the table, so neither starts before the fill ends.
+- The agents projection, `user_agent_unread` and `comment_anchor_artifacts` fills fill the kept
+  values the agent, mark and comment lists read, in committed batches, for what was stored before
+  their triggers. Running one again writes nothing new. Each records a receipt in
+  `release_pass_receipts` for this build, which readiness reads.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not

@@ -55,6 +55,12 @@ const (
 	ProjectScopeNone
 	ProjectScopeResults
 	ProjectScopePublic
+	// ProjectScopeDeploys is a token that may record deploys and nothing else: it names a deploy
+	// entry's workflow as its service, no person and no project, and holds the OAuth scope
+	// oauthwire.ScopeDeploys, which a resource server lists its routes for as it lists
+	// ProjectScopeResults'. It is issued only to a deploy entry's pinned reusable recorder
+	// (BROKER_EXCHANGE_DEPLOY_WORKFLOWS).
+	ProjectScopeDeploys
 )
 
 func (s ProjectScope) String() string {
@@ -69,29 +75,32 @@ func (s ProjectScope) String() string {
 		return "one named project's results only"
 	case ProjectScopePublic:
 		return "every public project and the private projects its entry names"
+	case ProjectScopeDeploys:
+		return "deploy records only"
 	default:
 		return "no project scope"
 	}
 }
 
 type Claims struct {
-	Session      string
-	Person       string
-	Service      string
-	Scope        ProjectScope
-	Projects     []string
-	Consented    []string
-	Job          bool
-	LegionStatus bool
-	IssueCreate  bool
-	Principal    string
-	Instance     string
-	PersonPod    bool
-	SandboxUID   string
-	Fleet        string
-	Actor        string
-	CI           *oauthwire.CIRun
-	Lifetime     time.Duration
+	Session                     string
+	Person                      string
+	Service                     string
+	Scope                       ProjectScope
+	Projects                    []string
+	Consented                   []string
+	Job                         bool
+	LegionStatus                bool
+	IssueCreate                 bool
+	Principal                   string
+	Instance                    string
+	PersonPod                   bool
+	SandboxUID                  string
+	Fleet                       string
+	Actor                       string
+	CI                          *oauthwire.CIRun
+	Lifetime                    time.Duration
+	PriorRegistrationAnnotation string
 }
 
 type Reservation struct {

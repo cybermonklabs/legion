@@ -198,7 +198,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
-	withBuildDeadline(database)
+	WithBuildDeadline(database)
 	defer database.Pool.Close()
 	return write(ctx, database)
 }
@@ -221,7 +221,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		if err != nil {
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
-		database := withBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
+		database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
 		defer func() {
 			open, takenOut := held.split()
 			if open > 0 {
@@ -312,7 +312,21 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
+const readRoleGrants = `do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    revoke all on all tables in schema public from dispatch_reader;
+    revoke usage on schema public from dispatch_reader;
+  end if;
+end
+$$`
+
+const (
+	readRoleColumnsVersion   = "20261224052013"
+	requestKeysHolderVersion = "20261224183158"
+)
+
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
 
 func ready(t testing.TB) {
 	t.Helper()
