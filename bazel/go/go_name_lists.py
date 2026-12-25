@@ -76,10 +76,10 @@ BAZEL names the Bazel command to run (default: bazel). Prints each problem, and 
 """
 
 import ast
-import builtins
 from functools import cache
 import itertools
 import json
+import operator
 import re
 import sys
 from pathlib import Path
@@ -264,9 +264,105 @@ TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r"(?:Test|Fuzz|Example)\w*")
 
 
-STARLARK_BUILTINS = {name: getattr(builtins, name) for name in (
-    "abs", "all", "any", "bool", "dict", "enumerate", "getattr", "hasattr", "hash", "int", "len", "list", "max",
-    "min", "print", "range", "repr", "reversed", "sorted", "str", "tuple", "type", "zip")}
+GROUP_LINE = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
+STARLARK_TYPES = {bool: "bool", int: "int", str: "string", list: "list", tuple: "tuple", dict: "dict",
+                  type(None): "NoneType"}
+STARLARK_CALLS = {
+    "type": lambda value: STARLARK_TYPES[type(value)], "len": len, "str": str, "bool": bool, "int": int,
+    "list": list, "tuple": tuple, "dict": dict, "sorted": sorted, "reversed": lambda value: list(reversed(value)),
+    "range": lambda *args: list(range(*args)), "enumerate": lambda value: list(enumerate(value)),
+    "zip": lambda *args: list(zip(*args)), "min": min, "max": max, "all": all, "any": any}
+# Each string method Starlark gives the value Python gives, with the number of arguments it needs
+# here: split() and rsplit() without a separator are Python's, not Starlark's, so they need one.
+STARLARK_STRING_METHODS = {"capitalize": 0, "count": 1, "elems": 0, "endswith": 1, "find": 1, "index": 1, "join": 1,
+                           "lower": 0, "lstrip": 0, "partition": 1, "replace": 2, "rfind": 1, "rindex": 1,
+                           "rpartition": 1, "rsplit": 1, "rstrip": 0, "split": 1, "splitlines": 0, "startswith": 1,
+                           "strip": 0, "title": 0, "upper": 0}
+STARLARK_BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
+STARLARK_COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le,
+                    ast.Gt: operator.gt, ast.GtE: operator.ge,
+                    ast.In: lambda left, right: left in right, ast.NotIn: lambda left, right: left not in right}
+
+
+class Unevaluated(Exception):
+    """A construct whose Starlark value this reader cannot be sure of."""
+
+
+def starlark_value(node, env: dict):
+    """The value Starlark gives the expression `node` under the bindings `env`, by Starlark's own
+    semantics where Python's differ, such as type([]), which is the string "list". Unevaluated for
+    every construct outside the subset read here, so a group this reader cannot evaluate is refused
+    rather than read as Python."""
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (str, bool, int)) or node.value is None:
+            return node.value
+        raise Unevaluated(f"the literal {ast.unparse(node)}")
+    if isinstance(node, ast.Name):
+        if node.id in env:
+            return env[node.id]
+        raise Unevaluated(f"the name {node.id}")
+    if isinstance(node, (ast.List, ast.Tuple)):
+        held = [starlark_value(item, env) for item in node.elts]
+        return held if isinstance(node, ast.List) else tuple(held)
+    if isinstance(node, ast.Dict):
+        if any(key is None for key in node.keys):
+            raise Unevaluated("a ** in a dict")
+        return {starlark_value(key, env): starlark_value(value, env)
+                for key, value in zip(node.keys, node.values)}
+    if isinstance(node, ast.IfExp):
+        taken = node.body if starlark_value(node.test, env) else node.orelse
+        return starlark_value(taken, env)
+    if isinstance(node, ast.BoolOp):
+        value = None
+        for at, operand in enumerate(node.values):
+            value = starlark_value(operand, env)
+            if bool(value) is isinstance(node.op, ast.Or) and at + 1 < len(node.values):
+                return value
+        return value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Not, ast.USub)):
+        value = starlark_value(node.operand, env)
+        return not value if isinstance(node.op, ast.Not) else -value
+    if isinstance(node, ast.BinOp) and type(node.op) in STARLARK_BINARY:
+        return STARLARK_BINARY[type(node.op)](starlark_value(node.left, env), starlark_value(node.right, env))
+    if isinstance(node, ast.Compare) and all(type(op) in STARLARK_COMPARE for op in node.ops):
+        left, value = starlark_value(node.left, env), True
+        for op, right in zip(node.ops, node.comparators):
+            right = starlark_value(right, env)
+            value = value and STARLARK_COMPARE[type(op)](left, right)
+            left = right
+        return value
+    if isinstance(node, ast.Subscript):
+        held = starlark_value(node.value, env)
+        if isinstance(node.slice, ast.Slice):
+            bounds = [None if part is None else starlark_value(part, env)
+                      for part in (node.slice.lower, node.slice.upper, node.slice.step)]
+            return held[slice(*bounds)]
+        return held[starlark_value(node.slice, env)]
+    if isinstance(node, ast.Call):
+        if node.keywords:
+            raise Unevaluated(f"the keyword argument of {ast.unparse(node.func)}")
+        args = [starlark_value(argument, env) for argument in node.args]
+        if isinstance(node.func, ast.Name) and node.func.id in STARLARK_CALLS:
+            return STARLARK_CALLS[node.func.id](*args)
+        if (isinstance(node.func, ast.Attribute) and node.func.attr in STARLARK_STRING_METHODS
+                and isinstance(held := starlark_value(node.func.value, env), str)
+                and len(args) >= STARLARK_STRING_METHODS[node.func.attr]):
+            return getattr(held, node.func.attr)(*args)
+        raise Unevaluated(f"the call {ast.unparse(node.func)}()")
+    raise Unevaluated(f"the expression {ast.unparse(node)}")
+
+
+def bind(targets, value, env: dict):
+    """Bind a statement's targets to `value` in `env`, as Starlark binds an assignment."""
+    for target in targets:
+        if isinstance(target, ast.Name):
+            env[target.id] = value
+        elif (isinstance(target, (ast.Tuple, ast.List)) and all(isinstance(part, ast.Name) for part in target.elts)
+                and isinstance(value, (list, tuple)) and len(value) == len(target.elts)):
+            for part, held in zip(target.elts, value):
+                env[part.id] = held
+        else:
+            raise Unevaluated(f"the assignment to {ast.unparse(target)}")
 
 
 def strings_in(value) -> set:
@@ -279,32 +375,45 @@ def strings_in(value) -> set:
 
 
 def group_names(path: Path) -> tuple:
-    """((line, name) of each test name the test_groups.bzl at `path` can give a group, why the file
-    could not run or None). The names are each string of the file that is a test name, wherever it
-    stands (a list, a call's argument) but in a docstring, and each test name a list, tuple or dict
-    of a top-level value holds once the file runs, a name it builds, at the line that assigns the
-    value. Python parses and runs the file as Starlark, with each load() a no-op, so a comment adds
-    no name; SyntaxError where it cannot parse it."""
-    tree = ast.parse(path.read_text(), str(path))
+    """((line, name) of each test name the test_groups.bzl at `path` can give a group, (line, the
+    construct) of each top-level statement whose value this reader cannot evaluate). A name is
+    counted where it stands as a string of the file, outside a docstring, where a line holds it
+    alone as a group's line (GROUP_LINE), so a name written inside another string counts too, and
+    where a top-level value of the evaluated file holds it in a list, tuple or dict, a name the file
+    builds. The file is evaluated by Starlark's semantics (starlark_value), never run as Python, and
+    a statement outside the subset it reads is refused, not passed over. SyntaxError where Python,
+    whose grammar holds Starlark's, cannot parse the file."""
+    text = path.read_text()
+    tree = ast.parse(text, str(path))
     docstrings = {id(node.body[0].value) for node in ast.walk(tree)
                   if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body
                   and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
-    names = [(node.lineno, node.value) for node in ast.walk(tree)
+    names = {(node.lineno, node.value) for node in ast.walk(tree)
              if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
-             and GROUP_NAME.fullmatch(node.value)]
-    scope = {"__builtins__": STARLARK_BUILTINS, "load": lambda *_, **__: None}
-    try:
-        exec(compile(tree, str(path), "exec"), scope)
-    except Exception as error:
-        return sorted(names), f"{type(error).__name__}: {error}"
+             and GROUP_NAME.fullmatch(node.value)}
+    names |= {(number, found.group(1)) for number, line in enumerate(text.splitlines(), 1)
+              if (found := GROUP_LINE.match(line))}
     literal = {name for _, name in names}
+    unread, env = [], {}
     for statement in tree.body:
-        if isinstance(statement, ast.Assign):
-            for variable in {node.id for target in statement.targets for node in ast.walk(target)
-                             if isinstance(node, ast.Name)}:
-                names += [(statement.lineno, name) for name in sorted(strings_in(scope.get(variable)))
-                          if GROUP_NAME.fullmatch(name) and name not in literal]
-    return sorted(set(names)), None
+        if isinstance(statement, (ast.FunctionDef, ast.ClassDef, ast.Expr, ast.Pass)):
+            continue
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign)) or statement.value is None:
+            unread.append((statement.lineno, f"the {type(statement).__name__.lower()} statement"))
+            continue
+        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+        try:
+            value = starlark_value(statement.value, env)
+            bind(targets, value, env)
+        except Unevaluated as error:
+            unread.append((statement.lineno, str(error)))
+            continue
+        except Exception as error:
+            unread.append((statement.lineno, f"{type(error).__name__}: {error}"))
+            continue
+        names |= {(statement.lineno, name) for name in strings_in(value)
+                  if GROUP_NAME.fullmatch(name) and name not in literal}
+    return sorted(names), unread
 
 
 
@@ -614,6 +723,7 @@ def named(pattern: str, have: set) -> list:
 
 GO_TEST_BOOL_FLAGS = frozenset({"test.artifacts", "test.benchmem", "test.failfast", "test.fullpath", "test.fuzzworker",
                                 "test.paniconexit0", "test.short", "test.v"})
+GO_BOOLS = frozenset({"1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False"})
 GO_TEST_VALUE_FLAGS = frozenset({
     "test.bench", "test.benchtime", "test.blockprofile", "test.blockprofilerate", "test.count", "test.coverprofile",
     "test.cpu", "test.cpuprofile", "test.fuzz", "test.fuzzcachedir", "test.fuzzminimizetime", "test.fuzztime",
@@ -628,8 +738,11 @@ def go_flag(args, flag: str) -> str | None:
     None, with Bazel's `$$` read as `$`: one leading dash or two, `flag=value` or the next word, the
     last assignment kept, the word a flag of the testing package takes as its value (GO_TEST_*_FLAGS)
     no flag of its own, and no flag read after `--` or after the first word that is no flag.
-    ValueError where Go refuses the words, or where a flag of no known kind written without `=`
-    comes before a spelling of `flag`, since whether it takes the next word decides what Go reads."""
+    ValueError where Go refuses the words: a bool flag of the testing package (GO_TEST_BOOL_FLAGS)
+    whose `=value` is no bool of Go's (GO_BOOLS), which makes a test binary exit 2 before it runs,
+    or a word that is no flag at all. ValueError too where a flag of no known kind written without
+    `=` comes before a spelling of `flag`, since whether it takes the next word decides what Go
+    reads. The value of a flag that takes one is passed on unread: only a bool's is checked."""
     want, value, words = flag.lstrip("-"), None, list(args)
     spellings = (f"-{want}", f"--{want}")
     at = 0
@@ -641,6 +754,8 @@ def go_flag(args, flag: str) -> str | None:
         if not name or name.startswith("-"):
             raise ValueError(f"Go refuses the flag {word}")
         if equals:
+            if name in GO_TEST_BOOL_FLAGS and given not in GO_BOOLS:
+                raise ValueError(f'invalid boolean value "{given}" for -{name}')
             value = given if name == want else value
         elif name in GO_TEST_VALUE_FLAGS:
             if at + 1 == len(words):
@@ -750,14 +865,14 @@ def main():
     for groups in group_files:
         package = groups.parent.as_posix()
         try:
-            listed, unrun = group_names(groups)
+            listed, unread = group_names(groups)
         except SyntaxError as error:
-            problems.append(f"{groups}: Python's parser cannot read it ({error.msg}, line {error.lineno}), so no name "
-                            "of its groups is checked")
+            problems.append(f"{groups}: Python's parser, whose grammar holds Starlark's, cannot read it "
+                            f"({error.msg}, line {error.lineno}), so no name of its groups is checked")
             continue
-        if unrun:
-            problems.append(f"{groups}: running it as Starlark fails ({unrun}), so no name its groups build is checked: "
-                            "write each group as a list of names")
+        for number, construct in unread:
+            problems.append(f"{groups}:{number}: this check cannot give {construct} the value Starlark gives it, so a "
+                            "name it builds is unchecked: write the group as a list of names")
         for number, name in listed:
             if name not in declared[package]:
                 problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "

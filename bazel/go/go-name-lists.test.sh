@@ -554,6 +554,7 @@ $(rule "$pkg:daemon_dashes_value_test" go_test auto - "$pkg:all_files" -test.run
 $(rule "$pkg:daemon_dashes_outputdir_test" go_test auto - "$pkg:all_files" '-test.run=^(TestRenamed)$$' \
   -test.outputdir '--test.run=^(TestB)$$')
 $(rule "$pkg:daemon_dashes_unknown_test" go_test auto - "$pkg:all_files" -update '-test.run=^(TestGoneUnknown)$$')
+$(rule "$pkg:daemon_dashes_bool_test" go_test auto - "$pkg:all_files" -test.v=not_a_bool '-test.run=^(TestGoneBool)$$')
 "
 run_check dashes
 check "exits 1" "$(is "$status" 1)"
@@ -569,7 +570,11 @@ check "fails a flag of no known kind ahead of the -test.run, and still checks wh
   "$(contains "$out" "^$pkg:daemon_dashes_unknown_test: Go cannot read its args: -update is no flag of the testing package")"
 check "names the name the scan reads behind that flag" \
   "$(contains "$out" "^$pkg:daemon_dashes_unknown_test: its -test.run names TestGoneUnknown, which no _test.go file")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 6)"
+check "fails a bool flag whose value is no bool, which makes a test binary exit 2" \
+  "$(contains "$out" "^$pkg:daemon_dashes_bool_test: Go cannot read its args: invalid boolean value \"not_a_bool\" for -test.v")"
+check "still checks the list of a target whose bool flag Go refuses" \
+  "$(contains "$out" "^$pkg:daemon_dashes_bool_test: its -test.run names TestGoneBool, which no _test.go file")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 8)"
 extra=
 
 echo "case: rule 1 reads each name of a test_groups.bzl list, on any line, and none of a docstring or comment"
@@ -603,10 +608,10 @@ printf 'GROUPS = [\n    "TestA",\n' > "$root/$dir/test_groups.bzl"
 run_check groups_unparsed
 check "fails a group file Python's parser cannot read" "$(is "$status" 1)"
 check "names the file and that its names are unchecked" \
-  "$(contains "$out" "^$dir/test_groups.bzl: Python's parser cannot read it (.*), so no name of its groups is checked")"
+  "$(contains "$out" "^$dir/test_groups.bzl: Python's parser, whose grammar holds Starlark's, cannot read it (.*), so no name of its groups is checked")"
 rm "$root/$dir/test_groups.bzl"
 
-echo "case: rule 1 reads the names a test_groups.bzl group builds, and fails a file that cannot run"
+echo "case: rule 1 reads the names a test_groups.bzl group builds, and refuses a group it cannot evaluate"
 cat > "$root/$dir/test_groups.bzl" <<'BZL'
 def group(*names):
     return list(names)
@@ -623,15 +628,37 @@ run_check groups_built
 check "exits 1" "$(is "$status" 1)"
 check "names the name a call builds a group from, on its own line" \
   "$(contains "$out" "^$dir/test_groups.bzl:6: its group names TestGoneComputed, which no _test.go file of $dir")"
+check "refuses the call it cannot give Starlark's value" \
+  "$(contains "$out" "^$dir/test_groups.bzl:4: this check cannot give the call group() the value Starlark gives it")"
 check "names the name a group joins, on the line that assigns it" \
   "$(contains "$out" "^$dir/test_groups.bzl:9: its group names TestGoneJoined, which no _test.go file of $dir")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
 printf 'GROUPS = [["TestA"], unknown_group]\n' > "$root/$dir/test_groups.bzl"
 run_check groups_unrun
-check "fails a group file that cannot run" "$(is "$status" 1)"
-check "names the file and why it cannot run" \
-  "$(contains "$out" "^$dir/test_groups.bzl: running it as Starlark fails (NameError: .*), so no name its groups build is checked")"
+check "fails a group built from a name the file does not bind" "$(is "$status" 1)"
+check "names the file, the line and the name" \
+  "$(contains "$out" "^$dir/test_groups.bzl:1: this check cannot give the name unknown_group the value Starlark gives it")"
 rm "$root/$dir/test_groups.bzl"
+
+echo "case: rule 1 reads a group by Starlark's semantics, not Python's, where the two differ"
+printf 'package daemon\n\nimport "testing"\n\nfunc TestExisting(t *testing.T) {}\n' > "$root/$dir/existing_test.go"
+cat > "$root/$dir/test_groups.bzl" <<'BZL'
+NAMES = """
+"TestPlantedMissingName",
+"""
+GROUPS = [[NAMES.strip()[1:-2] if type([]) == "list" else "TestExisting"]]
+BZL
+defaults
+run_check groups_starlark
+check "exits 1" "$(is "$status" 1)"
+check "names the name the Starlark branch gives, which Python's branch hides" \
+  "$(contains "$out" "^$dir/test_groups.bzl:2: its group names TestPlantedMissingName, which no _test.go file of $dir")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+sed -i 's/TestPlantedMissingName/TestExisting/' "$root/$dir/test_groups.bzl"
+run_check groups_starlark_valid
+check "the control: exits 0 once the same group names a declared test" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+rm "$root/$dir/test_groups.bzl" "$root/$dir/existing_test.go"
 
 fi
 
