@@ -15,6 +15,7 @@ type keyCombiner struct {
 
 type pendingMutation struct {
 	mutate   func(*State) bool
+	decision Decision
 	status   string
 	note     string
 	heldOnly bool
@@ -33,10 +34,6 @@ type combineOutcome struct {
 
 func (s *Store) update(ctx context.Context, owner, repo, number, sha, status string, mutate func(*State) bool) (changed bool, err error) {
 	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, done: make(chan combineOutcome, 1)})
-}
-
-func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha, status string, mutate func(*State) bool) (changed bool, err error) {
-	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, heldOnly: true, done: make(chan combineOutcome, 1)})
 }
 
 func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string, own *pendingMutation) (changed bool, err error) {
@@ -153,6 +150,7 @@ type batch struct {
 func (b *batch) apply(st *State, statuses, stored bool) bool {
 	changed := false
 	for i, pending := range b.pending {
+		pending.decision = ""
 		b.changed[i] = (statuses || !pending.givesWay()) && (stored || !pending.heldOnly) && pending.mutate(st)
 		changed = changed || b.changed[i]
 	}

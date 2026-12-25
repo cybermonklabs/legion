@@ -4,8 +4,11 @@ body: |-
   error for each event the traffic measurement counts: `envoy.delivery` for each delivery outcome
   to a session or a role, `envoy.durable_ack` for each acknowledgement, nak, term and give-up on a
   service durable, `envoy.webhook`, `envoy.deregistration`, `envoy.session_start`,
-  `envoy.session_end`, `envoy.role_send` and `envoy.jetstream_api_error`. Dispatch's CI intake
-  writes `envoy.durable_ack` on `dispatch-ci`: `nak` for each hand-back, `give_up` and no `ack` for
+  `envoy.session_end`, `envoy.role_send` and `envoy.jetstream_api_error`.
+  A recorded check run's observation is the highest of its records' decisions, new before change
+  before redelivery, independent of the pull requests' order; a separate stored publication can
+  make a repeated check run's delivery result stored without changing its redelivery observation.
+  Dispatch's CI intake writes `envoy.durable_ack` on `dispatch-ci`: `nak` for each hand-back, `give_up` and no `ack` for
   the acknowledgement of a message it will never apply (parked as poison or undecodable, or refused
   for its subject), and `ack` for every other acknowledgement (of a message applied, parked for a
   missing handler, which a later build replays, or refused as a duplicate, and of a held message).

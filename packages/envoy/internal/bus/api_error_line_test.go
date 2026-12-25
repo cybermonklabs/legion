@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A read of a consumer the stream does not hold is answered 10014, and the function that handled
-// that answer, Client.consumerInfo, writes one line of it in the family CONSUMER.INFO. With no Log
-// installed, as before a program's eventline.Start, the same read writes no line to standard
-// error, where Start's Log writes.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log, and the read with none sets os.Stderr.
 func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	owner, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
@@ -68,16 +63,6 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	})
 }
 
-// AddConsumer reads the consumer before it creates it, and writes the line of that read's answer
-// itself, of family CONSUMER.INFO and caller refusalReads.AddConsumer, whatever code the server
-// answers; its caller writes the line of its call as CONSUMER.CREATE, as each caller of AddConsumer
-// does. An answer of no such consumer or no such stream goes on to the create, so the caller's
-// line holds the create's answer. Any other code, here 10008, ends the call with no create sent,
-// and its error, in which errors.As still finds the server's *nats.APIError, writes no line again
-// as the caller's: each answer writes one line, of the family of the request it answers. A read
-// that finds the consumer hands the call to nats.go's AddConsumer, which reads the consumer again;
-// AddConsumer writes the line of that second read too, here 10008, and its caller writes none.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAnAddConsumerWritesOneLineForEachAnswerOfItsReadAndItsCreate(t *testing.T) {
 	const unavailable, misdirected = "unavailable", "envoy.test.add_consumer.read"
@@ -161,12 +146,6 @@ func TestAnAddConsumerWritesOneLineForEachAnswerOfItsReadAndItsCreate(t *testing
 	}
 }
 
-// An AddConsumer whose read finds the consumer hands the call to nats.go's AddConsumer, which reads
-// the consumer again and creates it where that read finds no consumer or no stream, and then
-// answers with the create's answer. Here the stream is gone by the second read, so nats.go's read
-// and its create are both answered 10059: the read's answer stays inside nats.go, and the one line
-// is the caller's, of family CONSUMER.CREATE.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAnAddConsumerWhoseSecondReadFindsNoStreamLeavesTheCreateLineToItsCaller(t *testing.T) {
 	const stream, durable, found = "ENVOY_ADD_CONSUMER_GONE", "created", "envoy.test.add_consumer.found"
@@ -194,13 +173,6 @@ func TestAnAddConsumerWhoseSecondReadFindsNoStreamLeavesTheCreateLineToItsCaller
 	}
 }
 
-// An AddConsumer whose read finds the consumer, where nats.go's read finds none, gets the answer of
-// nats.go's create: here the refusal of a consumer of two replicas, which a server outside a
-// cluster cannot place. AddConsumer writes no line of that answer, since its read did not answer
-// it, and the one line is the caller's, of family CONSUMER.CREATE. nats.go puts a consumer's one
-// filter at the end of the create's subject, so a filter that ends in the read's subject ends the
-// create's subject in it too; the create still sends a body, which the read does not.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAnAddConsumerWhoseSecondReadFindsNoConsumerLeavesTheCreatesRefusalToItsCaller(t *testing.T) {
 	const durable, found = "replicated", "envoy.test.add_consumer.found_replicated"
@@ -236,14 +208,8 @@ func TestAnAddConsumerWhoseSecondReadFindsNoConsumerLeavesTheCreatesRefusalToIts
 	}
 }
 
-// An AddConsumer whose read finds the consumer makes the rest of its call on a copy of its
-// JetStream context, built again from the options the bus opened the context with and a trace that
-// tells the create's answer from the read's. On a context the bus holds no such options for, one
-// opened without them or one of nats.go's own, it cannot tell them apart, so the call ends with an
-// error.
-func TestAnAddConsumerOnAContextTheBusCannotCopyEndsWithAnError(t *testing.T) {
-	t.Parallel()
-	const durable = "uncopied"
+func heldConsumerContext(t *testing.T, durable string) (*nats.Conn, nats.JetStreamContext, nats.ConsumerConfig) {
+	t.Helper()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
@@ -259,6 +225,13 @@ func TestAnAddConsumerOnAContextTheBusCannotCopyEndsWithAnError(t *testing.T) {
 		t.Fatalf("create the consumer %s: %v", durable, err)
 	}
 	t.Cleanup(func() { _ = own.DeleteConsumer(Stream, durable) })
+	return conn, own, config
+}
+
+func TestAnAddConsumerOnAContextTheBusCannotCopyEndsWithAnError(t *testing.T) {
+	t.Parallel()
+	const durable = "uncopied"
+	conn, own, config := heldConsumerContext(t, durable)
 
 	for _, row := range []struct {
 		name string
@@ -276,44 +249,53 @@ func TestAnAddConsumerOnAContextTheBusCannotCopyEndsWithAnError(t *testing.T) {
 	}
 }
 
-// A context the bus opens keeps the options it was opened with, so a caller that changes the slice
-// it handed them in afterwards changes nothing AddConsumer's copy of the context sends. Here the
-// change would send that copy's requests under another API prefix, which no server answers.
 func TestAnAddConsumerCopiesItsContextWithTheOptionsItWasOpenedWith(t *testing.T) {
 	t.Parallel()
 	const durable = "reused-options"
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(func() { closeClient(t, client) })
-	conn := client.Connection()
-	own, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("open a JetStream context of nats.go's own: %v", err)
-	}
-	config := nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy}
-	if _, err := own.AddConsumer(Stream, &config); err != nil {
-		t.Fatalf("create the consumer %s: %v", durable, err)
-	}
-	t.Cleanup(func() { _ = own.DeleteConsumer(Stream, durable) })
+	conn, _, config := heldConsumerContext(t, durable)
 
-	opts := []nats.JSOpt{testnats.MaxWait(t)}
-	js, err := JetStreamReadingRefusals(conn, opts...)
+	t.Run("no options", func(t *testing.T) {
+		js, err := JetStreamReadingRefusals(conn)
+		if err != nil {
+			t.Fatalf("open the context: %v", err)
+		}
+		if _, err := js.AddConsumer(Stream, &config, nats.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("AddConsumer of the held %s on a context opened with no options = %v, want the consumer", durable, err)
+		}
+	})
+
+	t.Run("caller changes its options", func(t *testing.T) {
+		opts := []nats.JSOpt{testnats.MaxWait(t)}
+		js, err := JetStreamReadingRefusals(conn, opts...)
+		if err != nil {
+			t.Fatalf("open the context: %v", err)
+		}
+		opts[0] = nats.APIPrefix("elsewhere")
+		if _, err := js.AddConsumer(Stream, &config, nats.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("AddConsumer of the held %s after its caller changed its options slice = %v, want the consumer", durable, err)
+		}
+	})
+}
+
+func TestAnAddConsumerDoesNotOverwriteItsCallersOptionsBackingArray(t *testing.T) {
+	t.Parallel()
+	const durable = "caller-options"
+	conn, _, config := heldConsumerContext(t, durable)
+	wait := time.Duration(testnats.MaxWait(t).(nats.MaxWait))
+	opts := []nats.JSOpt{nats.MaxWait(-1), nats.MaxWait(-1)}
+	js, err := jetStreamOn(conn, wait, opts[:1]...)
 	if err != nil {
 		t.Fatalf("open the context: %v", err)
 	}
+	if got, want := opts[1], nats.MaxWait(-1); got != want {
+		t.Fatalf("opening the context overwrote the caller's spare option with %v, want %v", got, want)
+	}
 	opts[0] = nats.APIPrefix("elsewhere")
-	if _, err := js.AddConsumer(Stream, &config, nats.Context(testwait.Context(t))); err != nil {
+	if _, err := readsRefusals(conn, js).AddConsumer(Stream, &config, nats.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("AddConsumer of the held %s after its caller changed its options slice = %v, want the consumer", durable, err)
 	}
 }
 
-// A subscribe that binds a durable reads the consumer inside nats.go's Subscribe, which returns the
-// read's error, and bind writes that answer's line, of family CONSUMER.INFO and caller bind: 10014
-// for a consumer the stream does not hold, and 10008 for the bind's own read of a consumer that a
-// read just before it found.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 	const durable, misdirected = "bound", "envoy.test.bind.read"
