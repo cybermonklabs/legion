@@ -1,12 +1,14 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -45,6 +47,7 @@ func TestAnUpgradeSettlesEscalatedHoldControllerCopiesAndKeepsOrdinaryNotices(t 
 		`{"kind":"held","phase":"testing","summary":"task default, step 2","reason":"escalated","escalation":"Decide whether the runner may use the artifact store"}`, now.Add(time.Hour))
 	closed := seed("controller_notice", "LEGION-4",
 		`{"kind":"closed-check-failed","reason":"LEGION-4 closed by its checks, and check c-done then recorded a fail: result result-9."}`, now)
+	nearMatch := seed("controller_notice", "LEGION-5", `{"kind":"production-check-held","role":"tester"}`, now.Add(time.Hour))
 
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store: %v", err)
@@ -57,13 +60,20 @@ func TestAnUpgradeSettlesEscalatedHoldControllerCopiesAndKeepsOrdinaryNotices(t 
 		}
 		return ids
 	}
-	if got, want := readRows(), []int64{architect, closed}; !slices.Equal(got, want) {
-		t.Errorf("rows after the upgrade = %v, want %v: the architect's held notice %d and the controller's closed-check-failed %d stay, "+
-			"the controller's escalated-hold copy %d is settled, and nothing new is queued", got, want, architect, closed, marked)
+	if got, want := readRows(), []int64{architect, closed, nearMatch}; !slices.Equal(got, want) {
+		t.Errorf("rows after the upgrade = %v, want %v: only the controller's escalated-hold copy %d should be removed", got, want, marked)
 	}
 
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
-	runner.pool = pool
+	listener := newControllerRoleListener()
+	listener.answer("ses_controller", notify.StateLive)
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	clock := func() time.Time { return now }
+	runner := &outbox{
+		log: quietLogger(), pool: pool, records: record.NewStore(), notices: notify.New(server.URL, ""),
+		project: "legion", dispatchProject: "LEGION", now: clock, coreNow: clock,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+	}
 	registerProjectControllerAs(t, dsn, "legion", "ses_controller")
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Errorf("run the outbox: %v", err)
@@ -84,7 +94,7 @@ func TestAnUpgradeSettlesEscalatedHoldControllerCopiesAndKeepsOrdinaryNotices(t 
 	if !slices.Equal(delivered, []string{"closed-check-failed"}) || len(listener.attemptedTopics()) != 1 {
 		t.Errorf("want only the ordinary late check failure delivered and no other publish attempt; attempted %v", listener.attemptedTopics())
 	}
-	if got := readRows(); !slices.Equal(got, []int64{architect}) {
-		t.Errorf("rows after outbox delivery = %v, want only the original architect notice %d", got, architect)
+	if got, want := readRows(), []int64{architect, nearMatch}; !slices.Equal(got, want) {
+		t.Errorf("rows after outbox delivery = %v, want the original architect and near-match notices %v", got, want)
 	}
 }
