@@ -247,6 +247,18 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(rejected.returncode, 1)
         self.assertTrue(rejected.stdout.startswith('UNKNOWN arm:'), rejected.stdout)
 
+    def test_an_arm_that_dropped_bs_copy_is_graded_and_a_missing_list_is_not(self):
+        # ignore-copy's shape: b runs in the issue copy, so no copy stands beside it.
+        row = placed('kubernetes')
+        row['tasks']['b']['cwd'] = ISSUE
+        row['copies'] = []
+        graded = self.run_judge(row, 'placed', '--reject', 'b-placement', '--reject', 'resources')
+        self.assertEqual((graded.returncode, graded.stdout.strip()), (0, 'PASS arm: rejected b-placement, resources'))
+        row.pop('copies')
+        answer = self.run_judge(row, 'placed', '--reject', 'b-placement', '--reject', 'resources')
+        self.assertEqual(answer.returncode, 1)
+        self.assertTrue(answer.stdout.startswith('UNKNOWN arm: missing or invalid copies'), answer.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

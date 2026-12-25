@@ -24,6 +24,19 @@ def require(record, key, kind=str):
     return value
 
 
+def listed(record, key):
+    """A list of what an arm may legitimately have none of: empty is an answer, missing is not.
+
+    Only copies is read this way. An arm that drops b's copy leaves none beside the issue copy,
+    while pods always holds the issue pod and attaches always holds three windows, so an empty one
+    of those is a read that failed.
+    """
+    value = record.get(key)
+    if type(value) is not list:
+        raise Unknown(f'missing or invalid {key}')
+    return value
+
+
 def instant(record, key):
     try:
         return datetime.fromisoformat(require(record, key).replace('Z', '+00:00'))
@@ -133,7 +146,7 @@ def placed_failures(row):
 
     if not b['alive'] or b['pod'] != issue_pod or b['cwd'] != issue_copy + '.b':
         failures.add('b-placement')
-    copies = set(require(row, 'copies', list))
+    copies = set(listed(row, 'copies'))
     beside = {issue_copy + '.' + key for key in ABSENT}
     if issue_copy + '.b' not in copies or copies - beside - {issue_copy + '.b'}:
         failures.add('resources')
