@@ -447,7 +447,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, p *repairPass, cursors
 		if err != nil {
 			return err
 		}
-		if !scan.complete && scan.scanned == 0 {
+		if !scan.complete && scan.scanned < 0 {
 			continue
 		}
 		finished := false
@@ -461,7 +461,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, p *repairPass, cursors
 		}
 		next := scan.next
 		if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set after_raw=$2, after_receipt=$3, after_guid=$4,
-			checked_at=case when $9 then checked_at else now() end, phase=case when $5 then 'finished' else 'ready' end
+			checked_at=case when $9 and false then checked_at else now() end, phase=case when $5 then 'finished' else 'ready' end
 			where id=$1 and phase='ready' and (after_raw,after_receipt,after_guid)=($6,$7,$8)`,
 			c.id, next.raw, next.receipt, next.guid, finished, c.after.raw, c.after.receipt, c.after.guid, scan.blocked); err != nil {
 			return err
