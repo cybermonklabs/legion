@@ -776,6 +776,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		listener = "KV_envoy_listener"
 		measure  = topology.MeasureStream
 		tasks    = "KV_legion_tasks"
+		once     = "KV_" + topology.RetirementsBucket
 	)
 	rows := []checkRow{
 		{"subjects", updated(measure, func(c *nats.StreamConfig) { c.Subjects = []string{"envoy-measure-other.>"} }), measure, "", "subjects", true},
@@ -783,6 +784,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"storage", remade(measure, func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage }), measure, "", "storage", true},
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
 		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }), measure, "", "discard", true},
+		{"discard new per subject", updated(once, func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }), once, "", "discard_new_per_subject", true},
 		{"max age, a bucket's TTL", updated(listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), listener, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},

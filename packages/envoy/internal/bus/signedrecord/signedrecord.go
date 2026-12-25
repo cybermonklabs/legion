@@ -46,12 +46,13 @@ func (e *UnlistedKeyError) Error() string {
 func (e *UnlistedKeyError) Unwrap() error { return ErrBadSignature }
 
 const (
-	holdRowTag         = "nats-hold-v1"
-	holdRowPausedTag   = "nats-hold-v2"
-	recordTag          = "nats-hold-record-v1"
-	recordDeleteTag    = "nats-hold-record-delete-v1"
-	cutoverTag         = "nats-cutover-v1"
-	recordsManifestTag = "envoy-kv-records-manifest-v1"
+	holdRowTag          = "nats-hold-v1"
+	holdRowPausedTag    = "nats-hold-v2"
+	recordTag           = "nats-hold-record-v1"
+	recordDeleteTag     = "nats-hold-record-delete-v1"
+	cutoverTag          = "nats-cutover-v1"
+	retirementWindowTag = "nats-retirement-window-v1"
+	recordsManifestTag  = "envoy-kv-records-manifest-v1"
 )
 
 // PausedConsumer is one consumer of one stream that a hold resumes: while the hold is held, the
@@ -105,6 +106,12 @@ func RecordDelete(holdID, kind, key string, gen uint64) []string {
 
 func Cutover(family, state, holdID string, holdGen uint64) []string {
 	return []string{cutoverTag, family, state, holdID, strconv.FormatUint(holdGen, 10)}
+}
+
+// RetirementWindow is the signed lines of the retirement window's row. The times the window opened,
+// lapses and closed are not among them: the broker's database sets each after the operator signs.
+func RetirementWindow(gen uint64, state string, signedAt time.Time) []string {
+	return []string{retirementWindowTag, strconv.FormatUint(gen, 10), state, signedAt.UTC().Format(time.RFC3339Nano)}
 }
 
 func RecordsManifest(manifest []byte) []string {

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -203,37 +204,40 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		t.Fatalf("the pod's grant values = %v, want %s=%s", values, secretName, secretValue)
 	}
 
+	signed := func(method, path string, lines func(signedAt time.Time) []string, fields map[string]any) {
+		t.Helper()
+		signedAt := time.Now().UTC().Truncate(time.Microsecond)
+		sig, err := signedrecord.Sign(operatorKey, lines(signedAt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields["signed_at"], fields["sig"] = signedAt.Format(time.RFC3339Nano), sig
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(testwait.Context(t), method, base+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+natsToken(operatorAccount))
+		request.Header.Set("Content-Type", "application/json")
+		response, err := brokerHTTP.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read %s %s: %v", method, path, err)
+		}
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("%s %s = %d %s, want 200", method, path, response.StatusCode, answer)
+		}
+	}
 	t.Log("--- the operator restores the first row, released at gen 1")
-	signedAt := time.Now().UTC().Truncate(time.Microsecond)
-	sig, err := signedrecord.Sign(operatorKey, signedrecord.HoldRow(1, "released", "", signedAt))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(map[string]any{
-		"gen": 1, "phase": "released", "hold_id": "", "reason": "the first row",
-		"signed_at": signedAt.Format(time.RFC3339Nano), "sig": sig,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/nats-hold/restore", bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+natsToken(operatorAccount))
-	request.Header.Set("Content-Type", "application/json")
-	response, err := brokerHTTP.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read POST /v1/nats-hold/restore: %v", err)
-	}
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("POST /v1/nats-hold/restore = %d %s, want 200", response.StatusCode, answer)
-	}
+	signed(http.MethodPost, "/v1/nats-hold/restore", func(at time.Time) []string { return signedrecord.HoldRow(1, "released", "", at) },
+		map[string]any{"gen": 1, "phase": "released", "hold_id": "", "reason": "the first row"})
 
 	t.Log("--- the listener is admitted by the first decision after the row verifies")
 	var lastErr error
@@ -247,5 +251,31 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		return true
 	}) {
 		t.Fatalf("the listener is still refused after the operator's signed released was restored: %v", lastErr)
+	}
+
+	t.Log("--- the operator writes the retirement key from the open window's own connection alone")
+	writes := func(name string) bool {
+		t.Helper()
+		conn, err := nats.Connect(hub, nats.Name(name), nats.UserInfo(natscred.ServiceUser, natsToken(operatorAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
+		if err != nil {
+			t.Fatalf("connect the operator as %q: %v", name, err)
+		}
+		defer conn.Close()
+		if err := conn.Publish("$KV.envoy_retirements.legacy-relay", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		return !errors.Is(conn.LastError(), nats.ErrPermissionViolation)
+	}
+	writer := natscred.RetirementWriterName(1)
+	if writes(writer) {
+		t.Fatal("the operator writes the retirement key with no window open")
+	}
+	signed(http.MethodPut, "/v1/nats-hold/retirement-window", func(at time.Time) []string { return signedrecord.RetirementWindow(1, "open", at) },
+		map[string]any{"expected_gen": 0, "state": "open"})
+	if !writes(writer) || writes("envoy-infra hold") {
+		t.Fatal("in the open window the hub took the key's write from another operator connection, or refused its writer's")
 	}
 }

@@ -52,6 +52,7 @@ go_test(
         "private_projects_test.go",
         "privatehub_test.go",
         "record_store_guard_test.go",
+        "retirement_test.go",
         "room_subjects_test.go",
         "session_fixture_test.go",
         "stream_names_grant_test.go",

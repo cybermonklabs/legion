@@ -111,7 +111,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"maxFileStoreGb a GiB below the topology table's need", func(a *A) {
 			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+1), pulumi.IntRef(tableStoreGiB-1)
 		},
-			"maxFileStoreGb", []string{"maxFileStoreGb 2291 is below the 2291.6 GiB the topology table needs", "set it to at least 2292"}},
+			"maxFileStoreGb", []string{"maxFileStoreGb 2291 is below the 2291.7 GiB the topology table needs", "set it to at least 2292"}},
 		{"maxFileStoreGb at the need above the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, "maxFileStoreGb",
 			[]string{"maxFileStoreGb 2292 must be below diskSizeGb 10"}},
 		{"maxFileStoreGb above diskSizeGb", func(a *A) {
@@ -126,11 +126,11 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		}, "maxFileStoreGb",
 			[]string{"maxFileStoreGb 2292 must be below diskSizeGb 2292"}},
 		{"maxFileStoreGb below the need with streamMaxBytes", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(tableStoreGiB - 1) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 2291 is below the 2291.6 GiB the topology table needs", "leave it unset for 2292"}},
+			[]string{"maxFileStoreGb 2291 is below the 2291.7 GiB the topology table needs", "leave it unset for 2292"}},
 		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(tableStoreGiB) }, "diskSizeGb",
 			[]string{"diskSizeGb 2292 must be above maxFileStoreGb 2292, its default for streamMaxBytes 44023414784"}},
 		{"natsMemory 64Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("64Gi") }, "natsMemory",
-			[]string{`natsMemory "64Gi" is below the 82.03 GiB that streamMaxBytes 44023414784 and the topology table need`, "21170387 messages", "166.42 B each", "320.11 B for each of the 174023207 subjects",
+			[]string{`natsMemory "64Gi" is below the 82.03 GiB that streamMaxBytes 44023414784 and the topology table need`, "21170387 messages", "166.42 B each", "320.11 B for each of the 174023208 subjects",
 				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 83Gi"}},
 		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("83991Mi") }, "natsMemory",
 			[]string{`natsMemory "83991Mi" is below the 82.03 GiB that streamMaxBytes 44023414784 and the topology table need`}},

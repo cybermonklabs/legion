@@ -918,8 +918,9 @@ func routes() []apiRoute {
 		// other move 400 bad_transition. A row signed more than five minutes from the broker's
 		// clock, or more than five minutes before the latest signing time the floor took or the
 		// log's verified entries hold, is 409 clock_skew, judged before the write, storing
-		// nothing. The move commits before it answers, so every decision of the auth service that
-		// starts after the answer reads the new phase.
+		// nothing. A move to prepare that the retirement window holds off is 409 retirement_window,
+		// with the window and Retry-After. The move commits before it answers, so every decision
+		// of the auth service that starts after the answer reads the new phase.
 		{http.MethodPut, "/v1/nats-hold", operatorAuth((*server).moveNATSHold)},
 		// Write the writer hold's row while there is none, the first row or one a database admin
 		// deleted, signed within five minutes of the broker's clock, the floor's latest time and
@@ -974,5 +975,25 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
+		// Open or close the retirement window, from the gen the body names (0 for the first open) to
+		// one above it, signed over the gen it stores (400 bad_signature otherwise) within five
+		// minutes of the database's clock and of the latest window this replica took (409 clock_skew
+		// otherwise). While it is open the auth service lets one connection of the operator, the one
+		// whose CONNECT name names the window's gen, write the key legacy-relay of the bucket
+		// envoy_retirements, until the window lapses two minutes after its open. An open is taken
+		// only while the hold row is released (409 not_released, with the row, otherwise), and once a
+		// hold has moved that row out of released since the last open (409 window_used, with the
+		// window, otherwise). Until a hold's start is free of the window, PUT /v1/nats-hold answers it
+		// 409 retirement_window with Retry-After: while the window is open, and for 11 minutes after
+		// it lapses or after a close to closed, the longest its writer's user can live; a close to
+		// disconnected says that the writer closed its connection first, and frees a hold at once. A
+		// close of a window that is no longer open is answered with that window, and stores nothing.
+		// A gen the window no longer holds is 409 gen_mismatch, with the window, and a window or a
+		// hold row that reads as unknown 409 below_floor.
+		{http.MethodPut, "/v1/nats-hold/retirement-window", operatorAuth((*server).putNATSRetirementWindow)},
+		// Read the retirement window: its gen, its state, when it opened, lapses and closed, and its
+		// signature; 404 no_row before the first open, and 409 below_floor for a verified row this
+		// replica has moved past.
+		{http.MethodGet, "/v1/nats-hold/retirement-window", operatorAuth((*server).readNATSRetirementWindow)},
 	}
 }

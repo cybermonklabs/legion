@@ -668,7 +668,7 @@ hold counts at the limit those terms give (`topology.Store.StatedLimit`: their b
 `ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a lossy recovery's W count at 15,931,738,800 B,
 8 × 21,690 heads × 91,815 B (4,608 B of each the `Nats-Stream-Source` header), while the table
 holds no `KV_envoy_context_records` row. N is then a lower bound, and a hub that holds it has not
-shown that it fits. At today's table N is 2,291.59 GiB.
+shown that it fits. At today's table N is 2,291.66 GiB.
 
 - An explicit `maxFileStoreGb` below N is refused, with or without `streamMaxBytes`; nothing above
   N is refused.
@@ -695,7 +695,7 @@ for a new store, its byte limit ÷ the mean size of the messages its Sizing coun
 (`KV_envoy_ci_evidence`, 15,099,203). A row whose input is owed counts the messages its stated
 terms count where its byte limit is a placeholder below them (`KV_envoy_fanout`, 151,001,859),
 else its byte limit ÷ their mean size, and is named owed. At today's table the stores hold
-174,023,207 subjects, five of the counts owed.
+174,023,208 subjects, five of the counts owed.
 
 - `natsMemory` holds F = (L ÷ the mean message size × 166.42 bytes + the subject counts × 320.11
   bytes + the idle memory + 2,271 MiB) ÷ 0.7, where 2,271 MiB is the most memory measured outside
