@@ -71,10 +71,11 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 	pool := migratedPool(t)
 	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedLiveTree(t, pool)
+	seedMirrorChild(t, pool, bootRoot, "in_progress", "")
 	seedMirrorChild(t, pool, bootGrandchild, "todo", bootChild)
-	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: bootChild, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
+	applyMirrored(t, pool, admission, "child-todo", intake.DispatchIssue{Key: bootChild, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
 		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled, Eligible: new(true)}, admission.engine)
-	apply(t, pool, admission, "grandchild-todo", intake.DispatchIssue{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated",
+	applyMirrored(t, pool, admission, "grandchild-todo", intake.DispatchIssue{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated",
 		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C", Eligible: new(true)}, admission.engine)
 	return issue(t, pool, bootChild), issue(t, pool, bootGrandchild), effects(t, pool)
 }
