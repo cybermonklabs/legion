@@ -109,9 +109,11 @@ type ContextState struct {
 	// CutStreamID, RegistrationOrigin and RegistrationRevision are, with Cut, what the registration
 	// in force's marker names (Write.Source, Write.RegistrationOrigin and Write.RegistrationRevision),
 	// so a rebuild can store that marker again without the registration's record: set while the
-	// context is registered, from the marker its registration owed or from the head that first
-	// showed the registration to this core, and empty otherwise. A head that moves a registered
-	// context's cut owes a marker at the new pair, so Cut stays that marker's sequence.
+	// context is registered, from the marker its registration owed, or from a later head that
+	// carries the registration's identity revision and resolved pair, so they name that marker
+	// exactly; empty where no head gave them so, and once the context is no longer registered. A
+	// head that moves a registered context's cut owes a marker at the new pair, so Cut stays that
+	// marker's sequence.
 	CutStreamID          string
 	RegistrationOrigin   string
 	RegistrationRevision uint64

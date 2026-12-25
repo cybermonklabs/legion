@@ -213,9 +213,11 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   a retirement sequence, a revision, an epoch and a count of authority parts,
  *   FANOUT_LIMITS.context_topics accepted and as many followed topic digests of 64 characters each,
  *   a presence time, an absence clock, a hold position of a stream identity of STREAM_ID_MAX_BYTES
- *   and a sequence with its hold time, and a writer record of the kind `backfill`, two stream
- *   identities of STREAM_ID_MAX_BYTES, three sequences and a settled time. It holds digests, never a
- *   topic's text or the authority's bytes, which an owner reads again from `envoy_context_records`.
+ *   and a sequence with its hold time, an owed end phase of a stream identity of
+ *   STREAM_ID_MAX_BYTES, a sequence and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each
+ *   one JSON writes as two, and a writer record of the kind `backfill`, two stream identities of
+ *   STREAM_ID_MAX_BYTES, three sequences and a settled time. It holds digests, never a topic's text
+ *   or the authority's bytes, which an owner reads again from `envoy_context_records`.
  * - FanoutWake: a session id of ENVOY_NATIVE_SESSION_ID_MAX_BYTES, a stream identity of
  *   STREAM_ID_MAX_BYTES and FANOUT_LIMITS.wake_projects owed wakes, each a project key of
  *   PROJECT_KEY_MAX_BYTES, the kind `followed_topic` and a sequence. It stays within the 4,099 value
@@ -226,7 +228,7 @@ export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 4383;
 export const FANOUT_NONCE_MAX_BYTES = 299;
-export const FANOUT_CONTEXT_STATE_MAX_BYTES = 35338;
+export const FANOUT_CONTEXT_STATE_MAX_BYTES = 36005;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
 
 /**
@@ -834,6 +836,7 @@ export const FANOUT_SHAPES = {
     together: [
       ["cut_stream_id", "registration_origin", "registration_revision"],
       ["hold_stream_id", "hold_seq"],
+      ["rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_id"],
       [
         "writer_kind",
         "writer_stream_id",
@@ -850,7 +853,7 @@ export const FANOUT_SHAPES = {
         fields: ["status", "change", "revision", "epoch", "parts"],
       },
     ],
-    doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the position and identity the registration's marker names, the revision and epoch of the newest head read, the context's absence clock, the hold position of a session hold that this context began, and the range the context's last drain or backfill wrote into its mailbox. A held, unread value, of a context whose head at its hold position the owner could not read, holds its hold position and none of status, change, cut, revision, epoch and parts. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, no follow history and no hold cause, which an owner derives again at each activation.",
+    doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the position and identity the registration's marker names, the revision and epoch of the newest head read, the context's absence clock, the hold position of a session hold that this context began, the end phase of a rebuild that its held session still owes, and the range the context's last drain or backfill wrote into its mailbox. A held, unread value, of a context whose head at its hold position the owner could not read, holds its hold position and none of status, change, cut, revision, epoch and parts. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, no follow history and no hold cause, which an owner derives again at each activation.",
     fields: [
       {
         name: "status",
@@ -878,7 +881,7 @@ export const FANOUT_SHAPES = {
         go: "CutStreamID",
         type: { of: "stream_id" },
         optional: true,
-        doc: "The identity of ENVOY_NOTIFICATIONS that cut is a sequence of, in the partition's chain of recovery records: the identity whose registration stream the resolved pair names, or the registration record's own where the resolver gave no pair. With cut it is the position the registration's marker names: the cut always equals that marker's sequence, since a head that moves the cut of a registered context owes a marker at the new pair. Present, with registration_origin and registration_revision, while the context is registered, and absent otherwise; a held value with no cut holds none of them, and a value written before these fields lacks all three.",
+        doc: "The identity of ENVOY_NOTIFICATIONS that cut is a sequence of, in the partition's chain of recovery records: the identity whose registration stream the resolved pair names, or the registration record's own where the resolver gave no pair. With cut it is the position the registration's marker names: the cut always equals that marker's sequence, since a head that moves the cut of a registered context owes a marker at the new pair. Present, with registration_origin and registration_revision, only while the context is registered and its owner knows that marker exactly: from the marker the registration owed, or from a later head that carries the registration's identity revision and resolved pair. A value written before these fields lacks all three, as does a registered context whose first head an owner read lacked either, and a held value with no cut.",
       },
       {
         name: "registration_origin",
@@ -979,6 +982,27 @@ export const FANOUT_SHAPES = {
         type: { of: "time" },
         optional: true,
         doc: "When the hold this context began started: the earliest start of its causes on this context, kept across restarts and takeovers until the hold position is removed.",
+      },
+      {
+        name: "rebuild_end_stream_id",
+        go: "RebuildEndStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS that rebuild_end_seq is a sequence of.",
+      },
+      {
+        name: "rebuild_end_seq",
+        go: "RebuildEndSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The restore boundary of a rebuild whose end phase this context's held session still owes. Its release writes, in source order, the held copies up to the boundary, the registration marker that cut_stream_id, cut, registration_origin and registration_revision name, which the core does not change while the session is held, the rebuild_complete marker of rebuild_end_recovery_id, then the later copies. Present, with rebuild_end_stream_id and rebuild_end_recovery_id, only while the end phase is owed: the batch that records the stored rebuild_complete removes it, a later restore's rebuild replaces it, and its absence owes nothing.",
+      },
+      {
+        name: "rebuild_end_recovery_id",
+        go: "RebuildEndRecoveryID",
+        type: { of: "text", maxBytes: FANOUT_LIMITS.recovery_id_bytes },
+        optional: true,
+        doc: "The recovery id of the latest restore, which the owed rebuild_complete marker names.",
       },
       {
         name: "writer_kind",
@@ -1298,6 +1322,9 @@ export interface FanoutContextState extends Kept {
   readonly hold_stream_id?: string;
   readonly hold_seq?: number;
   readonly hold_at?: string;
+  readonly rebuild_end_stream_id?: string;
+  readonly rebuild_end_seq?: number;
+  readonly rebuild_end_recovery_id?: string;
   readonly writer_kind?: FanoutWriterKind;
   readonly writer_stream_id?: string;
   readonly writer_start_seq?: number;

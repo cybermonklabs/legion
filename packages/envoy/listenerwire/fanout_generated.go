@@ -169,7 +169,7 @@ const (
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 4383
 	FanoutNonceMaxBytes          = 299
-	FanoutContextStateMaxBytes   = 35338
+	FanoutContextStateMaxBytes   = 36005
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
 )
@@ -527,14 +527,15 @@ type FanoutNonce struct {
 // the retirement in force, the digests of the accepted and followed topics and the number of
 // authority parts), the position and identity the registration's marker names, the revision and
 // epoch of the newest head read, the context's absence clock, the hold position of a session hold
-// that this context began, and the range the context's last drain or backfill wrote into its
-// mailbox. A held, unread value, of a context whose head at its hold position the owner could not
-// read, holds its hold position and none of status, change, cut, revision, epoch and parts. It
-// holds digests and a count, never a topic's text or the authority's bytes, which the reader loads
-// from envoy_context_records, no follow history and no hold cause, which an owner derives again at
-// each activation. Compatibility: a field added later is optional; a reader keeps each field it
-// does not know in Unknown and writes it back unchanged after its own fields when it writes the
-// record again, and refuses a record that lacks a required field.
+// that this context began, the end phase of a rebuild that its held session still owes, and the
+// range the context's last drain or backfill wrote into its mailbox. A held, unread value, of a
+// context whose head at its hold position the owner could not read, holds its hold position and
+// none of status, change, cut, revision, epoch and parts. It holds digests and a count, never a
+// topic's text or the authority's bytes, which the reader loads from envoy_context_records, no
+// follow history and no hold cause, which an owner derives again at each activation. Compatibility:
+// a field added later is optional; a reader keeps each field it does not know in Unknown and writes
+// it back unchanged after its own fields when it writes the record again, and refuses a record that
+// lacks a required field.
 type FanoutContextState struct {
 	// What the head in force says of the context; absent only from a held, unread value.
 	Status FanoutContextStatus `json:"status,omitempty"`
@@ -553,9 +554,11 @@ type FanoutContextState struct {
 	// registration record's own where the resolver gave no pair. With cut it is the position the
 	// registration's marker names: the cut always equals that marker's sequence, since a head that
 	// moves the cut of a registered context owes a marker at the new pair. Present, with
-	// registration_origin and registration_revision, while the context is registered, and absent
-	// otherwise; a held value with no cut holds none of them, and a value written before these fields
-	// lacks all three.
+	// registration_origin and registration_revision, only while the context is registered and its
+	// owner knows that marker exactly: from the marker the registration owed, or from a later head
+	// that carries the registration's identity revision and resolved pair. A value written before
+	// these fields lacks all three, as does a registered context whose first head an owner read lacked
+	// either, and a held value with no cut.
 	CutStreamID string `json:"cut_stream_id,omitempty"`
 	// The origin of the registration in force's identity (listenerwire.CatchupHeadIdentity), which the
 	// registration's marker id derives from.
@@ -601,6 +604,18 @@ type FanoutContextState struct {
 	// When the hold this context began started: the earliest start of its causes on this context, kept
 	// across restarts and takeovers until the hold position is removed.
 	HoldAt time.Time `json:"hold_at,omitzero"`
+	// The identity of ENVOY_NOTIFICATIONS that rebuild_end_seq is a sequence of.
+	RebuildEndStreamID string `json:"rebuild_end_stream_id,omitempty"`
+	// The restore boundary of a rebuild whose end phase this context's held session still owes. Its
+	// release writes, in source order, the held copies up to the boundary, the registration marker
+	// that cut_stream_id, cut, registration_origin and registration_revision name, which the core does
+	// not change while the session is held, the rebuild_complete marker of rebuild_end_recovery_id,
+	// then the later copies. Present, with rebuild_end_stream_id and rebuild_end_recovery_id, only
+	// while the end phase is owed: the batch that records the stored rebuild_complete removes it, a
+	// later restore's rebuild replaces it, and its absence owes nothing.
+	RebuildEndSeq *uint64 `json:"rebuild_end_seq,omitempty"`
+	// The recovery id of the latest restore, which the owed rebuild_complete marker names.
+	RebuildEndRecoveryID string `json:"rebuild_end_recovery_id,omitempty"`
 	// The writer whose range the record names: drain, the session's writes again from its hold
 	// position, or backfill, the registration's copies of the sources before it. Absent, with the rest
 	// of the record, before such a writer stored a write into this context's mailbox, and once a key
@@ -825,7 +840,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "cursor_phase", optional: true},
 		{json: "mailbox_hash", goName: "MailboxHash", kind: fanoutDigest, optional: true},
 	}},
-	"FanoutContextState": {together: [][]string{{"cut_stream_id", "registration_origin", "registration_revision"}, {"hold_stream_id", "hold_seq"}, {"writer_kind", "writer_stream_id", "writer_start_seq", "writer_mailbox_stream_id", "writer_first_seq", "writer_last_seq"}}, requiredUnless: []fanoutRequiredUnless{{held: "hold_seq", lacks: "cut", fields: []string{"status", "change", "revision", "epoch", "parts"}}}, fields: []fanoutField{
+	"FanoutContextState": {together: [][]string{{"cut_stream_id", "registration_origin", "registration_revision"}, {"hold_stream_id", "hold_seq"}, {"rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_id"}, {"writer_kind", "writer_stream_id", "writer_start_seq", "writer_mailbox_stream_id", "writer_first_seq", "writer_last_seq"}}, requiredUnless: []fanoutRequiredUnless{{held: "hold_seq", lacks: "cut", fields: []string{"status", "change", "revision", "epoch", "parts"}}}, fields: []fanoutField{
 		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status", optional: true},
 		{json: "change", goName: "Change", kind: fanoutRandomID, optional: true},
 		{json: "cut", goName: "Cut", kind: fanoutSeq, min: 1, optional: true},
@@ -843,6 +858,9 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "hold_stream_id", goName: "HoldStreamID", kind: fanoutStreamID, optional: true},
 		{json: "hold_seq", goName: "HoldSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "hold_at", goName: "HoldAt", kind: fanoutTime, optional: true},
+		{json: "rebuild_end_stream_id", goName: "RebuildEndStreamID", kind: fanoutStreamID, optional: true},
+		{json: "rebuild_end_seq", goName: "RebuildEndSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "rebuild_end_recovery_id", goName: "RebuildEndRecoveryID", kind: fanoutText, maxBytes: 256, optional: true},
 		{json: "writer_kind", goName: "WriterKind", kind: fanoutEnum, list: "writer_kind", optional: true},
 		{json: "writer_stream_id", goName: "WriterStreamID", kind: fanoutStreamID, optional: true},
 		{json: "writer_start_seq", goName: "WriterStartSeq", kind: fanoutSeq, min: 1, optional: true},

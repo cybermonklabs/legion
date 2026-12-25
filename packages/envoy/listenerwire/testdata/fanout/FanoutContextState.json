@@ -22,6 +22,10 @@
       "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[\"1111111111111111111111111111111111111111111111111111111111111111\"],\"absence_ms\":0,\"hold_stream_id\":\"notifications-identity-1\",\"hold_seq\":51,\"hold_at\":\"2026-12-12T04:00:00.123Z\"}"
     },
     {
+      "name": "a held context that owes its rebuild's end phase: the restore boundary and the latest restore's recovery id",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"cut_stream_id\":\"notifications-identity-1\",\"registration_origin\":\"records-identity-1\",\"registration_revision\":7,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"hold_stream_id\":\"notifications-identity-1\",\"hold_seq\":51,\"hold_at\":\"2026-12-12T04:00:00.123Z\",\"rebuild_end_stream_id\":\"notifications-identity-1\",\"rebuild_end_seq\":100,\"rebuild_end_recovery_id\":\"restore-mailboxes-1\"}"
+    },
+    {
       "name": "a held value whose head the owner has not put in force, with no cut",
       "value": "{\"status\":\"registered\",\"change\":\"fedcba9876543210fedcba9876543210\",\"revision\":8,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"hold_stream_id\":\"notifications-identity-1\",\"hold_seq\":51,\"hold_at\":\"2026-12-12T04:00:00.123Z\"}"
     },
@@ -131,6 +135,10 @@
     {
       "name": "a registration origin that is no stream identity",
       "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"cut_stream_id\":\"notifications-identity-0\",\"registration_origin\":\"records identity\",\"registration_revision\":7,\"revision\":9,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "an owed end phase with its boundary and no recovery id",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"cut_stream_id\":\"notifications-identity-1\",\"registration_origin\":\"records-identity-1\",\"registration_revision\":7,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"hold_stream_id\":\"notifications-identity-1\",\"hold_seq\":51,\"rebuild_end_stream_id\":\"notifications-identity-1\",\"rebuild_end_seq\":100}"
     },
     {
       "name": "no status, change, revision, epoch or parts and no hold position",

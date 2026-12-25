@@ -414,13 +414,16 @@ func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 // parts and an absence clock of JSONSequenceMax, FanoutContextTopicsMax accepted and as many
 // followed topic digests, a presence time with nine fraction digits, a hold position of a stream
 // identity of StreamIDMaxBytes and a sequence of JSONSequenceMax with a hold time of nine fraction
-// digits, and a writer record of the kind backfill, two stream identities of StreamIDMaxBytes,
-// three sequences of JSONSequenceMax and a settled time of nine fraction digits, encodes to exactly
+// digits, an owed end phase of a stream identity of StreamIDMaxBytes, a sequence of JSONSequenceMax
+// and a recovery id of FanoutRecoveryIDMaxBytes bytes each one JSON writes as two, and a writer
+// record of the kind backfill, two stream identities of StreamIDMaxBytes, three sequences of
+// JSONSequenceMax and a settled time of nine fraction digits, encodes to exactly
 // FanoutContextStateMaxBytes, which holds no topic's text. One digest more in either set is
 // refused, and so is a digest that is not 64 lowercase hexadecimal characters. A held value whose
 // head is not in force holds the hold position and no cut, and a hold sequence without its stream
-// identity is refused, as is a registration marker's identity without its revision, a writer
-// record without its last sequence and one of a kind outside its closed list.
+// identity is refused, as is a registration marker's identity without its revision, an owed end
+// phase without its recovery id, a writer record without its last sequence and one of a kind
+// outside its closed list.
 func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	digests := func(n int) []string {
@@ -448,6 +451,9 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 		HoldStreamID:          maximalStreamID,
 		HoldSeq:               &maximalSeq,
 		HoldAt:                maximalTime,
+		RebuildEndStreamID:    maximalStreamID,
+		RebuildEndSeq:         &maximalSeq,
+		RebuildEndRecoveryID:  wideText(listenerwire.FanoutRecoveryIDMaxBytes),
 		WriterKind:            listenerwire.FanoutWriterKindBackfill,
 		WriterStreamID:        maximalStreamID,
 		WriterStartSeq:        &maximalSeq,
@@ -488,6 +494,9 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 	halfWriter := state
 	halfWriter.WriterLastSeq = nil
 	requireFanoutRefused(t, "a context state whose writer record has no last sequence", halfWriter)
+	halfEnd := state
+	halfEnd.RebuildEndRecoveryID = ""
+	requireFanoutRefused(t, "a context state whose owed end phase has no recovery id", halfEnd)
 	otherWriter := state
 	otherWriter.WriterKind = "rebuild"
 	requireFanoutRefused(t, "a context state whose writer is of a kind outside its closed list", otherWriter)

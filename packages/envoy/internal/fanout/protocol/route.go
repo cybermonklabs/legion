@@ -401,6 +401,8 @@ func (p *Partition) markedState(key ContextKey, st, before ContextState, applied
 	case !applied:
 	case before.Status == listenerwire.FanoutContextStatusRegistered && before.Cut == st.Cut && before.CutStreamID != "":
 		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = before.CutStreamID, before.RegistrationOrigin, before.RegistrationRevision
+	case !carriesRegistration(*src.Context):
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = "", "", 0
 	default:
 		m, err := p.registrationMarker(key, src)
 		if err != nil {
@@ -409,6 +411,11 @@ func (p *Partition) markedState(key ContextKey, st, before ContextState, applied
 		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = m.Source.StreamID, m.RegistrationOrigin, m.RegistrationRevision
 	}
 	return st, nil
+}
+
+func carriesRegistration(rec ContextRecord) bool {
+	_, resolved := rec.resolvedPair()
+	return resolved && rec.Head.Registration.Identity.Revision != nil
 }
 
 // storeContext stores key's new state st, applied at src: a context that becomes registered starts
