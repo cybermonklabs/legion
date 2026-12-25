@@ -33,7 +33,7 @@ func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 	}
 }
 
-func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
+func TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -67,10 +67,10 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 			},
 			release: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				reachConsumer(t, pool, admission, "position-1")
-				if holders := slots(t, pool); len(holders) != 0 {
-					t.Fatalf("slots between the two releases = %#v, want none: the catch-up's hold is the one release never bypasses", holders)
+				if holdsSlot(t, pool, "LEGION-9") {
+					t.Fatalf("slots between the two releases = %#v, want none for LEGION-9: the catch-up's hold is the one release never bypasses", slots(t, pool))
 				}
-				assertWaiting(t, pool, []string{"LEGION-9", "LEGION-2"})
+				assertWaiting(t, pool, []string{"LEGION-9"})
 				admission.ReleaseCatchUp("LEGION-9")
 				tick(t, pool, admission, "tick-released")
 			},
@@ -79,18 +79,16 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			heldLine(t, pool)
-			admission := newAdmission(t, 1, nil)
+			admission := newAdmission(t, 2, nil)
 			tc.hold(t, admission)
 
 			tick(t, pool, admission, "tick-held")
-			if holders := slots(t, pool); len(holders) != 0 {
-				t.Fatalf("slots under the hold = %#v, want none: a hold stops the pass, so the child behind the held root takes nothing", holders)
-			}
-			assertWaiting(t, pool, []string{"LEGION-9", "LEGION-2"})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-2", Index: 0, AdmittedAt: fixedNow}})
+			assertWaiting(t, pool, []string{"LEGION-9"})
 
 			tc.release(t, pool, admission)
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, []string{"LEGION-2"})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-2", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
+			assertWaiting(t, pool, nil)
 		})
 	}
 }

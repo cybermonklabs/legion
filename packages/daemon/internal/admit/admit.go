@@ -2003,16 +2003,15 @@ func (a *operation) promoteOn(ctx context.Context, tx pgx.Tx, kind signals.PassK
 	for {
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, slots)
-		stopped, opened, resumed := false, false, false
+		opened, resumed := false, false
 		moves.round()
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
 			if heldKeys(issue.Key) {
 				moves.pass(candidate, place, record.PassedHeldKey)
-				waits.stop(line[at:])
-				stopped = true
-				break
+				waits.stop(line[at : at+1])
+				continue
 			}
 			on := blockers.LineWaitsOn(rows, candidate)
 			waits.reach(issue.Key, on)
@@ -2152,7 +2151,7 @@ func (a *operation) promoteOn(ctx context.Context, tx pgx.Tx, kind signals.PassK
 			}
 			admitted++
 		}
-		if stopped || (!opened && !resumed) {
+		if !opened && !resumed {
 			break
 		}
 		if err := refreshLine(); err != nil {

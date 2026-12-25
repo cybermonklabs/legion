@@ -1188,7 +1188,7 @@ func (d *holdReleaseDispatch) consumeUpdate(t *testing.T, message record.IntakeM
 
 const slotTakenMessage = "admission: slot taken"
 
-func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing.T) {
+func TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	const target = 1000
@@ -1196,7 +1196,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	feed := openHoldReleaseDispatch(t, pool, log)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	admission := admit.New(records, engine, 2, "CAPTURE", log)
 	handlers := []intake.Handler{blockers.NewMirror(records, "CAPTURE"), engine, admission}
 	held := dispatch.IssueSummary{Key: "CAPTURE-1", ResolvedRepo: liveRepo, Title: "held", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2}
 	next := dispatch.IssueSummary{Key: "CAPTURE-2", ResolvedRepo: liveRepo, Title: "next", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1}
@@ -1209,11 +1209,11 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	feed.consumeUpdate(t, feed.publishUpdate(t, held), target, handlers)
 	drainFixtureRank(t, pool, admission, feed.client, handlers...)
 
-	if !admission.Held() {
-		t.Fatal("Held() = false after the boot read of a record behind Dispatch, want it held")
+	if !admission.HoldsIssue(held.Key) || admission.HoldsIssue(next.Key) {
+		t.Fatalf("holds after boot = %t/%t, want only %s held", admission.HoldsIssue(held.Key), admission.HoldsIssue(next.Key), held.Key)
 	}
-	if slotted := tickSlotted(t, pool); len(slotted) > 0 {
-		t.Fatalf("slots after the boot pass = %v, want none: the held root keeps its place and nothing behind it takes the slot", slotted)
+	if slotted := slotHolders(t, pool); !slices.Equal(slotted, []string{next.Key}) {
+		t.Fatalf("slots after boot = %v, want only %s while %s is held", slotted, next.Key, held.Key)
 	}
 
 	w := &workflowRuntime{
@@ -1235,8 +1235,8 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	if admission.HoldsIssue(held.Key) {
 		t.Fatalf("%s still held after the quiet poll confirmed its revision and gave it the slot", held.Key)
 	}
-	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != held.Key {
-		t.Fatalf("slots after the release = %q, want %s alone: the lower-ranked root still waits", slotted, held.Key)
+	if slotted := slotHolders(t, pool); !slices.Equal(slotted, []string{held.Key, next.Key}) {
+		t.Fatalf("slots after the release = %v, want both %s and %s", slotted, held.Key, next.Key)
 	}
 }
 
