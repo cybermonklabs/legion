@@ -130,6 +130,7 @@ type Admission struct {
 	holds         bool
 	scope         []string
 	scoped        bool
+	keyPrincipal  string
 	keyThumbprint string
 	proofHash     string
 	notOpen       bool
@@ -139,26 +140,47 @@ type Admission struct {
 
 func (a Admission) Revision() uint64 { return a.revision }
 
+func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
+
+func (a Admission) HeldKey() string { return a.keyThumbprint }
+
 func (a Admission) Holds(projects []string, keyThumbprint string) bool {
 	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
 }
 
-func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (key, retainedHash string, issueProof bool) {
+const (
+	RekeyByMove       = "move"
+	RekeyByProof      = "proof"
+	RekeyBySamePerson = "same_person"
+)
+
+func (a Admission) RegistrationKey(presented, proof string, samePerson bool) (key, retainedHash string, issueProof bool, rekey string) {
 	if a.notOpen || presented == "" {
-		return a.keyThumbprint, a.proofHash, false
+		return a.keyThumbprint, a.proofHash, false, ""
 	}
-	if a.keyThumbprint == "" || a.keyThumbprint == presented || a.moving || (verifiedPod && a.holds) {
-		return presented, "", true
+	switch {
+	case a.keyThumbprint == "" || a.keyThumbprint == presented:
+		return presented, "", true, ""
+	case a.moving:
+		rekey = RekeyByMove
+	case a.provenBy(proof):
+		rekey = RekeyByProof
+	case samePerson:
+		rekey = RekeyBySamePerson
+	default:
+		return a.keyThumbprint, a.proofHash, false, ""
 	}
-	if proof != "" && a.proofHash != "" {
-		hash := sha256.Sum256([]byte(proof))
-		var encoded [sha256.Size * 2]byte
-		hex.Encode(encoded[:], hash[:])
-		if subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1 {
-			return presented, "", true
-		}
+	return presented, "", true, rekey
+}
+
+func (a Admission) provenBy(proof string) bool {
+	if proof == "" || a.proofHash == "" {
+		return false
 	}
-	return a.keyThumbprint, a.proofHash, false
+	hash := sha256.Sum256([]byte(proof))
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], hash[:])
+	return subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1
 }
 
 // Moving distinguishes a fenced handoff from an ordinary registration that may proceed without
@@ -190,6 +212,14 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
+func (s *KnownSessions) LeaderHoldsProof(ctx context.Context, sessionID, proofHash string) bool {
+	if s == nil || proofHash == "" {
+		return false
+	}
+	record, found, err := s.Read(ctx, sessionID)
+	return err == nil && found && record.ProofHash == proofHash
+}
+
 // A move can clear only the exact prior principal and key, then only its attested destination
 // can finish the pending write. A completed move uses ordinary same-principal admission.
 func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error, moves ...RegistrationMove) (Admission, error) {
@@ -212,9 +242,10 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	held := leaderRegistration(stored)
+	holder := held.keyHolder()
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
-		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+		keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 	}
 	pending, err := registrationMoveCandidate(&held, sessionID, principal, moves)
 	if err != nil {
@@ -227,7 +258,9 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		admission.moving = true
 		return admission, nil
 	}
-	if !held.PrincipalRecorded || held.Principal == principal {
+	keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
+	othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
+	if !keyedUnrecorded && !othersKey && (!held.PrincipalRecorded || held.Principal == principal) {
 		admission.holds = held.PrincipalRecorded
 		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
 		return admission, nil
@@ -237,6 +270,11 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		if err := beforeClear(admission); err != nil {
 			return Admission{}, err
 		}
+	}
+	if keyedUnrecorded || held.Principal == principal {
+		admission.holds = held.PrincipalRecorded
+		admission.scope, admission.scoped, admission.clearTried = held.scopeProjects(), held.ScopeRecorded(), true
+		return admission, nil
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent, pending)
 	if err != nil {
@@ -294,6 +332,10 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 		return 0, fmt.Errorf("decode the record: %w", err)
 	}
 	record.SessionID = sessionID
+	record.keepUnknownHolder(stored.Value)
+	if record.KeyThumbprint != "" {
+		record.KeyPrincipal, record.KeyPrincipalThumbprint = record.keyHolder(), record.KeyThumbprint
+	}
 	record.Principal, record.PrincipalRecorded = "", false
 	record.PendingMove = pending
 	buf, err := store.EncodeKeeping(record, unknown)
@@ -353,5 +395,6 @@ func leaderRegistration(stored bus.LeaderEntry) KnownSession {
 	}
 	registration := KnownSession{SessionID: record.SessionID}
 	registration.keepRegistration(record)
+	registration.keepUnknownHolder(stored.Value)
 	return registration
 }
