@@ -7,7 +7,7 @@ import {
   workTimeParts,
 } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import type { ReadModel } from "../../model";
+import { type ReadModel, surfacePreparation } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
 import { belongingPeriods, hasSessionSpans } from "../../model/session-spans";
 import {
@@ -24,6 +24,7 @@ import {
   type SelectionRead,
 } from "../../selection";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
+import { issueRanksSql, timelineSurface } from "./storage";
 import { preparedTargets, type TargetKind, targetWork } from "./target-work";
 
 /** The rule that every Timeline count, density and work sum follows, for a person to read. */
@@ -369,10 +370,16 @@ export class TimelineRead {
       Number.MIN_SAFE_INTEGER,
       "",
     ];
+    // The stored ranks are the Timeline step's: if its write was not kept in this generation, they
+    // can lack new issues, so the ranks come from the current core tables instead.
+    const ranks =
+      surfacePreparation(this.db, timelineSurface)?.generation === this.receipt.generation
+        ? "issue_ranks"
+        : `(${issueRanksSql})`;
     return this.all<Issue>(
       `WITH ${this.scoped}
       SELECT issue_key AS key, title, status, activity_rank AS activityRank, session_rank AS sessionRank
-      FROM scoped JOIN issue_ranks USING (issue_key)
+      FROM scoped JOIN ${ranks} USING (issue_key)
       WHERE (activity_rank, session_rank, issue_key) > ($activity, $sessions, $key)
       ORDER BY activity_rank, session_rank, issue_key LIMIT $limit`,
       { activity, sessions, key, limit }

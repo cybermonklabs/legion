@@ -83,22 +83,29 @@ export const migrations: readonly Migration[] = [
   },
 ];
 
+/** The Timeline step's surface name. Its tables are current when its last kept write is in the
+ * receipt's generation; otherwise a read computes from the current core tables. */
+export const timelineSurface = "timeline";
+
+/** Each issue's rank by activity, then by sessions, from the generation's core tables. */
+export const issueRanksSql = `WITH events AS (
+    SELECT host, session_id, sum(count) AS total FROM activity GROUP BY host, session_id
+  ), scored AS (
+    SELECT issue_key, -sum(coalesce(total, 0)) AS activity_rank, -count(*) AS session_rank
+    FROM memberships LEFT JOIN events USING (host, session_id) GROUP BY issue_key
+  )
+  SELECT issue_key, coalesce(activity_rank, 0) AS activity_rank,
+    coalesce(session_rank, 0) AS session_rank
+  FROM issues LEFT JOIN scored USING (issue_key)`;
+
 export function refresh(): readonly RefreshStep[] {
   return [
     {
-      surface: "timeline",
+      surface: timelineSurface,
       async prepare({ from, to }) {
         return (db, generation) => {
           db.run("DELETE FROM issue_ranks");
-          db.run(`INSERT INTO issue_ranks
-            WITH events AS (
-              SELECT host, session_id, sum(count) AS total FROM activity GROUP BY host, session_id
-            ), scored AS (
-              SELECT issue_key, -sum(coalesce(total, 0)) AS activity_rank, -count(*) AS session_rank
-              FROM memberships LEFT JOIN events USING (host, session_id) GROUP BY issue_key
-            )
-            SELECT issue_key, coalesce(activity_rank, 0), coalesce(session_rank, 0)
-            FROM issues LEFT JOIN scored USING (issue_key)`);
+          db.run(`INSERT INTO issue_ranks ${issueRanksSql}`);
           publishTargetWork(db, generation);
           publishIssueDensity(db, generation, from, to);
           return undefined;
