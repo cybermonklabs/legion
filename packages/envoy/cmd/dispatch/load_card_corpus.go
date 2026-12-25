@@ -175,6 +175,10 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 }
 
 func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, first int) error {
+	plans, err := dispatchversions.FindTaskRunPlanHistories(ctx, tx, artifactID, true)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `
 		update public.artifact_version_forms f set task_run_starts = null
 		from artifact_versions v
@@ -183,11 +187,25 @@ func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, 
 		return err
 	}
 	var after dispatchversions.TaskRunStartsCursor
-	keepUnreadableVersion := func(dispatchversions.TaskRunStartsCursor, error) {}
 	for {
-		next, _, err := dispatchversions.FillTaskRunStartsBatch(ctx, tx, after, artifactID, nil, keepUnreadableVersion)
+		var unreadablePrefix []int
+		deferUnreadable := func(version dispatchversions.TaskRunStartsCursor, _ error) {
+			if version.Number < first {
+				unreadablePrefix = append(unreadablePrefix, version.Number)
+			}
+		}
+		next, _, err := dispatchversions.FillTaskRunStartsBatch(ctx, tx, after, artifactID, plans, deferUnreadable)
 		if err != nil || next.ArtifactID == "" {
 			return err
+		}
+		if len(unreadablePrefix) != 0 {
+			if _, err := tx.Exec(ctx, `
+				update public.artifact_version_forms f set task_run_starts = null
+				from artifact_versions v
+				where v.artifact_id = $1 and v.number = any($2::integer[]) and f.version_id = v.id and f.task_run_starts is not null`,
+				artifactID, unreadablePrefix); err != nil {
+				return err
+			}
 		}
 		after = next
 	}

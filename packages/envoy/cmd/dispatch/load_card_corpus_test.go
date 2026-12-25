@@ -213,6 +213,94 @@ func TestIncrementalCorpusLoadContinuesTheReadableRunAfterAnUnreadableVersion(t 
 	}
 }
 
+func TestLoadedPlanLeavesUnreadableMarkerlessVersionForStartup(t *testing.T) {
+	t.Parallel()
+	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	const malformed = ":::unknown\nHistorical content.\n:::\n"
+	for _, fixture := range []struct {
+		name       string
+		initial    []string
+		additional []string
+		want       string
+	}{
+		{
+			name:    "one import with a malformed middle version",
+			initial: []string{task, malformed, task},
+			want:    `{"1": {"review": 1}, "2": null, "3": {"review": 3}}`,
+		},
+		{
+			name:       "a later import turns a taskless history into a plan",
+			initial:    []string{"A draft.\n", malformed},
+			additional: []string{task},
+			want:       `{"1": {}, "2": null, "3": {"review": 3}}`,
+		},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			db := storetest.Open(t)
+			ctx := testwait.Context(t)
+			created := time.Now().UTC().Format(time.RFC3339Nano)
+			load := func(plan []any, start int, texts []string) {
+				t.Helper()
+				for index, text := range texts {
+					plan = append(plan, map[string]loadPlanVersion{
+						"version": {ArtifactID: document, Number: start + index, Markdown: text, CreatedAt: created},
+					})
+				}
+				steps, err := readLoadPlan(writeLoadPlan(t, plan))
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn, err := db.Pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(conn.Release)
+				tx, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+				if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != len(texts) {
+					t.Fatalf("loaded %d versions, want %d: %v", loaded, len(texts), err)
+				}
+			}
+			load(loadPlanDocument("CARD", document), 1, fixture.initial)
+			if len(fixture.additional) != 0 {
+				if got := migrateRead[string](t, db, `
+					select f.task_run_starts::text
+					from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+					where v.artifact_id = $1 and v.number = 2`, document); got != `{}` {
+					t.Fatalf("version 2 in the taskless history has map %s, want {}", got)
+				}
+				load(nil, len(fixture.initial)+1, fixture.additional)
+			}
+
+			got := migrateRead[string](t, db, `
+				select jsonb_object_agg(v.number, f.task_run_starts)::text
+				from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+				where v.artifact_id = $1`, document)
+			if got != fixture.want {
+				t.Errorf("loaded task run starts %s, want %s", got, fixture.want)
+			}
+
+			env := stepEnvironment(t, db)
+			delete(env, "DISPATCH_MIGRATE_STEP")
+			p := stepProcess(t, db, env)
+			waitReadyz(t, p)
+			var reported []string
+			for _, line := range strings.Split(p.Output.String(), "\n") {
+				if strings.Contains(line, "ERROR") && strings.Contains(line, "artifact="+document) {
+					reported = append(reported, line)
+				}
+			}
+			if len(reported) != 1 || !strings.Contains(reported[0], "version=2") {
+				t.Errorf("startup should report unreadable version 2 once, got %q", reported)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
 func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))

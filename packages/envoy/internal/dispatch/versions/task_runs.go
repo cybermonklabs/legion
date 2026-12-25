@@ -184,12 +184,15 @@ type taskRunStartsRow struct {
 	readErr             error
 }
 
-func FindTaskRunPlanHistories(ctx context.Context, tx pgx.Tx, tolerateUnreadable bool) ([]string, error) {
+func FindTaskRunPlanHistories(ctx context.Context, tx pgx.Tx, artifactID string, tolerateUnreadable bool) ([]string, error) {
 	plans := []string{}
-	after := TaskRunStartsCursor{ArtifactID: "00000000-0000-0000-0000-000000000000"}
+	after := TaskRunStartsCursor{ArtifactID: artifactID}
+	if after.ArtifactID == "" {
+		after.ArtifactID = "00000000-0000-0000-0000-000000000000"
+	}
 	for {
 		rows, err := readTaskRunStartsBatch(ctx, tx, tolerateUnreadable, func(q pgx.Tx, textSQL string) ([]taskRunStartsRow, error) {
-			return selectTaskRunPlanPage(ctx, q, after, textSQL)
+			return selectTaskRunPlanPage(ctx, q, after, artifactID, textSQL)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("find plan task histories after version %d of document %s: %w", after.Number, after.ArtifactID, err)
@@ -205,16 +208,25 @@ func FindTaskRunPlanHistories(ctx context.Context, tx pgx.Tx, tolerateUnreadable
 			found, err := HasStoredPlanTask(*row.markdown)
 			if found || err != nil {
 				plans = append(plans, after.ArtifactID)
+				if artifactID != "" {
+					return plans, nil
+				}
 			}
 		}
 	}
 }
 
-func selectTaskRunPlanPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, textSQL string) ([]taskRunStartsRow, error) {
-	rows, err := tx.Query(ctx, `
+func selectTaskRunPlanPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID, textSQL string) ([]taskRunStartsRow, error) {
+	args := []any{after.ArtifactID, after.Number, ":::" + PlanTaskBlockType}
+	page := `
 		with page as materialized (
 			select id, artifact_id, number, markdown
-			from artifact_versions where (artifact_id, number) > ($1::uuid, $2)
+			from artifact_versions where (artifact_id, number) > ($1::uuid, $2)`
+	if artifactID != "" {
+		page += ` and artifact_id = $4::uuid`
+		args = append(args, artifactID)
+	}
+	rows, err := tx.Query(ctx, page+`
 			order by artifact_id, number limit 512
 		), bodies as materialized (
 			select v.artifact_id, v.number,
@@ -225,7 +237,7 @@ func selectTaskRunPlanPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCu
 			left join public.artifact_version_forms f on f.version_id = v.id
 		)
 		select artifact_id::text, number, case when strpos(markdown, $3) > 0 then markdown end, compressed
-		from bodies order by bodies.artifact_id, number`, after.ArtifactID, after.Number, ":::"+PlanTaskBlockType)
+		from bodies order by bodies.artifact_id, number`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -262,11 +274,7 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 		_, plan := slices.BinarySearch(pagePlans, next.ArtifactID)
 		if row.readErr == nil && row.markdown != nil && (plan || *row.markdown != "") {
 			source := Stored{Number: next.Number, Text: *row.markdown, SchemaVersion: row.schemaVersion}
-			if plans == nil {
-				ids, row.readErr = storedTaskIDs(source)
-			} else {
-				ids, row.readErr = fillTaskIDs(source, plan)
-			}
+			ids, row.readErr = fillTaskIDs(source, plan)
 		}
 		if row.readErr != nil {
 			if deferUnreadable == nil {
