@@ -34,7 +34,7 @@ type worktreeBroker struct {
 	primary workspace.Workspace
 	dir     string
 	vws     *vwsclient.Client
-	clean   func(context.Context, string) (bool, error)
+	clean   func(context.Context, workspace.GitWorktreeRecord) (bool, error)
 }
 
 func serveWorktreeBroker(ctx context.Context, cfg Config, guard *pidGuard, logf func(string, ...any)) func() {
@@ -48,8 +48,8 @@ func serveWorktreeBroker(ctx context.Context, cfg Config, guard *pidGuard, logf 
 	}
 	broker := &worktreeBroker{
 		primary: primary, dir: filepath.Join(primary.Clone, ".git"), vws: vwsclient.New(vwsclient.RunDir),
-		clean: func(ctx context.Context, dir string) (bool, error) {
-			return gitWorktreeCleanInNamespace(ctx, guard, cfg, dir)
+		clean: func(ctx context.Context, row workspace.GitWorktreeRecord) (bool, error) {
+			return gitWorktreeCleanInNamespace(ctx, guard, cfg, row)
 		},
 	}
 	if err := broker.restore(ctx, logf); err != nil {
@@ -164,28 +164,36 @@ func (b *worktreeBroker) mountPath(id string) string {
 }
 
 func (b *worktreeBroker) checkCapacity(ctx context.Context, rows []workspace.GitWorktreeRecord) error {
-	active := make(map[string]bool)
-	for _, row := range rows {
-		active[row.Mount] = true
-	}
-	status, err := b.vws.Status(ctx)
+	active, err := b.live(ctx)
 	if err != nil {
 		return err
 	}
-	if status.GetState() != vwsv1.StatusResult_READY {
-		return fmt.Errorf("vwsd is %s: %s", status.GetState(), status.GetReason())
-	}
-	prefix := b.mountPath("")
-	for _, mount := range status.GetMounts() {
-		path := mount.GetWorkspacePath()
-		if id, ok := strings.CutPrefix(path, prefix); ok && hexOf(id, 32) {
-			active[path] = true
-		}
+	for _, row := range rows {
+		active[row.Mount] = row.Commit
 	}
 	if len(active) >= maxVirtualGitWorktrees {
 		return fmt.Errorf("%w (%d secondary mounts)", workspace.ErrGitWorktreeCapacity, maxVirtualGitWorktrees)
 	}
 	return nil
+}
+
+func (b *worktreeBroker) live(ctx context.Context) (map[string]string, error) {
+	status, err := b.vws.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if status.GetState() != vwsv1.StatusResult_READY {
+		return nil, fmt.Errorf("vwsd is %s: %s", status.GetState(), status.GetReason())
+	}
+	active := make(map[string]string)
+	prefix := b.mountPath("")
+	for _, mount := range status.GetMounts() {
+		path := mount.GetWorkspacePath()
+		if id, ok := strings.CutPrefix(path, prefix); ok && hexOf(id, 32) {
+			active[path] = hex.EncodeToString(mount.GetCommitId())
+		}
+	}
+	return active, nil
 }
 
 func (b *worktreeBroker) add(ctx context.Context, rows []workspace.GitWorktreeRecord, req workspace.GitWorktreeRequest) (workspace.GitWorktreeRecord, error) {
@@ -215,7 +223,14 @@ func (b *worktreeBroker) remove(ctx context.Context, rows []workspace.GitWorktre
 		return fmt.Errorf("unknown virtual worktree %q", id)
 	}
 	row := rows[index]
-	clean, err := b.clean(ctx, row.Mount)
+	active, err := b.live(ctx)
+	if err != nil {
+		return err
+	}
+	if active[row.Mount] != row.Commit {
+		return fmt.Errorf("the virtual worktree %q has no matching live mount", row.Alias)
+	}
+	clean, err := b.clean(ctx, row)
 	if err != nil {
 		return fmt.Errorf("check %s before unmounting: %w", row.Alias, err)
 	}
@@ -245,22 +260,23 @@ func (b *worktreeBroker) restore(ctx context.Context, logf func(string, ...any))
 	}
 	ctx, cancel := context.WithTimeout(ctx, worktreeOperationTimeout)
 	defer cancel()
-	status, err := b.vws.Status(ctx)
+	mounted, err := b.live(ctx)
 	if err != nil {
 		return err
-	}
-	mounted := make(map[string]string)
-	for _, row := range status.GetMounts() {
-		mounted[row.GetWorkspacePath()] = hex.EncodeToString(row.GetCommitId())
 	}
 	for _, row := range rows {
 		switch held := mounted[row.Mount]; held {
 		case row.Commit:
 		case "":
+			if len(mounted) >= maxVirtualGitWorktrees {
+				logf("launcher: virtual Git worktree %s for %s has no free mount slot", row.Mount, row.Alias)
+				continue
+			}
 			if err := b.mount(ctx, row); err != nil {
 				logf("launcher: virtual Git worktree %s for %s could not be restored: %v", row.Mount, row.Alias, err)
 				continue
 			}
+			mounted[row.Mount] = row.Commit
 		default:
 			logf("launcher: virtual Git worktree %s for %s holds %s, expected %s", row.Mount, row.Alias, held, row.Commit)
 			continue

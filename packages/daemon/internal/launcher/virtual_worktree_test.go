@@ -42,7 +42,7 @@ func TestAuxiliaryWorktreeBrokerBoundsRequests(t *testing.T) {
 	dirty := true
 	broker := worktreeBroker{
 		primary: primary, dir: root, vws: vwsclient.New(server.Run),
-		clean: func(context.Context, string) (bool, error) { return !dirty, nil },
+		clean: func(context.Context, workspace.GitWorktreeRecord) (bool, error) { return !dirty, nil },
 	}
 	post := func(body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -98,15 +98,15 @@ func TestAuxiliaryWorktreeBrokerBoundsRequests(t *testing.T) {
 	assertCap()
 	remove := `{"operation":"remove","id":"` + first.ID + `"}`
 	observed := len(server.Requests())
-	if w := post(remove); w.Code < 400 || len(server.Requests()) != observed {
-		t.Fatalf("dirty remove returned %d and contacted vwsd", w.Code)
+	if w := post(remove); w.Code < 400 || len(server.Requests()) != observed+1 || server.Requests()[observed].GetStatus() == nil {
+		t.Fatalf("dirty remove returned %d, want only a vwsd status read", w.Code)
 	}
 	dirty = false
 	if w := post(remove); w.Code != http.StatusOK {
 		t.Fatalf("clean remove returned %d: %s", w.Code, w.Body)
 	}
 	reqs := server.Requests()
-	if len(reqs) != observed+1 || reqs[len(reqs)-1].GetUnmount().GetWorkspacePath() != first.Mount {
+	if len(reqs) != observed+3 || reqs[len(reqs)-1].GetUnmount().GetWorkspacePath() != first.Mount {
 		t.Fatalf("clean release did not unmount exactly %q: %v", first.Mount, reqs)
 	}
 }

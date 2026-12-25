@@ -62,7 +62,11 @@ func runVirtualWorktree(ctx context.Context, args, env []string, sub int, stdout
 	if err != nil {
 		return fail(err)
 	}
-	run := workspace.NewRunnerIn(procgroup.NoReaper, env, workspace.CommandTimeout, map[string]string{"git": workerSystemGit})
+	jj, err := exec.LookPath("jj")
+	if err != nil {
+		return fail(fmt.Errorf("find Jujutsu for the virtual worktree: %w", err))
+	}
+	run := workspace.NewRunnerIn(procgroup.NoReaper, env, workspace.CommandTimeout, map[string]string{"git": workerSystemGit, "jj": jj})
 	switch operation {
 	case "add":
 		alias, err := worktreeAlias(cwd, operands[pathAt])

@@ -201,8 +201,9 @@ func newGitWorktreeStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 	cover := launcher.RoleCoverFlags(cmd.Flags())
 	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	dir := cmd.Flags().String("workspace", "", "the mounted virtual Git worktree to check")
+	base := cmd.Flags().String("base", "", "the lower commit vwsd reports for this worktree")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
-		if err := launcher.GitWorktreeStatus(ctx, cover(), *microVM, *dir, stdout); err != nil {
+		if err := launcher.GitWorktreeStatus(ctx, cover(), *microVM, *dir, *base, stdout); err != nil {
 			redact.PrintRefusal(stderr, launcher.GitWorktreeCleanSubcommand, err)
 			return 1
 		}
