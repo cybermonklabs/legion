@@ -6,10 +6,18 @@ body: |-
   unstored updates, which did not list parked bytes, so it answered without text the room already
   held and had sent to its browsers.
 
-  A first unconditional document operation can take the room's current state if a browser commits
-  before the operation reads anything. It no longer decodes the stored history for that race.
-  Conditional writes, joined reads, and later operations keep their original read point,
-  including after an operation that changed nothing.
+  A first document operation can take the room's current state if a browser commits before the
+  operation reads anything, and it no longer decodes the stored history for that race. An agent
+  edit with a content precondition now takes that state too, inside the hold in which it judges
+  its precondition and makes its change, so a browser's commit that arrives meanwhile waits for
+  the edit and is not in its version, and the precondition is judged on the state the edit first
+  reads after the document's lock, as before. A whole-text write with a content precondition (an
+  upload), joined reads and later operations keep their original read point, including after an
+  operation that changed nothing.
+
+  Stored-text validation of empty paragraphs now uses the whole-document judgment when no block
+  produces a parsed node. This preserves the parser's synthesized empty paragraph and its
+  end-of-document refusal instead of accepting a document the whole judgment refuses.
 time: 2026-12-23T10:40:00Z
 custom:
   Issue: pr8985

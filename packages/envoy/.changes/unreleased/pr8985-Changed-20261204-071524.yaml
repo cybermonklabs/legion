@@ -31,7 +31,11 @@ body: |-
   `envoy-dispatch agent-edit-share` reads request-log lines on stdin and the stored document
   histories, and reports the share of a window's agent edits whose document held verbatim text
   that does not read back at its place, with a verdict; it writes no data and prints no document
-  text, id, path or caller. `--print-filter` prints the log filter of the window, and `--tally`
+  text, id, path or caller. An agent edit is an edit line answered 200; lines answered a server
+  error or 499 are counted apart by status, and a request whose document's current tree is unknown
+  counts as flagged in the share by current trees. It holds a database connection only across
+  reads that follow one another and closes it before it computes, so the read login's idle limit
+  does not end its run. `--print-filter` prints the log filter of the window, and `--tally`
   counts the paths and whole-render causes of the `dispatch: agent edit` lines without a database.
 time: 2026-12-04T07:15:24Z
 custom:
