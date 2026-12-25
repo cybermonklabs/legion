@@ -803,6 +803,15 @@ func writeProjectScope(request oauth2.Requester, written *oauthwire.Claims, clai
 		request.GrantScope(oauthwire.ScopeResults)
 	case exchange.ProjectScopePublic:
 		word = oauthwire.ProjectScopePublic
+	case exchange.ProjectScopeDeploys:
+		if read {
+			return oauth2.ErrInvalidScope.WithHintf("A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", oauthwire.ScopeDeploys, oauthwire.ScopeRead)
+		}
+		if len(claims.Projects) > 0 {
+			return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %s with the projects %s for %s, and a deploy token names no project", claims.Scope, oauthwire.JoinProjects(claims.Projects), claims.Principal)
+		}
+		word = oauthwire.ProjectScopeDeploys
+		request.GrantScope(oauthwire.ScopeDeploys)
 	default:
 		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) for %s, which this broker writes no word for", int(claims.Scope), claims.Scope, claims.Principal)
 	}
