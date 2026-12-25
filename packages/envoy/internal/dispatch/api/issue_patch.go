@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -23,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -108,6 +108,7 @@ type issueWriteCall struct {
 	key            string
 	fields         updateIssueInput
 	gates          []issueDesignGate
+	closeRead      *closeCheckRead
 	outliving      context.Context
 	adviceRoute    string
 	comment        *issueComment
@@ -191,7 +192,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
+		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
@@ -269,7 +270,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
-			link.Kind = pmdoc.LineFeeds(link.Kind)
+			link.Kind = lineending.ToLF(link.Kind)
 		}
 	}
 
@@ -305,7 +306,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
 			return issueWriteResult{}, err
 		}
-		s.settleIssueBeforeClose(call.outliving, key)
+		if call.closeRead == nil {
+			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			read, err := s.readCloseChecks(ctx, key, edit)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			call.closeRead = read
+			if read != nil && read.refusal == nil {
+				s.settleIssueBeforeClose(call.outliving, key)
+			}
+		}
 	}
 	pool, err := s.readyPool()
 	if err != nil {
@@ -492,6 +506,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if reopen == reopenUndoKept {
 				return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
 			}
+		}
+	}
+	var recheckCloseBasis bool
+	if closing {
+		recheckCloseBasis, err = s.confirmCloseCheckRead(ctx, tx, key, call.closeRead)
+		if err != nil {
+			return issueWriteResult{}, err
 		}
 	}
 	var needsChange *issueNeedsChange
@@ -746,6 +767,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		changed = true
+	}
+	if recheckCloseBasis {
+		after, err := s.readCloseCheckInputs(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if after.artifact != "" && !call.closeRead.inputs.basis.equal(after.basis) {
+			return issueWriteResult{}, closeBasisChanged(key)
+		}
+		if after.artifact != "" && !call.closeRead.inputs.equal(after) {
+			return issueWriteResult{}, errStaleCloseChecks
+		}
 	}
 	if call.gates != nil {
 		if _, _, err := writeDesignGates(ctx, tx, key, call.gates, designGatePublication{by: actor}); err != nil {
