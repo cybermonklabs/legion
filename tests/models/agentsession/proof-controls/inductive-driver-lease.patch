@@ -1,0 +1,11 @@
+# driverFenced leaves an idle driver with an epoch beyond the model bound.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -374,6 +374,6 @@
+   action driverFenced(d: str): bool = all {
+     drvPhase.get(d) != "idle",
+     not(fenceOk(drvEpoch.get(d))),
+-    idleDriver(d),
++    setDriver(d, MAX_EPOCH + 1, "idle", Set(), Set(), Set()),
+     keepGw, keepLease, keepEx, keepLog, keepCrashes, keepGhost,
+   }

@@ -33,6 +33,19 @@ type Warning struct {
 	Message string
 	Path    string
 	Fix     string
+	Command string
+}
+
+type UnreadFileError struct {
+	Notice  string
+	Command string
+}
+
+func (e *UnreadFileError) Error() string {
+	if e.Command == "" {
+		return e.Notice
+	}
+	return e.Notice + ": " + e.Command
 }
 
 const WarnOpenCodeCheckout = "dispatch: a checkout's .opencode/envoy.json is not read"
@@ -103,10 +116,12 @@ func Load(environment func(string) (string, bool), opts LoadOptions) (*EnvoyConf
 	if checkoutCfg != nil {
 		merged = mergeConfig(merged, checkoutCfg)
 	} else if oldCheckout := filepath.Join(cwd, ".opencode", "envoy.json"); exists(oldCheckout) {
+		fix := moveFix(oldCheckout, checkoutPath, deviceOf)
 		merged.Warnings = append(merged.Warnings, Warning{
 			Message: WarnOpenCodeCheckout,
 			Path:    oldCheckout,
-			Fix:     moveFix(oldCheckout, checkoutPath, deviceOf),
+			Fix:     fix.Error(),
+			Command: fix.Command,
 		})
 	}
 	if err := applyEnvironmentOverrides(merged, environment); err != nil {
@@ -132,7 +147,7 @@ func statDevice(directory string) (uint64, bool) {
 	return uint64(stat.Dev), true //nolint:unconvert // Dev is int32 on darwin
 }
 
-func moveFix(oldPath, newPath string, deviceOf func(string) (uint64, bool)) string {
+func moveFix(oldPath, newPath string, deviceOf func(string) (uint64, bool)) *UnreadFileError {
 	oldDevice, oldKnown := deviceOf(filepath.Dir(oldPath))
 	ancestor := filepath.Dir(newPath)
 	newDevice, newKnown := deviceOf(ancestor)
@@ -141,16 +156,19 @@ func moveFix(oldPath, newPath string, deviceOf func(string) (uint64, bool)) stri
 		newDevice, newKnown = deviceOf(ancestor)
 	}
 	if oldKnown && newKnown && oldDevice != newDevice {
-		return oldPath + " is not read, and is on another filesystem than " + newPath + " (a mount): create " + newPath + ", and move " + oldPath + " on the machine that owns it"
+		return &UnreadFileError{Notice: oldPath + " is not read, and is on another filesystem than " + newPath + " (a mount): create " + newPath + ", and move " + oldPath + " on the machine that owns it"}
 	}
-	return oldPath + " is not read: mkdir -p " + filepath.Dir(newPath) + " && mv " + oldPath + " " + newPath
+	return &UnreadFileError{
+		Notice:  oldPath + " is not read",
+		Command: "mkdir -p " + ShellQuote(filepath.Dir(newPath)) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(newPath),
+	}
 }
 
 func refuseOpenCodeUserFile(oldPath, userPath string, deviceOf func(string) (uint64, bool)) error {
 	_, err := os.Stat(oldPath)
 	switch {
 	case err == nil:
-		return errors.New(moveFix(oldPath, userPath, deviceOf))
+		return moveFix(oldPath, userPath, deviceOf)
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	default:

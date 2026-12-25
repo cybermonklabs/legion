@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "config",
-    srcs = ["config.go"],
+    srcs = [
+        "config.go",
+        "shellquote.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/config",
     visibility = ["//packages/envoy:__subpackages__"],
 )
@@ -13,9 +16,13 @@ go_test(
         "config_test.go",
         "decode_test.go",
         "envoy_json_cases_test.go",
+        "shellquote_test.go",
         "token_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/config/config_test.tsv",
+    data = [
+        "//packages/envoy/scripts:reads_dispatch_config",  # keep
+    ],
     embed = [":config"],
     deps = ["//packages/envoy/envoyjsontest"],
 )
