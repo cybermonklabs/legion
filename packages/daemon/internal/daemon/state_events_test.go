@@ -648,8 +648,12 @@ type admissionStateRig struct {
 
 func newAdmissionStateRig(t *testing.T) *admissionStateRig {
 	t.Helper()
+	return newAdmissionStateRigLogging(t, quietLogger())
+}
+
+func newAdmissionStateRigLogging(t *testing.T, log *slog.Logger) *admissionStateRig {
+	t.Helper()
 	r := &admissionStateRig{stateRig: newStateRig(t)}
-	log := quietLogger()
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, "LEGION", log)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission}

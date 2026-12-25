@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"reflect"
 	"slices"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -210,28 +213,43 @@ func TestFlowPassLargerThanOneStateMessagePublishesEachEntryOnce(t *testing.T) {
 	}
 }
 
+// The last update moves a verification-parked issue from A to B and resumes it, with no external
+// links. Its start entry, served and published, and its admit: flow start line name B with B's
+// reading before the start: nothing in flight, one delivered, a flow limit of two at T=48. A then
+// has two in flight and a flow limit of one at T=24.
 func TestFlowResumeEntryTellsAVerificationResumeFromAnOrdinaryStart(t *testing.T) {
 	t.Parallel()
-	const waiter, parked, repo = "LEGION-400", "LEGION-410", "acme/widgets"
-	r := newAdmissionStateRig(t)
+	const waiter, parked, moved, repo, movedTo = "LEGION-400", "LEGION-410", "LEGION-420", "acme/widgets", "acme/tools"
+	logs := &syncBuffer{}
+	r := newAdmissionStateRigLogging(t, slog.New(slog.NewJSONHandler(logs, nil)))
 	now := time.Now().UTC().Truncate(time.Second)
-	targets := map[string]*big.Rat{repo: big.NewRat(24, 1)}
+	targets := map[string]*big.Rat{repo: big.NewRat(24, 1), movedTo: big.NewRat(48, 1)}
 	r.admission.UseClock(func() time.Time { return now })
 	r.admission.UseFlowTargets(targets, nil)
 	r.engine.UseFlowResume(r.admission.RecordResumedFlowRun)
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: now, flowTargets: targets})
 	r.waiting(t, waiter, "A")
 	r.mirror(t, waiter, "todo")
-	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		issue := r.root(parked, "B", "backlog")
-		issue.DispatchStatus, issue.LastDispatchSeq = "backlog", 1
-		seeded, err := seedIssueAt(ctx, tx, records, issue, phase.Verifying)
-		if err == nil && !record.VerificationParked(seeded) {
-			err = fmt.Errorf("seeded %s at %s with status %s, want a verification-parked issue", parked, seeded.Phase, seeded.Status)
+	for key, rank := range map[string]string{parked: "B", moved: "C"} {
+		r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			issue := r.root(key, rank, "backlog")
+			issue.DispatchStatus, issue.LastDispatchSeq = "backlog", 1
+			seeded, err := seedIssueAt(ctx, tx, records, issue, phase.Verifying)
+			if err == nil && !record.VerificationParked(seeded) {
+				err = fmt.Errorf("seeded %s at %s with status %s, want a verification-parked issue", key, seeded.Phase, seeded.Status)
+			}
+			return err
+		})
+		r.mirror(t, key, "backlog")
+	}
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
 		}
+		_, err := tx.Exec(ctx, `insert into flow_runs(project,issue,began_at,began_by,delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number,ended_at,ended_by)
+			values ('LEGION','LEGION-430',$1,'admission',$2,$3,$3,1,$2,'done')`, now.Add(-2*time.Hour), now.Add(-time.Hour), movedTo)
 		return err
 	})
-	r.mirror(t, parked, "backlog")
 	seedFixtureRank(t, r.pool, "LEGION", nil, []string{waiter}, nil)
 	r.apply(t, "flow-proof", "ordinary-start", intake.ProjectResumed{})
 	r.apply(t, "dispatch", "resume-verification", intake.DispatchIssue{Key: parked, Seq: 2, Type: "issue.updated", Status: "todo",
@@ -240,6 +258,15 @@ func TestFlowResumeEntryTellsAVerificationResumeFromAnOrdinaryStart(t *testing.T
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from flow_runs where issue=$1 and began_by='resume' and ended_at is null`,
 		parked).Scan(&resumedRuns); err != nil || resumedRuns != 1 {
 		t.Fatalf("the resume of %s: got %d open resume runs (%v), want 1", parked, resumedRuns, err)
+	}
+	r.apply(t, "dispatch", "move-and-resume-verification", intake.DispatchIssue{Key: moved, Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: moved, Rank: "C", HandedOver: true, ResolvedRepo: movedTo, StatusMoveSeq: 2,
+		RepositoryRead: &ghbranch.Repository{Name: ghrepo.MustParse(movedTo), DefaultBranch: "main"}})
+	var movedRepo string
+	if err := r.pool.QueryRow(t.Context(), `select i.repo, (select count(*) from flow_runs r where r.issue=i.key and r.began_by='resume' and r.ended_at is null)
+		from issues i where i.key=$1`, moved).Scan(&movedRepo, &resumedRuns); err != nil || movedRepo != movedTo || resumedRuns != 1 {
+		t.Fatalf("the update that moves %s and resumes it: got repository %q and %d open resume runs (%v), want %s and 1",
+			moved, movedRepo, resumedRuns, err, movedTo)
 	}
 	r.drain(t)
 	var state struct {
@@ -279,6 +306,17 @@ func TestFlowResumeEntryTellsAVerificationResumeFromAnOrdinaryStart(t *testing.T
 		if ordinary := starts[waiter]; ordinary == nil || ordinary["resume"] != false {
 			t.Fatalf("%s: got the start entry %v of %s's ordinary start, want resume false", served.name, ordinary, waiter)
 		}
+		if resumed := starts[moved]; resumed == nil || resumed["repo"] != movedTo || resumed["inFlight"] != 0.0 || resumed["delivered"] != 1.0 ||
+			resumed["targetHours"] != "48" || resumed["limit"] != "2" || resumed["resume"] != true {
+			t.Fatalf("%s: got the start entry %v of %s's verification resume, in the update that moved it to %s, want one naming %s at T 48 and flow limit 2 with 0 in flight, 1 delivered and resume true",
+				served.name, resumed, moved, movedTo, movedTo)
+		}
+	}
+	logged := slices.DeleteFunc(loggedMessages(t, logs.String(), "admit: flow start"), func(line map[string]any) bool { return line["issue"] != moved })
+	if len(logged) != 1 || logged[0]["repo"] != movedTo || logged[0]["in_flight"] != 0.0 || logged[0]["delivered"] != 1.0 ||
+		logged[0]["target_hours"] != "48" || logged[0]["flow_limit"] != "2" || logged[0]["resume"] != true {
+		t.Fatalf("admit: flow start lines of %s: got %v, want one naming %s with in_flight 0, delivered 1, target_hours 48, flow_limit 2 and resume true",
+			moved, logged, movedTo)
 	}
 }
 
