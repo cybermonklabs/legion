@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -260,19 +261,20 @@ func (p *stopHeldAdd) AddMsg(msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*
 	return p.stopHeldCommit.AddMsg(msg, opts...)
 }
 
-type timedOutCommit struct {
+type failedCommit struct {
 	stopHeldCommit
+	commit    error
 	committed bool
 	closing   chan struct{}
 	release   chan struct{}
 }
 
-func (p *timedOutCommit) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
+func (p *failedCommit) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
 	p.committed = true
-	return nil, errors.New("ack timeout")
+	return nil, p.commit
 }
 
-func (p *timedOutCommit) IsClosed() bool {
+func (p *failedCommit) IsClosed() bool {
 	if !p.committed {
 		return false
 	}
@@ -346,13 +348,7 @@ func TestAStoppedBatchAnswersEachItemByWhetherItWasSent(t *testing.T) {
 			want: []itemAnswer{handedOffItem, unsentItem, unsentItem, unsentItem}},
 		{name: "at its first hand-off, its connection lost after the stop", open: func(t *testing.T, _ func() bool) (*window, func()) {
 			w, proxy := pinnedThroughProxy(t)
-			return w, func() {
-				proxy.Cut()
-				testwait.Until(t, "the window's connection to be lost", func() (bool, bool) {
-					up := w.current()
-					return up, !up
-				})
-			}
+			return w, func() { loseConnection(t, w, proxy) }
 		}, held: 1, sent: 1, outcome: ErrWindowStopped,
 			want: []itemAnswer{handedOffItem, unsentItem, unsentItem, unsentItem}},
 		{name: "at its close, its commit's acknowledgement timeout read before the stop", open: fenced, timesOut: true, sent: 4, stored: 2, outcome: ErrNotAcknowledged,
@@ -381,7 +377,7 @@ func TestAStoppedBatchAnswersEachItemByWhetherItWasSent(t *testing.T) {
 			case row.timesOut:
 				closing := make(chan struct{})
 				held = closing
-				publisher = &timedOutCommit{closing: closing, release: release}
+				publisher = &failedCommit{commit: errors.New("ack timeout"), closing: closing, release: release}
 			}
 			w, late := row.open(t, fence)
 			w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
@@ -444,11 +440,7 @@ func TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent(t *testing.T) {
 		}},
 		{"the loss of the connection it pinned", ErrUnavailable, func(t *testing.T) Sender {
 			w, proxy := pinnedThroughProxy(t)
-			proxy.Cut()
-			testwait.Until(t, "the window's connection to be lost", func() (bool, bool) {
-				up := w.current()
-				return up, !up
-			})
+			loseConnection(t, w, proxy)
 			return w
 		}},
 	} {
@@ -475,6 +467,75 @@ func TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent(t *testing.T) {
 	}
 }
 
+// TestASendToAServerThatTakesNoHeadersAnswersErrUnsent sends a single publish, a stored publish and
+// a request on a window pinned to a server that takes no headers. Every message of a window carries
+// headers, so nats.go refuses each before it takes the message, and each answers, as its call
+// returns, ErrUnsent wrapping nats.go's refusal.
+func TestASendToAServerThatTakesNoHeadersAnswersErrUnsent(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "no_header_support: true\njetstream {}\n", []string{"-js"}, true)
+	client, err := Connect([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	w := client.WindowUntil(nil)
+	items := internalBatchItems()
+	for _, send := range []struct {
+		kind   string
+		answer <-chan error
+	}{
+		{"a single publish", w.PublishAsync(items[0].Item)},
+		{"a stored publish", w.PublishStoredAsync(items[1].Item.Topic, items[1].Item, StoredMsgID(items[1].Item))},
+		{"a request", w.Request(items[2].Item.Topic, items[2].Item, RequestOptions{MsgID: StoredMsgID(items[2].Item)})},
+	} {
+		if err := answeredAtOnce(t, send.kind, send.answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, nats.ErrHeadersNotSupported) {
+			t.Fatalf("%s to a server that takes no headers answered %v, want ErrUnsent wrapping %v", send.kind, err, nats.ErrHeadersNotSupported)
+		}
+	}
+}
+
+// TestARefusalTheStopOvertakesAnswersTheStop refuses a window's single publish or request by its
+// fence or its deadline, and stops the window after the refusal is decided and before it is given.
+// The send answers ErrUnsent wrapping ErrWindowStopped, not the refusal the stop overtook.
+func TestARefusalTheStopOvertakesAnswersTheStop(t *testing.T) {
+	t.Parallel()
+	client := fenceClient(t)
+	for _, row := range []struct {
+		name string
+		late error
+		open func() *window
+	}{
+		{"its fence", ErrReplyPathShut, func() *window {
+			return client.fencedWindowUntil(nil, func() bool { return false }).(*window)
+		}},
+		{"its deadline", ErrWindowDeadline, func() *window {
+			deadline := time.Now()
+			return client.WindowUntil(func() time.Time { return deadline }).(*window)
+		}},
+	} {
+		for _, kind := range []struct {
+			name string
+			send func(w *window, item contracts.Envelope) <-chan error
+		}{
+			{"a single publish", func(w *window, item contracts.Envelope) <-chan error { return w.PublishAsync(item) }},
+			{"a request", func(w *window, item contracts.Envelope) <-chan error {
+				return w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item)})
+			}},
+		} {
+			t.Run(kind.name+" refused by "+row.name, func(t *testing.T) {
+				w := row.open()
+				stop := w.Stop
+				w.beforeRefusal.Store(&stop)
+				err := answeredAtOnce(t, kind.name, kind.send(w, internalBatchItems()[0].Item))
+				if !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrWindowStopped) || errors.Is(err, row.late) {
+					t.Fatalf("%s refused by %s, whose window stopped before the refusal was given, answered %v, want ErrUnsent wrapping ErrWindowStopped and not %v", kind.name, row.name, err, row.late)
+				}
+			})
+		}
+	}
+}
+
 // TestARequestLostAfterItsWriteIsNotUnsent sends a request through a proxy that withholds the
 // stream's acknowledgement of it, then cuts the connection. The request answers ErrUnavailable
 // without ErrUnsent: it was written, so the stream may hold it.
@@ -489,6 +550,88 @@ func TestARequestLostAfterItsWriteIsNotUnsent(t *testing.T) {
 	proxy.Cut()
 	if err := testwait.Receive(t, "the answer of the request lost after its write", answer); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnsent) {
 		t.Fatalf("a request whose connection was lost after its write answered %v, want ErrUnavailable without ErrUnsent", err)
+	}
+}
+
+// TestASendWhoseWriteFailedIsNotUnsent pins a window, on a client whose writes have a deadline,
+// through a proxy that then stops reading, and sends one message far larger than the client's
+// socket and the proxy can take: a single publish, a request, or the first message of a fast
+// batch. nats.go writes the message as it takes it, and that write fails at its deadline, once
+// part of the message can have gone. The send was handed to NATS: it answers ErrUnavailable
+// without ErrUnsent, and the batch counts its first message handed off and answers its second,
+// which it never handed off, ErrUnsent.
+func TestASendWhoseWriteFailedIsNotUnsent(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	setStreamAllowsBatches(t, owner.Conn, true)
+	for _, row := range []struct {
+		name string
+		send func(t *testing.T, w *window, items []BatchItem) error
+	}{
+		{"a single publish", func(t *testing.T, w *window, items []BatchItem) error {
+			return testwait.Receive(t, "the single publish's answer", w.PublishAsync(items[0].Item))
+		}},
+		{"a request", func(t *testing.T, w *window, items []BatchItem) error {
+			return testwait.Receive(t, "the request's answer", w.Request(items[0].Item.Topic, items[0].Item, RequestOptions{MsgID: StoredMsgID(items[0].Item)}))
+		}},
+		{"the first message of a fast batch", func(t *testing.T, w *window, items []BatchItem) error {
+			sends := w.PublishBatchAsync(t.Context(), items[:2])
+			outcome := testwait.Receive(t, "the batch's outcome", sends.Outcome)
+			if outcome.Sent != 1 {
+				t.Fatalf("the batch whose first message's write failed = %+v, want that message counted handed off", outcome)
+			}
+			if err := answeredAtOnce(t, "the batch's second item", sends.Answers[1]); !errors.Is(err, ErrUnsent) {
+				t.Fatalf("the batch's second item, never handed off, answered %v, want ErrUnsent", err)
+			}
+			return answeredAtOnce(t, "the batch's first item", sends.Answers[0])
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			proxy := testnats.StartProxy(t, url, testnats.ProxySmallClientWindow())
+			client, err := Connect([]string{proxy.URL()}, WithWriteDeadline(300*time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(proxy.Restore)
+			w := client.WindowUntil(nil).(*window)
+			if err := w.pinToSend(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+				t.Fatal(err)
+			}
+			smallSendBuffer(t, client)
+			proxy.Freeze()
+			items := internalBatchItems()
+			items[0].Item.Payload = strings.Repeat("p", 900<<10)
+			if err := row.send(t, w, items); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnsent) {
+				t.Fatalf("%s whose write failed answered %v, want ErrUnavailable without ErrUnsent", row.name, err)
+			}
+		})
+	}
+}
+
+func smallSendBuffer(t *testing.T, client *Client) {
+	t.Helper()
+	dialer, ok := client.Connection().Opts.CustomDialer.(*severableDialer)
+	if !ok {
+		t.Fatal("the client's connection was not dialled by the bus")
+	}
+	dialer.mu.Lock()
+	defer dialer.mu.Unlock()
+	for _, ref := range dialer.open {
+		if conn := ref.Value(); conn != nil {
+			if err := conn.socket.(*net.TCPConn).SetWriteBuffer(8 << 10); err != nil {
+				t.Fatalf("shrink the client's send buffer: %v", err)
+			}
+		}
 	}
 }
 

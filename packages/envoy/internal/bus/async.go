@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,10 +25,11 @@ const publishAcknowledgementTimeout = 5 * time.Second
 // the connection rather than the envelope: the client had no connection within the publish window,
 // the window's connection had been lost or had reconnected since its first send (so the window
 // sent nothing), or the connection was lost or reconnected after the envelope was sent and before
-// NATS answered it, so whether it landed is unknown. Where nothing was sent, ErrUnsent wraps it
-// too. NATS giving no answer on a connection that stayed current is ErrNotAcknowledged instead.
-// Sending it again is safe: a JetStream publish and a Request under a MsgId are stored once by the
-// stream, and the receiver of a Request drops a repeat by its dedupe key.
+// NATS answered it, or failed nats.go's write of it, so whether it landed is unknown. Where
+// nothing was sent, ErrUnsent wraps it too. NATS giving no answer on a connection that stayed
+// current is ErrNotAcknowledged instead. Sending it again is safe: a JetStream publish and a
+// Request under a MsgId are stored once by the stream, and the receiver of a Request drops a
+// repeat by its dedupe key.
 var ErrUnavailable = errors.New("NATS is unreachable")
 
 // ErrNotAcknowledged is wrapped by the outcome of a window's send that did not get a JetStream
@@ -68,6 +70,15 @@ var ErrWindowDeadline = errors.New("the window's deadline has passed")
 // batch ended, wrapped in ErrUnsent for an item the batch never handed off (BatchSends). Nothing of
 // such a send is known to be stored, and nothing was sent after the stop.
 var ErrWindowStopped = errors.New("bus: the window stopped before this send's answer")
+
+// ErrUnsent marks an answer whose send the bus never handed to NATS, so it is on no stream: an
+// item of a fast batch that ended before the item's turn, a send the window refused before it
+// called nats.go (its stop, its deadline, its fence, a connection it could not pin or that was lost
+// since), or a send nats.go refused before it took the message into its buffer, whatever nats.go's
+// error. It wraps the cause. A send's own refusal, such as ErrRefused, ErrTooLarge or
+// ErrNotCaptured, does not take it, nor does an answer after nats.go took the message, a write of
+// the message that failed among them.
+var ErrUnsent = errors.New("bus: nothing of this send was handed to NATS")
 
 // ErrReplyPathShut is the fence's refusal of a send, answered wrapped in ErrUnsent with nothing
 // sent. It wraps ErrUnavailable.
@@ -131,11 +142,12 @@ type RequestOptions struct {
 //
 // PublishAsync sends only to the stream, under the MsgId Publish would use: a topic the stream does
 // not capture answers ErrNotCaptured, and a core forward goes through Request. An outcome decided
-// before anything was sent is in the channel when PublishAsync returns: a refusal (ErrRefused),
-// ErrNotCaptured, or ErrUnavailable wrapped in ErrUnsent. Otherwise the answer is the stream's
-// acknowledgement, within publishAcknowledgementTimeout (on WithPublishAcknowledgementClock, if
-// set). A publish NATS does not acknowledge, or answers with no responders, is ErrNotAcknowledged
-// while the window's connection stays current and ErrUnavailable once it does not.
+// before anything was sent is in the channel when PublishAsync returns: the message's own refusal
+// (ErrRefused, ErrTooLarge), ErrNotCaptured, or a refusal wrapped in ErrUnsent. Otherwise the
+// answer is the stream's acknowledgement, within publishAcknowledgementTimeout (on
+// WithPublishAcknowledgementClock, if set). A publish NATS does not acknowledge, or answers with
+// no responders, is ErrNotAcknowledged while the window's connection stays current and
+// ErrUnavailable once it does not.
 //
 // A Request is a send of the window too, pinned and refused by the same rules, and a Probe pins
 // the window when nothing has yet (window.Request, window.Probe). The window's methods are safe to
@@ -160,10 +172,15 @@ type RequestOptions struct {
 // none. A Probe sends no envelope and does not check it.
 //
 // Each refusal of a send by the window rather than by its message, before the write, is wrapped in
-// ErrUnsent: its stop, its deadline, its fence, a connection it could not pin or that was lost
-// since, and nats.go's refusal to send on a connection that is closed, draining or reconnecting.
-// Nothing of such a send was handed to NATS. A send's own refusal (ErrRefused, ErrTooLarge,
-// ErrNotCaptured, ErrNoForwardMsgID) is not wrapped, nor is any answer after the write.
+// ErrUnsent: its stop, its deadline, its fence, and a connection it could not pin or that was lost
+// since. So is every error nats.go's publish returns before it takes the message into its buffer,
+// whatever it says: a connection closed, draining or reconnecting, a reply subscription nats.go
+// could not make and a server that takes no headers among them. Nothing of such a send was handed
+// to NATS. A send's own refusal (ErrRefused, ErrTooLarge, ErrNotCaptured, ErrNoForwardMsgID) is
+// not wrapped, nor is any answer after the write. The one error nats.go's publish returns after it
+// took the message is its write to the connection failing, which the net package reports
+// (*net.OpError): part of the message can have gone, so the send answers ErrUnavailable without
+// ErrUnsent, as one whose connection was lost after its write.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return c.fencedWindowUntil(deadline, nil)
 }
@@ -195,6 +212,7 @@ type window struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
+	beforeRefusal         atomic.Pointer[func()]
 	payloadMu             sync.Mutex
 	payloadKnown          bool
 	payloadMax            int64
@@ -260,23 +278,18 @@ func (w *window) admit() (written func(), err error) {
 
 func (w *window) answered(answer func() error, refusal error) <-chan error {
 	if refusal != nil {
-		refused := make(chan error, 1)
-		refused <- w.unwritten(refusal)
-		return refused
+		if before := w.beforeRefusal.Load(); before != nil {
+			(*before)()
+		}
+		return w.answers.refuse(refusal)
 	}
 	slot := w.answers.slot()
 	go func() { slot.give(answer()) }()
 	return slot.answer
 }
 
-func (w *window) unwritten(refusal error) error {
-	if w.answers.isStopped() {
-		refusal = ErrWindowStopped
-	}
-	if errors.Is(refusal, ErrWindowStopped) || errors.Is(refusal, ErrWindowDeadline) || errors.Is(refusal, ErrUnavailable) {
-		return fmt.Errorf("%w: %w", ErrUnsent, refusal)
-	}
-	return refusal
+func unsentBy(cause error) error {
+	return fmt.Errorf("%w: %w", ErrUnsent, cause)
 }
 
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
@@ -292,10 +305,10 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 
 func (w *window) sendMessage(subject string, item contracts.Envelope, msgID string) (*nats.Msg, error) {
 	if w.answers.isStopped() {
-		return nil, ErrWindowStopped
+		return nil, unsentBy(ErrWindowStopped)
 	}
 	if err := w.expired(); err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	if err := checkSubject(subject); err != nil {
 		return nil, err
@@ -316,11 +329,11 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 
 func (w *window) writeMessage(msg *nats.Msg) (func() error, error) {
 	if err := w.pinToSend(); err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	written, err := w.admit()
 	if err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	defer written()
 	return w.sendJetStream(msg)
@@ -475,7 +488,7 @@ func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
 	sentAt := time.Now()
 	future, err := w.js.PublishMsgAsync(msg)
 	if err != nil {
-		return nil, w.unsent(err, msg)
+		return w.publishFailed(err, msg)
 	}
 	return func() error { return w.acknowledged(future, msg.Subject, sentAt, signal) }, nil
 }
@@ -490,7 +503,8 @@ const requestReplies = 4
 // in ErrUnsent, both in the channel when Request returns, before anything is sent. So does a read
 // of the connection's state before the send that has not answered by the request's deadline, or by
 // the window's (observeToSend): ErrUnavailable named the ErrReconnecting it is taken for, or
-// ErrWindowDeadline, each wrapped in ErrUnsent.
+// ErrWindowDeadline, each wrapped in ErrUnsent. So does nats.go's refusal of the reply inbox's
+// subscription or of the publish before it takes the request, wrapped in ErrUnsent.
 // Otherwise the channel receives:
 //
 //   - nil on Stream's acknowledgement of a copy it holds, at a sequence and without an error,
@@ -510,7 +524,8 @@ const requestReplies = 4
 //     answered;
 //   - ErrUnavailable once the window's connection is lost or reconnects before an answer, whether
 //     the loss came before the flush, during it, or after it: the moment connLife ends the life
-//     the window pinned, whether or not the client has heard of the loss yet (lifeEnded);
+//     the window pinned, whether or not the client has heard of the loss yet (lifeEnded), and
+//     at once where nats.go's write of the request failed (WindowUntil);
 //   - when the stream did not acknowledge the copy within opts.Timeout on a connection that
 //     stayed current, an error wrapping ErrNotAcknowledged, and ErrPublishUnconfirmed with the
 //     flush's own reason when the flush failed or could not confirm the publish.
@@ -522,10 +537,10 @@ func (w *window) Request(subject string, item contracts.Envelope, opts RequestOp
 
 func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (func() error, error) {
 	if w.answers.isStopped() {
-		return nil, ErrWindowStopped
+		return nil, unsentBy(ErrWindowStopped)
 	}
 	if err := w.expired(); err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	if opts.MsgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
@@ -545,14 +560,14 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	ended := w.lifeEnded()
 	msg.Reply = w.conn.NewInbox()
 	replies := make(chan *nats.Msg, requestReplies)
 	inboxSub, err := w.conn.ChanSubscribe(msg.Reply, replies)
 	if err != nil {
-		return nil, w.unsent(err, msg)
+		return nil, unsentBy(w.publishRefusal(err, msg))
 	}
 	if subscribed := w.requestSubscribed.Load(); subscribed != nil {
 		(*subscribed)()
@@ -565,12 +580,12 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	before, err := w.observeToSend(deadline)
 	if err != nil {
 		endReplies(inboxSub, false)
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	written, err := w.admit()
 	if err != nil {
 		endReplies(inboxSub, false)
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
@@ -578,7 +593,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	written()
 	if err != nil {
 		endReplies(inboxSub, false)
-		return nil, w.unsent(err, msg)
+		return w.publishFailed(err, msg)
 	}
 	return func() error {
 		replied := false
@@ -834,11 +849,27 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 	}
 }
 
-func (w *window) unsent(err error, msg *nats.Msg) error {
-	if !w.current() || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) ||
-		errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded) ||
-		errors.Is(err, nats.ErrTooManyStalledMsgs) {
+func (w *window) publishFailed(err error, msg *nats.Msg) (func() error, error) {
+	refusal := w.publishRefusal(err, msg)
+	switch {
+	case writeFailed(err):
+		return func() error { return refusal }, nil
+	case errors.Is(refusal, ErrTooLarge):
+		return nil, refusal
+	}
+	return nil, unsentBy(refusal)
+}
+
+func (w *window) publishRefusal(err error, msg *nats.Msg) error {
+	if !w.current() || writeFailed(err) || errors.Is(err, nats.ErrConnectionClosed) ||
+		errors.Is(err, nats.ErrConnectionDraining) || errors.Is(err, nats.ErrConnectionReconnecting) ||
+		errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrTooManyStalledMsgs) {
 		return Reconnecting(fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
 	}
 	return w.client.refused(err, msg)
+}
+
+func writeFailed(err error) bool {
+	var write *net.OpError
+	return errors.As(err, &write)
 }

@@ -61,6 +61,17 @@ func (s *answerSlot) give(err error) {
 	b.giveLocked(s, err)
 }
 
+func (b *answerBook) refuse(refusal error) <-chan error {
+	answer := make(chan error, 1)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped {
+		refusal = unsentBy(ErrWindowStopped)
+	}
+	answer <- refusal
+	return answer
+}
+
 func (b *answerBook) cover(slots []*answerSlot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

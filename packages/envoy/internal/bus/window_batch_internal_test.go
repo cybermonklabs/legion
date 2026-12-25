@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -270,6 +271,15 @@ func pinnedThroughProxy(t *testing.T) (*window, *testnats.Proxy) {
 	return w, proxy
 }
 
+func loseConnection(t *testing.T, w *window, proxy *testnats.Proxy) {
+	t.Helper()
+	proxy.Cut()
+	testwait.Until(t, "the window's connection to be lost", func() (bool, bool) {
+		up := w.current()
+		return up, !up
+	})
+}
+
 func TestAWindowsRunsWaitOnOneUnansweredStreamRead(t *testing.T) {
 	t.Parallel()
 	w, proxy := pinnedThroughProxy(t)
@@ -381,6 +391,44 @@ func TestAFastBatchCarriesAnOrderOfItsOwnForTheServersAnswer(t *testing.T) {
 	}
 }
 
+// TestAFastBatchTakesItsCommitsOrderAsItReadsTheCommit commits a batch on one window whose
+// observer of acknowledged sends, called once the batch read the commit's answer, waits while a
+// second window of the same client reads the stream. The committed batch's order is below that
+// read's: the batch took it as it read the commit's answer, before it called the observer.
+func TestAFastBatchTakesItsCommitsOrderAsItReadsTheCommit(t *testing.T) {
+	t.Parallel()
+	client := fenceClient(t)
+	first := client.WindowUntil(nil).(*window)
+	publisher := &markOnFirstAdd{mark: func() {}}
+	first.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+		return publisher, nil
+	}
+	observing, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	client.ObserveAcknowledgedSends(func(time.Duration) {
+		if publisher.committed {
+			close(observing)
+			<-release
+		}
+	})
+	sends := first.PublishBatchAsync(t.Context(), internalBatchItems()[:2])
+	testwait.Receive(t, "the first window's observer of its commit to be called", observing)
+	second := client.WindowUntil(nil).(*window)
+	if err := second.pinToSend(); err != nil {
+		t.Fatal(err)
+	}
+	read, err := second.batchGate(t.Context(), publishAcknowledgementTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	letGo()
+	committed := testwait.Receive(t, "the first window's committed batch", sends.Outcome)
+	if committed.Err != nil || committed.Stored != 2 || committed.Gate == 0 || committed.Gate >= read {
+		t.Fatalf("the batch whose observer waited while another window read the stream = %+v, want it committed under an order below that read's %d", committed, read)
+	}
+}
+
 func TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent(t *testing.T) {
 	t.Parallel()
 	for _, oversized := range []int{5, 19} {
@@ -487,7 +535,13 @@ func TestAFastBatchReadsTheServerOncePerPinnedLife(t *testing.T) {
 	}
 }
 
-func TestAFastBatchWhoseFirstSubscriptionIsRefusedSentNothing(t *testing.T) {
+// TestASendWhoseSubscriptionIsRefusedSendsNothing holds a connection in subscription drain, where
+// nats.go refuses a new subscription, and sends on a window pinned to it a fast batch, whose first
+// message needs its acknowledgement subscription, and then a single publish, the client's first,
+// which needs its reply subscription. Neither goes to NATS: the batch hands off nothing, the single
+// publish answers ErrUnsent as its call returns, and the stream holds nothing. The same items go
+// on a connection that takes subscriptions.
+func TestASendWhoseSubscriptionIsRefusedSendsNothing(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	client := batchClientReading(t, url, func(context.Context, *nats.Conn) (string, error) {
@@ -539,6 +593,10 @@ func TestAFastBatchWhoseFirstSubscriptionIsRefusedSentNothing(t *testing.T) {
 	if outcome.Sent != 0 || outcome.Stored != 0 {
 		t.Errorf("outcome = %+v, want no messages handed off or covered", outcome)
 	}
+	single := answeredAtOnce(t, "the first single publish on the draining connection", w.PublishAsync(items[0].Item))
+	if !errors.Is(single, ErrUnsent) {
+		t.Fatalf("the first single publish on a connection in subscription drain answered %v, want ErrUnsent", single)
+	}
 	info, err := js.StreamInfo(Stream)
 	if err != nil {
 		t.Fatal(err)
@@ -559,19 +617,6 @@ func TestAFastBatchWhoseFirstSubscriptionIsRefusedSentNothing(t *testing.T) {
 		t.Fatalf("control batch = %+v, want all %d items covered", covered, len(items))
 	}
 }
-
-type refusedCommit struct {
-	stopHeldCommit
-	commit    error
-	committed bool
-}
-
-func (p *refusedCommit) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
-	p.committed = true
-	return nil, p.commit
-}
-
-func (p *refusedCommit) IsClosed() bool { return p.committed }
 
 // TestACommitRefusedBeforeItsPublishIsNotHandedOff runs a batch of four whose commit answers as
 // orbit.go v0.4.0's can once a refusal closed its publisher and dropped its subscription: nats.go's
@@ -596,7 +641,7 @@ func TestACommitRefusedBeforeItsPublishIsNotHandedOff(t *testing.T) {
 			t.Parallel()
 			w := fenceClient(t).WindowUntil(nil).(*window)
 			w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
-				return &refusedCommit{commit: row.commit}, nil
+				return &failedCommit{commit: row.commit}, nil
 			}
 			sends := w.PublishBatchAsync(t.Context(), internalBatchItems()[:4])
 			outcome := testwait.Receive(t, "the batch whose commit failed", sends.Outcome)

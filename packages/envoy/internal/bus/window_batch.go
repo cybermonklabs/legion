@@ -31,7 +31,7 @@ type BatchOutcome struct {
 	Sent   int    // messages handed to NATS; 0 where the bus sent none of the batch
 	Stored int    // the prefix the stream's answers cover: the highest flow-control place, or a commit's count
 	Err    error  // nil exactly when the commit's count covers every item
-	Gate   uint64 // the order of what decided whether the batch could go, higher for a later one on its client: the gate's read, whose number its cached answers keep, or the server's own answer to the batch, a commit covering every item or a refusal of fast batches (10205), which takes the next; 0 where nothing decided
+	Gate   uint64 // the order of what decided whether the batch could go, higher for a later one on its client: the gate's read, whose number its cached answers keep, or the server's own answer to the batch, a commit covering every item or a refusal of fast batches (10205), which takes the next as the bus reads it, before any answer, log or observer of it; 0 where nothing decided
 }
 
 // BatchSends is one fast batch's answers, as PublishBatchAsync gives them. An item's answer is nil
@@ -68,7 +68,7 @@ func BatchItemAnswer(index int, outcome BatchOutcome) error {
 	case index < outcome.Stored:
 		return nil
 	case index >= outcome.Sent:
-		return fmt.Errorf("%w: %w", ErrUnsent, cause)
+		return unsentBy(cause)
 	}
 	return cause
 }
@@ -91,12 +91,6 @@ var (
 	// ErrBatchStopped is matched by every *BatchStopError: the stream stopped the batch, or the bus
 	// sent none of it. The items past Stored go again at once, one at a time.
 	ErrBatchStopped = errors.New("bus: the fast batch stopped")
-	// ErrUnsent marks an answer whose send the bus never handed to NATS, so it is on no stream:
-	// an item of a fast batch that ended before the item's turn, or a send refused before its
-	// write. It wraps the cause, such as the window's stop, its deadline, the reply path's fence or
-	// a connection that was not connected. A send's own refusal, such as ErrRefused, ErrTooLarge or
-	// ErrNotCaptured, does not take it, nor does an answer after the write.
-	ErrUnsent = errors.New("bus: nothing of this send was handed to NATS")
 	// ErrStreamTakesNoBatch is the gate's read of allow_batched off, or the server's 10205.
 	ErrStreamTakesNoBatch = errors.New("bus: the stream does not allow fast batches")
 	// ErrServerTakesNoBatch is the gate's read of a server before 2.14.0.
@@ -181,7 +175,10 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 // item but of its place in a batch: it goes alone; else nil. It sends nothing.
 func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 	refuse := func(err error) ([]error, error) {
-		return nil, w.unwritten(err)
+		if w.answers.isStopped() {
+			err = ErrWindowStopped
+		}
+		return nil, unsentBy(err)
 	}
 	if w.answers.isStopped() {
 		return refuse(ErrWindowStopped)
@@ -398,6 +395,9 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 			commitCtx, commitCancel := w.batchAckContext(ctx)
 			var ack *jetstreamext.BatchAck
 			ack, err = publisher.CommitMsg(commitCtx, msg)
+			if err == nil && ack != nil && ack.BatchSize == uint64(len(messages)) {
+				outcome.Gate = w.client.batchGateReads.Add(1)
+			}
 			commitCancel()
 			if ack != nil {
 				outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
@@ -416,7 +416,6 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		}
 	}
 	if err == nil && outcome.Stored == len(messages) {
-		outcome.Gate = w.client.batchGateReads.Add(1)
 		return outcome
 	}
 	if !w.current() {
@@ -430,18 +429,22 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	reportedMu.Lock()
 	cause := reported
 	reportedMu.Unlock()
+	notEnabled := !errors.Is(err, nats.ErrMaxPayload) &&
+		(errors.Is(err, jetstreamext.ErrFastBatchNotEnabled) || errors.Is(cause, jetstreamext.ErrFastBatchNotEnabled))
+	if notEnabled {
+		outcome.Gate = w.client.batchGateReads.Add(1)
+	}
 	if cause != nil {
 		w.client.log().Warn("bus: the stream reported a fast batch error", "sent", outcome.Sent, "stored", outcome.Stored, "error", cause)
 	}
 	if errors.Is(err, nats.ErrMaxPayload) {
-		cause = w.unsent(err, messages[min(outcome.Sent, len(messages)-1)])
-	} else if unsent := w.unsent(err, messages[0]); errors.Is(unsent, ErrUnavailable) {
-		outcome.Err = unsent
+		cause = w.publishRefusal(err, messages[min(outcome.Sent, len(messages)-1)])
+	} else if refusal := w.publishRefusal(err, messages[0]); errors.Is(refusal, ErrUnavailable) {
+		outcome.Err = refusal
 		return outcome
 	}
-	if errors.Is(err, jetstreamext.ErrFastBatchNotEnabled) || errors.Is(cause, jetstreamext.ErrFastBatchNotEnabled) {
+	if notEnabled {
 		cause = ErrStreamTakesNoBatch
-		outcome.Gate = w.client.batchGateReads.Add(1)
 	}
 	if cause == nil {
 		cause = err
