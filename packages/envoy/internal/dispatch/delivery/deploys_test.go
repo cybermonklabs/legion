@@ -799,7 +799,9 @@ func TestADeployIsNotTakenBackWhenTheRuleNoLongerPassesItsJob(t *testing.T) {
 	noStep.ProductionApplyStepName = nil
 	completed := time.Date(2026, 12, 15, 12, 10, 0, 0, time.UTC)
 	write(settings.Production(), "skipped")
+	putDeliverySettings(t, ctx, pool, noStep)
 	deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: noStep}.record(1)
+	putDeliverySettings(t, ctx, pool, settings)
 	rig := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}
 	rig.deploy(100, 1, completed, completed)
 	rig.record(0)
@@ -823,6 +825,7 @@ func TestADeployNeverMovesBackToAnEarlierAttempt(t *testing.T) {
 	}
 	noStep := settings
 	noStep.ProductionApplyStepName = nil
+	putDeliverySettings(t, ctx, pool, noStep)
 	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
 	done := func(minutes int) *time.Time { return new(at(minutes)) }
@@ -843,6 +846,7 @@ func TestADeployNeverMovesBackToAnEarlierAttempt(t *testing.T) {
 	storeRunListing(t, ctx, pool, settings.Production(), 200, 1, job(41, 45, "success"))
 	r.record(1)
 	r.settings = settings
+	putDeliverySettings(t, ctx, pool, settings)
 	r.record(0)
 	r.deploy(100, 2, at(25), at(5))
 }
@@ -893,6 +897,7 @@ func TestADeployCorrectsToTheNextPassOfItsAttemptWhereItsOwnNoLongerPasses(t *te
 	r.record(1)
 	r.deploy(100, 1, at(5), at(5))
 	r.settings = withStep
+	putDeliverySettings(t, r.ctx, r.pool, withStep)
 	r.record(1)
 	r.deploy(100, 1, at(6), at(6))
 	r.record(0)
