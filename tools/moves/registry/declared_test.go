@@ -80,7 +80,7 @@ func registryTargetOf(m manifest.Manifest) string {
 	case m.BazelFormat:
 		return registryFormatTarget
 	case m.Kind == manifest.ModuleMerge:
-		return registryFoldTarget
+		return registryTestTarget // PLANT reg-8: a module_merge map with no bazel_format goes to registry_test.
 	}
 	return registryTestTarget
 }
