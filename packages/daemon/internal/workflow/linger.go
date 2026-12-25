@@ -1056,15 +1056,21 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 	return e.enqueue(ctx, tx, child.Key, record.HandOverStatusWrite("todo", child.Status, root.Tree, root.Generation))
 }
 
-// ApplyStop is the one entry every stop of an issue takes, whatever named it. The Dispatch leave of
-// a person's backlog move or a label removal reaches it through leaveSteps, and a stop that another
-// project's issue named reaches it through stopReached. It ends the issue's agents through the
-// release path, leaves its run, and marks it with the key of the issue whose stop it is, so that a
-// later stop of an issue above it finds it already marked and does not reach its agents again.
+// ApplyStop is the one entry every stop of an issue takes, whatever named it. It ends the issue's
+// agents through the release path, reaches what is beneath it, and marks it with the key of the
+// issue whose stop it is, so that a later stop of an issue above it finds it already marked and
+// does not reach its agents again.
+//
+// It does **not** leave the issue's run. Leaving belongs to the caller that is leaving: the
+// Dispatch leave of a person's backlog move or a label removal leaves in leaveSteps and reaches
+// what is beneath from there, while the controller's park does not leave at all, because a parked
+// issue keeps its phase `verifying` with its park status. An entry that left for every caller put
+// a parked issue at `done`, which `flow_restart_test.go:30` reads as "stands at done with status
+// backlog, want verifying with backlog".
 //
 // It takes the issue its caller holds rather than reading it again: a caller that has already
-// written the issue's own status, as the controller's park has, would otherwise read a record that
-// is out of the workflow and stop nothing.
+// written the issue's own status, as the park has, would otherwise read a record that is out of
+// the workflow and stop nothing.
 func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) error {
 	status := labelRemovedLeave
 	if in.Cause == record.StopBacklog {
@@ -1072,7 +1078,10 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 			status = "backlog"
 		}
 	}
-	if err := e.leave(ctx, tx, issue, status, in.By); err != nil {
+	if err := e.everyClaimReleasing(ctx, tx, issue, "end_session", true, true, leftReason(in.Issue, status)); err != nil {
+		return err
+	}
+	if err := e.stopTreesBeneath(ctx, tx, issue, status, in.By, true); err != nil {
 		return err
 	}
 	marked, err := e.store.MarkStopped(ctx, tx, []string{in.Issue}, in.By)
@@ -1087,6 +1096,11 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 // stopReached takes a stop that an issue of another project named. An issue this daemon does not
 // record is not an error and not a retry: a supplier sends a fact for each issue a stop reaches,
 // and only some of them are this project's.
+//
+// This caller **is** leaving: an ancestor's stop ends the issue's work, as a person's backlog move
+// of an issue above it would. So it leaves first, which releases its agents and reaches what is
+// beneath it through the same path the Dispatch leave takes, and then marks the issue with the key
+// of the issue whose stop it is. The controller's park is the caller that does not leave.
 func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopReached) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
@@ -1100,7 +1114,20 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	if !record.InWorkflow(*issue) {
 		return intake.Result{}, nil
 	}
-	return intake.Result{}, e.ApplyStop(ctx, tx, *issue, record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause})
+	status := labelRemovedLeave
+	if fact.Cause != record.StopLabelRemoved {
+		status = "backlog"
+	}
+	if err := e.leave(ctx, tx, *issue, status, fact.By); err != nil {
+		return intake.Result{}, err
+	}
+	marked, err := e.store.MarkStopped(ctx, tx, []string{fact.Issue}, fact.By)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one of this project's",
+		"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause), "stopped", marked)
+	return intake.Result{}, nil
 }
 
 func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.LingerExpired) (intake.Result, error) {
