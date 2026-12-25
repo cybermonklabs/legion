@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path"
 	"path/filepath"
@@ -59,6 +61,65 @@ func goFixture(path string) bool {
 	const api = "packages/daemon/internal/api/"
 	name, ok := strings.CutPrefix(path, api)
 	return ok && (name == "version.go" || strings.HasPrefix(name, "contract_") && !strings.HasSuffix(name, "_test.go"))
+}
+
+func isPackageDoc(name string, f *ast.File) bool {
+	if f.Doc == nil || strings.HasSuffix(name, "_test.go") {
+		return false
+	}
+	if filepath.Base(name) == "doc.go" {
+		return true
+	}
+	comment := f.Doc.Text()
+	if f.Name.Name == "main" && strings.HasPrefix(comment, "Command ") {
+		return true
+	}
+	text, ok := strings.CutPrefix(comment, "Package ")
+	if !ok {
+		return false
+	}
+	for word := range strings.FieldsSeq(text) {
+		return strings.TrimSuffix(word, ".") == f.Name.Name
+	}
+	return false
+}
+
+func packageDocSelector(cwd string, root *os.Root) func(name, pkg string) (bool, error) {
+	directories := make(map[string]map[string]string)
+	return func(name, pkg string) (bool, error) {
+		dir := filepath.Dir(name)
+		docs, ok := directories[dir]
+		if !ok {
+			list, err := command(cwd, nil, "git", "--literal-pathspecs", "ls-files", "-z", "--deduplicate", "--", dir)
+			if err != nil {
+				return false, err
+			}
+			docs = make(map[string]string)
+			fset := token.NewFileSet()
+			for file := range bytes.SplitSeq(list, []byte{0}) {
+				sibling := string(file)
+				if filepath.Dir(sibling) != dir || !strings.HasSuffix(sibling, ".go") || strings.HasSuffix(sibling, "_test.go") {
+					continue
+				}
+				src, err := root.ReadFile(sibling)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return false, err
+				}
+				f, err := parser.ParseFile(fset, sibling, src, parser.PackageClauseOnly|parser.ParseComments)
+				if err != nil {
+					return false, err
+				}
+				if isPackageDoc(sibling, f) && (docs[f.Name.Name] == "" || filepath.Base(sibling) == "doc.go") {
+					docs[f.Name.Name] = sibling
+				}
+			}
+			directories[dir] = docs
+		}
+		return docs[pkg] == name, nil
+	}
 }
 
 func generatedBrokerDocs(path string) bool {

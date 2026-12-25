@@ -19,13 +19,13 @@ type span struct {
 	end   int
 }
 
-func rewrite(path string, src []byte) ([]byte, error) {
+func rewrite(path string, src []byte, keepPackageDoc func(path, pkg string) (bool, error)) ([]byte, error) {
 	if protectedPath(path) {
 		return src, nil
 	}
 	switch {
 	case filepath.Ext(path) == ".go":
-		return rewriteGo(path, src)
+		return rewriteGo(path, src, keepPackageDoc)
 	case starlarkPath(path):
 		return rewriteStarlark(path, src)
 	default:
@@ -53,7 +53,7 @@ func starlarkPath(path string) bool {
 	return name == "BUILD" || name == "WORKSPACE" || strings.HasSuffix(name, ".bazel") || strings.HasSuffix(name, ".bzl")
 }
 
-func rewriteGo(path string, src []byte) ([]byte, error) {
+func rewriteGo(path string, src []byte, keepPackageDoc func(path, pkg string) (bool, error)) ([]byte, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
@@ -71,7 +71,14 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 		}
 	}
 
-	keep := map[*ast.CommentGroup]bool{f.Doc: true}
+	keep := make(map[*ast.CommentGroup]bool)
+	if isPackageDoc(path, f) {
+		selected, err := keepPackageDoc(path, f.Name.Name)
+		if err != nil {
+			return nil, err
+		}
+		keep[f.Doc] = selected
+	}
 	brokerDocs := generatedBrokerDocs(path)
 	if brokerDocs {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -123,7 +130,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 	for _, group := range f.Comments {
 		if keep[group] || readGoGroup(path, group) || slices.ContainsFunc(group.List, func(c *ast.Comment) bool {
 			text := commentText(c.Text)
-			return license(text)
+			return license(text) || readGateCitation(path, c.Text)
 		}) {
 			continue
 		}
@@ -131,7 +138,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 			continue
 		}
 		for _, c := range group.List {
-			if goDirective(c.Text) || readGateCitation(path, c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
+			if goDirective(c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
 				continue
 			}
 			start := fset.PositionFor(c.Pos(), false).Offset
