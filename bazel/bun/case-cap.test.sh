@@ -143,18 +143,6 @@ EOF
   outside_probe fake-fast 0 ./fake-fast.test.ts || status=1
   for probe in "$hook" "$module" "$within" "$no_rows" "$overlap" "$fake"; do wait "$probe" || status=1; done
   [[ "$status" = 0 ]]
-  printf '["","pkg/hook65.test.ts"]\t66\n' > "$runfiles/_main/seed.tsv"
-  "$runfiles/check-real" --runner bun --target //pkg:mixed --bun-directory pkg \
-    --caps "$runfiles/_main/seed.tsv" --records "$scratch/hook65.xml" \
-    --bun-timings "$scratch/hook65/casecap/bun-timings.json" \
-    --bun-charges "$scratch/hook65/casecap/bun-charges.jsonl"
-  printf '["","pkg/hook65.test.ts"]\t65\n' > "$runfiles/_main/lowered.tsv"
-  status=0
-  "$runfiles/check-real" --runner bun --target //pkg:mixed --bun-directory pkg \
-    --caps "$runfiles/_main/lowered.tsv" --records "$scratch/hook65.xml" \
-    --bun-timings "$scratch/hook65/casecap/bun-timings.json" \
-    --bun-charges "$scratch/hook65/casecap/bun-charges.jsonl" || status=$?
-  [[ $status = 1 ]]
   printf '%s\n' 'Bun outside-case controls passed'
   exit 0
 fi

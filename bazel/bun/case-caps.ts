@@ -39,11 +39,15 @@ function clock(): bigint {
 }
 
 native.afterAll(() => {
+  if (clocks.size === 0) return;
+  const start = clock();
   const lines = [];
   for (const [file, state] of clocks) {
-    if (state.charged > 0n) lines.push(`[${JSON.stringify(file)},${state.charged}]\n`);
+    lines.push(`[${JSON.stringify(file)},${state.charged}]\n`);
   }
-  if (lines.length > 0) appendCharge(lines.join(""));
+  appendCharge(lines.join(""));
+  const written = clock() - start;
+  appendCharge(`["",${JSON.stringify(relative(root, Bun.main))},${written}]\n`);
   clocks.clear();
 });
 

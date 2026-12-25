@@ -169,12 +169,11 @@ func readCaps(runner, file string) (map[string]int, error) {
 			return nil, fmt.Errorf("%s:%d: malformed, out-of-order or duplicate cap row", file, n)
 		}
 		switch {
-		case len(parts) == 1 && (parts[0] == "" || validGoName(parts[0])):
+		case len(parts) == 1 && validGoName(parts[0]):
 			if runner == "go" {
 				caps[id] = cap
 			}
-		case len(parts) == 2 && parts[0] == "" && repoPath(parts[1]),
-			len(parts) >= 2 && repoPath(parts[0]):
+		case len(parts) >= 2 && repoPath(parts[0]):
 			if runner == "bun" {
 				caps[id] = cap
 			}
@@ -252,6 +251,8 @@ func readGo(r io.Reader, observe observation) error {
 type bunFileClock struct {
 	milliseconds int64
 	charged      int64
+	hasCharge    bool
+	reportWrite  int64
 }
 
 func loadBunFileClocks(directory, timings, charges string) (map[string]bunFileClock, error) {
@@ -285,15 +286,25 @@ func loadBunFileClocks(directory, timings, charges string) (map[string]bunFileCl
 		var fields []json.RawMessage
 		var file string
 		var ns int64
-		if json.Unmarshal(lines.Bytes(), &fields) != nil || len(fields) != 2 ||
-			json.Unmarshal(fields[0], &file) != nil || json.Unmarshal(fields[1], &ns) != nil {
+		if json.Unmarshal(lines.Bytes(), &fields) != nil {
+			return nil, fmt.Errorf("invalid Bun charge at line %d", n)
+		}
+		isWrite := len(fields) == 3 && string(fields[0]) == `""`
+		if isWrite {
+			fields = fields[1:]
+		}
+		if len(fields) != 2 || json.Unmarshal(fields[0], &file) != nil || string(fields[1]) == "null" || json.Unmarshal(fields[1], &ns) != nil {
 			return nil, fmt.Errorf("invalid Bun charge at line %d", n)
 		}
 		clock, ok := clocks[file]
-		if !ok || ns <= 0 || ns > math.MaxInt64-clock.charged {
+		if !ok || ns < 0 || (!isWrite && clock.hasCharge) || (isWrite && (ns == 0 || clock.reportWrite != 0)) {
 			return nil, fmt.Errorf("invalid Bun charge for %q at line %d", file, n)
 		}
-		clock.charged += ns
+		if isWrite {
+			clock.reportWrite = ns
+		} else {
+			clock.hasCharge, clock.charged = true, ns
+		}
 		clocks[file] = clock
 	}
 	return clocks, lines.Err()
@@ -344,8 +355,8 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 		}
 	}
 	entries, cases := 0, 0
-	var visit func(bunSuite, []string, int) error
-	visit = func(suite bunSuite, parents []string, depth int) error {
+	var visit func(bunSuite, []string, int, *bool) error
+	visit = func(suite bunSuite, parents []string, depth int, ran *bool) error {
 		if depth > 100 || suite.Name == nil {
 			return errors.New("invalid Bun suite name or nesting")
 		}
@@ -371,6 +382,7 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 			parts = append(parts, parents...)
 			parts = append(parts, *row.Name)
 			cases++
+			*ran = *ran || row.Skipped == nil
 			if err := observe(caseID(parts), seconds, row.Skipped == nil || seconds != 0); err != nil {
 				return err
 			}
@@ -379,7 +391,7 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 			if child.Name == nil {
 				return errors.New("Bun describe missing its name")
 			}
-			if err := visit(child, append(parents, *child.Name), depth+1); err != nil {
+			if err := visit(child, append(parents, *child.Name), depth+1, ran); err != nil {
 				return err
 			}
 		}
@@ -400,14 +412,19 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 			return fmt.Errorf("missing Bun timing or duplicate suite for %q", file)
 		}
 		suiteFiles[file] = true
-		if err := visit(suite, nil, 1); err != nil {
+		ran := false
+		if err := visit(suite, nil, 1, &ran); err != nil {
 			return err
 		}
-		charged := float64(clock.charged) / 1e9
-		if charged > wall+0.05 {
-			return fmt.Errorf("Bun charges %g s exceed the file time %s s for %q", charged, suite.Time, file)
+		if ran && !clock.hasCharge {
+			return fmt.Errorf("missing Bun charge record for %q", file)
 		}
-		if err := observe(caseID([]string{"", file}), max(0, wall-charged), true); err != nil {
+		accounted := float64(clock.charged)/1e9 + float64(clock.reportWrite)/1e9
+		if accounted > wall {
+			return fmt.Errorf("Bun charges %g s exceed the file time %s s for %q", accounted, suite.Time, file)
+		}
+		outside := wall - accounted
+		if err := observe(caseID([]string{"", file}), outside, true); err != nil {
 			return err
 		}
 	}
@@ -427,7 +444,8 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 		if clock.charged != 0 {
 			return fmt.Errorf("Bun charges without a suite for %q", file)
 		}
-		if err := observe(caseID([]string{"", file}), float64(clock.milliseconds)/1000, true); err != nil {
+		outside := max(0, float64(clock.milliseconds)/1000-float64(clock.reportWrite)/1e9)
+		if err := observe(caseID([]string{"", file}), outside, true); err != nil {
 			return err
 		}
 	}

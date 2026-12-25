@@ -62,24 +62,21 @@ func TestBunCaseCap(t *testing.T) {
 
 func TestBunOutsideCaseCap(t *testing.T) {
 	for _, tc := range []struct {
-		name, suiteTime, fragment, wantText string
-		want                                int
+		name, suiteTime, wantText string
+		want                      int
 	}{
-		{"slow hook", "65.02", "", `["","packages/example/a.test.ts"] took`, 1},
-		{"slow module load", "65.02", "", `["","packages/example/a.test.ts"] took`, 1},
-		{"59 second hook", "59.02", "", "", 0},
-		{"exact cap", "60.02", "", "", 0},
-		{"fast hook and rows", "0.03", "", "", 0},
-		{"overlapping rows", "0.015", "", "", 0},
-		{"seeded at measured time", "65.02", "[\"\",\"packages/example/a.test.ts\"]\t65\n", "", 0},
-		{"seeded cannot rise", "65.03", "[\"\",\"packages/example/a.test.ts\"]\t65\n", "cap 65 s (", 1},
-		{"missing suite time", "", "", "invalid Bun file duration", 2},
+		{"slow hook", "65.02", `["","packages/example/a.test.ts"] took`, 1},
+		{"slow module load", "65.02", `["","packages/example/a.test.ts"] took`, 1},
+		{"59 second hook", "59.02", "", 0},
+		{"exact cap", "60.02", "", 0},
+		{"fast hook and rows", "0.03", "", 0},
+		{"missing suite time", "", "invalid Bun file duration", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const rows = `<testcase name="one" file="a.test.ts" line="1" time="0.01"/>` +
 				`<testsuite name="nested" time="0.01"><testcase name="two" file="a.test.ts" line="2" time="0.01"/></testsuite>`
 			report := `<testsuites name="bun test" tests="2"><testsuite name="a.test.ts" file="a.test.ts" time="` + tc.suiteTime + `">` + rows + `</testsuite></testsuites>`
-			checkFixture(t, "bun", report, tc.fragment, tc.wantText, tc.want, "--bun-default", "1")
+			checkFixture(t, "bun", report, "", tc.wantText, tc.want, "--bun-default", "1")
 		})
 	}
 }
@@ -97,7 +94,7 @@ func TestBunOutsideCaseCapIncludesFilesMissingFromJUnit(t *testing.T) {
 	const report = `<testsuites name="bun test" tests="1" time="65">
 <testsuite name="a.test.ts" file="a.test.ts" time="1"><testcase name="one" file="a.test.ts" time="0.01"/></testsuite>
 </testsuites>`
-	timings, charges := bunClockFixture(t, `{"version":1,"files":{"a.test.ts":1000,"no-rows.test.ts":65000}}`, "")
+	timings, charges := bunClockFixture(t, `{"version":1,"files":{"a.test.ts":1000,"no-rows.test.ts":65000}}`, "[\"packages/example/a.test.ts\",0]\n")
 	checkFixture(t, "bun", report, "", `["","packages/example/no-rows.test.ts"] took 65 s`, 1,
 		"--bun-timings", timings, "--bun-charges", charges)
 }
@@ -109,6 +106,25 @@ func TestBunOutsideCaseCapRejectsImpossibleCharges(t *testing.T) {
 	timings, charges := bunClockFixture(t, `{"version":1,"files":{"a.test.ts":65058}}`, "[\"packages/example/a.test.ts\",72200000000]\n")
 	checkFixture(t, "bun", report, "", "exceed the file time", 2,
 		"--bun-timings", timings, "--bun-charges", charges)
+}
+
+func TestBunOutsideCaseCapRequiresChargeRecordAndExcludesReportWrite(t *testing.T) {
+	const report = `<testsuites name="bun test" tests="1">
+<testsuite name="a.test.ts" file="a.test.ts" time="61"><testcase name="one" file="a.test.ts" time="0.01"/></testsuite>
+</testsuites>`
+	const timings = `{"version":1,"files":{"a.test.ts":61000}}`
+	const row = "[\"packages/example/a.test.ts\",20000000]\n"
+	for _, tc := range []struct {
+		charges, wantText string
+		want              int
+	}{
+		{"", "missing Bun charge record", 2},
+		{row, "cap 60 s", 1},
+		{row + "[\"\",\"packages/example/a.test.ts\",1000000000]\n", "", 0},
+	} {
+		timingsPath, chargesPath := bunClockFixture(t, timings, tc.charges)
+		checkFixture(t, "bun", report, "", tc.wantText, tc.want, "--bun-timings", timingsPath, "--bun-charges", chargesPath)
+	}
 }
 
 func bunClockFixture(t *testing.T, timings, charges string) (string, string) {
@@ -128,8 +144,7 @@ func TestGoOutsideCaseCap(t *testing.T) {
 	const row = "{\"case\":\"TestA\",\"status\":\"pass\",\"seconds\":0.01}\n"
 	checkFixture(t, "go", row+`{"complete":true,"outside_seconds":65}`+"\n", "", `[""] took 65 s; cap 60 s`, 1)
 	checkFixture(t, "go", row+`{"complete":true,"outside_seconds":0.01}`+"\n", "", "", 0)
-	checkFixture(t, "go", row+`{"complete":true,"outside_seconds":65}`+"\n", "[\"\"]\t65\n", "", 0)
-	checkFixture(t, "go", row+`{"complete":true,"outside_seconds":65.01}`+"\n", "[\"\"]\t65\n", "cap 65 s (", 1)
+	checkFixture(t, "go", row+`{"complete":true,"outside_seconds":65}`+"\n", "[\"\"]\t65\n", "invalid case identity", 2)
 	checkFixture(t, "go", row+`{"complete":true}`+"\n", "", "malformed Go record", 2)
 }
 
