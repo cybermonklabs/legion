@@ -105,12 +105,93 @@ export function normalizeText(text: string, origins: readonly string[] = []): No
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
-export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
+export interface KnownAdditions {
+  readonly ownRepository: (issueKey: string) => string | undefined;
+  readonly runLink: (repo: string, commit: string) => string | undefined;
+}
+
+function withoutRunLink(
+  ci: JsonValue,
+  other: JsonValue | undefined,
+  known: KnownAdditions
+): JsonValue {
+  if (!isObject(ci) || !("url" in ci) || (isObject(other) && "url" in other)) return ci;
+  const link = known.runLink(textOf(ci.repo), textOf(ci.commit));
+  if (link === undefined || ci.url !== link) return ci;
+  const { url: _url, ...rest } = ci;
+  return rest;
+}
+
+function withoutCheckAdditions(
+  check: JsonValue,
+  other: JsonValue | undefined,
+  known: KnownAdditions
+): JsonValue {
+  if (!isObject(check)) return check;
+  const wanted = objectOf(other);
+  let out: JsonObject = check;
+  if (
+    "repo" in check &&
+    !("repo" in wanted) &&
+    check.repo === known.ownRepository(textOf(check.issue_key))
+  ) {
+    const { repo: _repo, ...rest } = check;
+    out = rest;
+  }
+  const ci = check.ci;
+  if (ci !== undefined) out = { ...out, ci: withoutRunLink(ci, wanted.ci, known) };
+  const pass = check.pass_stands;
+  const subjects = isObject(pass) ? pass.subjects : undefined;
+  if (isObject(pass) && Array.isArray(subjects)) {
+    const wantSubjects = objectOf(wanted.pass_stands).subjects;
+    out = {
+      ...out,
+      pass_stands: {
+        ...pass,
+        subjects: subjects.map((subject, index) => {
+          const subjectCi = isObject(subject) ? subject.ci : undefined;
+          if (!isObject(subject) || subjectCi === undefined) return subject;
+          const otherSubject = Array.isArray(wantSubjects) ? wantSubjects[index] : undefined;
+          return { ...subject, ci: withoutRunLink(subjectCi, objectOf(otherSubject).ci, known) };
+        }),
+      },
+    };
+  }
+  return out;
+}
+
+export function withoutKnownAdditions(
+  got: JsonValue,
+  want: JsonValue,
+  known: KnownAdditions
+): JsonValue {
+  if (!isObject(got)) return got;
+  const wanted = objectOf(want);
+  let out: JsonObject = got;
+  for (const list of ["checks", "items"]) {
+    const checks = got[list];
+    const wantChecks = wanted[list];
+    if (!Array.isArray(checks)) continue;
+    out = {
+      ...out,
+      [list]: checks.map((check, index) =>
+        withoutCheckAdditions(
+          check,
+          Array.isArray(wantChecks) ? wantChecks[index] : undefined,
+          known
+        )
+      ),
+    };
+  }
+  return out;
+}
+
+export function jsonDiff(got: JsonValue, want: JsonValue): string[] {
   const out: string[] = [];
   const short = (value: JsonValue | undefined) =>
     value === undefined ? "absent" : JSON.stringify(value).slice(0, 160);
   const walk = (a: JsonValue | undefined, b: JsonValue | undefined, path: string) => {
-    if (out.length >= limit || JSON.stringify(a) === JSON.stringify(b)) return;
+    if (JSON.stringify(a) === JSON.stringify(b)) return;
     if (Array.isArray(a) && Array.isArray(b)) {
       if (a.length !== b.length) out.push(`${path}: ${a.length} items, want ${b.length}`);
       for (let index = 0; index < Math.min(a.length, b.length); index++) {
@@ -128,6 +209,17 @@ export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] 
   };
   walk(got, want, "$");
   return out;
+}
+
+export function diffSummary(diff: readonly string[], shown = 5): string {
+  const kinds = new Map<string, number>();
+  for (const line of diff) {
+    const kind = line.replace(/\[\d+\]/g, "[*]");
+    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  }
+  const listed = [...kinds].slice(0, shown).map(([kind, count]) => `${count}× ${kind}`);
+  const more = kinds.size > shown ? `; and ${kinds.size - shown} more kinds` : "";
+  return `${diff.length} difference${diff.length === 1 ? "" : "s"}: ${listed.join("; ")}${more}`;
 }
 
 export function textDiff(got: string, want: string, limit = 10): string[] {

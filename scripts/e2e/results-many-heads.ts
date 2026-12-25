@@ -23,12 +23,14 @@ import {
   checksOfAnswer,
   credentialProblems,
   defaultAnswerProblems,
+  diffSummary,
   type FailedDiscoveryRule,
   failedDiscoveryProblems,
   headReadFailedWords,
   type JsonObject,
   type JsonValue,
   jsonDiff,
+  type KnownAdditions,
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
   normalizeAnswer,
@@ -46,8 +48,10 @@ import {
   textDiff,
   textOf,
   unreadAttributionProblems,
+  withoutKnownAdditions,
 } from "./results-many-heads-answers";
 import {
+  checkRunLink,
   ciDeliveriesOf,
   envelopeOf,
   githubSeedOf,
@@ -1083,13 +1087,52 @@ function githubOrigins(): readonly string[] {
   return recordedGithubOrigins;
 }
 
-function answerDiff(
-  got: JsonValue,
-  want: JsonValue,
-  limit = 20,
-  origins = githubOrigins()
-): string[] {
-  return jsonDiff(normalizeAnswer(got, origins).value, normalizeAnswer(want, origins).value, limit);
+let manifestAdditions: KnownAdditions | undefined;
+
+function knownAdditions(): KnownAdditions {
+  if (manifestAdditions === undefined) {
+    const file = join(workDir, "manifest.json");
+    const manifest = existsSync(file) ? readOwn<Manifest>(file) : undefined;
+    const repositories = new Map<string, string>(
+      manifest === undefined
+        ? []
+        : [
+            [manifest.issue, manifest.own],
+            [manifest.merged_only_issue, manifest.own],
+          ]
+    );
+    const links = new Map(
+      (manifest?.ci_runs ?? []).map((run) => [`${run.repo}@${run.head}`, checkRunLink(run)])
+    );
+    manifestAdditions = {
+      ownRepository: (issueKey) => repositories.get(issueKey),
+      runLink: (repo, commit) => links.get(`${repo}@${commit}`),
+    };
+  }
+  return manifestAdditions;
+}
+
+function answerDiff(got: JsonValue, want: JsonValue, origins = githubOrigins()): string[] {
+  return jsonDiff(
+    normalizeAnswer(withoutKnownAdditions(got, want, knownAdditions()), origins).value,
+    normalizeAnswer(want, origins).value
+  );
+}
+
+function printedPair(read: LoadedRead, want: LoadedRead): readonly [string, string] {
+  if (read.record.form !== "json" || want.record.form !== "json") return [read.stdout, want.stdout];
+  let got: JsonValue;
+  let wanted: JsonValue;
+  try {
+    got = parsedJson(read.stdout);
+    wanted = parsedJson(want.stdout);
+  } catch {
+    return [read.stdout, want.stdout];
+  }
+  return [
+    `${JSON.stringify(withoutKnownAdditions(got, wanted, knownAdditions()), null, 2)}\n`,
+    `${JSON.stringify(wanted, null, 2)}\n`,
+  ];
 }
 
 function equalityProblems(
@@ -1105,15 +1148,15 @@ function equalityProblems(
   if (oracle === undefined) problems.push(`${wantId} holds no complete answer to compare with`);
   else if (got !== undefined) {
     const diff = answerDiff(got, oracle);
-    if (diff.length > 0)
-      problems.push(`the answer differs from ${wantId}'s: ${diff.slice(0, 3).join("; ")}`);
+    if (diff.length > 0) problems.push(`the answer differs from ${wantId}'s: ${diffSummary(diff)}`);
     lines.push(...diff.map((line) => `answer ${line}`));
   }
   if (read.record.form !== "v2") {
     const origins = githubOrigins();
+    const [printed, wanted] = printedPair(read, want);
     const diff = textDiff(
-      normalizeText(read.stdout, origins).value,
-      normalizeText(want.stdout, origins).value
+      normalizeText(printed, origins).value,
+      normalizeText(wanted, origins).value
     );
     if (diff.length > 0)
       problems.push(`the printed text differs from ${wantId}'s: ${diff.slice(0, 2).join("; ")}`);
@@ -1240,7 +1283,7 @@ function faultProblems(
     if (read !== firstRead && first !== undefined) {
       const diff = answerDiff(answer, first);
       if (diff.length > 0)
-        problems.push(`the second read differs from the first: ${diff.slice(0, 3).join("; ")}`);
+        problems.push(`the second read differs from the first: ${diffSummary(diff)}`);
     }
     return problems;
   }
@@ -1250,9 +1293,7 @@ function faultProblems(
     else {
       const diff = answerDiff(answer, oracle);
       if (diff.length > 0)
-        problems.push(
-          `the head's answer differs from the oracle's: ${diff.slice(0, 3).join("; ")}`
-        );
+        problems.push(`the head's answer differs from the oracle's: ${diffSummary(diff)}`);
     }
     if (
       !checksOfAnswer(answer).some((check) => check.block_id === "c-ci" && passOf(check) === "yes")
@@ -1269,7 +1310,7 @@ function faultProblems(
     else {
       const diff = answerDiff(answer, base);
       if (diff.length > 0)
-        problems.push(`the head's answer differs from the base's: ${diff.slice(0, 3).join("; ")}`);
+        problems.push(`the head's answer differs from the base's: ${diffSummary(diff)}`);
     }
     const branchChecks = checksOfAnswer(answer).filter(
       (each) => each.block_id === "c-after" || each.block_id === "c-default"
@@ -1412,10 +1453,10 @@ function judge(
       problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
       const answer = answerOf(read);
       if (answer !== undefined && base !== undefined) {
-        const diff = answerDiff(answer, base, 60);
+        const diff = answerDiff(answer, base);
         writeFileSync(join(dir, `base-difference-${index + 1}.txt`), `${diff.join("\n")}\n`);
         notes.push(
-          `beside ${baseId}: ${diff.length === 0 ? "the same answer" : `${diff.length}${diff.length === 60 ? "+" : ""} differences, the first ${diff.slice(0, 2).join("; ")}`}`
+          `beside ${baseId}: ${diff.length === 0 ? "the same answer" : diffSummary(diff, 2)}`
         );
       }
     }
@@ -1469,9 +1510,7 @@ function judge(
       else if (wantAnswer !== undefined) {
         const diff = answerDiff(answer, wantAnswer);
         if (diff.length > 0)
-          problems.push(
-            `answer ${index + 1} differs from ${j.to}'s: ${diff.slice(0, 3).join("; ")}`
-          );
+          problems.push(`answer ${index + 1} differs from ${j.to}'s: ${diffSummary(diff)}`);
       }
     }
     notes.push(
@@ -1658,31 +1697,57 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       detail: `GET ${headGithub}/repos/acme/other/commits/c0ffee/check-runs?filter=all&page=1&per_page=100: 500`,
     },
     (value) =>
-      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
-        baseGithub,
-        headGithub,
-      ]),
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, [baseGithub, headGithub]),
     (problem) => problem.startsWith("$.detail")
   );
   plant(
     "a CI detail on a host no stack recorded",
     { detail: `GET http://127.0.0.2:40002${runsPath}: 500` },
     (value) =>
-      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
-        baseGithub,
-        headGithub,
-      ]),
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, [baseGithub, headGithub]),
     (problem) => problem.startsWith("$.detail")
   );
   plant(
     "a CI detail on 127.0.0.1 at a port no stack recorded",
     { detail: `GET http://127.0.0.1:40003${runsPath}: 500` },
     (value) =>
-      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
-        baseGithub,
-        headGithub,
-      ]),
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, [baseGithub, headGithub]),
     (problem) => problem.startsWith("$.detail")
+  );
+  const c2Answer = answerOfCell("c2-json");
+  const otherRepository = manifest.linked[0] ?? "acme/not-its-own";
+  let otherRepo: JsonValue | undefined;
+  if (c2Answer !== undefined && oracle !== undefined) {
+    otherRepo = structuredClone(c2Answer);
+    const [first] = checksOfAnswer(otherRepo);
+    if (first !== undefined) first.repo = otherRepository;
+  }
+  plant(
+    `c2-json's answer with its first check naming ${otherRepository}, not the check's own repository`,
+    otherRepo,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) =>
+      problem.startsWith(`$.checks[0].repo: ${JSON.stringify(otherRepository)}, want absent`)
+  );
+  let otherLink: JsonValue | undefined;
+  let otherLinkLine = "";
+  if (c2Answer !== undefined && oracle !== undefined) {
+    otherLink = structuredClone(c2Answer);
+    const checks = checksOfAnswer(otherLink);
+    const index = checks.findIndex((check) => check.block_id === "c-ci");
+    const [first, second] = objectsOf(objectOf(checks[index]?.pass_stands).subjects);
+    const link = objectOf(second?.ci).url;
+    if (first === undefined || typeof link !== "string") otherLink = undefined;
+    else {
+      first.ci = { ...objectOf(first.ci), url: link };
+      otherLinkLine = `$.checks[${index}].pass_stands.subjects[0].ci.url: ${JSON.stringify(link)}, want absent`;
+    }
+  }
+  plant(
+    "c2-json's answer with c-ci's first subject naming the second subject's CI run link",
+    otherLink,
+    (value) => answerDiff(value, oracle ?? null),
+    (problem) => otherLinkLine !== "" && problem === otherLinkLine
   );
   const kept = loadCell("c7-base")?.credentials ?? [];
   const base: readonly CredentialRow[] = kept.some(
