@@ -13,6 +13,7 @@ function issueAt(host: string, session: string) {
 /** Resolves delivery endpoints using the current core's membership periods. */
 export function attributeDeliveries(
   db: Database,
+  generation: string,
   table: "agent_work_deliveries" | "agent_work_next_deliveries",
   changedPeers: ReadonlySet<string>,
   hosts: ReadonlyMap<string, string[]>
@@ -39,7 +40,7 @@ export function attributeDeliveries(
     ) u CROSS JOIN memberships m ON m.host=u.host AND m.session_id=u.session_id`;
   }
   db.run(`INSERT OR IGNORE INTO agent_work_issue_periods SELECT host,session_id,issue_key,from_at,to_at
-    FROM (${belongingPeriods(members, "issue")})`);
+    FROM (${belongingPeriods(db, generation, members, "issue")})`);
   db.run(`UPDATE ${table} AS d SET target_issue = ${issueAt("d.host", "d.session_id")},
     source_issue = CASE WHEN ${direct} AND d.peer_host IS NOT NULL AND d.peer_session IS NOT NULL
       THEN ${issueAt("d.peer_host", "d.peer_session")} END`);

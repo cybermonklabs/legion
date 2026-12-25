@@ -131,6 +131,7 @@ export function warmInsert(sql: string) {
 /** Publishes only actual changes and records all affected quarter and endpoint keys. */
 export function publishWarmScope(
   db: Database,
+  generation: string,
   scope: WarmScope,
   hosts: ReadonlyMap<string, string[]>
 ) {
@@ -149,7 +150,7 @@ export function publishWarmScope(
       ${replaced ? `AND NOT (${replaced})` : ""}`,
     [scope.from, ...(scope.replacements ?? []).flatMap(({ from, to }) => [from, to])]
   );
-  attributeDeliveries(db, "agent_work_next_deliveries", scope.peerChanges, hosts);
+  attributeDeliveries(db, generation, "agent_work_next_deliveries", scope.peerChanges, hosts);
 
   for (const { name, at, keys, values } of tables) {
     const live = `agent_work_${name}`;

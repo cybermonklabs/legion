@@ -5,10 +5,11 @@ import { askJobSchema } from "../../../shared/ask";
 import type { Selection } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
 import { type Model, openModel } from "../../model";
+import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import { type Params, type StoreReader, StoreUnavailableError } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
-import type { StoreTrace } from "./evidence";
+import { exploreTables, type StoreTrace } from "./evidence";
 import { gatewayModel } from "./gateway";
 import { routes } from "./index";
 import { createQuery, type Prior, type QueryRun, withPrior } from "./query";
@@ -139,6 +140,57 @@ test("a session read over stale session spans fails as unknown instead of answer
   ).rejects.toMatchObject({ code: "source_unavailable" });
   const count = await ask(deps, "How many issues are there?");
   expect(count.kind).toBe("verified");
+});
+
+const linksUnknown = {
+  status: 503,
+  code: "source_unavailable",
+  message: "Session links need the next refresh before Ask can read them. The result is unknown.",
+};
+
+// Fails if a read that needs session links over stale spans answers instead of failing as unknown,
+// or if a read that needs none fails: the verified investigation and SQL over either session
+// table fail with the same answer, while SQL over the issues still answers.
+test("over stale session spans, only reads of session links fail, each with the same answer", async () => {
+  const { model, deps } = fixture(() => (async function* () {})());
+  publish(model, "recorded-ask", "older-generation");
+  await expect(ask(deps, "What happened on DEMO-16?")).rejects.toMatchObject(linksUnknown);
+  for (const table of ["session_links", "session_activity"])
+    await expect(
+      ask(deps, "Which sessions are linked?", {
+        mode: "exploratory",
+        complete: async (system) =>
+          system.startsWith("Write one SQLite")
+            ? { sql: `SELECT count(*) AS n FROM ${table}` }
+            : { text: "Fixture." },
+      })
+    ).rejects.toMatchObject(linksUnknown);
+  const issues = await ask(deps, "How many selected issues are there?", {
+    mode: "exploratory",
+    complete: async (system) =>
+      system.startsWith("Write one SQLite")
+        ? { sql: "SELECT count(*) AS n FROM issues" }
+        : { text: "Fixture." },
+  });
+  expect(issues.kind).toBe("exploratory");
+  expect(issues.queries.at(-1)?.rows).toEqual([{ n: 45 }]);
+});
+
+// Fails if a session table that stale spans leave unavailable names other columns than its SQL
+// selects, so that model SQL compiles against one shape and runs against another.
+test("a session table keeps its columns while its spans are stale", () => {
+  const { model } = fixture();
+  const tables = () => withSelection(model, selection, (read) => exploreTables(model.db, read, []));
+  const fresh = tables();
+  expect(fresh.unavailable).toEqual([]);
+  publish(model, "recorded-ask", "older-generation");
+  const stale = tables();
+  expect(stale.tables.map(({ name }) => name)).toEqual(["issues", "issue_parents", "issue_events"]);
+  expect(stale.unavailable).toEqual(
+    fresh.tables
+      .filter(({ name }) => name.startsWith("session_"))
+      .map(({ name, sql }) => ({ name, columns: model.db.prepare(sql).columnNames }))
+  );
 });
 
 type Options = {
@@ -598,9 +650,13 @@ test("exploration over stale session spans reports host coverage as unknown", as
         ? { sql: "SELECT count(*) AS n FROM issue_events" }
         : { text: "Events." },
   });
-  expect(result.receipt.coverage).toContainEqual(
-    expect.objectContaining({ source: "transcripts", host: null, state: "unknown" })
-  );
+  expect(result.receipt.coverage).toContainEqual({
+    source: "transcripts",
+    host: null,
+    through: null,
+    state: "unknown",
+    detail: "Session spans are not ready for this snapshot, so the linked hosts are unknown.",
+  });
 });
 
 // Fails if "session S on DEMO-16" takes DEMO-16 for a host and answers a verified zero
@@ -689,6 +745,27 @@ test("the transcript route refuses a session linked only outside the window", as
     )
   );
   expect(response.status).toBe(404);
+});
+
+// Fails if the transcript route opens a session over stale session spans, or answers that refusal
+// with another code or text than Ask's other reads of session links.
+test("the transcript route over stale session spans fails as unknown", async () => {
+  const { model, deps } = fixture(async function* () {});
+  const handle = createHandler(routes(deps));
+  const transcript = () =>
+    handle(
+      new Request(
+        `http://localhost/api/ask/transcript?root=DEMO-16&from=${window.from}&to=${window.to}&host=${host}&session=${session}`,
+        { headers: { [callerHeader]: "reader@example.test" } }
+      )
+    );
+  expect((await transcript()).status).toBe(200);
+  publish(model, "recorded-ask", "older-generation");
+  const response = await transcript();
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({
+    error: { code: linksUnknown.code, message: linksUnknown.message },
+  });
 });
 
 // Fails if the transcript route, which waits on the store in a read worker, is not marked as a

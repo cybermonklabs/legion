@@ -87,11 +87,13 @@ function stageChangedSessions(db: Database) {
         CROSS JOIN agent_work_summary_periods p ON p.scope_kind = 'issue' AND p.scope_id = d.issue_key;`);
 }
 
-function stagePeriods(db: Database, delta: boolean) {
+function stagePeriods(db: Database, generation: string, delta: boolean) {
   const filter = delta
     ? `WHERE (m.host, m.session_id) IN (SELECT host, session_id FROM temp.agent_work_summary_sessions)`
     : "";
   const issues = belongingPeriods(
+    db,
+    generation,
     `SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key) ${filter}`,
     "issue"
   );
@@ -244,7 +246,7 @@ export function writeSummaryCells(
     stageChangedSessions(db);
     const changedPeriods = db.query("SELECT 1 FROM temp.agent_work_summary_sessions LIMIT 1").get();
     if (changedPeriods) {
-      stagePeriods(db, true);
+      stagePeriods(db, generation, true);
       markPeriodChanges(db, window);
       if (days?.retained) markSummaryDayPeriods(db, days.retained);
     }
@@ -275,7 +277,7 @@ export function writeSummaryCells(
     db.exec("DELETE FROM agent_work_summary_cells; DELETE FROM agent_work_summary_periods;");
     db.exec(`DELETE FROM agent_work_summary_issue_projects;
       INSERT INTO agent_work_summary_issue_projects SELECT issue_key, project FROM issues;`);
-    stagePeriods(db, false);
+    stagePeriods(db, generation, false);
     db.run(
       "INSERT INTO agent_work_summary_periods SELECT * FROM temp.agent_work_next_summary_periods"
     );

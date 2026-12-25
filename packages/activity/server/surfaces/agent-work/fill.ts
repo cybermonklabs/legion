@@ -126,8 +126,10 @@ function savedSessions(db: Database): Sessions {
   );
 }
 
-function issuePeriodChanges(db: Database) {
+function issuePeriodChanges(db: Database, generation: string) {
   const fresh = belongingPeriods(
+    db,
+    generation,
     "SELECT m.* FROM memberships m JOIN issues i USING (issue_key)",
     "issue"
   );
@@ -447,11 +449,12 @@ function publishPreparedParts({
       const changed = reconcile
         ? indexKeys([
             ...attributed,
-            ...issuePeriodChanges(writer).map(({ host, session }) => [host, session] as const),
+            ...issuePeriodChanges(writer, id).map(({ host, session }) => [host, session] as const),
           ])
         : indexKeys(attributed);
       publishAgentWorkParts(
         writer,
+        id,
         {
           from: closed.from,
           replacements,

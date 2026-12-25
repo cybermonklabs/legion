@@ -115,8 +115,9 @@ export const migrations: readonly Migration[] = [
   },
 ];
 
-/** The Timeline step's surface name. Its tables are current when its last kept write is in the
- * receipt's generation; otherwise a read computes from the current core tables. */
+/** The Timeline step's surface name. A read uses the step's prepared periods, sums, rankings and
+ * bucket counts only when they belong to the receipt's generation, and otherwise computes from
+ * the current core tables. */
 export const timelineSurface = "timeline";
 
 /** Each issue's rank by activity, then by sessions, from the generation's core tables. */

@@ -14,7 +14,7 @@ import {
   type RefreshStep,
   surfacePreparation,
 } from "./index";
-import { belongingPeriods } from "./session-spans";
+import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./session-spans";
 import { readWork, type Work } from "./work-sums";
 
 const first = { from: 0, to: 100, observedAt: 200 };
@@ -457,9 +457,12 @@ test("a read model that an earlier build migrated through core.015 gets the clai
       .map(({ name }) => name);
     expect(columns).toContain("membership_claims_generation_id");
     expect(model.hasCertifiedGeneration()).toBe(false);
+    model.db.run("UPDATE generation SET id = 'g', session_spans_generation_id = 'g'");
     expect(() =>
       model.db
-        .query(`SELECT * FROM (${belongingPeriods("SELECT * FROM memberships", "issue")})`)
+        .query(
+          `SELECT * FROM (${belongingPeriods(model.db, "g", "SELECT * FROM memberships", "issue")})`
+        )
         .all()
     ).not.toThrow();
   } finally {
@@ -498,13 +501,13 @@ test("claim periods count only for the generation whose writer wrote them, and a
     model.db.run(
       "INSERT INTO membership_claims VALUES ('DEMO-1', 'h', 's', 10, 20), ('DEMO-1', 'h', 's', 40, NULL)"
     );
-    const periods = () =>
+    const periods = (generation: string) =>
       model.db
         .query(
-          `SELECT from_at, to_at FROM (${belongingPeriods("SELECT * FROM memberships", "issue")}) ORDER BY from_at`
+          `SELECT from_at, to_at FROM (${belongingPeriods(model.db, generation, "SELECT * FROM memberships", "issue")}) ORDER BY from_at`
         )
         .all();
-    expect(periods()).toEqual([
+    expect(periods("g1")).toEqual([
       { from_at: 10, to_at: 20 },
       { from_at: 40, to_at: 100 },
     ]);
@@ -514,8 +517,51 @@ test("claim periods count only for the generation whose writer wrote them, and a
     model.db.run(
       "UPDATE generation SET id = 'g2', work_sums_generation_id = 'g2', session_spans_generation_id = 'g2'"
     );
-    expect(periods()).toEqual([{ from_at: 0, to_at: 100 }]);
+    expect(periods("g2")).toEqual([{ from_at: 0, to_at: 100 }]);
     expect(model.hasCertifiedGeneration()).toBe(false);
+  } finally {
+    model.close();
+  }
+});
+
+// Fails if a read of session spans or periods returns SQL for a generation whose spans a
+// rolled-back writer left from another generation: a count from them would silently add or miss
+// sessions, with no signal.
+test("session spans and periods refuse a generation whose spans another generation left", () => {
+  const model = openModel(":memory:");
+  try {
+    model.db.run(
+      "UPDATE generation SET id = 'g1', session_spans_generation_id = 'g1', membership_claims_generation_id = 'g1'"
+    );
+    model.db.run(
+      `INSERT INTO memberships VALUES ('DEMO-1', 'h', 's', NULL, 'worker', 0, 100, '["title"]')`
+    );
+    model.db.run(
+      `INSERT INTO experiment_memberships VALUES ('trial-a', 'h', 's', NULL, 'worker', 0, 100, '["experiment_path"]')`
+    );
+    model.db.run("INSERT INTO session_spans VALUES ('h', 's', 0, 100)");
+    const members = { issue: "memberships", experiment: "experiment_memberships" } as const;
+    expect(
+      model.db.query(`SELECT host, from_at, to_at FROM ${sessionSpans(model.db, "g1")}`).all()
+    ).toEqual([{ host: "h", from_at: 0, to_at: 100 }]);
+    for (const kind of ["issue", "experiment"] as const)
+      expect(
+        model.db
+          .query(
+            `SELECT from_at, to_at FROM (${belongingPeriods(model.db, "g1", `SELECT * FROM ${members[kind]}`, kind)})`
+          )
+          .all()
+      ).toEqual([{ from_at: 0, to_at: 100 }]);
+    // A rolled-back writer publishes g2 and leaves the spans that g1 stamped.
+    model.db.run("UPDATE generation SET id = 'g2'");
+    expect(() => sessionSpans(model.db, "g2")).toThrow(StaleSessionSpansError);
+    for (const kind of ["issue", "experiment"] as const)
+      expect(() =>
+        belongingPeriods(model.db, "g2", `SELECT * FROM ${members[kind]}`, kind)
+      ).toThrow(StaleSessionSpansError);
+    // A writer that never stamped spans leaves none to read.
+    model.db.run("UPDATE generation SET session_spans_generation_id = NULL");
+    expect(() => sessionSpans(model.db, "g2")).toThrow(StaleSessionSpansError);
   } finally {
     model.close();
   }

@@ -58,13 +58,27 @@ export function publishSessionSpans(db: Database, full: boolean, from: number, t
   );
 }
 
-/** Whether `session_spans` describe this generation. A rolled-back writer leaves them stale. */
-export function hasSessionSpans(db: Database, generation: string): boolean {
-  return (
-    db
-      .query<{ id: string | null }, []>("SELECT session_spans_generation_id AS id FROM generation")
-      .get()?.id === generation
-  );
+/** Thrown by a read of session spans or periods when `session_spans` describe another generation
+ * than the one read: a rolled-back writer published without them. `withSelection` answers it as
+ * 503 `model_unavailable` until the next refresh. */
+export class StaleSessionSpansError extends Error {
+  constructor(readonly generation: string) {
+    super(`The session spans do not describe generation ${generation}.`);
+    this.name = "StaleSessionSpansError";
+  }
+}
+
+/**
+ * The table of each session's observed span (`host, session_id, from_at, to_at`), to join in SQL
+ * that reads `generation`. Throws `StaleSessionSpansError` when the spans describe another
+ * generation, so no read can count from them by mistake.
+ */
+export function sessionSpans(db: Database, generation: string): string {
+  const stamp = db
+    .query<{ id: string | null }, []>("SELECT session_spans_generation_id AS id FROM generation")
+    .get()?.id;
+  if (stamp !== generation) throw new StaleSessionSpansError(generation);
+  return "session_spans";
 }
 
 /** A root claim row's claim periods, merged so that no two overlap. `to_at` null: not released. */
@@ -94,17 +108,24 @@ const claimOnly = `m.evidence = '["claim"]'`;
  * belongs from its own start to its end. `members` selects rows of `memberships` (`issue`) or
  * `experiment_memberships` (`experiment`, which has no claim rows); the result keeps their
  * columns and adds `from_at` and `to_at`, one row per period. Sessions without a span have no row.
+ * The SQL reads `generation`; it throws `StaleSessionSpansError` when the spans describe another.
  */
-export function belongingPeriods(members: string, kind: "issue" | "experiment"): string {
+export function belongingPeriods(
+  db: Database,
+  generation: string,
+  members: string,
+  kind: "issue" | "experiment"
+): string {
+  const spans = sessionSpans(db, generation);
   const whole = `SELECT m.*, s.from_at AS from_at, s.to_at AS to_at
-    FROM (${members}) m CROSS JOIN session_spans s ON s.host = m.host AND s.session_id = m.session_id`;
+    FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id`;
   if (kind === "experiment") return whole;
   return `${whole} WHERE NOT ${claimOnly}
     UNION ALL
     SELECT * FROM (
       SELECT m.*, max(s.from_at, coalesce(c.from_at, m.started_at)) AS from_at,
         min(s.to_at, coalesce(CASE WHEN c.issue_key IS NULL THEN m.ended_at ELSE c.to_at END, s.to_at)) AS to_at
-      FROM (${members}) m CROSS JOIN session_spans s ON s.host = m.host AND s.session_id = m.session_id
+      FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id
       LEFT JOIN membership_claims c
         ON c.issue_key = m.issue_key AND c.host = m.host AND c.session_id = m.session_id
         AND EXISTS (SELECT 1 FROM generation g WHERE g.membership_claims_generation_id IS g.id)

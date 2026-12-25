@@ -562,6 +562,10 @@ test("a membership-only change refreshes attribution and records both endpoints 
         "DELETE FROM memberships WHERE issue_key = 'DEMO-2' AND host = ? AND session_id = ?",
         [...sender]
       );
+      model.db.run(
+        "UPDATE generation SET id = ?1, session_spans_generation_id = ?1, membership_claims_generation_id = ?1",
+        ["membership-only"]
+      );
       write(model.db, "membership-only");
     })();
     expect(
@@ -721,7 +725,13 @@ test("a displaced archived receipt replaces the first surviving replay and leave
       signal,
       { allSessions, changedSessions: [], previousGeneration: first.id, previousTo: base.to }
     );
-    model.db.transaction(() => late(model.db, "new"))();
+    model.db.transaction(() => {
+      model.db.run(
+        "UPDATE generation SET id = ?1, session_spans_generation_id = ?1, membership_claims_generation_id = ?1",
+        ["new"]
+      );
+      late(model.db, "new");
+    })();
     expect(suffixes).toEqual([[2 * quarter]]);
     expect(model.db.query("SELECT bucket_at FROM agent_work_activity").all()).toEqual([
       { bucket_at: quarter },

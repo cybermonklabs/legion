@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Receipt, Scope } from "../../../shared/contract";
 import { HttpError } from "../../http";
 import { surfacePreparation } from "../../model";
-import { belongingPeriods, hasSessionSpans } from "../../model/session-spans";
+import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import { readWork } from "../../model/work-sums";
 import {
   type Bindings,
@@ -158,7 +158,13 @@ export function publishedAgentWorkWindow(db: Database, generation: string): Wind
     .get(generation);
 }
 
-function memberScope(scope: Scope, { from, to }: Window, focus: Focus): Sql {
+function memberScope(
+  db: Database,
+  generation: string,
+  scope: Scope,
+  { from, to }: Window,
+  focus: Focus
+): Sql {
   const filters: string[] = [];
   const values: Bindings = { from, to };
   let members: string;
@@ -184,6 +190,8 @@ function memberScope(scope: Scope, { from, to }: Window, focus: Focus): Sql {
     values.session = focus.session;
   }
   const periods = belongingPeriods(
+    db,
+    generation,
     `${members} WHERE ${filters.join(" AND ")}`,
     scope.kind === "experiments" ? "experiment" : "issue"
   );
@@ -474,9 +482,7 @@ export class AgentWorkRead {
           ? "complete"
           : String(preparation.completeFrom)
         : null;
-    if (!hasSessionSpans(db, generation)) {
-      throw new HttpError(503, "unavailable", "Agent work needs the next data refresh.", 5);
-    }
+    sessionSpans(db, generation);
     markSurfaceAge(snapshot.receipt, preparation, snapshot.from);
     const requested = { from: floorQuarterHour(snapshot.from), to: ceilQuarterHour(snapshot.to) };
     const fill = behind ? null : readAgentWorkFillCoverage(db, generation, requested);
@@ -530,7 +536,7 @@ export class AgentWorkRead {
     this.cellPeriods = !behind && this.target !== null && hasCurrentSummaryCells(db, generation);
     this.members =
       this.target === null || !this.cellPeriods
-        ? memberScope(receipt.scope, this.snapshot, focus)
+        ? memberScope(db, generation, receipt.scope, this.snapshot, focus)
         : {
             sql: `member_periods AS (
         SELECT host, session_id, from_at, to_at FROM agent_work_summary_periods
@@ -590,7 +596,7 @@ export class AgentWorkRead {
     const focusWindow = hasCompletedWindow
       ? { from: Math.min(original.from, snapped.from), to: Math.max(original.to, snapped.to) }
       : original;
-    const members = memberScope(scope, focusWindow, focus);
+    const members = memberScope(this.db, original.receipt.generation, scope, focusWindow, focus);
     const row = this.db
       .query<{ title: string | null; overlaps: number }, Bindings>(
         `WITH ${members.sql} SELECT max(title) AS title,

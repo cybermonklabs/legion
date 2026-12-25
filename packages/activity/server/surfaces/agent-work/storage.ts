@@ -404,13 +404,14 @@ export async function prepareAgentWorkRevisions(
 /** Stages and publishes replacement facts, recording the affected summary quarters. */
 export function publishAgentWorkParts(
   db: Database,
+  generation: string,
   scope: WarmScope,
   chunks: readonly Chunk[],
   peerHosts: ReadonlyMap<string, string[]>
 ) {
   stageWarmScope(db, scope);
   insertChunks(db, chunks, true);
-  publishWarmScope(db, scope, peerHosts);
+  publishWarmScope(db, generation, scope, peerHosts);
 }
 
 async function prepare(
@@ -589,9 +590,9 @@ async function prepare(
     }
     insertChunks(db, chunks, warmScope !== null);
     if (warmScope) {
-      publishWarmScope(db, warmScope, peerHosts);
+      publishWarmScope(db, id, warmScope, peerHosts);
     } else {
-      attributeDeliveries(db, "agent_work_deliveries", peerChanges, peerHosts);
+      attributeDeliveries(db, id, "agent_work_deliveries", peerChanges, peerHosts);
       db.exec(createIndexes);
     }
     db.run("DELETE FROM agent_work_generation");
