@@ -1307,6 +1307,28 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 	return pid, answer
 }
 
+func statementWaitingBy(t *testing.T, database *store.Store, pid uint32, by time.Time,
+	answered <-chan *httptest.ResponseRecorder,
+) (time.Time, *httptest.ResponseRecorder) {
+	t.Helper()
+	var seen time.Time
+	var answer *httptest.ResponseRecorder
+	testwait.Until(t, "the statement to wait on a lock, the search to answer, or the time to pass", func() (string, bool) {
+		select {
+		case answer = <-answered:
+			return "the search answered", true
+		default:
+		}
+		state, waiting := searchBackendState(t, database, pid)
+		now := time.Now()
+		if waiting {
+			seen = now
+		}
+		return fmt.Sprintf("backend %d runs it, %s, waiting on a lock: %t", pid, state, waiting), waiting || !now.Before(by)
+	})
+	return seen, answer
+}
+
 func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder, answered <-chan *httptest.ResponseRecorder,
 	held time.Duration, release func(), what string,
 ) *httptest.ResponseRecorder {
@@ -1325,10 +1347,11 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 }
 
 type statementTraceEvent struct {
-	ended bool
-	pid   uint32
-	sql   string
-	err   error
+	ended    bool
+	pid      uint32
+	sql      string
+	err      error
+	deadline time.Time
 }
 
 // String is the event as a failure prints it: its text cut to its first 60 characters, since a
@@ -1380,6 +1403,7 @@ type statementTrace struct {
 
 func (s *statementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	started := statementTraceEvent{pid: conn.PgConn().PID(), sql: data.SQL}
+	started.deadline, _ = ctx.Deadline()
 	s.mu.Lock()
 	hold := s.starts[data.SQL]
 	bound, bounded := s.bounds[data.SQL]
@@ -1659,23 +1683,23 @@ const keywordReleaseBeforeTheBound = 500 * time.Millisecond
 // (holdKeywordStatements). The bound is the hedge plus 3 s.
 //
 // The hedged row lets its keyword statement go keywordStatementHeldPastTheFallback after Postgres
-// shows it waiting, but never later than keywordReleaseBeforeTheBound before the bound ends,
-// counted from when the test sent the search. The keyword read's deadline is fixed when the search
-// starts, so a hold timed from the wait alone outlasts that deadline whenever the read reaches its
-// statement late. Before the release the search has not answered and the statement was seen
-// waiting on its lock, and the statement_timeout that the trace recorded for the statement's
-// transaction is longer than keywordStatementHeldPastTheFallback: a hedge that fires late, or a
-// read whose deadline is cut short, gives less. The search answers only after the release, with
-// the keyword hits marked meaning_timeout. The control, a server with no hedge
-// (Deps.SearchHedgeAfter unset), holds its keyword statement keywordStatementHeldPastTheFallback
-// from the wait or until the search answers, cuts its 1 s fallback off and answers 503
-// SEARCH_TIMEOUT naming the meaning statement's bound.
+// shows it waiting, but never later than keywordReleaseBeforeTheBound before the deadline the
+// search gave its keyword read, which the trace reads off the keyword statement's own context. A
+// hold timed from the wait alone outlasts that deadline whenever the read reaches its statement
+// late, and a release timed from the test's send would move with the handler's work before the
+// search starts. Before the release the search has not answered, and the statement_timeout that
+// the trace recorded for the statement's transaction is longer than
+// keywordStatementHeldPastTheFallback: a hedge that fires late, or a read whose deadline is cut
+// short, gives less. The search answers only after the release, with the keyword hits marked
+// meaning_timeout. The control, a server with no hedge (Deps.SearchHedgeAfter unset), holds its
+// keyword statement keywordStatementHeldPastTheFallback from the wait or until the search answers,
+// cuts its 1 s fallback off and answers 503 SEARCH_TIMEOUT naming the meaning statement's bound.
 //
 // If this test fails because it is brittle, delete it.
 //
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // the hedged row lets its keyword statement go 2 s after Postgres shows it waiting, but never later than 0.5 s before the 3.1 s bound ends counted from the send, and the statement must still answer inside that bound, a margin of under a second of wall clock that the tests beside it can take.
+//nolint:paralleltest // the hedged row lets its keyword statement go 2 s after Postgres shows it waiting, but never later than 0.5 s before its read's deadline, and the statement must still answer by that deadline, a margin of half a second of wall clock that the tests beside it can take.
 func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff(t *testing.T) {
 	const hedge = 100 * time.Millisecond
 	bound := hedge + 3*time.Second
@@ -1702,34 +1726,50 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBound
 			releaseMeaning := holdMeaningStatements(t, w.database)
 			releaseKeyword := holdKeywordStatements(t, w.database)
 			mark := len(w.trace.recorded())
-			sent := time.Now()
 			answered := w.search(context.Background())
-			_, answer := statementWaitsOrSearchAnswers(t, w.database, w.trace, mark, keyword, answered)
 			if !row.marked {
+				_, answer := statementWaitsOrSearchAnswers(t, w.database, w.trace, mark, keyword, answered)
 				answer = holdWaitingKeywordStatement(t, answer, answered, keywordStatementHeldPastTheFallback, releaseKeyword, "the search to answer")
 				releaseMeaning()
 				requireSearchTimedOut(t, answer, bound, w.issue)
 				return
 			}
-			seen := time.Since(sent)
+			var answer *httptest.ResponseRecorder
+			events := testwait.Until(t, "the keyword statement to begin, or the search to answer", func() ([]statementTraceEvent, bool) {
+				select {
+				case answer = <-answered:
+					return nil, true
+				default:
+				}
+				events := w.trace.recorded()[mark:]
+				return events, statementTraceAt(events, keyword, false) >= 0
+			})
 			if answer != nil {
-				t.Fatalf("the search answered %d %s before its keyword statement was seen waiting on its lock", answer.Code, answer.Body.String())
+				t.Fatalf("the search answered %d %s before its keyword statement began", answer.Code, answer.Body.String())
 			}
-			release := min(seen+keywordStatementHeldPastTheFallback, bound-keywordReleaseBeforeTheBound)
-			if seen > release {
-				t.Fatalf("the keyword statement was first seen waiting on its lock %s after the search was sent, after its release at %s",
-					seen, release)
+			at := statementTraceAt(events, keyword, false)
+			deadline := events[at].deadline
+			if deadline.IsZero() {
+				t.Fatal("the hedged keyword statement ran on a context with no deadline")
 			}
-			events := w.trace.recorded()[mark:]
-			if timeout, set := searchTimeoutBefore(events, statementTraceAt(events, keyword, false)); !set || timeout <= keywordStatementHeldPastTheFallback {
+			if timeout, set := searchTimeoutBefore(events, at); !set || timeout <= keywordStatementHeldPastTheFallback {
 				t.Fatalf("the hedged keyword statement ran under statement_timeout %s (set %t), want longer than %s",
 					timeout, set, keywordStatementHeldPastTheFallback)
 			}
-			select {
-			case answer = <-answered:
-				t.Fatalf("the search answered %d %s %s after it was sent, before its keyword statement's release at %s",
-					answer.Code, answer.Body.String(), time.Since(sent), release)
-			case <-time.After(time.Until(sent.Add(release))):
+			release := deadline.Add(-keywordReleaseBeforeTheBound)
+			seen, answer := statementWaitingBy(t, w.database, events[at].pid, release.Add(-keywordStatementHeldPastTheFallback), answered)
+			if held := seen.Add(keywordStatementHeldPastTheFallback); !seen.IsZero() && held.Before(release) {
+				release = held
+			}
+			if answer == nil {
+				select {
+				case answer = <-answered:
+				case <-time.After(time.Until(release)):
+				}
+			}
+			if answer != nil {
+				t.Fatalf("the search answered %d %s while its keyword statement was held, %s before its read's deadline and %s before the release",
+					answer.Code, answer.Body.String(), time.Until(deadline), time.Until(release))
 			}
 			releaseKeyword()
 			answer = testwait.Receive(t, "the search to answer", answered)
