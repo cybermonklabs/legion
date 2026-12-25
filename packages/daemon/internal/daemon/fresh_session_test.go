@@ -5,17 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -52,6 +57,10 @@ const (
 )
 
 func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig {
+	return newFreshSessionRigWith(t, claimWrites, nil)
+}
+
+func newFreshSessionRigWith(t *testing.T, claimWrites *switchStore, configure func(*freshSessionRig)) *freshSessionRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -87,6 +96,9 @@ func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig
 		Handlers: []intake.Handler{engine}, Log: quietLogger(),
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	if configure != nil {
+		configure(rig)
+	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
@@ -366,6 +378,158 @@ func TestTheOperatorsRetryAfterAnOwedStopStillStartsItsPhase(t *testing.T) {
 	if got, resumes := rig.machine.Claim().State, len(resumesOf(rig.rt, rig.implementer)); got != supervise.StateLaunching || resumes != 1 {
 		t.Fatalf("after the operator's retry: state %s, %d resumptions; want the recorded session launched once", got, resumes)
 	}
+}
+
+func TestAFreshSessionKeepsTheOriginalWorkerUntilItsRecoveredReportSettles(t *testing.T) {
+	t.Parallel()
+	for _, freshBeforeRead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh session requested before report read=%t", freshBeforeRead), func(t *testing.T) {
+			ctx := t.Context()
+			w := &workflowRuntime{dispatchProject: "LEGION", issueLocks: &issuelock.Locks{}, log: quietLogger()}
+			rig := newFreshSessionRigWith(t, &switchStore{}, func(r *freshSessionRig) {
+				r.sup.deps.RetireBoundReports = w.retireBoundReports
+			})
+			testwait.Returns(t, "the implementer's first delivery", rig.machine.Wait)
+			original := rig.machine.Claim()
+			if original.Session != oldSession || original.Pending == nil || len(rig.conn.Prompts()) != 1 {
+				t.Fatalf("the original implementer has not received its task: claim %+v, prompts %+v", original, rig.conn.Prompts())
+			}
+			run := seedEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer,
+				record.RunEntry{Entry: 3, Task: phaseTask}, time.Time{})
+			if run.Mark != record.RunOpen || run.Claim != rig.implementer || run.Kept.ID == "" {
+				t.Fatalf("implementation run = %+v, want open work for %s", run, rig.implementer)
+			}
+			operatorSuspend(t, rig.sup, rig.implementer)
+			launch := reportLaunch(original, run)
+			launch.TaskContext = []byte(`{"phase":"implementing"}`)
+			giveReportLaunch(t, rig.pool, launch)
+			head := strings.Repeat("a", 40)
+			accepted := report.Receipt{ID: "28f8bf62-09bf-4943-9445-64dc5ef99a80", Issue: launch.Issue,
+				Run: launch.Run, Launch: launch.Launch, Session: launch.Session, Status: report.Accepted,
+				HandoffID: "a1683b0f-f44c-464d-9c8d-7c81afbb5530", HandoffVersion: 1,
+				Facts: report.Facts{Summary: "The implementation is finished.", Commit: head, Body: `{"head":"` + head + `"}`}}
+			client := &freshSessionReportDispatch{relaunchReportDispatch: relaunchReportDispatch{receipt: accepted},
+				readOwner: func(ctx context.Context) (supervise.Claim, bool, error) {
+					return rig.sup.store.ReadClaim(ctx, rig.implementer)
+				}}
+			// Dispatch accepted the implementation evidence while its daemon was away. A real GitHub
+			// client will now read the branch and find it has no open pull request, a definite refusal.
+			var gitHubReads atomic.Int32
+			gitHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet || req.URL.Path != "/repos/acme/widgets/pulls" ||
+					req.URL.Query().Get("head") != "acme:legion/LEGION-208" || req.URL.Query().Get("state") != "open" {
+					t.Errorf("unexpected GitHub lookup: %s %s", req.Method, req.URL)
+					http.NotFound(w, req)
+					return
+				}
+				gitHubReads.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `[]`)
+			}))
+			defer gitHub.Close()
+			w.pool, w.records, w.dispatch = rig.pool, rig.records, client
+			w.completeReport = api.NewReportCompleter(api.Options{
+				Pool: rig.pool, Record: rig.records, Project: "legion", Handlers: []intake.Handler{rig.engine},
+				Tokens: outboxTokens{}, GitHubAPI: gitHub.URL, Log: quietLogger(),
+			})
+			rig.runner.readRunReport = w.readRunReport
+			w.outboxWake.Store(rig.runner)
+			if err := w.recoverReports(ctx); err != nil {
+				t.Fatalf("recover the bound launch after daemon boot: %v", err)
+			}
+			reads, err := store.ReadOnly(ctx, rig.pool, "find the recovered report", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
+				return rig.records.DueRows(ctx, tx, "LEGION", rig.issue.Key, []record.OutboxKind{record.OutboxKindReportRead}, time.Now())
+			})
+			if err != nil || len(reads) != 1 {
+				t.Fatalf("boot recovery queued %d report reads, want one: %v", len(reads), err)
+			}
+			payload, err := record.DecodeOutboxPayload(reads[0])
+			if err != nil || payload != (record.RunReportRead{Run: run.Kept.ID, Launch: launch.Launch}) {
+				t.Fatalf("recovery queued %+v, %v; want the read of the original run and launch", payload, err)
+			}
+			requestFresh := func() *httptest.ResponseRecorder {
+				answer := rig.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(rig.implementer)+"/retry", api.RetryRequest{FreshSession: true})
+				testwait.Returns(t, "the fresh-session decision", rig.machine.Wait)
+				return answer
+			}
+			if freshBeforeRead {
+				answer := requestFresh()
+				if client.receipt.Status == report.Accepted {
+					owner, found, err := rig.sup.store.ReadClaim(ctx, rig.implementer)
+					if err != nil || !found || owner.Session != oldSession || rig.machine.Claim().Session != oldSession ||
+						len(rig.rt.CallsOf("Spawn")) != 1 || len(resumesOf(rig.rt, rig.implementer)) != 0 {
+						t.Errorf("fresh session with an accepted receipt answered %d %s; stored owner %q (found %t, error %v), starts %v; want the old session still owned and no replacement",
+							answer.Code, answer.Body, owner.Session, found, err, rig.rt.Methods())
+					}
+					message := strings.ToLower(answer.Body.String())
+					if answer.Code != http.StatusAccepted && !((answer.Code == http.StatusConflict || answer.Code == http.StatusServiceUnavailable) &&
+						(strings.Contains(message, "report") || strings.Contains(message, "receipt"))) {
+						t.Errorf("response while the report is held: %d %s; want in progress or a refusal explaining the pending report", answer.Code, answer.Body)
+					}
+				} else if answer.Code != http.StatusOK && answer.Code != http.StatusAccepted {
+					t.Errorf("fresh session after settling its report answered %d %s", answer.Code, answer.Body)
+				}
+			}
+			if client.receipt.Status == report.Accepted {
+				if err := rig.runner.execute(ctx, reads[0]); err != nil {
+					t.Fatalf("finish reading the recovered receipt: %v", err)
+				}
+			}
+			if got := client.receipt; got.ID != accepted.ID || got.Status != report.Returned ||
+				!strings.Contains(got.Reason, "no open pull request") || gitHubReads.Load() != 1 || len(client.cancelled) != 0 {
+				t.Fatalf("recovered receipt = %+v, GitHub evidence reads %d, cancelled launches %v; want the same receipt returned with the actual evidence refusal and no cancellation",
+					got, gitHubReads.Load(), client.cancelled)
+			}
+
+			testwait.Returns(t, "decisions triggered by the returned receipt", rig.machine.Wait)
+			if len(rig.rt.CallsOf("Spawn")) == 1 {
+				answer := requestFresh()
+				if answer.Code != http.StatusOK && answer.Code != http.StatusAccepted {
+					t.Fatalf("fresh session after report settlement answered %d %s", answer.Code, answer.Body)
+				}
+			}
+			spawns := rig.rt.CallsOf("Spawn")
+			if len(spawns) != 2 || spawns[1].Spec.Generation != original.Generation+1 || spawns[1].Spec.ResumeSessionID != "" ||
+				spawns[1].Spec.ResumeSessionFile != "" || len(resumesOf(rig.rt, rig.implementer)) != 0 {
+				t.Fatalf("replacement after report settlement: starts %v, spawns %+v; want one fresh worker", rig.rt.Methods(), spawns)
+			}
+			rig.register(newSession, newSessionFile)
+			if got := rig.machine.Claim(); got.Session != newSession || got.Locator == nil {
+				t.Fatalf("the new worker did not register in its own session: %+v", got)
+			}
+		})
+	}
+}
+
+type freshSessionReportDispatch struct {
+	relaunchReportDispatch
+	readOwner func(context.Context) (supervise.Claim, bool, error)
+}
+
+func (d *freshSessionReportDispatch) RunReport(_ context.Context, issue, run string) (report.Receipt, error) {
+	if issue != d.receipt.Issue || run != d.receipt.Run {
+		return report.Receipt{}, fmt.Errorf("read report for %s/%s, want %s/%s", issue, run, d.receipt.Issue, d.receipt.Run)
+	}
+	return d.receipt, nil
+}
+
+func (d *freshSessionReportDispatch) RunReportReceipt(ctx context.Context, issue, run, receipt string) (report.Receipt, error) {
+	if receipt != d.receipt.ID {
+		return report.Receipt{}, fmt.Errorf("read receipt %s, want %s", receipt, d.receipt.ID)
+	}
+	return d.RunReport(ctx, issue, run)
+}
+
+func (d *freshSessionReportDispatch) ReturnRunReport(ctx context.Context, issue, run, receipt, reason string) error {
+	if d.receipt.Status != report.Accepted || issue != d.receipt.Issue || run != d.receipt.Run || receipt != d.receipt.ID {
+		return fmt.Errorf("return %s/%s receipt %s, want the accepted receipt %+v", issue, run, receipt, d.receipt)
+	}
+	owner, found, err := d.readOwner(ctx)
+	if err != nil || !found || owner.Session != d.receipt.Session || owner.Generation != d.receipt.Launch {
+		return fmt.Errorf("return the report with owner %s at launch %d (found %t, error %v), want %s at launch %d",
+			owner.Session, owner.Generation, found, err, d.receipt.Session, d.receipt.Launch)
+	}
+	return d.relaunchReportDispatch.ReturnRunReport(ctx, issue, run, receipt, reason)
 }
 
 func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePhaseTask(t *testing.T) {

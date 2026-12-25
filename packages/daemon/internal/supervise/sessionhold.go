@@ -424,6 +424,23 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	if session == "" {
 		return nil
 	}
+	if err := m.checkSessionBeforeForgetting(ctx, request, session); err != nil {
+		return err
+	}
+	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
+		retired, err := m.deps.RetireBoundReports(ctx, m.current())
+		if err != nil {
+			return fmt.Errorf("%s: check reports for the recorded session before clearing it: %w", request, err)
+		}
+		if retired.Waiting != (ReportWait{}) {
+			return &RefusedError{State: m.claim.State, Request: request,
+				Err: wait.New("the recorded session has an accepted report that must settle before it can be cleared")}
+		}
+	}
+	return nil
+}
+
+func (m *Machine) checkSessionBeforeForgetting(ctx context.Context, request, session string) error {
 	err := m.holdRecorded(ctx, session, m.claim.SessionFile)
 	if err == nil {
 		return nil

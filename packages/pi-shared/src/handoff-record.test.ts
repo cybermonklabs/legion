@@ -736,6 +736,21 @@ test("an implementer whose branch is not on origin and whose pull request has no
   }
 });
 
+test("a bound implementer defers only a missing origin bookmark to the daemon", async () => {
+  const base = { ...IMPLEMENTING, env, deferMissingBookmark: true };
+  const missingBranch = fakeJj(false, "");
+  await expect(
+    findHandoffReport({ ...base, jj: missingBranch.jj, report: PUSHED })
+  ).resolves.toEqual({ commit: STANDING, report: PUSHED });
+  expect(missingBranch.calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+  await expect(
+    findHandoffReport({ ...base, jj: missingBranch.jj, report: body(TIP) })
+  ).rejects.toThrow(`not the commit this workspace stands on, ${STANDING}`);
+  await expect(
+    findHandoffReport({ ...base, jj: fakeJj(false, TIP).jj, report: PUSHED })
+  ).rejects.toThrow(pushRefusal(STANDING));
+});
+
 test("an implementer at the merged head of its deleted branch whose report names another head is refused naming the head to set, with no push", async () => {
   const { jj, calls } = fakeJj(false, "");
   await expect(
