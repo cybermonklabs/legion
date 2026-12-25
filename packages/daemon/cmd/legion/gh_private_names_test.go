@@ -28,6 +28,16 @@ id = "test-private-name"
 regex = '''(?i)zebracorn[-]fixture'''
 `
 
+const privateGraphQLUnread = "cannot read the GraphQL request for the Legion private-name scan (redacted). Supply one query and its variables as fields or a JSON request body"
+
+// privateNamesUnchecked says a call whose private-name scan could not finish went to gh as it was asked, after the one line that says why.
+func privateNamesUnchecked(t *testing.T, code int, sent, stderr, want, why string) {
+	t.Helper()
+	if line := uncheckedLine(why, "This gh call"); code != 0 || sent != want || stderr != line {
+		t.Errorf("exit %d, sent %q, stderr %q; want exit 0, %q sent as it was asked and %q", code, sent, stderr, want, line)
+	}
+}
+
 func TestLegionGhChecksPrivateNamesBeforeWriting(t *testing.T) {
 	t.Parallel()
 	run := privateNamesGh(t)
@@ -187,11 +197,10 @@ func TestLegionGhRequiresPrivateNamesRulesForProtectedWrites(t *testing.T) {
 			}
 			args := []string{"pr", "comment", "42", "-R", "cybermonklabs/legion", "--body", "Clean body"}
 			code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": path}, "", args...)
-			if code != 2 || sent != "" || !strings.Contains(stderr, path+" "+tc.reason) || !strings.Contains(stderr, "Install a valid gitleaks rules file") {
-				t.Errorf("exit %d, sent %q, stderr %q; want a refusal naming %q, %q and how to fix it", code, sent, stderr, path, tc.reason)
-			}
+			why := "the Legion private-name rules file " + path + " " + tc.reason + ". Install a valid gitleaks rules file at that path or set PRIVATE_NAMES_GITLEAKS_CONFIG to its location"
+			privateNamesUnchecked(t, code, sent, stderr, strings.Join(args, " ")+"\n", why)
 			if strings.Contains(stderr, fakePrivateName) {
-				t.Errorf("the refusal echoed the contents of the rule file: %q", stderr)
+				t.Errorf("the line echoed the contents of the rule file: %q", stderr)
 			}
 		})
 	}
@@ -446,7 +455,7 @@ func TestLegionGhScopesTypedGraphQLPlaceholders(t *testing.T) {
 	const query = `mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){clientMutationId}}`
 	for _, tc := range []struct {
 		name, repo, flag, value, id string
-		refuse, lookup              bool
+		unchecked, lookup           bool
 	}{
 		{"outside typed interpolation", "cybermonklabs/other", "-F", "see {owner}", issueID, false, true},
 		{"protected typed interpolation", "cybermonklabs/legion", "-F", "see {owner}", issueID, true, true},
@@ -463,11 +472,10 @@ func TestLegionGhScopesTypedGraphQLPlaceholders(t *testing.T) {
 				"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Issue","repository":{"nameWithOwner":"` + tc.repo + `"}}]}}`,
 			}
 			code, sent, stderr := run(t, env, "", args...)
-			if tc.refuse {
-				if code != 2 || sent != "" || !strings.Contains(stderr, "cannot read the GraphQL request") {
-					t.Errorf("exit %d, sent %q, stderr %q; want a refusal before the write", code, sent, stderr)
-				}
-			} else if want := strings.Join(args, " ") + "\n"; code != 0 || sent != want || stderr != "" {
+			want := strings.Join(args, " ") + "\n"
+			if tc.unchecked {
+				privateNamesUnchecked(t, code, sent, stderr, want, privateGraphQLUnread)
+			} else if code != 0 || sent != want || stderr != "" {
 				t.Errorf("exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
 			}
 			if tc.lookup {
@@ -493,10 +501,12 @@ func TestLegionGhDoesNotClearAnUnexpandedGraphQLIDList(t *testing.T) {
 		"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/other"}]}}`,
 	}
 	const query = `mutation($input:CreateIssueInput!){createIssue(input:$input){clientMutationId}}`
-	code, sent, stderr := run(t, env, "", "api", "graphql", "-f", "query="+query,
-		"-f", "input[repositoryId]=R_kgDOExampleOutside", "-f", "input[title]=Clean title", "-F", "input[labelIds][]=LA_kgDO{repo}")
-	if code != 2 || sent != "" || !strings.Contains(stderr, "cannot read the GraphQL request") || readRecord(t, lookup) != "" {
-		t.Errorf("exit %d, sent %q, stderr %q; want a refusal before lookup or write", code, sent, stderr)
+	args := []string{"api", "graphql", "-f", "query=" + query,
+		"-f", "input[repositoryId]=R_kgDOExampleOutside", "-f", "input[title]=Clean title", "-F", "input[labelIds][]=LA_kgDO{repo}"}
+	code, sent, stderr := run(t, env, "", args...)
+	privateNamesUnchecked(t, code, sent, stderr, strings.Join(args, " ")+"\n", privateGraphQLUnread)
+	if got := readRecord(t, lookup); got != "" {
+		t.Errorf("lookup %q; want none", got)
 	}
 	assertPrivateNamesStdinCalls(t, lookup, 0)
 }
@@ -543,14 +553,14 @@ mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + 
 		{"backslash six quotes before mutation", `{"query":` + graphQLQueryJSON(t, fragmentWithBlock+`\`+mutationAfterFragment) + `}`,
 			"private-name rules match", true},
 		{"unterminated block string mutation", `{"query":` + graphQLQueryJSON(t, `mutation { createIssue(input:{title:"""`+fakePrivateName) +
-			`}`, "cannot read the GraphQL request", false},
+			`}`, privateGraphQLUnread, false},
 		{"mutation with an unmatched trailing quote", `{"query":` + graphQLQueryJSON(t,
 			`query Read { viewer { login } } mutation Write { createIssue(input:{repositoryId:"R_fixture",title:"Clean text"}){issue{id}} } "`) +
-			`,"operationName":"Write"}`, "cannot read the GraphQL request", false},
+			`,"operationName":"Write"}`, privateGraphQLUnread, false},
 		{"carriage return in comment before quoted mutation", `{"query":` + graphQLQueryJSON(t,
-			"#\r\"\"\"\n"+commentMutation+"\n# \"\"\"") + `}`, "cannot read the GraphQL request", false},
+			"#\r\"\"\"\n"+commentMutation+"\n# \"\"\"") + `}`, privateGraphQLUnread, false},
 		{"carriage return in comment before mutation", `{"query":` + graphQLQueryJSON(t,
-			"#\r"+commentMutation) + `}`, "cannot read the GraphQL request", false},
+			"#\r"+commentMutation) + `}`, privateGraphQLUnread, false},
 		{"block value preserves backslashes", `{"query":` + graphQLQueryJSON(t,
 			`mutation { createIssue(input:{repositoryId:"`+protectedID+`",title:"""one\"""two\"""}){issue{id}} }`) +
 			`}`, "private-name rules match", true},
@@ -572,12 +582,17 @@ mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + 
 				"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/legion"}]}}`,
 			}
 			code, sent, stderr := run(t, env, "", "api", "graphql", "--input", file)
-			if tc.diagnostic == "" {
+			switch tc.diagnostic {
+			case "":
 				if code != 0 || !strings.HasPrefix(sent, "api graphql --input ") || stderr != "" {
 					t.Errorf("read: exit %d, sent %q, stderr %q; want the read forwarded", code, sent, stderr)
 				}
-			} else if code != 2 || sent != "" || !strings.Contains(stderr, tc.diagnostic) || strings.Contains(stderr, fakePrivateName) {
-				t.Errorf("mutation: exit %d, sent %q, stderr %q; want redacted refusal %q", code, sent, stderr, tc.diagnostic)
+			case privateGraphQLUnread:
+				privateNamesUnchecked(t, code, sent, stderr, "api graphql --input "+file+"\n", privateGraphQLUnread)
+			default:
+				if code != 2 || sent != "" || !strings.Contains(stderr, tc.diagnostic) || strings.Contains(stderr, fakePrivateName) {
+					t.Errorf("mutation: exit %d, sent %q, stderr %q; want redacted refusal %q", code, sent, stderr, tc.diagnostic)
+				}
 			}
 			got := readRecord(t, record)
 			if tc.lookup {

@@ -57,8 +57,8 @@ var ghCheckRefusesACredential = leakguardtest.Recording("cat >/dev/null 2>&1\n" 
 	"exit 0\n")
 
 type ghGuardRecord struct {
-	code                     int
-	stderr, gh, checked, log string
+	code                             int
+	stderr, gh, checked, log, misses string
 }
 
 func ghGuardRun(args []string) string {
@@ -133,7 +133,8 @@ func ghGuardRigWith(t *testing.T, checker, rules string) func(t *testing.T, chec
 		return ghGuardRecord{
 			code: code, stderr: stderr,
 			gh: readRecord(t, ghRecord), checked: readRecord(t, checkRecord),
-			log: readRecord(t, filepath.Join(state, "legion-gh", "calls.log")),
+			log:    readRecord(t, filepath.Join(state, "legion-gh", "calls.log")),
+			misses: readRecord(t, filepath.Join(state, "public-leak-check", "misses.jsonl")),
 		}
 	}
 }
@@ -224,30 +225,60 @@ func TestLegionGhRefusesAReadThatCarriesACredential(t *testing.T) {
 	}
 }
 
-func TestLegionGhRefusesAReadWhoseGuardCannotRun(t *testing.T) {
+const ghCheckAsksForStandardInputThenCannotFinish = "if [ -z \"${PUBLIC_LEAK_CHECK_STDIN:-}\" ]; then exit 4; fi\n" +
+	"cat \"$PUBLIC_LEAK_CHECK_STDIN\" >/dev/null\n" +
+	"echo 'LEAK CHECK SETUP ERROR: python3 did not start'\nexit 2\n"
+
+func TestLegionGhSendsACallWhoseGuardCannotFinish(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
+	const stdin = "a body of nothing in particular\n"
 	for _, tc := range []struct {
 		name  string
 		check func(t *testing.T) string
+		why   string
 	}{
-		{"no shared check", func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone", leakguardtest.CheckName) }},
-		{"a shared check that cannot finish", func(t *testing.T) string { return ghCheckAt(t, leakguardtest.CannotFinish) }},
+		{"no shared check", func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone", leakguardtest.CheckName) }, "the shared public leak check could not be found"},
+		{"a shared check that cannot finish", func(t *testing.T) string { return ghCheckAt(t, leakguardtest.CannotFinish) }, "the shared public leak check could not finish (exit 2)"},
+		{"a shared check that reads the standard input and cannot finish", func(t *testing.T) string { return ghCheckAt(t, ghCheckAsksForStandardInputThenCannotFinish) }, "the shared public leak check could not finish (exit 2)"},
 	} {
 		for _, args := range [][]string{
 			{"pr", "view", "1", "-R", "acme/widgets"},
 			{"api", "repos/acme/widgets/pulls"},
+			{"pr", "comment", "1", "-R", "acme/widgets", "--body-file", "-"},
 		} {
 			t.Run(tc.name+": "+strings.Join(args, " "), func(t *testing.T) {
-				got := run(t, tc.check(t), "", args...)
-				if got.code != 2 || !strings.Contains(got.stderr, "LEAK CHECK SETUP ERROR") {
-					t.Errorf("legion gh %q = exit %d, stderr %q; want exit 2 and the guard's setup error", args, got.code, got.stderr)
+				t.Parallel()
+				got := run(t, tc.check(t), stdin, args...)
+				line := "LEAK CHECK DID NOT FINISH: " + tc.why + ". This gh call went out unchecked.\n"
+				if got.code != 7 || got.stderr != line {
+					t.Errorf("legion gh %q = exit %d, stderr %q; want gh's own 7 and %q", args, got.code, got.stderr, line)
 				}
-				if got.gh != "" {
-					t.Errorf("gh ran for a call whose check could not run: %q", got.gh)
+				if want := "gh " + strings.Join(args, " ") + "\n"; !strings.HasPrefix(got.gh, want) || !strings.HasSuffix(got.gh, "stdin "+strings.TrimSuffix(stdin, "\n")+"\n") {
+					t.Errorf("gh recorded %q, want the call as it was asked, with its whole standard input", got.gh)
+				}
+				record := `{"time":`
+				if !strings.HasPrefix(got.misses, record) || strings.Count(got.misses, "\n") != 1 ||
+					!strings.Contains(got.misses, `"mode":"gh-guard","destination":"acme/widgets","why":"`+tc.why+`"}`) {
+					t.Errorf("the misses file holds %q, want one gh-guard record of acme/widgets that says %q", got.misses, tc.why)
 				}
 			})
 		}
+	}
+}
+
+func TestLegionGhSendsTheWholeStandardInputItsGuardStoppedReading(t *testing.T) {
+	t.Parallel()
+	run := ghGuardRig(t, "")
+	body := strings.Repeat("a line of a long body\n", (1<<20)/22+64)
+	args := []string{"pr", "comment", "1", "-R", "acme/widgets", "--body-file", "-"}
+	got := run(t, ghCheckAt(t, ghCheckAsksForStandardInputThenCannotFinish), body, args...)
+	const line = "LEAK CHECK DID NOT FINISH: the call's standard input is longer than 1048576 bytes, the most this guard reads of what a call sends. This gh call went out unchecked.\n"
+	if got.code != 7 || got.stderr != line {
+		t.Errorf("legion gh %q = exit %d, stderr %q; want gh's own 7 and %q", args, got.code, got.stderr, line)
+	}
+	if !strings.HasSuffix(got.gh, "stdin "+strings.TrimSuffix(body, "\n")+"\n") {
+		t.Errorf("gh recorded %d bytes ending %q, want the whole standard input of %d bytes", len(got.gh), got.gh[max(0, len(got.gh)-80):], len(body))
 	}
 }
 
@@ -334,11 +365,14 @@ func TestGhReadsUnderTheDeploymentsChecker(t *testing.T) {
 	}
 	t.Run("another digest", func(t *testing.T) {
 		another := strings.Repeat("0", 64)
-		check := ghCheckAt(t, ghCheckPasses)
-		got := ghGuardRigWith(t, another, "")(t, check, "", args...)
-		const refused = "LEAK CHECK SETUP ERROR: the gh call: the shared public leak check found is not the one the deployment names: LEGION_LEAK_CHECKER_MANIFEST_SHA256=" + "0000"
-		if got.code != 2 || got.gh != "" || !strings.Contains(got.stderr, refused) || !strings.Contains(got.stderr, "has the manifest digest "+ghManifestOf(t, check)) {
-			t.Errorf("legion gh %q = exit %d, gh %q, stderr %q; want exit 2, gh never run, and the setup error naming the digest told and the check's own", args, got.code, got.gh, got.stderr)
+		got := ghGuardRigWith(t, another, "")(t, ghCheckAt(t, ghCheckPasses), "", args...)
+		const why = "the shared public leak check found is not the one the deployment names"
+		line, sent := uncheckedLine(why, "This gh call"), "gh "+strings.Join(args, " ")+"\n"+ghRigEnv+"stdin \n"
+		if got.code != 7 || got.gh != sent || got.stderr != line {
+			t.Errorf("legion gh %q = exit %d, gh %q, stderr %q; want gh's own 7, gh run with the call as it was asked, %q, and %q", args, got.code, got.gh, got.stderr, sent, line)
+		}
+		if want := `"mode":"gh-guard","destination":"acme/widgets","why":"` + why + `"}`; strings.Count(got.misses, "\n") != 1 || !strings.Contains(got.misses, want) {
+			t.Errorf("the misses file holds %q, want one record ending %q", got.misses, want)
 		}
 	})
 }

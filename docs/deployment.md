@@ -512,7 +512,7 @@ An older rerun keeps its original workflow and trigger and can replace the newes
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
-`session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
+`session`, `app_slug`, `owner`, `repository`, `guard`, `guard_source` and `guard_why` are omitted when empty.
 `guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, or for the shared check's visibility read or fork-parent lookup, where no counts file names the call that runs the guard.
 `rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
 `counted` is always `true`: the process accounts for requests directly, even when the call sends none.
@@ -537,7 +537,8 @@ Counts are kept when a line must combine more routes to fit one atomic 4,096-byt
 The relay observes requests and statuses directly; gh receives no GH_DEBUG, and both output descriptors remain the caller's own, including terminals and verbose calls.
 An answer from gh's own `--cache` sends no request and counts nothing.
 The container log is the standard error of the nearest role `legion worker-shim` whose second argument is `worker-shim`, where that descriptor is a pipe; tmux writes to its terminal and emits no JSON line there.
-`guard` is `none`, `whole`, `checked-only`, `no-rules` or `refused`; `guard_source` names the visibility source.
+`guard` is `none`, `whole`, `checked-only`, `no-rules`, `refused` or `unchecked`; `guard_source` names the visibility source; `guard_why` says, in the guard's own words, why a call or push whose guard did not finish went out unchecked.
+A `legion leak-check pre-push` writes its line where its guard made a request or let the push go out unchecked.
 In-process reads join the enclosing call's counts; a separate guard process hands its unreported counts through a file under the state home's `legion-gh` (`$XDG_STATE_HOME/legion-gh`, or `$HOME/.local/state/legion-gh` where that variable is unset or relative), or writes its own line.
 The `legion gh` that answers the shared check's own visibility read or its fork-parent lookup is such a separate process.
 `legion gh auth git-credential` and the direct `legion git-credential` helper write a container line only when they make or are refused a fork read.
@@ -595,7 +596,7 @@ and the bundle may hold no directory for that repository's owner.
 Without such a token, the leak guard's own REST read of a repository whose owner the bundle holds no directory for is refused before any gh runs, with the refusal that names that owner, which `legion gh` prints as
 `legion gh: the role's GitHub App is not installed on "<owner>": <LEGION_GH_OWNERS_DIR> holds no gh directory for it`, exit 2, where the read reaches it,
 and the guard then reads that repository's visibility with an unauthenticated `git ls-remote`, which makes no API request:
-its exit 0 alone reads public, and any other outcome refuses the write as a setup error naming both reads.
+its exit 0 alone reads public, and any other outcome lets the write go out unchecked, with the line that says the visibility could not be read ([Worker image](kubernetes/worker-image.md#worker-image), the leak guard's answers).
 The guard makes no unauthenticated REST read of it, because GitHub allows 60 of those an hour to one address.
 The shared check's own visibility read of such a repository, which `legion gh` answers with the guard's read, reads it the same way, so the check counts a public one's advertised commits as published.
 The shared check's fork-parent lookup of such a repository prints that refusal, exits 1 and starts no gh: the check reads that as a failed lookup, counts nothing of a fork parent as held, and reads the push as it would with no parent.
@@ -999,20 +1000,20 @@ daemon reads from its process environment as a Kubernetes daemon does:
 of `legion.yaml` ([Worker image](kubernetes/worker-image.md#worker-image)).
 With the setting, every pane is told the check's manifest digest as
 `LEGION_LEAK_CHECKER_MANIFEST_SHA256`, the daemon logs one line per launch naming a pane it
-resolved no check for, and every write that pane's `legion gh` makes to a public repository is
-refused with a setup error naming the missing check.
+resolved no check for, and every write that pane's `legion gh` makes to a public repository goes
+out unchecked, with the line `LEAK CHECK DID NOT FINISH: the shared public leak check could not be found. …`.
 A pane that resolves a check whose manifest digest is anything but that one — another program, a
 launcher script edited beside an unchanged program, a missing README or must-pass lines — has
-every call of its `legion gh` refused, reads included, with a setup error naming the digest told
-and the digest found, so the check the machine's installer put there must be the tag the setting
-names, whole.
+every call of its `legion gh` go out unchecked, reads included, with a line that says the check
+found is not the one the deployment names, so the check the machine's installer put there must be
+the tag the setting names, whole.
 
 Under a checker digest, `legion gh` writes the files it hashed into a new 0700 directory before it runs the check, and removes that directory when the call ends. A role pod puts that directory under `/var/run/legion/private`, a memory-backed path only that role's mount namespace reaches. A tmux pane has no such mount: its fallback is a 0700 directory under `/tmp`. That fallback keeps other Unix users out and is removed on every normal call exit, but it does not isolate same-user panes and it is not the `/var/run/legion/private` boundary.
 A broken setup on the machine is told to the pane all the same, as the path it is broken at: a
 stale `PUBLIC_LEAK_CHECK`, a `PUBLIC_LEAK_CHECK` or pointer file naming a directory or a file with
 no execute bit, a pointer file that names nothing or cannot be read, or, where nothing else names
 a check, a `public-leak-check.sh` on `PATH` that is a dangling link or has no execute bit. Its
-public writes, pushes included, are then refused under either setting, and the daemon logs a line
+public writes, pushes included, then go out unchecked under either setting, and the daemon logs a line
 per launch.
 With no setting, the daemon logs once at boot that the deployment leak check is not configured, and
 a pane's `legion gh` with no check named anywhere writes under the guard's visibility read and the

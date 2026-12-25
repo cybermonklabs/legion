@@ -225,7 +225,8 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			var words []string
 			switch outcome.kind {
 			case sourceAmbiguous:
-				words = []string{"LEAK CHECK SETUP ERROR: the push to origin: the source ref " + source + " could not be reread", "the source matches more than one ref"}
+				// The hook cannot reread an ambiguous source, so it lets the push go unchecked; git then refuses the ambiguous refspec itself.
+				words = []string{uncheckedLine("the source ref "+source+" could not be reread", "This push to origin")}
 			case sourceClears:
 				if pushed != nil {
 					t.Fatalf("a source that names what was checked: push %v: %s", pushed, output.String())
@@ -238,7 +239,7 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 				words = []string{source + " was " + checked + " and now names " + outcome.now, "nothing was sent", "push again"}
 			}
 			if pushed == nil {
-				t.Errorf("a source that the reread refuses: the push succeeded: %s", output.String())
+				t.Errorf("a source that the reread refuses or git cannot resolve: the push succeeded: %s", output.String())
 			}
 			for _, word := range words {
 				if !strings.Contains(output.String(), word) {

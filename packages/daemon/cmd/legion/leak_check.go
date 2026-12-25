@@ -61,31 +61,79 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 	}
 }
 
+var errLeakCheckDeadline = errors.New("the leak check ran out of its bound")
+
+type leakCheckBound struct {
+	ctx   context.Context
+	bound time.Duration
+}
+
+func boundLeakCheck(ctx context.Context, bound time.Duration) (leakCheckBound, context.CancelFunc) {
+	guarded, cancel := context.WithTimeoutCause(ctx, bound, errLeakCheckDeadline)
+	return leakCheckBound{ctx: guarded, bound: bound}, cancel
+}
+
+func (b leakCheckBound) answer(what string, err error) error {
+	if err == nil || !errors.Is(context.Cause(b.ctx), errLeakCheckDeadline) || errors.As(err, new(*leakguard.Refusal)) {
+		return err
+	}
+	return &leakguard.SetupFailure{What: what, Why: leakguard.WhyDeadline(b.bound), Err: err}
+}
+
+func leakCheckGate(ctx context.Context, stderr io.Writer, miss leakguard.Miss, env func(string) string, what string, err error) (status int, why string) {
+	if status, ok := signalled(ctx); ok {
+		return status, ""
+	}
+	if err == nil {
+		return leakguard.StatusClean, ""
+	}
+	var refusal *leakguard.Refusal
+	if errors.As(err, &refusal) {
+		refusal.What = cmp.Or(what, refusal.What)
+		fmt.Fprintln(stderr, refusal.Error())
+		return leakguard.StatusRefused, ""
+	}
+	return leakguard.StatusClean, miss.Report(stderr, env, time.Now(), err)
+}
+
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
-	status, push := leakCheckPrePush(ctx, args, stderr)
+	bound := leakguard.Deadline(os.Getenv)
+	started := time.Now()
+	status, push := leakCheckPrePush(ctx, bound, args, stderr)
 	if push == nil {
 		return status
 	}
+	left := bound - time.Since(started)
 	req := push.req
 	if step := prepushStepOf(ctx, push.guard, req.Dir, req.Remote, req.URL, push.lines, stderr); step != nil {
 		if status := step.run(ctx, stderr); status != leakguard.StatusClean {
 			return status
 		}
 	}
-	return leakCheckReport(ctx, stderr, "", push.guard.RecheckPushRefs(ctx, req))
+	if !push.checked {
+		return leakguard.StatusClean
+	}
+	recheck, cancel := boundLeakCheck(ctx, left)
+	defer cancel()
+	status, _ = leakCheckGate(ctx, stderr, leakguard.PushMiss(req.Remote, req.URL), os.Getenv, "",
+		recheck.answer(leakguard.PushName(req.Remote), push.guard.RecheckPushRefs(recheck.ctx, req)))
+	return status
 }
 
 type clearedPush struct {
-	guard *leakguard.Guard
-	req   leakguard.PushRequest
-	lines []byte
+	guard   *leakguard.Guard
+	req     leakguard.PushRequest
+	lines   []byte
+	checked bool
 }
 
-func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int, push *clearedPush) {
+func leakCheckPrePush(ctx context.Context, bound time.Duration, args []string, stderr io.Writer) (status int, push *clearedPush) {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
+	miss := leakguard.PushMiss(remote, url)
 	setupFailure := func(why string, err error) (int, *clearedPush) {
-		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: why, Err: err}), nil
+		status, _ := leakCheckGate(ctx, stderr, miss, os.Getenv, "", &leakguard.SetupFailure{What: what, Why: why, Err: err})
+		return status, nil
 	}
 	lines, err := io.ReadAll(leakCheckStdin)
 	if err != nil {
@@ -99,6 +147,8 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	if err != nil {
 		return setupFailure("the repository the hook runs in could not be read", err)
 	}
+	guarded, cancel := boundLeakCheck(ctx, bound)
+	defer cancel()
 	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(os.Environ())
 	env := clicmd.EnvironmentOf(environ)
@@ -122,18 +172,22 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 		GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
 		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	}))
-	if guard.StaysLocal(ctx, dir, url) {
+	if guard.StaysLocal(guarded.ctx, dir, url) {
 		return leakguard.StatusClean, nil
 	}
 	req := leakguard.PushRequest{Dir: dir, Remote: remote, URL: url, Updates: updates}
-	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, req))
+	err = guarded.answer(what, guard.Push(guarded.ctx, req))
+	status, why := leakCheckGate(ctx, stderr, miss, func(name string) string { return env[name] }, "", err)
 	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
 		return signal, nil
 	}
 	if status != leakguard.StatusClean {
 		return status, nil
 	}
-	return status, &clearedPush{guard: guard, req: req, lines: lines}
+	if err != nil {
+		call.guardUnchecked(why)
+	}
+	return status, &clearedPush{guard: guard, req: req, lines: lines, checked: err == nil}
 }
 
 type prepushStep struct {
@@ -218,10 +272,14 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 	kind := args[0]
 	text, err := io.ReadAll(leakCheckStdin)
 	if err != nil {
-		return leakCheckReport(ctx, stderr, kind, &leakguard.SetupFailure{What: kind, Why: "the text could not be read", Err: err})
+		err = &leakguard.SetupFailure{What: kind, Why: "the text could not be read", Err: err}
+	} else {
+		guarded, cancel := boundLeakCheck(ctx, leakguard.Deadline(os.Getenv))
+		defer cancel()
+		err = guarded.answer(kind, leakguard.New(leakguardOptions(leakguard.Options{})).Text(guarded.ctx, leakguard.TextRequest{Text: string(text)}))
 	}
-	guard := leakguard.New(leakguardOptions(leakguard.Options{}))
-	return leakCheckReport(ctx, stderr, kind, guard.Text(ctx, leakguard.TextRequest{Text: string(text)}))
+	status, _ := leakCheckGate(ctx, stderr, leakguard.TextMiss(), os.Getenv, kind, err)
+	return status
 }
 
 func runLeakCheckCredentials(ctx context.Context, args []string, stderr io.Writer) int {

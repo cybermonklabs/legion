@@ -153,6 +153,11 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			req.Head, target.HeadSHA))
 		return
 	}
+	if refusal := s.checkReviewText(ctx, req, target.Repo, target.Number); refusal != nil {
+		s.writeFailure(w, r, http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", refusal.Error()+
+			"\nnothing was posted or recorded; take the credential, the customer's name or the private code out of the review and submit it again")
+		return
+	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
 	submitted.Request = reviewRequestKey(submitted, req)

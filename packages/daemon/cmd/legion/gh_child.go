@@ -64,13 +64,23 @@ func closeGhFiles(files []*os.File) {
 	}
 }
 
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, checkedFiles []*os.File, stderr io.Writer, call *ghCallRecord) int {
+func ghChildStdin(buffered []byte, rest bool) io.Reader {
+	switch {
+	case buffered == nil:
+		return os.Stdin
+	case rest:
+		return io.MultiReader(bytes.NewReader(buffered), os.Stdin)
+	}
+	return bytes.NewReader(buffered)
+}
+
+func runGhChild(ctx context.Context, gh string, args, env []string, stdin io.Reader, checkedFiles []*os.File, stderr io.Writer, call *ghCallRecord) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
 	child.ExtraFiles = checkedFiles
-	child.Stdin = os.Stdin
-	if buffered != nil {
-		child.Stdin = bytes.NewReader(buffered)
+	child.Stdin = stdin
+	if _, file := stdin.(*os.File); !file {
+		child.WaitDelay = procgroup.WaitDelay
 	}
 	forwarded := []os.Signal{syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) {

@@ -118,20 +118,22 @@ func TestLeakCheckPrePushRecordsTheGuardsGhTLSHandshakeTimeout(t *testing.T) {
 	root, defaultDir := gitCredentialBundle(t)
 	stub, _ := visibilityReadGh(t, ghCannotReachGitHub)
 	curl, probe := tlsCurlStandIn(t, "printf 'HTTP/2 404\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n{\"message\":\"Not Found\"}'\nexit 0\n")
+	state := t.TempDir()
 	code, _, printed := legionIn(t, t.TempDir(), tlsRecordEnv(t, map[string]string{
-		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "XDG_STATE_HOME": t.TempDir(),
+		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "XDG_STATE_HOME": state,
 		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 		testCurlEnv:            curl,
 		"HTTPS_PROXY":          "http://" + tlstimeouttest.Silent(t),
 	}), refusedRefDeletion, "leak-check", "pre-push", "origin", "https://github.com/"+noSuchRepo+".git")
-	if code != leakguard.StatusSetupFailure {
-		t.Errorf("exited %d, want %d: %s", code, leakguard.StatusSetupFailure, printed)
+	if code != leakguard.StatusClean {
+		t.Errorf("exited %d, want %d: %s", code, leakguard.StatusClean, printed)
 	}
-	refusal, record, _ := strings.Cut(strings.TrimSuffix(printed, "\n"), "\nlegion-gh: ")
-	if !strings.Contains(refusal, notFoundSays("the push to origin")) || !strings.HasPrefix("legion-gh: "+record, tlsRecordLine("api.github.com", "handshake_timeout")) || strings.Contains(record, "\n") {
-		t.Errorf("the hook printed %q, want the not-found refusal and then one record line naming %q", printed, tlsRecordLine("api.github.com", "handshake_timeout"))
+	unchecked, record, _ := strings.Cut(strings.TrimSuffix(printed, "\n"), "\nlegion-gh: ")
+	if want := uncheckedLine(notFoundWhy, "This push to origin"); unchecked+"\n" != want || !strings.HasPrefix("legion-gh: "+record, tlsRecordLine("api.github.com", "handshake_timeout")) || strings.Contains(record, "\n") {
+		t.Errorf("the hook printed %q, want %q and then one record line naming %q", printed, want, tlsRecordLine("api.github.com", "handshake_timeout"))
 	}
+	missedOnce(t, state, leakCheckMiss{Mode: "pre-push", Destination: noSuchRepo, Why: notFoundWhy})
 	if _, err := os.Stat(probe); err != nil {
 		t.Errorf("the record ran no curl probe: %v", err)
 	}
@@ -162,6 +164,7 @@ func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 		answer string
 		code   int
 		before string
+		missed []leakCheckMiss
 	}{
 		{
 			name: "legion gh", args: []string{"gh", "pr", "create", "-R", "acme/widgets", "--title", "a title the rules pass"}, answer: curlReadsPublic,
@@ -177,7 +180,8 @@ func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 		{
 			name: "legion leak-check pre-push", args: []string{"leak-check", "pre-push", "origin", "https://github.com/" + noSuchRepo + ".git"}, stdin: refusedRefDeletion,
 			answer: "printf 'HTTP/2 404\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n{\"message\":\"Not Found\"}'\nexit 0\n",
-			code:   leakguard.StatusSetupFailure, before: notFoundSays("the push to origin"),
+			before: strings.TrimSuffix(uncheckedLine(notFoundWhy, "This push to origin"), "\n"),
+			missed: []leakCheckMiss{{Mode: "pre-push", Destination: noSuchRepo, Why: notFoundWhy}},
 			gh: func(t *testing.T) string {
 				stub, _ := visibilityReadGh(t, "exec sleep 30\n")
 				return stub
@@ -187,8 +191,9 @@ func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			curl, probe := tlsCurlStandIn(t, tc.answer)
+			state := t.TempDir()
 			code, _, printed := legionWithTheProductsBounds(t, tlsRecordEnv(t, map[string]string{
-				"GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "LEGION_GH_PATH": tc.gh(t), "XDG_STATE_HOME": t.TempDir(),
+				"GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "LEGION_GH_PATH": tc.gh(t), "XDG_STATE_HOME": state,
 				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 				testCurlEnv:            curl,
@@ -200,9 +205,11 @@ func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 			lines := strings.Split(strings.TrimSuffix(printed, "\n"), "\n")
 			record, earlier := lines[len(lines)-1], strings.Join(lines[:len(lines)-1], "\n")
 			want := tlsRecordLine("api.github.com", "guard_bound")
-			if !strings.HasPrefix(record, want) || strings.Contains(record, "child_user_s") || strings.Count(printed, "tls handshake timeout recorded") != 1 ||
-				!strings.Contains(earlier, tc.before) || (tc.before == "" && earlier != "") {
+			if !strings.HasPrefix(record, want) || strings.Contains(record, "child_user_s") || strings.Count(printed, "tls handshake timeout recorded") != 1 || earlier != tc.before {
 				t.Errorf("legion %s printed %q; want %q and then one record line naming %q and no child CPU", tc.args[0], printed, tc.before, want)
+			}
+			if got := missesUnder(t, state); !slices.Equal(got, tc.missed) {
+				t.Errorf("the misses file records %+v, want %+v", got, tc.missed)
 			}
 			asked, err := os.ReadFile(probe)
 			if err != nil {
@@ -253,8 +260,8 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 			},
 		},
 		{
-			name: "the guard's gh read's timeout, once the pre-push is refused", args: []string{"leak-check", "pre-push", "origin", "https://github.com/" + noSuchRepo + ".git"},
-			stdin: refusedRefDeletion, host: "api.github.com", seconds: "86385", before: notFoundSays("the push to origin"),
+			name: "the guard's gh read's timeout, once the pre-push went out unchecked", args: []string{"leak-check", "pre-push", "origin", "https://github.com/" + noSuchRepo + ".git"},
+			stdin: refusedRefDeletion, host: "api.github.com", seconds: "86385", before: strings.TrimSuffix(uncheckedLine(notFoundWhy, "This push to origin"), "\n"),
 			answer: "printf 'HTTP/2 404\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n{\"message\":\"Not Found\"}'\nexit 0\n",
 			gh: func(t *testing.T) string {
 				stub, _ := visibilityReadGh(t, ghCannotReachGitHub)

@@ -34,9 +34,10 @@ const (
 )
 
 type GhAnswer struct {
-	Stdin []byte
-	Files map[string]string
-	Read  GhRead
+	Stdin     []byte
+	StdinRest bool
+	Files     map[string]string
+	Read      GhRead
 }
 
 type GhRead int
@@ -94,6 +95,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	if check.path != "" {
 		checkedOnly := req.WritesNothing && !req.PrivateNamesGraphQL && provenCheck(check, req.ProvenCheck)
 		if answer.Stdin, err = g.ghGuard(ctx, check, req); err != nil {
+			answer.StdinRest = errors.As(err, new(stdinCut))
 			return answer, err
 		}
 		if checkedOnly {
@@ -153,6 +155,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	}
 	if answer.Stdin == nil && sent.StdinSent() {
 		if answer.Stdin, err = readStdin(req); err != nil {
+			answer.StdinRest = true
 			if req.PrivateNamesGraphQL {
 				return answer, unreadablePrivateGraphQL()
 			}
@@ -283,19 +286,23 @@ func readGhFile(named GhFile) (string, error) {
 	}
 }
 
+type stdinCut struct{ error }
+
+func (c stdinCut) Unwrap() error { return c.error }
+
 func readStdin(req GhRequest) ([]byte, error) {
 	if req.Stdin == nil {
 		return []byte{}, nil
 	}
 	read, err := io.ReadAll(io.LimitReader(req.Stdin, maxGhFile+1))
 	if err != nil {
-		return nil, &SetupFailure{What: WhatGhCall, Why: "the call's standard input could not be read", Err: err}
+		return read, stdinCut{&SetupFailure{What: WhatGhCall, Why: "the call's standard input could not be read", Err: err}}
 	}
 	if len(read) > maxGhFile {
-		return nil, &SetupFailure{
+		return read, stdinCut{&SetupFailure{
 			What: WhatGhCall,
 			Why:  fmt.Sprintf("the call's standard input is longer than %d bytes%s", maxGhFile, maxGhFileSaid),
-		}
+		}}
 	}
 	return read, nil
 }
@@ -303,7 +310,7 @@ func readStdin(req GhRequest) ([]byte, error) {
 func (g *Guard) askAgain(ctx context.Context, argv []string, dir string, req GhRequest) ([]byte, int, string, error) {
 	buffered, err := readStdin(req)
 	if err != nil {
-		return nil, 0, "", err
+		return buffered, 0, "", err
 	}
 	file, err := os.CreateTemp(dir, "leakguard-stdin-")
 	if err != nil {

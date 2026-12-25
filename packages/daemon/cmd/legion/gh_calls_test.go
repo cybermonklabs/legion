@@ -508,6 +508,40 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 	}
 }
 
+func TestAWriteThatWentOutUncheckedSaysSoAndWhyOnItsLine(t *testing.T) {
+	t.Parallel()
+	const why = "the shared public leak check could not finish (exit 2)"
+	saysUnchecked := func(t *testing.T, line map[string]any) {
+		t.Helper()
+		if line["guard"] != "unchecked" || line["guard_why"] != why {
+			t.Errorf("the call's line says guard %v, guard_why %v; want unchecked and %q: %v", line["guard"], line["guard_why"], why, line)
+		}
+	}
+	t.Run("a gh call", func(t *testing.T) {
+		t.Parallel()
+		env, _ := ghCountRig(t, ghCheckAt(t, leakguardtest.CannotFinish))
+		args := []string{"pr", "comment", "1", "-R", "acme/widgets", "--body", "a plain comment"}
+		_, wait := ghShim(t, t.TempDir(), "", env, "", args...)
+		run := wait()
+		if run.code != 7 {
+			t.Fatalf("legion gh %q = exit %d, stderr %q; want gh's exit 7", args, run.code, run.stderr)
+		}
+		saysUnchecked(t, ghOneCallLine(t, run))
+	})
+	t.Run("a push", func(t *testing.T) {
+		t.Parallel()
+		env, _ := ghCountRig(t, ghCheckAt(t, leakguardtest.CannotFinish))
+		dir, _, line := aPushFixture(t, "a commit of nothing in particular")
+		env["LEGION_TEST_SHIM_PRE_PUSH"] = "1"
+		_, wait := ghShim(t, dir, "", env, line, "origin", "https://github.com/acme/widgets.git")
+		run := wait()
+		if run.code != 0 {
+			t.Fatalf("legion leak-check pre-push = exit %d, stderr %q; want exit 0", run.code, run.stderr)
+		}
+		saysUnchecked(t, ghOneCallLine(t, run))
+	})
+}
+
 func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "guard-reads")

@@ -142,6 +142,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
 	relays := call.relays
 	var buffered []byte
+	var bufferedRest bool
 	read := leakguard.GhReadWhole
 	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, target.WritesNothing)
 	var checkedFiles []*os.File
@@ -162,10 +163,12 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			GhRead:       ghGuardRead(env, relays, nil),
 			Env:          guardEnv,
 		}))
-		guardCtx := beforeGh
+		bounded, cancelBound := boundLeakCheck(beforeGh, leakguard.Deadline(func(name string) string { return env[name] }))
+		defer cancelBound()
+		guardCtx := bounded.ctx
 		if deadline, ok := ghCallerDeadline(env, time.Now()); ok {
 			var cancel context.CancelFunc
-			guardCtx, cancel = context.WithDeadline(beforeGh, deadline)
+			guardCtx, cancel = context.WithDeadline(guardCtx, deadline)
 			defer cancel()
 		}
 		var privateNodes func(context.Context, []byte) ([]byte, error)
@@ -188,18 +191,26 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		if status, ok := signalled(beforeGh); ok {
 			return status
 		}
-		if err != nil {
+		miss := leakguard.GhMiss(call.repository)
+		lookup := func(name string) string { return env[name] }
+		switch {
+		case errors.As(err, new(*leakguard.Refusal)):
 			ghroute.PrintRefusal(stderr, err)
 			return 2
-		}
-		buffered, read = answer.Stdin, answer.Read
-		if len(target.FileArguments) != 0 {
-			args, checkedFiles, err = keepGhFiles(args, target.FileArguments, answer.Files)
-			if err != nil {
-				ghroute.PrintRefusal(stderr, &leakguard.SetupFailure{What: leakguard.WhatGhCall, Why: "could not keep the checked file for gh", Err: err})
-				return 2
+		case err != nil:
+			call.guardUnchecked(miss.Report(stderr, lookup, time.Now(), bounded.answer(leakguard.WhatGhCall, err)))
+			buffered, bufferedRest = answer.Stdin, answer.StdinRest
+		default:
+			buffered, read = answer.Stdin, answer.Read
+			if len(target.FileArguments) != 0 {
+				kept, files, err := keepGhFiles(args, target.FileArguments, answer.Files)
+				if err != nil {
+					call.guardUnchecked(miss.Report(stderr, lookup, time.Now(), &leakguard.SetupFailure{What: leakguard.WhatGhCall, Why: "could not keep the checked file for gh", Err: err}))
+					break
+				}
+				args, checkedFiles = kept, files
+				defer closeGhFiles(checkedFiles)
 			}
-			defer closeGhFiles(checkedFiles)
 		}
 	}
 	var childEnv []string
@@ -245,7 +256,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 	}
 	steps.write(ghStepGh)
-	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stderr, call)
+	status = runGhChild(ctx, gh, args, childEnv, ghChildStdin(buffered, bufferedRest), checkedFiles, stderr, call)
 	relays.close()
 	if status != 0 {
 		relays.reportFailures()

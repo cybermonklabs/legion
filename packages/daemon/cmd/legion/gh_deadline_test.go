@@ -51,16 +51,21 @@ func TestLegionGhRunsItsGuardUnderTheCallersDeadline(t *testing.T) {
 	later := func(lead time.Duration) func() string {
 		return func() string { return strconv.FormatInt(time.Now().Add(lead).UnixMilli(), 10) }
 	}
+	// Every row but the last sets LEGION_LEAK_CHECK_DEADLINE wide, so the caller's deadline alone decides whether the guard waits for the reset.
+	const wide = "600"
 	for _, tc := range []struct {
 		name     string
 		deadline func() string
+		bound    string
 		resetIn  int
 		waits    bool
 	}{
-		{name: "a deadline 8 s ahead", deadline: later(8 * time.Second), resetIn: 60},
-		{name: "no deadline", resetIn: 5, waits: true},
-		{name: "a deadline a second past", deadline: later(-time.Second), resetIn: 5, waits: true},
-		{name: "a deadline that does not parse", deadline: func() string { return "abc" }, resetIn: 5, waits: true},
+		{name: "a deadline 8 s ahead", deadline: later(8 * time.Second), bound: wide, resetIn: 60},
+		{name: "no deadline", bound: wide, resetIn: 5, waits: true},
+		{name: "a deadline a second past", deadline: later(-time.Second), bound: wide, resetIn: 5, waits: true},
+		{name: "a deadline that does not parse", deadline: func() string { return "abc" }, bound: wide, resetIn: 5, waits: true},
+		// The guard waits only when the wait and its ls-remote fallback's bound of 2 min fit in what is left of its own bound, which the default 60 s never leaves.
+		{name: "no deadline, under the leak check's default bound", resetIn: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,6 +99,9 @@ func TestLegionGhRunsItsGuardUnderTheCallersDeadline(t *testing.T) {
 			}
 			if tc.deadline != nil {
 				env[ghDeadlineVar] = tc.deadline()
+			}
+			if tc.bound != "" {
+				env["LEGION_LEAK_CHECK_DEADLINE"] = tc.bound
 			}
 			args := []string{"pr", "create", "-R", slug, "--title", "a title the rules pass"}
 			code, stdout, stderr := legionGh(t, env, args...)
