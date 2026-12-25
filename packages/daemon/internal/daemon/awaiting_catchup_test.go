@@ -1038,7 +1038,7 @@ func TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout(t *testing.T) {
 	}
 }
 
-func TestAReadmittedRootStartsItsFirstPhaseWithItsCatchUpCursorReset(t *testing.T) {
+func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 	t.Parallel()
 	const readmittedAt int64 = 50
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: readmittedAt + 1},
@@ -1063,8 +1063,8 @@ func TestAReadmittedRootStartsItsFirstPhaseWithItsCatchUpCursorReset(t *testing.
 		if err != nil {
 			return err
 		}
-		if got.Generation != 2 || got.Phase != phase.Planning {
-			t.Fatalf("reopened root = %#v, want generation 2 at its first phase, planning", got)
+		if got.Generation != 2 || got.Phase != phase.Admitted {
+			t.Fatalf("reopened root = %#v, want generation 2, admitted", got)
 		}
 		if cursor, set, err := records.CaughtUpSeq(ctx, tx, "CAPTURE-100"); err != nil || !set || cursor != 0 {
 			t.Errorf("catch-up cursor after the re-admission = %d (set %t, %v), want 0", cursor, set, err)
@@ -1074,8 +1074,8 @@ func TestAReadmittedRootStartsItsFirstPhaseWithItsCatchUpCursorReset(t *testing.
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("catch up: %v", err)
 	}
-	if len(client.afters) != 0 {
-		t.Errorf("event log read after %v, want no read: the root runs its first phase, which no catch-up reads", client.afters)
+	if !slices.Equal(client.afters, []int64{readmittedAt}) {
+		t.Errorf("event log read after %v, want one read after the re-admission's handout %d", client.afters, readmittedAt)
 	}
 }
 
