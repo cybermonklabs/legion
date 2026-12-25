@@ -41,12 +41,31 @@ var ErrNoLeaderAnswer = errors.New("the stream's leader did not answer within th
 // text alone, so IsCASConflict never reads it as another writer's win.
 var ErrWriteUnknown = errors.New("the stream refused the write, and the subject holds no value after it")
 
-func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
+// UnreadableSeries is one series of envoy_unreadable_subject_total: the stream whose subject a
+// writer's guard reads, and the writer's label.
+type UnreadableSeries struct {
+	Stream, Writer string
+}
+
+// RegisterUnreadableSubjects registers envoy_unreadable_subject_total on registry with each of
+// series at 0, and beside it the gauge envoy_unreadable_subjects, which serves at every scrape each
+// series the counter holds, at its count, and no other: those series from the registration on, and
+// one a writer declares later (RegisterUnreadableSeries) from then on. A process names there the
+// series of every writer its settings open: Managed Prometheus drops the first sample it scrapes
+// of each counter series but keeps a gauge's, so a counter series that first appeared when its
+// writer opened could lose that writer's first counts, and the gauge keeps them. A nil registry
+// registers nothing.
+func RegisterUnreadableSubjects(registry *metrics.Registry, series ...UnreadableSeries) *metrics.Counter {
 	if registry == nil {
 		return nil
 	}
-	return registry.NewCounter("envoy_unreadable_subject_total",
+	counter := registry.NewCounter("envoy_unreadable_subject_total",
 		"Subjects a stream's leader lists in its index but whose last message it cannot read, by stream and writer; each read wrote nothing")
+	JetStreamAPI{Unreadable: counter}.RegisterUnreadableSeries(series...)
+	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
+		"Each series of envoy_unreadable_subject_total at its count, read at each scrape: a gauge, whose first scraped sample Managed Prometheus keeps where it drops a counter's",
+		counter.Samples)
+	return counter
 }
 
 type JetStreamAPI struct {
@@ -65,8 +84,10 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 	return prefix + "." + kind + "." + stream
 }
 
-func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
-	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
+func (api JetStreamAPI) RegisterUnreadableSeries(series ...UnreadableSeries) {
+	for _, s := range series {
+		api.Unreadable.Declare(unreadableLabels(s.Stream, s.Writer)...)
+	}
 }
 
 func unreadableLabels(stream, writer string) [][2]string {

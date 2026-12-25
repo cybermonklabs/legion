@@ -29,6 +29,12 @@ type knownBucketStore struct {
 
 const clockWriter = "census_clock"
 
+// UnreadableSeries names the envoy_unreadable_subject_total series of the census clock's first
+// write (WithUnreadableSubjects), which Run also exports at 0 when the census starts.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: "KV_" + bus.KnownSessionBucket, Writer: clockWriter}}
+}
+
 type guardRequests interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }
@@ -40,7 +46,7 @@ func (l leaderRequests) RequestWithContext(ctx context.Context, subject string, 
 }
 
 func newKnownBucketStore(bucket func() (bus.KeyValue, bool), rows func(func(string, session.CensusRow)), unreadable *metrics.Counter) *knownBucketStore {
-	bus.JetStreamAPI{Unreadable: unreadable}.RegisterUnreadableSeries("KV_"+bus.KnownSessionBucket, clockWriter)
+	bus.JetStreamAPI{Unreadable: unreadable}.RegisterUnreadableSeries(UnreadableSeries()...)
 	return &knownBucketStore{bucket: bucket, rows: rows, unreadable: unreadable}
 }
 

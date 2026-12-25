@@ -50,6 +50,10 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}}, nil
 }
 
+func mergeStateUnreadableSeries() []bus.UnreadableSeries {
+	return mergestate.UnreadableSeries()
+}
+
 type appMergeStates struct{ client *githubapp.Client }
 
 func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {

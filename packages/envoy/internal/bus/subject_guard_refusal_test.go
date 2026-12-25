@@ -35,8 +35,7 @@ func guardedAPI(requests interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }, prefix, stream string) (JetStreamAPI, *metrics.Registry) {
 	registry := metrics.New()
-	api := JetStreamAPI{Requests: requests, Prefix: prefix, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api := JetStreamAPI{Requests: requests, Prefix: prefix, Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: stream, Writer: guardWriter})}
 	return api, registry
 }
 

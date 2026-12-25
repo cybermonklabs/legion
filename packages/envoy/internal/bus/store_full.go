@@ -43,6 +43,11 @@ var ErrStreamFull error = fullStore{store: Stream, text: "stream " + Stream + " 
 // refusal ErrStoreFull (RegisterStoreFullRefusals).
 const StoreFullRefusalsMetric = "envoy_store_full_refusals_total"
 
+// StoreFullRefusalsGauge serves each series of StoreFullRefusalsMetric at its count as a gauge
+// (RegisterStoreFullRefusals): Managed Prometheus keeps the first sample it scrapes of a gauge
+// series, where it drops a counter's.
+const StoreFullRefusalsGauge = "envoy_store_full_refusals"
+
 const (
 	storeWritePublish       = "publish"
 	storeWriteWindowPublish = "window_publish"
@@ -63,7 +68,8 @@ var (
 // counts on (WithStoreFullRefusals): each write a full store refused, by store, as FullStoreName
 // names it, and by method. Each stream the topology declares carries a series at 0 for each
 // publish method and each bucket one for each bucket write, so the first refusal of each is an
-// increase. A nil registry registers nothing.
+// increase. Beside it, it registers StoreFullRefusalsGauge, which serves at every scrape each
+// series the counter holds, at its count, and no other. A nil registry registers nothing.
 func RegisterStoreFullRefusals(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil
@@ -82,6 +88,9 @@ func RegisterStoreFullRefusals(registry *metrics.Registry) *metrics.Counter {
 			counter.Declare([2]string{"store", store.Name()}, [2]string{"method", method})
 		}
 	}
+	registry.NewGaugeSetFunc(StoreFullRefusalsGauge,
+		"Each series of envoy_store_full_refusals_total at its count, read at each scrape: a gauge, whose first scraped sample Managed Prometheus keeps where it drops a counter's",
+		counter.Samples)
 	return counter
 }
 

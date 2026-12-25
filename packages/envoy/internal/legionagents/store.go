@@ -72,8 +72,9 @@ func WithOpenWait(d time.Duration) Option {
 
 // WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
 // (bus.RegisterUnreadableSubjects), which an agent's first write counts on through its guard
-// (bus.CreateIfAbsent), under the writer legion_agent. Open exports that series at 0. A store
-// opened without it counts nothing.
+// (bus.CreateIfAbsent), under the writer legion_agent. A process that opens the store names that
+// series (UnreadableSeries) when it registers the counter, so it reads 0 from the process's start;
+// Open exports it at 0 too. A store opened without it counts nothing.
 func WithUnreadableSubjects(counter *metrics.Counter) Option {
 	return func(o *options) { o.unreadable = counter }
 }
@@ -106,7 +107,7 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 		return nil, err
 	}
 	s := &Store{kv: kv, now: o.now, log: o.log, scanClock: o.scanClock, readWait: o.readWait, unreadable: o.unreadable, guardRequests: o.guardRequests}
-	s.subjectGuard(kv).RegisterUnreadableSeries(agentStream, agentWriter)
+	s.subjectGuard(kv).RegisterUnreadableSeries(UnreadableSeries()...)
 	return s, nil
 }
 
@@ -362,6 +363,12 @@ const (
 	agentStream = "KV_" + bus.LegionAgentBucket
 	agentWriter = "legion_agent"
 )
+
+// UnreadableSeries names the envoy_unreadable_subject_total series of an agent's first write
+// (WithUnreadableSubjects), which Open also exports at 0.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: agentStream, Writer: agentWriter}}
+}
 
 type guardRequests interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)

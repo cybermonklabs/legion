@@ -651,11 +651,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		subjectGuardRequests:        opts.subjectGuardRequests,
 		storeFullRefusals:           opts.storeFullRefusals,
 	}
-	guard := c.subjectGuard()
-	for _, writer := range []string{handoverRecordWriter, takeoverRecordWriter, keptRoleCursorWriter, directSendReceiptWriter} {
-		guard.RegisterUnreadableSeries(Stream, writer)
-	}
-	guard.RegisterUnreadableSeries("KV_"+consumernames.SessionBucket, consumernames.RecordWriter)
+	c.subjectGuard().RegisterUnreadableSeries(ClientUnreadableSeries()...)
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}

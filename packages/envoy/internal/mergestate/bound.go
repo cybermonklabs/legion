@@ -23,8 +23,9 @@ type Bound struct {
 	Log    *slog.Logger
 	// Unreadable is the process's envoy_unreadable_subject_total counter
 	// (bus.RegisterUnreadableSubjects), which a record's create counts on (KV.Create), under the
-	// writer merge_state; its series is exported at 0 when the bucket is first opened. Nil counts
-	// nothing.
+	// writer merge_state. A process that opens the bucket names that series (UnreadableSeries) when
+	// it registers the counter, so it reads 0 from the process's start; the bucket's first open
+	// exports it at 0 too. Nil counts nothing.
 	Unreadable *metrics.Counter
 
 	mu            sync.Mutex
@@ -41,7 +42,7 @@ func (b *Bound) bucket() (KV, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.conn != conn {
-		bus.JetStreamAPI{Unreadable: b.Unreadable}.RegisterUnreadableSeries(mergeStateStream, mergeStateWriter)
+		bus.JetStreamAPI{Unreadable: b.Unreadable}.RegisterUnreadableSeries(UnreadableSeries()...)
 		kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.MergeStateBucket)
 		if err != nil {
 			return KV{}, err

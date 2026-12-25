@@ -134,6 +134,18 @@ const (
 	pendingJobsWriter = "ci_pending_jobs"
 )
 
+// StoreUnreadableSeries names the envoy_unreadable_subject_total series of a Store's guarded
+// writes and reads (WithUnreadableSubjects), which Open also exports at 0.
+func StoreUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: ciStream, Writer: recordWriter}, {Stream: ciStream, Writer: readRequestWriter}, {Stream: ciStream, Writer: pendingJobsWriter}}
+}
+
+// WriterUnreadableSeries names the envoy_unreadable_subject_total series of a Writer's guarded
+// writes and reads (WithWriterUnreadableSubjects), which OpenWriter also exports at 0.
+func WriterUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: ciStream, Writer: recordWriter}, {Stream: ciStream, Writer: pendingJobsWriter}}
+}
+
 type guardRequests interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }
@@ -143,13 +155,6 @@ func (s *Store) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
 		return bus.JetStreamAPI{Requests: s.guardRequests, Unreadable: s.unreadable}
 	}
 	return bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: kv.Conn()}, Unreadable: s.unreadable}
-}
-
-func (s *Store) registerSeries(writers ...string) {
-	api := bus.JetStreamAPI{Unreadable: s.unreadable}
-	for _, writer := range writers {
-		api.RegisterUnreadableSeries(ciStream, writer)
-	}
 }
 
 func (s *Store) create(ctx context.Context, kv bus.KeyValue, key string, value []byte, writer string) (uint64, error) {

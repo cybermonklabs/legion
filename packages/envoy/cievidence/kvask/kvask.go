@@ -46,7 +46,7 @@ func Ask(ctx context.Context, conn *nats.Conn, kv jetstream.KeyValue, request ci
 	key := cievidence.AskKey(request.Head)
 	stream, subject := "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key
 	api := bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: conn}, Unreadable: o.unreadable}
-	api.RegisterUnreadableSeries(stream, askWriter)
+	api.RegisterUnreadableSeries(bus.UnreadableSeries{Stream: stream, Writer: askWriter})
 	_, err = bus.CreateIfAbsent(ctx, api, stream, subject, askWriter, func(ctx context.Context, expected uint64) (uint64, error) {
 		return kv.Update(ctx, key, value, expected)
 	})

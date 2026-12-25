@@ -156,6 +156,12 @@ const (
 	stateWriter = "webhook_redelivery"
 )
 
+// UnreadableSeries names the envoy_unreadable_subject_total series of the sweep's guarded writes
+// and reads (Sweeper.Unreadable), which the sweep also exports at 0 when it opens its bucket.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: stateStream, Writer: stateWriter}}
+}
+
 func stateSubject(key string) string { return "$KV." + bus.WebhookRedeliveryBucket + "." + key }
 
 type guardRequests interface {
@@ -173,7 +179,7 @@ func (s *Sweeper) openState(ctx context.Context) error {
 	if s.state.Opened() {
 		return nil
 	}
-	bus.JetStreamAPI{Unreadable: s.Unreadable}.RegisterUnreadableSeries(stateStream, stateWriter)
+	bus.JetStreamAPI{Unreadable: s.Unreadable}.RegisterUnreadableSeries(UnreadableSeries()...)
 	state, err := s.Open(ctx)
 	if err != nil {
 		return err

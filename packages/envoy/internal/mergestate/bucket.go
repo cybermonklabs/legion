@@ -124,6 +124,12 @@ const (
 	mergeStateWriter = "merge_state"
 )
 
+// UnreadableSeries names the envoy_unreadable_subject_total series of a record's create
+// (Bound.Unreadable), which a Bound also exports at 0 when it first opens the bucket.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: mergeStateStream, Writer: mergeStateWriter}}
+}
+
 type guardRequests interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }

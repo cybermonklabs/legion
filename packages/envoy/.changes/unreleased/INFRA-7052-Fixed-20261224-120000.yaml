@@ -11,8 +11,15 @@ body: |-
   redelivery state and the CI pending jobs that find no value confirm that answer through the
   stream's leader (`bus.ReadSubject`), and answer the store unavailable where the leader cannot
   read the key. The listener and Dispatch count each such answer on
-  `envoy_unreadable_subject_total` under the writer's own label, and export each writer's series at
-  0 from its start.
+  `envoy_unreadable_subject_total` under the writer's own label, and export the series of every
+  writer their settings open at 0 from the process's start, not from when the writer opens, so
+  that a writer's first counts are not lost with the first sample of a series. Both processes also
+  export each count as a gauge beside its counter, which serves each series the counter holds, at
+  its count at each scrape and at 0 from the process's start, and no other series:
+  `envoy_unreadable_subjects{stream,writer}` beside `envoy_unreadable_subject_total` and
+  `envoy_store_full_refusals{store,method}` beside `envoy_store_full_refusals_total`. Managed
+  Prometheus drops the first sample it scrapes of each counter series but keeps a gauge's, so a
+  reader that must see a first count reads the gauge.
 time: 2026-12-24T12:00:00Z
 custom:
     Issue: INFRA-7052

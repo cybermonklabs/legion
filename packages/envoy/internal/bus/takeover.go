@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -171,6 +172,19 @@ const (
 // those series at 0 from its start. A client without it counts nothing.
 func WithUnreadableSubjects(counter *metrics.Counter) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.unreadableSubjects = counter })
+}
+
+// ClientUnreadableSeries names the envoy_unreadable_subject_total series of a client's guarded
+// writes (WithUnreadableSubjects) and of its consumer-name record's first write
+// (consumernames.RecordWriter), which a client exports at 0 from its start.
+func ClientUnreadableSeries() []UnreadableSeries {
+	return []UnreadableSeries{
+		{Stream: Stream, Writer: handoverRecordWriter},
+		{Stream: Stream, Writer: takeoverRecordWriter},
+		{Stream: Stream, Writer: keptRoleCursorWriter},
+		{Stream: Stream, Writer: directSendReceiptWriter},
+		{Stream: "KV_" + consumernames.SessionBucket, Writer: consumernames.RecordWriter},
+	}
 }
 
 type jetStreamRequests interface {

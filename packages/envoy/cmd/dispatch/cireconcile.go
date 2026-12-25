@@ -70,6 +70,10 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}, nil
 }
 
+func ciReconcilerUnreadableSeries() []bus.UnreadableSeries {
+	return cistore.WriterUnreadableSeries()
+}
+
 func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader) {
 	return cistore.NewClientReader(client), cistore.NewClientReader(client, cistore.WithSettlerLookup())
 }

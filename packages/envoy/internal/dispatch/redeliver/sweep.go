@@ -173,8 +173,9 @@ type Sweeper struct {
 	// Unreadable is the process's envoy_unreadable_subject_total counter
 	// (bus.RegisterUnreadableSubjects), which a cursor's or record's first write counts on through
 	// its guard (bus.CreateIfAbsent), and a read that finds no cursor or record through its leader
-	// reads (bus.ReadSubject), under the writer webhook_redelivery; the series is exported at 0 when
-	// the sweep opens its bucket. Nil counts nothing.
+	// reads (bus.ReadSubject), under the writer webhook_redelivery. A process that runs the sweep
+	// names that series (UnreadableSeries) when it registers the counter, so it reads 0 from the
+	// process's start; the sweep exports it at 0 too when it opens its bucket. Nil counts nothing.
 	Unreadable *metrics.Counter
 
 	state             bus.KeyValue

@@ -204,8 +204,10 @@ func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessi
 // (bus.RegisterUnreadableSubjects). A record's write over no entry counts on it through the guard
 // of a write that expects its subject empty (bus.CreateIfAbsent), under the writer
 // known_session_record, and Read's confirmation of an absent record through the same reads
-// (bus.ReadSubject), under the writer known_session_read. OpenKnownSessions exports both series at
-// 0. A store opened without it counts nothing.
+// (bus.ReadSubject), under the writer known_session_read. A process that opens the store names both
+// series (KnownSessionsUnreadableSeries) when it registers the counter, so they read 0 from the
+// process's start; OpenKnownSessions exports them at 0 too. A store opened without it counts
+// nothing.
 func WithKnownSessionUnreadableSubjects(counter *metrics.Counter) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.unreadable = counter }
 }
@@ -327,8 +329,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 			return CensusRow{Value: entry.Value, Written: entry.Created}, true, nil
 		},
 	})
-	bus.JetStreamAPI{Unreadable: s.unreadable}.RegisterUnreadableSeries(knownStream, knownRecordWriter)
-	bus.JetStreamAPI{Unreadable: s.unreadable}.RegisterUnreadableSeries(knownStream, knownReader)
+	bus.JetStreamAPI{Unreadable: s.unreadable}.RegisterUnreadableSeries(KnownSessionsUnreadableSeries()...)
 	return s
 }
 
@@ -835,6 +836,13 @@ const (
 	knownRecordWriter = "known_session_record"
 	knownReader       = "known_session_read"
 )
+
+// KnownSessionsUnreadableSeries names the envoy_unreadable_subject_total series of the
+// known-session store's guarded write and read (WithKnownSessionUnreadableSubjects), which
+// OpenKnownSessions also exports at 0.
+func KnownSessionsUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: knownStream, Writer: knownRecordWriter}, {Stream: knownStream, Writer: knownReader}}
+}
 
 func (s *KnownSessions) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
 	return subjectGuard(s.guard, s.unreadable, kv)

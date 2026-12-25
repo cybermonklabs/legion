@@ -881,6 +881,18 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 	return bus.InactiveThresholdFor(max(goneHorizon, sessions.TTL()), reapInterval, sweepInterval)
 }
 
+func listenerUnreadableSeries(github, absenceCensus bool) []bus.UnreadableSeries {
+	series := slices.Concat(bus.ClientUnreadableSeries(), store.UnreadableSeries(), session.SessionRegistryUnreadableSeries(),
+		legionagents.UnreadableSeries(), session.KnownSessionsUnreadableSeries())
+	if github {
+		series = slices.Concat(series, cistore.StoreUnreadableSeries(), mergestate.UnreadableSeries())
+	}
+	if absenceCensus {
+		series = append(series, census.UnreadableSeries()...)
+	}
+	return series
+}
+
 var processStart = time.Now()
 
 func main() {
@@ -1019,7 +1031,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met, listenerUnreadableSeries(webhookCfg.GitHub != nil, censusConfig.Enabled)...)
 	storeFullRefusals := bus.RegisterStoreFullRefusals(met)
 	absence := census.New(met, logger.Slog(), censusConfig, append(absenceCensusTestOptions(), census.WithUnreadableSubjects(unreadableSubjects))...)
 	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))

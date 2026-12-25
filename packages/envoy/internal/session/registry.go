@@ -188,8 +188,10 @@ func WithSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) SessionRegistry
 // (bus.RegisterUnreadableSubjects). A registration's write over no entry counts on it through the
 // guard of a write that expects its subject empty (bus.CreateIfAbsent), under the writer
 // session_registration, and RefreshFromLeader's confirmation of an absent session through the
-// same reads (bus.ReadSubject), under the writer session_read. OpenSessionRegistry exports both
-// series at 0. A registry opened without it counts nothing.
+// same reads (bus.ReadSubject), under the writer session_read. A process that opens the registry
+// names both series (SessionRegistryUnreadableSeries) when it registers the counter, so they read 0
+// from the process's start; OpenSessionRegistry exports them at 0 too. A registry opened without it
+// counts nothing.
 func WithSessionUnreadableSubjects(counter *metrics.Counter) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.unreadable = counter }
 }
@@ -472,8 +474,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		unreadable:        opts.unreadable,
 		guard:             opts.guard,
 	}
-	r.subjectGuard(kv).RegisterUnreadableSeries(sessionStream, sessionRegistrationWriter)
-	r.subjectGuard(kv).RegisterUnreadableSeries(sessionStream, sessionReader)
+	r.subjectGuard(kv).RegisterUnreadableSeries(SessionRegistryUnreadableSeries()...)
 	r.cache = newSessionCopy(r)
 	watchOptions := []kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait)}
 	if opts.scanIdle > 0 {
@@ -913,6 +914,13 @@ const (
 	sessionRegistrationWriter = "session_registration"
 	sessionReader             = "session_read"
 )
+
+// SessionRegistryUnreadableSeries names the envoy_unreadable_subject_total series of the session
+// registry's guarded write and read (WithSessionUnreadableSubjects), which OpenSessionRegistry also
+// exports at 0.
+func SessionRegistryUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: sessionStream, Writer: sessionRegistrationWriter}, {Stream: sessionStream, Writer: sessionReader}}
+}
 
 type guardRequests interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)

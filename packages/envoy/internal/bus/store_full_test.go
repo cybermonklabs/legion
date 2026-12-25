@@ -60,6 +60,31 @@ func TestTheStoreFullCounterServesEachDeclaredStoreAtZero(t *testing.T) {
 	}
 }
 
+// envoy_store_full_refusals serves each series of envoy_store_full_refusals_total, and no other, at
+// the counter's value: at 0 from its registration, and equal to the counter after the client
+// counts. Managed Prometheus keeps the first sample it scrapes of a gauge series, where it drops a
+// counter's.
+func TestTheStoreFullGaugeServesTheCounterUnderEachStoreAndMethod(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	client := &Client{storeFullRefusals: RegisterStoreFullRefusals(registry)}
+	requireGauge := func(when string, counted map[string]int64) {
+		t.Helper()
+		series := storeFullSeries(t, registry)
+		for labels, count := range counted {
+			if held, ok := series[labels]; !ok || held != count {
+				t.Fatalf("%s %s{%s} reads %d, held %t; want %d", when, StoreFullRefusalsMetric, labels, held, ok, count)
+			}
+		}
+		requireGaugeOfCounter(t, when, registry, StoreFullRefusalsGauge, StoreFullRefusalsMetric)
+	}
+	requireGauge("at its registration,", map[string]int64{storeFullLabels(Stream, storeWritePublish): 0, storeFullLabels("KV_"+SessionBucket, storeWriteDelete): 0})
+	client.countStoreFull(Stream, storeWritePublish)
+	client.countStoreFull(Stream, storeWritePublish)
+	client.countStoreFull("KV_"+SessionBucket, storeWriteDelete)
+	requireGauge("after the client counts,", map[string]int64{storeFullLabels(Stream, storeWritePublish): 2, storeFullLabels("KV_"+SessionBucket, storeWriteDelete): 1})
+}
+
 // Each write of the client that a full store refuses raises envoy_store_full_refusals_total by one
 // under that store and the write's method, and moves no other series: each publish method into the
 // notification stream at its message limit, and each bucket write into a bucket at its byte limit.

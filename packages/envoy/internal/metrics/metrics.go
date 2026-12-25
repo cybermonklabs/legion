@@ -77,6 +77,7 @@ type Counter struct {
 }
 
 type counterEntry struct {
+	labels    [][2]string
 	formatted string
 	value     atomic.Int64
 }
@@ -107,13 +108,28 @@ func (c *Counter) Declare(labels ...[2]string) {
 	c.entry(labels)
 }
 
+// Samples is each series of the counter, declared or counted, at its count now, for a gauge that
+// serves the counter's series and no other (Registry.NewGaugeSetFunc). A nil counter has none.
+func (c *Counter) Samples() []GaugeSample {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	samples := make([]GaugeSample, 0, len(c.series))
+	for _, e := range c.series {
+		samples = append(samples, GaugeSample{Labels: e.labels, Value: e.value.Load()})
+	}
+	return samples
+}
+
 func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.series[key]
 	if !ok {
-		e = &counterEntry{formatted: labelFormat(labels)}
+		e = &counterEntry{labels: slices.Clone(labels), formatted: labelFormat(labels)}
 		c.series[key] = e
 		c.names = addNames(c.names, labels)
 	}
