@@ -560,7 +560,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-     and ` + searchNamedKeyMeets(searchNamedKeyProbe)
+     and ` + searchNamedKeyMeets(`i.search @@ q.tsq`)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -612,8 +612,6 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
 
-const searchNamedKeyProbe = `exists (select from search_items s where s.kind = 'issue' and s.id = i.key and s.search @@ q.tsq)`
-
 func searchNamedKeyMeets(matches string) string {
 	return `(not (position('"' in $1) > 0 or position('!' in q.tsq::text) > 0 or position(' | ' in q.tsq::text) > 0)
           or ` + matches + `)`
@@ -622,7 +620,7 @@ func searchNamedKeyMeets(matches string) string {
 var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
-              then %[1]g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))
+              then %[1]s
               else sum(1.0 / ($8 + place)) end as score
     from (select kind, id, list, own,
                  row_number() over (partition by list order by r desc, updated_at desc, kind, id) as place
@@ -645,7 +643,7 @@ fused as (
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id
 ),
-`, searchOwnKeyLead, searchIssueAboveItsDocument)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument)
 
 const searchIssueAboveItsDocument = 1e-9
 
@@ -768,7 +766,7 @@ const searchColonWordsText = `regexp_replace(` + searchFlagWordsText + `, '(?<=^
 
 const searchWebsearchText = `regexp_replace(` + searchColonWordsText + `, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
 
-const searchEngineReadingSQL = `select case when not q.operators then regexp_replace(q.text, '(?<=^[^"]*(?:"[^"]*"[^"]*)*):', ' ', 'g')
+const searchEngineReadingSQL = `select case when not q.operators then regexp_replace(` + searchColonWordsText + `, '(?<=^[^"]*(?:"[^"]*"[^"]*)*):', ' ', 'g')
             when querytree(q.full)::text = 'T' then ''
             else coalesce((select string_agg(w.token, ' ' order by w.at)
                              from (select distinct on (lower(d.token)) d.token, d.at
@@ -782,7 +780,7 @@ const searchEngineReadingSQL = `select case when not q.operators then regexp_rep
        q.operators and position(' | ' in q.full::text) > 0,
        q.operators and position('!' in regexp_replace(q.full::text, '''(?:[^'']|'''')*''', '', 'g')) > 0,
        numnode(q.full)
-  from (select w.full, w.text, w.full <> coalesce(
+  from (select w.full, w.full <> coalesce(
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
                     from regexp_matches(w.text, '"[^"]*"|[^ \t\n\r\f\v()!&|<":]+', 'g') with ordinality as t(word, at)
                     cross join lateral (select phraseto_tsquery('english', t.word[1]) as alone) p

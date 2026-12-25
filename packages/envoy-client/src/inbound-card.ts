@@ -55,10 +55,12 @@ export function readInboundCard(text: string): InboundCard | undefined {
   let words: InboundCard["words"];
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
-    words =
-      typeof type === "string" && type.startsWith("message.")
-        ? wordsAt(3, "body", fieldOf(fieldOf(dispatch, "payload"), "body"))
-        : undefined;
+    const payload = fieldOf(dispatch, "payload");
+    if (type === "controller.feed") {
+      words = wordsAt(3, "text", fieldOf(payload, "text"));
+    } else if (typeof type === "string" && type.startsWith("message.")) {
+      words = wordsAt(3, "body", fieldOf(payload, "body"));
+    }
   } else {
     words = message === undefined ? wordsAt(1, "summary", summary) : wordsAt(1, "message", message);
   }

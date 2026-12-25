@@ -1,9 +1,6 @@
 version: 2
 updates:
-  # Every pin this repository carries is a commit SHA (.github/scripts/check-action-pins.sh
-  # enforces the SHA; review is what keeps the `# vX.Y.Z` comment next to it accurate, since the
-  # check reads YAML, which drops comments, and so cannot see one). Dependabot rewrites both the
-  # SHA and an existing comment when it bumps an action, so the pins stay current.
+  # Keep actions pinned to commit SHAs. Dependabot rewrites both the SHA and its version comment.
   # `/.github/actions/*` reaches every composite action's own `uses:` (oven-sh/setup-bun in
   # .github/actions/setup-bun/action.yml included); `/` reaches every workflow under
   # .github/workflows.
@@ -20,8 +17,7 @@ updates:
     cooldown:
       default-days: 7
     commit-message:
-      # pr-title.yaml requires a conventional-commit title; "ci" is this repository's prefix for
-      # CI-only changes.
+      # Use the repository's conventional-commit prefix for CI changes.
       prefix: "ci"
     groups:
       github-actions:

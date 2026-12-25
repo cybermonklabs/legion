@@ -88,13 +88,6 @@ go_module_proxy_repository(
     ],
 )
 
-downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
-
-downloader_registry(
-    name = "downloader_config_registry",
-    bazel_version = "//:.bazelversion",
-)
-
 go_module_proxy_repository(
     name = "go_module_proxy_served",
     srcs = [
@@ -112,8 +105,6 @@ go_module_proxy_repository(
     name = "go_module_proxy_graph",
     srcs = ["@@//:go_work"],
     graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -347,7 +338,7 @@ bun_checkout(
     install = "@codegraph_cli_deps//:package.json",
 )
 
-proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
 
@@ -391,12 +382,26 @@ deb_package(
     lock = "//bazel/deb:tmux.lock.json",
 )
 
+deb_package(
+    name = "wget",
+    executables = {"wget": "usr/bin/wget"},
+    lock = "//bazel/deb:wget.lock.json",
+)
+
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
     name = "daemon_migrations_base",
     archive = True,
     paths = ["packages/daemon/internal/store/migrations/"],
+)
+
+change_base(
+    name = "design_lint_base",
+    paths = [
+        "packages/dispatch/web/src/",
+        "packages/proof-editor/src/",
+    ],
 )
 
 change_base(
@@ -413,11 +418,6 @@ change_base(
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/telemetry/schema/",
     ],
-)
-
-change_base(
-    name = "ci_images_base",
-    paths = [".github/ci-images.yaml"],
 )
 
 change_base(
@@ -460,10 +460,7 @@ change_base(
 
 change_base(
     name = "sleep_rule_base",
-    paths = [
-        "packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json",
-        ".github/biome/bun-sleep-allowlist.json",
-    ],
+    paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
 
 testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
@@ -494,6 +491,12 @@ deb_package(
     name = "zsh",
     executables = {"zsh": "bin/zsh"},
     lock = "//bazel/deb:zsh.lock.json",
+)
+
+deb_package(
+    name = "zstd",
+    executables = {"zstd": "usr/bin/zstd"},
+    lock = "//bazel/deb:zstd.lock.json",
 )
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
