@@ -115,6 +115,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
+		ensureRelayBeside(t, tour.database)
 		steps := tourSteps()
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {

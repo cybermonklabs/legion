@@ -2739,6 +2739,12 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	if held {
 		return
 	}
+	ensureRelayBeside(t, database)
+}
+
+func ensureRelayBeside(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	servers := quietServers.byDatabase[name]
 	if len(servers) == 0 {
