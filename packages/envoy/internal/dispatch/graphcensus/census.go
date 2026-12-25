@@ -76,16 +76,7 @@ type projection struct {
 	// excludes those addresses from both comparisons, so a row no store entry answers by design
 	// is no difference.
 	pastBound string
-	// unmarked counts the rows of the kind's table that name no node and are no difference: an
-	// asks or ask_followers row a process of the release before wrote, which graph_edges' old
-	// arms answer until the asks backfill (Backfill, which `envoy-dispatch backfill-graph-store` runs) marks it. It is a full
-	// `select count(*)` of the rows of the kind's own population - an ask's
-	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
-	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
-	// The row side reads marked rows alone, and the census reports the count as a class of its
-	// own, which the handoff's list for the root names as the test of the three old arms. Empty
-	// for a kind whose row names no node only by a defect.
-	unmarked string
+	unmarked  string
 	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
 	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
 	// that has not run yet rather than missing: such a node is no node-side difference. Empty for
@@ -406,14 +397,6 @@ func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 	)`
 }
 
-// relationNodes is the item name_near of a `with recursive` list: every node of a kind of
-// nearKinds that states a relation, once each, as (from_kind, from_id), which currentOutOfNodes
-// reads its tuples out of. No index of the store's set
-// (20261109013400_graph_store.up.sql) leads with a tuple's kind, so a read of every tuple of a
-// kind starts from the nodes the kind leaves: the walk takes one probe of graph_tuples_current per
-// node on its leading (from_kind, from_id) for the next from_id past the last one. It reads the
-// nodes off the log rather than off graph_nodes so a tuple whose near end has no node is read
-// all the same. The probe states graph_tuples_current's predicate.
 func relationNodes(name string, nearKinds []string) string {
 	relations := `t.to_kind <> '` + graphstore.KindValue + `' and t.kind <> '` + graphstore.TupleDeliveredTo + `'`
 	return name + `_near (from_kind, from_id) as (
@@ -792,12 +775,6 @@ func readDifferences(ctx context.Context, tx pgx.Tx, kind, sql string, args []an
 	return found, rows.Err()
 }
 
-// Write prints the report, one `census: store ` line per fact, every difference under its kind,
-// the store-only kinds, and the sizing after them, ending with the verdict. A kind held triple by
-// triple prints the store's tuple count and its rows' triple count, and the differences as the
-// rows no tuple states and the tuples no row projects; a store-only kind prints the far ends it
-// leaves out as left_out. It prints counts, digests, kinds and the addresses of rows and nodes; no
-// body, no actor and no value of an attribute leaves the database.
 func (r *StoreReport) Write(w io.Writer) {
 	if r.Absent {
 		fmt.Fprintf(w, "census: store absent (%s): the database is not migrated to this build, so no kind was read\n", r.AbsentBecause)

@@ -15,16 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The asks and their followers. An ask's node holds the documents it is
-// anchored to, owned by and part of, who asked it, its answer and the sessions that follow it, and
-// asks and ask_followers are the projection of those tuples from the moment a row names its node
-// (20261125163550's node_kind and node_address). A row a build before this release wrote names
-// none, and graph_edges' old arms answer it until these two passes state the row on the node and
-// mark it, on the store's backfill contract: each walks only the rows its marker does not mark,
-// states every fact of a row in the transaction that marks it, and reads no marked row, so a run
-// after another, or beside a live server, does only the rows still owed. `backfill-graph-store`
-// runs them.
-//
 // Each batch takes the store's lock order (api/inbox_read.go's markInboxReadThreads): it reads
 // what it takes without a lock, then takes the owner row of every ask of the batch, each once and
 // in ascending owner key (lockAskOwners), and only then locks its rows, in key order, and reads
@@ -37,12 +27,6 @@ import (
 // settlement took in its own order. Holding the owner first, the batch waits for such a writer
 // holding nothing it wants, or the writer waits for it.
 
-// askRowsOwed is the asks rows the asks pass states (writeAskBatch): each row that names no node,
-// whose node the store holds, and none of whose three documents' addresses is past the store's
-// bound - such a row is left out whole, as a comment is (graphstore.AskPlaces.Fit). It is the from
-// and the where every read of those rows shares - the batch's read of what it takes
-// (askBatchRead), its read again under its locks (askRowsRead) and the count of what is left -
-// over asks k and its three documents, anchor, owner and document.
 var askRowsOwed = `
 	from asks k
 	join graph_nodes node on node.kind = 'ask' and node.id = k.id::text
