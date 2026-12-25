@@ -6,7 +6,7 @@ import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import type { FleetRow, FleetTree, FleetTreeRow } from "./contract";
-import { verifyLocalFile } from "./file-coverage";
+import { readTranscriptWriters, verifyLocalFile } from "./file-coverage";
 import { type FleetRuntime, readFleetRuntime } from "./runtime";
 import {
   type FleetTranscript,
@@ -290,7 +290,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
           const local = hostname();
           const byKey = new Map(transcripts.sessions.map((row) => [key(row), row]));
           let unread = localReadBudget;
-          for (const placement of roster.placements) {
+          const candidates = roster.placements.flatMap((placement) => {
             const session = byKey.get(key(placement));
             const tail = session?.file;
             if (
@@ -301,9 +301,20 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
               Math.max(session.startedAt, session.activity?.at ?? 0, session.call?.at ?? 0) >=
                 cut.to - quietMinutes * 60_000
             )
-              continue;
+              return [];
             unread -= tail.length;
-            session.checkedThrough = await verifyLocalFile(tail, { roots, host: local, signal });
+            return [{ session, tail }];
+          });
+          const writers = candidates.length
+            ? await readTranscriptWriters(signal)
+            : new Set<string>();
+          for (const { session, tail } of candidates) {
+            session.checkedThrough = await verifyLocalFile(tail, {
+              roots,
+              host: local,
+              writers,
+              signal,
+            });
           }
         }
         return prepareFleetWrite(cut, roster, transcripts);
