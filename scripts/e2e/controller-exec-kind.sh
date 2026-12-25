@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
+. "$root/scripts/e2e/lib/controller-rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
+. "$root/scripts/e2e/lib/kind-sandbox.sh"
+
+note() { printf '%s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+work=$(mktemp -d)
+cleanup() {
+  local status=$?
+  kind_sandbox_teardown "$status" "$work"
+  if [ "$status" -eq 0 ]; then
+    rm -rf -- "$work"
+  else
+    note "Evidence: $work"
+  fi
+}
+trap cleanup EXIT
+controller_rig_unset_session
+kind_sandbox_install_kind "$work"
+kind_sandbox_create "legion-controller-exec-$$" "$work"
+
+if [ "${LEGION_E2E_LEGION_BINARY:-}" ]; then
+  cp -- "$LEGION_E2E_LEGION_BINARY" "$work/legion"
+else
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C "$root/packages/daemon" build -o "$work/legion" ./cmd/legion
+fi
+
+k() { kind_k -n legion "$@"; }
+controller_user=system:serviceaccount:legion:controller
+k create serviceaccount controller
+k create role controller-exec --verb=get,create --resource=pods/exec --resource-name=issue
+k create rolebinding controller-exec --role=controller-exec --serviceaccount=legion:controller
+for pod in issue foreign; do
+  k run "$pod" --image="$kind_busybox" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' --command -- sleep 600
+done
+k run controller --image="$kind_busybox" --restart=Never --overrides='{"spec":{"serviceAccountName":"controller"}}' --command -- sleep 600
+k wait --for=condition=Ready pod/controller pod/issue pod/foreign --timeout=180s
+k cp "$work/legion" controller:/tmp/legion
+
+for verb in get list; do
+  if k --as="$controller_user" auth can-i "$verb" pods --quiet; then
+    fail "controller can $verb pods"
+  fi
+done
+if refusal=$(k --as="$controller_user" exec issue -c issue -- true 2>&1); then
+  fail 'kubectl exec succeeded with the restricted identity'
+fi
+[[ $refusal == *'cannot get resource "pods"'* ]] || fail "$refusal"
+note "kubectl control: $refusal"
+
+client() { k exec -i controller -- /tmp/legion controller exec --namespace legion --pod "$@"; }
+status=0
+output=$(printf 'from stdin\n' | client issue --container issue -- sh -c 'cat; echo from-stderr >&2; exit 42' 2>"$work/stderr") || status=$?
+[[ $status == 42 && $output == 'from stdin' ]] || fail "stream returned $status and wrote $output; stderr: $(cat "$work/stderr")"
+stderr=$(cat "$work/stderr")
+[[ $stderr == $'from-stderr\ncommand terminated with exit code 42' ]] || fail "unexpected stderr: $stderr"
+note 'stdin reached stdout, stderr remained separate, and exit status was 42'
+
+if refusal=$(client foreign --container foreign -- true 2>&1); then
+  fail 'Legion exec reached a forbidden pod'
+fi
+[[ $refusal == *'cannot get resource "pods/exec"'* || $refusal == *'cannot create resource "pods/exec"'* ]] || fail "$refusal"
+note "foreign pod control: $refusal"
+
+k exec controller -- timeout 15 sh -ec '
+  /tmp/legion controller exec --namespace legion --pod issue --container issue -- \
+    sh -c "echo started; sleep 60" >/tmp/exec-started &
+  pid=$!
+  for i in $(seq 1 100); do
+    if grep -qx started /tmp/exec-started; then
+      kill -TERM "$pid"
+      status=0
+      wait "$pid" || status=$?
+      [ "$status" = 143 ]
+      exit
+    fi
+    sleep 0.1
+  done
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" || true
+  exit 1
+'
+note 'SIGTERM cancelled the active stream and returned exit status 143'
