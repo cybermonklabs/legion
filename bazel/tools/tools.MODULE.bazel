@@ -516,6 +516,22 @@ http_file(
     urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64"],
 )
 
+http_file(
+    name = "native_clock_bazel_linux_amd64",
+    downloaded_file_path = "bazel",
+    executable = True,
+    sha256 = "bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa",
+    urls = ["https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-x86_64"],
+)
+
+http_file(
+    name = "native_clock_bazel_linux_arm64",
+    downloaded_file_path = "bazel",
+    executable = True,
+    sha256 = "db09df9fffd29e739ec45f2ce1b6e9db8c763e86e0ca95f625863c5c1846194f",
+    urls = ["https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64"],
+)
+
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
 
 pinned_release_archive(
