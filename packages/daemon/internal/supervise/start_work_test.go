@@ -564,24 +564,20 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 		name    string
 		task    *Delivery
 		failing phase.Phase
-		left    bool
 	}{
-		{"the read of the start's work fails once", nil, phase.Testing, false},
-		{"the start's work left beside a held task whose read would fail", &Delivery{ID: "outbox:41", Task: "implement what the tester returned",
-			Phase: phase.Implementing, Generation: 1, QueuedAt: epoch}, phase.Implementing, true},
+		{"the read of the start's work fails once", nil, phase.Testing},
+		{"the read of the task the claim holds fails once", &Delivery{ID: "outbox:41", Task: "implement what the tester returned",
+			Phase: phase.Implementing, Generation: 1, QueuedAt: epoch}, phase.Implementing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			readFails, heldReads := true, 0
+			readFails := true
 			h := newBareHarness(t)
 			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
-				if tc.left && d.Phase == tc.failing {
-					heldReads++
-				}
 				switch {
 				case readFails && d.Phase == tc.failing:
 					return false, errors.New("read LEGION-209: connection refused")
 				case d.Phase == startOfPhase.Phase:
-					return !tc.left, nil
+					return tc.task == nil, nil
 				}
 				return true, nil
 			}
@@ -603,17 +599,6 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 
 			err := h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
 
-			if tc.left {
-				if got := h.claim(); !errors.Is(err, ErrStartLeft) || got.State != StateQueued || got.Locator != nil || heldReads != 0 {
-					t.Fatalf("the boot's relaunch of a start whose work left = %v, the claim %s with process %+v after %d reads of the held task; want the start left, the claim queued with no process, and the held task never read",
-						err, got.State, got.Locator, heldReads)
-				}
-				h.wantStarts(testToken, 0)
-				readFails = false
-				h.advance(testProbe)
-				h.wantStarts(testToken, 0)
-				return
-			}
 			if got := h.claim(); err == nil || got.State != StateLaunching || got.Locator != nil {
 				t.Fatalf("the boot's relaunch whose read failed = %v, the claim %s with process %+v; want the read's failure and the claim launching with no process",
 					err, got.State, got.Locator)
