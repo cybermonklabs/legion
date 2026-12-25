@@ -1143,8 +1143,9 @@ the read to confirm that the Dispatch consumer is idle when it reports no waitin
 
 NATS does not answer a refused request. A daemon whose user lacks the grant can still read each
 consumer's waiting count. Its state reports the oldest message as
-`unavailable: read the oldest waiting message: context deadline exceeded`. Admission can still
-release the remaining holds when the Dispatch consumer reports it has caught up.
+`unavailable: read the oldest waiting message: context deadline exceeded`. The daemon treats
+the Dispatch consumer as busy when it cannot confirm idle. The acknowledgement floor can still
+release the remaining holds when it reaches the reconcile's stream position.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today

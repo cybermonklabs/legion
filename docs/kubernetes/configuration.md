@@ -602,14 +602,13 @@ Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor t
 A release that renames one of the daemon's consumers adds the old name to those deletes (`previousConsumerNames` in `internal/intake/consume.go`), so the grant names its delete before that release reaches the daemon.
 These subjects were verified live, before the daemon sent that delete: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
 the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
-Admission uses the same get to find events that could still change a held issue's admission through the reconcile's stream position.
-If the issue's listing is newer than its last applied issue update, the daemon reads the issue's Dispatch history to account for the intervening events.
+Admission uses the same get to find pending events that could change a held issue's admission, including events stored after reconcile.
+The daemon reads the issue's Dispatch history and checks that it reaches the issue's current revision before releasing the hold.
 When the Dispatch consumer reports it is idle, the daemon uses the get to confirm that before releasing the remaining holds.
 NATS can acknowledge a publish before it counts the message as pending, so the daemon reads the stream for the first message after the consumer's delivered sequence.
-If NATS does not answer that read, a reconcile holds the issues whose records are behind its listing.
-The hold poller can still release the remaining issues when the acknowledgement floor reaches the reconcile's stream position or the consumer reports that no messages are waiting.
-The stored-message get reaches a deployment with the envoy-infra release that carries it:
-until then the daemon runs as before, except that a reconcile's holds wait for the poller, and the lag's oldest message is `unavailable`.
+If NATS does not answer that read, the daemon treats the consumer as busy even when its waiting count is zero.
+The poller can still release the remaining holds when the acknowledgement floor reaches the reconcile's stream position.
+Without the stored-message get grant, the oldest waiting message in the lag report is `unavailable`.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.

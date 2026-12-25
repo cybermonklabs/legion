@@ -145,6 +145,43 @@ func TestRestartWithHigherTargetAdmitsTheRootWhoseRecordAlreadyCaughtUp(t *testi
 	})
 }
 
+func TestAProofFromBeforeANewerClaimCannotReleaseTheHold(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-753"
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	putIssue(t, pool, record.Issue{
+		Key: key, Tree: key, Project: testProject, Title: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+		DefaultBranch: "main", Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo",
+		Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+	})
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
+	}, 100, 10, false)
+	pwApplied(t, pool, admission, "dispatch", "issue-update-2", intake.DispatchIssue{
+		Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", Title: key, HandedOver: true,
+	})
+	proof := caughtUpProof(t, pool, admission)
+	if proof.Keys[key].AppliedSeq != 2 || !admission.HoldsIssue(key) {
+		t.Fatalf("proof before claim = %+v, want the key at sequence 2 and still held", proof)
+	}
+
+	pwApplied(t, pool, admission, "dispatch", "claim-3", intake.DispatchClaim{Key: key, Seq: 3, ClaimedBy: "user:operator"})
+	inTx(t, pool, func(tx pgx.Tx) {
+		claim, err := record.NewStore().DispatchClaim(t.Context(), tx, key)
+		if err != nil || claim != "user:operator" {
+			t.Fatalf("the applied claim of %s = %q, error %v, want user:operator", key, claim, err)
+		}
+	})
+	pwApplied(t, pool, admission, "dispatch", "release-with-proof-from-before-claim", intake.DispatchConsumerPosition{
+		AckFloorStream: 20, HoldProof: &proof,
+	})
+	if !admission.HoldsIssue(key) {
+		t.Fatalf("%s released using the proof from before its newer claim", key)
+	}
+	assertSlots(t, pool, nil)
+}
+
 func TestAHeldRootWhoseOwnEventsCaughtUpIsAdmittedBelowTheStreamPosition(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -558,6 +595,10 @@ func caughtUpProof(t *testing.T, pool *pgxpool.Pool, admission *Admission) intak
 			t.Fatalf("read the held keys whose events applied: %v", err)
 		}
 	})
+	for key, candidate := range proof.Keys {
+		candidate.CheckedSeq = max(candidate.AppliedSeq, candidate.ListedSeq)
+		proof.Keys[key] = candidate
+	}
 	return proof
 }
 
@@ -640,7 +681,7 @@ func TestALevelListingReleasesNothingBeforeTheRootsOwnEventsApply(t *testing.T) 
 	}
 	_, pending := admission.holdSnapshot()
 	early.Keys = map[string]intake.DispatchHold{
-		"LEGION-LEVEL": {Stamp: pending["LEGION-LEVEL"].stamp, AppliedSeq: 3, ListedSeq: 3},
+		"LEGION-LEVEL": {Stamp: pending["LEGION-LEVEL"].stamp, AppliedSeq: 3, ListedSeq: 3, CheckedSeq: 3},
 	}
 	applyHeld(t, pool, handlers, "position-before-events", intake.DispatchConsumerPosition{AckFloorStream: 20, HoldProof: &early})
 	assertSlots(t, pool, nil)

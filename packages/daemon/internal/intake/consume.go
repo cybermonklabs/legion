@@ -471,23 +471,15 @@ func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosit
 		return DispatchConsumerPosition{}, err
 	}
 	if unconfirmed != nil {
-		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
+		position.Idle = false
+		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so the daemon treats the consumer as busy; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
 			"consumer", dispatchConsumerName(c.spec.Project), "error", unconfirmed)
 	}
 	return position, nil
 }
 
 func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	position, _, _, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
-	if err != nil {
-		return DispatchConsumerPosition{}, err
-	}
-	if unconfirmed != nil {
-		position.Idle = false
-		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
-			"consumer", dispatchConsumerName(c.spec.Project), "error", unconfirmed)
-	}
-	return position, nil
+	return c.DispatchPosition(ctx)
 }
 
 type GitHubCatchUp struct {

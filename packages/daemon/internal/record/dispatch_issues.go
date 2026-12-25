@@ -164,13 +164,16 @@ func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key stri
 
 type DispatchHoldProgress struct {
 	Seq          int64
+	KnownSeq     int64
 	Dependencies []string
 }
 
 func (s *Postgres) DispatchHoldProgress(ctx context.Context, tx pgx.Tx, keys []string) (map[string]DispatchHoldProgress, error) {
 	rows, err := tx.Query(ctx, `select i.key, least(i.last_dispatch_seq, d.applied_seq),
+		greatest(i.last_dispatch_seq, d.dispatch_seq, c.claim_seq),
 		array_remove(array[i.parent, i.tree, d.parent] || i.ancestry || d.blockers, null)
 		from issues i join dispatch_issues d on d.key = i.key
+		left join dispatch_claims c on c.key = i.key
 		where i.key = any($1)`, keys)
 	if err != nil {
 		return nil, err
@@ -180,7 +183,7 @@ func (s *Postgres) DispatchHoldProgress(ctx context.Context, tx pgx.Tx, keys []s
 	for rows.Next() {
 		var key string
 		var row DispatchHoldProgress
-		if err := rows.Scan(&key, &row.Seq, &row.Dependencies); err != nil {
+		if err := rows.Scan(&key, &row.Seq, &row.KnownSeq, &row.Dependencies); err != nil {
 			return nil, err
 		}
 		progress[key] = row

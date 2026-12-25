@@ -2550,7 +2550,8 @@ func (a *Admission) caughtUpHolds(ctx context.Context, tx pgx.Tx, pending map[st
 	dependents := make(map[string][]string)
 	for key, row := range progress {
 		hold := pending[key]
-		if row.Seq < verified[key].AppliedSeq {
+		proof := verified[key]
+		if row.Seq < proof.AppliedSeq || proof.CheckedSeq < max(proof.AppliedSeq, proof.ListedSeq, row.KnownSeq) {
 			continue
 		}
 		ready[key] = hold

@@ -45,11 +45,13 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 	haveLast := false
 	var heldSince, warnedAt time.Time
 	wasHeld := false
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
+	for first := true; ctx.Err() == nil; first = false {
+		if !first {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
 		}
 		if !w.admission.Held() {
 			haveLast, heldSince, warnedAt = false, time.Time{}, time.Time{}
@@ -111,7 +113,7 @@ func (w *workflowRuntime) releaseCaughtUpKeys(ctx context.Context, position inta
 	if len(candidates) == 0 {
 		return nil
 	}
-	confirmed, err := w.consumers.CheckDispatchHolds(ctx, position.AckFloorStream, target, candidates, w.dispatch.EventsPage)
+	confirmed, err := w.consumers.CheckDispatchHolds(ctx, position.AckFloorStream, target, candidates, w.dispatch.EventsPage, w.dispatch.IssueRow)
 	if err != nil {
 		w.log.Debug("could not read every held issue's Dispatch history", "error", err)
 	}
