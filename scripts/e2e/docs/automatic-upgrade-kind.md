@@ -74,7 +74,7 @@ The dirty fixture is actually read and held. |
 | `replacement-ignore-active-turn` | The acknowledged update removes the pod while the turn is still open. |
 | `replacement-ignore-background-writer` | The acknowledged update removes the pod with a running writer and no active turn. |
 | `replacement-treat-nonbreaking-drift-as-due` | Ordinary image-only drift makes the quiet pod turn over without an explicit update request. |
-| `close-guard` | Child close waits for a confirmation. |
+| `close-guard` | The issue suspension that a child's close queues waits for a confirmation. |
 | `release-read` | Project release runs a checkout read in the pod. |
 | `dry-run-stops` | Project release preview stops a live role. |
 

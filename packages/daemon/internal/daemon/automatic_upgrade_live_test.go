@@ -893,7 +893,7 @@ func (r *upgradeRun) closeChild(s *upgradeStep) {
 		"labels": liveDispatchLabels(true), "last_seq": 2, "project": r.project,
 		"resolved_repo": upgradeRepository.String(), "changed": []string{"status"},
 	})
-	ctx, cancel := context.WithTimeout(r.t.Context(), 14*time.Minute)
+	ctx, cancel := context.WithTimeout(r.t.Context(), 6*time.Minute)
 	defer cancel()
 	s.await(time.Minute, "the child close to reach the daemon", func() (bool, string) {
 		var status string
@@ -903,7 +903,7 @@ func (r *upgradeRun) closeChild(s *upgradeStep) {
 		}
 		return status == record.DoneStatus, status
 	})
-	s.await(13*time.Minute, "the closed child pod to disappear after its quiet period", func() (bool, string) {
+	s.await(5*time.Minute, "the closed child pod to disappear", func() (bool, string) {
 		r.noInspection(s)
 		return r.podGone(s, r.childPod), r.childPod.UID
 	})

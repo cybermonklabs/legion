@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const upgradeHoldBound = 15 * time.Minute
@@ -634,4 +635,34 @@ type answerStatus struct {
 func (a *answerStatus) WriteHeader(code int) {
 	a.status = code
 	a.ResponseWriter.WriteHeader(code)
+}
+
+func TestTheUpgradeModelCountsATurnByItsOwnRoleTopicOnly(t *testing.T) {
+	t.Parallel()
+	const project, root, child = "legion", "LEGION-1", "LEGION-2"
+	token := func(issue string) claim.Token {
+		t.Helper()
+		got, err := claim.NewToken(project, issue, claim.RoleImplementer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	implementer, controller := token(root), claim.ControllerToken(project)
+	registered := func(got string) bool { return got == string(implementer) || got == string(controller) }
+	for _, tc := range []struct {
+		name, issue, want string
+	}{
+		{"the run's implementer", root, string(implementer)},
+		{"a child's implementer, whose addressing names the controller", child, ""},
+	} {
+		addressing, err := AddressingFragment(project, supervise.Claim{Token: token(tc.issue), Tree: root, Issue: tc.issue, Role: claim.RoleImplementer},
+			ghrepo.Repository{}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ownTopic("You are the implementer.\n\n"+addressing, registered); got != tc.want {
+			t.Errorf("%s: the turn counts as %q's, want %q's", tc.name, got, tc.want)
+		}
+	}
 }
