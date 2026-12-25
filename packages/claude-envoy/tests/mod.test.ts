@@ -916,10 +916,15 @@ test("session.state answers the interactive flag, current main-loop turn and unr
     expect(await server.request("session.state", undefined)).toMatchObject({
       lastResponseId: "main-response-one",
     })
+    await runStep({ turnId: "state-turn", index: 1, model: MODEL_WITH_EFFORT, messageCount: 3 })
+    expect((await server.request("session.state", undefined)).lastResponseId).toBeUndefined()
     await reply("main-response-two")
     expect(await server.request("session.state", undefined)).toMatchObject({
       lastResponseId: "main-response-two",
     })
+  })
+  await turn("next-state-turn", 0, async () => {
+    expect((await server.request("session.state", undefined)).lastResponseId).toBeUndefined()
   })
 })
 

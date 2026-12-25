@@ -652,6 +652,7 @@ function createLink(): SessionLink {
   }
 
   const turnStarted = (turnId: string): void => {
+    lastResponseId = undefined
     writer.turnStarted(turnId)
     send({ kind: "turn-start", turnId })
   }
@@ -733,7 +734,10 @@ function createLink(): SessionLink {
     turnEnded,
     composerPrompt,
     composerCommand,
-    stepRequested: writer.stepRequested,
+    stepRequested: () => {
+      lastResponseId = undefined
+      writer.stepRequested()
+    },
     row,
     followSessionId,
     effortNow: (): ModEffort | null => effort,

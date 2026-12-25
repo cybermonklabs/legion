@@ -12,10 +12,13 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { resolveModSocketPath } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
 import { waitFor } from "./channel-session-harness"
+import { startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedToServer } from "./mcp-connect"
+import { sessionModSocket } from "./mod-socket-scratch"
 import { ROW_GUARD_MS, rowStarted, untilTheGuard } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -28,10 +31,14 @@ beforeEach(rowStarted, 150_000)
 setDefaultTimeout(60_000)
 beforeEach(() => useRowGuard(ROW_GUARD_MS), 120_000)
 
-const rootPrefix = "claude-envoy-legion-pane"
-const rootParent = socketRoot("legion-pane-mcp.test.ts's inbox", (parent) =>
-  socketPathRefusal(join(parent, `${rootPrefix}-XXXXXX`, "inbox.sock")),
-)
+const rootPrefix = "ce-pane"
+const rootParent = socketRoot("legion-pane-mcp.test.ts's sockets", (parent) => {
+  const root = join(parent, `${rootPrefix}-XXXXXX`)
+  return (
+    socketPathRefusal(join(root, "inbox.sock")) ??
+    resolveModSocketPath(SESSION, { XDG_RUNTIME_DIR: root }).refusal
+  )
+})
 const paneDirectories = temporaryDirectories(rootPrefix, { root: rootParent })
 
 async function daemonFixture(name: string): Promise<Record<string, unknown>> {
@@ -47,6 +54,7 @@ interface LegionPane {
   readonly notices: readonly unknown[]
   readonly stderr: () => string
   readonly transcript: string
+  setResponseId(id: string | undefined): void
 }
 
 async function withLegionPane(
@@ -190,6 +198,7 @@ async function withLegionPane(
     env: {
       PATH: process.env["PATH"] ?? "",
       HOME: root,
+      XDG_RUNTIME_DIR: root,
       ENVOY_NATS_URL: broker.url,
       ENVOY_URL: listener.url.origin,
       CLAUDE_CODE_SESSION_ID: SESSION,
@@ -203,6 +212,8 @@ async function withLegionPane(
     stderr: "pipe",
   })
   let stderr = ""
+  let responseId: string | undefined
+  const modLifetime = new AbortController()
   transport.stderr?.on("data", (chunk: Buffer | string) => {
     stderr += String(chunk)
   })
@@ -290,6 +301,21 @@ async function withLegionPane(
     ])
     expect(advertised.length).toBeGreaterThan(0)
     for (const modes of advertised) expect(modes).toEqual(["aside", "steer"])
+    if (work !== undefined) {
+      await startFakeMod(sessionModSocket(SESSION, { XDG_RUNTIME_DIR: root }), {
+        sessionId: SESSION,
+        signal: modLifetime.signal,
+        wrote: () => stderr,
+        answers: {
+          "session.state": () => ({
+            interactive: true,
+            idle: false,
+            unread: [],
+            ...(responseId === undefined ? {} : { lastResponseId: responseId }),
+          }),
+        },
+      })
+    }
 
     await run({
       client,
@@ -299,8 +325,12 @@ async function withLegionPane(
       notices,
       stderr: () => stderr,
       transcript,
+      setResponseId: (id) => {
+        responseId = id
+      },
     })
   } finally {
+    modLifetime.abort()
     await client.close().catch(() => undefined)
     inbox.close()
     daemon.stop(true)
@@ -354,12 +384,11 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
 })
 
 describe("a Legion worker's turn end", () => {
-  async function reply(transcript: string, id: string, text: string, sidechain = false) {
+  async function reply(transcript: string, id: string, text: string) {
     await appendFile(
       transcript,
       `${JSON.stringify({
         type: "assistant",
-        isSidechain: sidechain,
         uuid: id,
         message: { id, role: "assistant", content: [{ type: "text", text }] },
       })}\n`,
@@ -379,12 +408,12 @@ describe("a Legion worker's turn end", () => {
   }
 
   test("continues immediately once, then addresses the issue architect at the next stop", async () => {
-    await withLegionPane(async ({ client, daemonCalls, inboxLines, notices, transcript }) => {
+    await withLegionPane(async ({ client, daemonCalls, inboxLines, notices, setResponseId }) => {
       await call(client, "legion_phase_hook", {
         event: "UserPromptSubmit",
         prompt: "Implement LEGION-208.",
       })
-      await reply(transcript, "msg_first", "I pushed the branch.")
+      setResponseId("msg_first")
       const firstStop = {
         event: "Stop",
         lastAssistantMessage: "I pushed the branch.",
@@ -402,11 +431,10 @@ describe("a Legion worker's turn end", () => {
       })
       expect(notices).toEqual([])
       expect(inboxLines).toEqual([])
-      await reply(transcript, "msg_sidechain", "An unrelated background response.", true)
       expect(await call(client, "legion_phase_hook", { ...firstStop })).toEqual({})
       expect(notices).toEqual([])
 
-      await reply(transcript, "msg_second", `I still owe the report.${" ".repeat(300_000)}`)
+      setResponseId("msg_second")
       expect(
         await call(client, "legion_phase_hook", {
           event: "Stop",
@@ -425,9 +453,53 @@ describe("a Legion worker's turn end", () => {
     }, "open")
   })
 
+  test("replaying an unidentified Stop across its transcript flush sends no prompt or notice", async () => {
+    await withLegionPane(async ({ client, daemonCalls, notices, transcript }) => {
+      const stop = {
+        event: "Stop",
+        lastAssistantMessage: "Current reply.",
+        stopHookActive: "false",
+      }
+      await reply(transcript, "msg_older", "An earlier reply with no observed Stop.")
+      const requestStart = daemonCalls.length
+      const first = await call(client, "legion_phase_hook", stop)
+      expect(notices).toHaveLength(0)
+      await reply(transcript, "msg_current", "Current reply.")
+      const replay = await call(client, "legion_phase_hook", { ...stop })
+      expect(notices).toHaveLength(0)
+      expect([first, replay]).toEqual([{}, {}])
+      const reports = daemonCalls
+        .slice(requestStart)
+        .filter(({ path }) => path === "/legion/v1/claims/activity")
+      expect(reports).toHaveLength(2)
+    }, "open")
+  })
+
+  test("a native hook with no response ID reports activity without advancing an open turn sequence", async () => {
+    await withLegionPane(async ({ client, daemonCalls, notices, setResponseId }) => {
+      const stop = { event: "Stop", lastAssistantMessage: "Awaiting the report." }
+      setResponseId("identified-first-reply")
+      expect(await call(client, "legion_phase_hook", stop)).toMatchObject({ decision: "block" })
+
+      setResponseId(undefined)
+      const requestStart = daemonCalls.length
+      expect(await call(client, "legion_phase_hook", stop)).toEqual({})
+      expect(await call(client, "legion_phase_hook", { ...stop })).toEqual({})
+      expect(notices).toEqual([])
+      const reports = daemonCalls
+        .slice(requestStart)
+        .filter(({ path }) => path === "/legion/v1/claims/activity")
+      expect(reports).toHaveLength(2)
+
+      setResponseId("identified-second-reply")
+      expect(await call(client, "legion_phase_hook", stop)).toEqual({})
+      expect(notices).toHaveLength(1)
+    }, "open")
+  })
+
   for (const state of ["reported", "waiting"] as const) {
     test(`a worker whose current work is ${state} ends without a prompt or notice`, async () => {
-      await withLegionPane(async ({ client, inboxLines, notices, transcript }) => {
+      await withLegionPane(async ({ client, inboxLines, notices, setResponseId }) => {
         await call(client, "legion_phase_hook", {
           event: "UserPromptSubmit",
           prompt: "Implement LEGION-208.",
@@ -441,7 +513,7 @@ describe("a Legion worker's turn end", () => {
           expect(result).toMatchObject({ wait: { id: "wait-for-ci" } })
         }
 
-        await reply(transcript, `msg_${state}`, "I pushed the branch.")
+        setResponseId(`msg_${state}`)
         expect(
           await call(client, "legion_phase_hook", {
             event: "Stop",
