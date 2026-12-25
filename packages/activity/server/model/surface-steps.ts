@@ -61,8 +61,8 @@ export interface RefreshStep {
 
 /**
  * The time a surface's preparation and write may take together, from the start of the surface
- * phase. The measured steps take at most about 12 s in a refresh; a first fill larger than this
- * goes in parts (`PartialWrite`).
+ * phase. On an 8-day read model the steps measured 13.5 s (Change effect), 14.4 s (issue time)
+ * and 27.4 s (the Timeline's write); a first fill larger than this goes in parts (`PartialWrite`).
  */
 export const surfaceStepBudgetMs = 60_000;
 
@@ -80,6 +80,9 @@ export function readFailureCause(error: unknown) {
     return "the store's answer could not be read";
   return "the read failed";
 }
+
+/** A step's result the core cannot use, such as a checkpoint that is not a whole millisecond. */
+class StepResultError extends Error {}
 
 const tookTooLong = (budgetMs: number) =>
   `its refresh took longer than ${budgetMs < 1_000 ? `${budgetMs} ms` : `${Math.round(budgetMs / 1_000)} s`}`;
@@ -138,14 +141,28 @@ export async function prepareSurfaces(
     return await Promise.all(
       [...bySurface].map(async ([surface, list]): Promise<Prepared> => {
         const context = { db, last: lasts.get(surface) ?? null, budgetEndsAt };
+        // The steps of one surface are kept or dropped together, so one that fails stops the rest.
+        const local = new AbortController();
+        const surfaceSignal = AbortSignal.any([stepSignal, local.signal]);
         try {
           const results = await Promise.race([
-            Promise.all(list.map((step) => step.prepare(cut, stepSignal, context))),
+            Promise.all(
+              list.map((step) =>
+                Promise.resolve()
+                  .then(() => step.prepare(cut, surfaceSignal, context))
+                  .catch((error: unknown) => {
+                    local.abort(error);
+                    throw error;
+                  })
+              )
+            ),
             stopped,
           ]);
           let completeFrom: number | null = null;
           const writes = results.map((result) => {
             if (typeof result === "function") return result;
+            if (!Number.isSafeInteger(result.completeFrom))
+              throw new StepResultError("its step returned a checkpoint that is not a time");
             completeFrom = Math.max(completeFrom ?? result.completeFrom, result.completeFrom);
             return result.write;
           });
@@ -160,7 +177,9 @@ export async function prepareSurfaces(
           signal.throwIfAborted();
           const reason = budget.aborted
             ? tookTooLong(budgetMs)
-            : `its refresh failed: ${readFailureCause(error)}`;
+            : error instanceof StepResultError
+              ? error.message
+              : `its refresh failed: ${readFailureCause(error)}`;
           console.error(`Activity could not prepare the ${surface} surface: ${reason}.`, error);
           return { surface, steps: list, reason };
         }
@@ -203,6 +222,8 @@ export function writeSurfaces(
           throw new Error("A refresh step must write synchronously.");
       if (item.preparedMs + (performance.now() - started) > budgetMs)
         reason = tookTooLong(budgetMs);
+      // The state is written in the savepoint too, so a failure here also rolls the write back.
+      else keep.run(item.surface, generation, observedAt, item.completeFrom);
     } catch (error) {
       const code = error instanceof SQLiteError && error.code ? ` (${error.code})` : "";
       reason = `its write failed${code}`;
@@ -210,7 +231,6 @@ export function writeSurfaces(
     }
     if (reason === null) {
       db.run("RELEASE surface_step");
-      keep.run(item.surface, generation, observedAt, item.completeFrom);
       kept.push(...item.steps);
     } else {
       db.run("ROLLBACK TO surface_step");

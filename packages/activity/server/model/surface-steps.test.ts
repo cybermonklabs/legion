@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
+import { writerStores } from "../index";
 import { refreshRetryDelaysMs, StoreResponseError, surfaceRetryDelaysMs } from "../sources/store";
 import type { Sources } from "../sources/types";
 import {
@@ -333,4 +334,73 @@ test("a surface step's read retries wait well inside its budget, unlike the core
   expect(total(surfaceRetryDelaysMs)).toBeLessThanOrEqual(surfaceStepBudgetMs / 3);
   // The core's reads wait about two minutes, which would pass any surface's budget.
   expect(total(refreshRetryDelaysMs)).toBeGreaterThan(surfaceStepBudgetMs);
+});
+
+test("the writer gives surface steps the short retries and its own reads the long ones", () => {
+  const made: unknown[] = [];
+  const stores = writerStores({}, ((_env: unknown, options: unknown) => {
+    made.push(options);
+    return made.length;
+  }) as never);
+  expect(made).toEqual([
+    { retry: { delaysMs: refreshRetryDelaysMs, onRetry: expect.any(Function) } },
+    { retry: { delaysMs: surfaceRetryDelaysMs, onRetry: expect.any(Function) } },
+  ]);
+  expect(stores).toEqual({ store: 1, surfaceStore: 2 } as never);
+});
+
+test("a surface's other steps stop when one of them fails", async () => {
+  const model = openModel(":memory:", migrations);
+  const errors = quiet();
+  try {
+    let siblingStopped = false;
+    const failing: RefreshStep = {
+      surface: "pair",
+      async prepare() {
+        throw new Error("fails at once");
+      },
+    };
+    const sibling = step("pair", (stepSignal) => {
+      return new Promise<void>((_, reject) => {
+        stepSignal.addEventListener("abort", () => {
+          siblingStopped = true;
+          reject(stepSignal.reason);
+        });
+      });
+    });
+    const started = performance.now();
+    await model.refresh(source(), cut(1), signal(), [failing, sibling], {
+      surfaceBudgetMs: 20_000,
+    });
+    expect(siblingStopped).toBe(true);
+    expect(performance.now() - started).toBeLessThan(15_000);
+    expect(surfacePreparation(model.db, "pair")?.reason).toBe(
+      "its refresh failed: the read failed"
+    );
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("a partial step whose checkpoint is not a time fails only its surface", async () => {
+  const model = openModel(":memory:", migrations);
+  const errors = quiet();
+  try {
+    const odd: RefreshStep = {
+      surface: "odd",
+      async prepare() {
+        return { write: () => undefined, completeFrom: 2 * day + 0.5 };
+      },
+    };
+    const published = await model.refresh(source(), cut(1), signal(), [step("a"), odd]);
+    expect(rows(model)).toEqual([{ surface: "a", generation: published.id }]);
+    expect(surfacePreparation(model.db, "odd")).toMatchObject({
+      generation: null,
+      reason: "its step returned a checkpoint that is not a time",
+    });
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
 });

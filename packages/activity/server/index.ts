@@ -174,19 +174,29 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   return { server, ready, stop: () => (closing ??= close()) };
 }
 
+/**
+ * The writer's two store readers: the core's reads wait about two minutes over their tries; a
+ * surface step has a 60 s budget for its preparation and its write, so its reads wait 17 s at
+ * most, and a refused read past them fails only that surface.
+ */
+export function writerStores(env: NodeJS.ProcessEnv, create = createReader) {
+  const warn =
+    (reader: string) => (cause: unknown, attempt: number, attempts: number, delayMs: number) =>
+      console.warn(
+        `Activity ${reader} store read failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
+      );
+  return {
+    store: create(env, { retry: { delaysMs: refreshRetryDelaysMs, onRetry: warn("core") } }),
+    surfaceStore: create(env, {
+      retry: { delaysMs: surfaceRetryDelaysMs, onRetry: warn("surface step") },
+    }),
+  };
+}
+
 async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
-  const warn = (cause: unknown, attempt: number, attempts: number, delayMs: number) =>
-    console.warn(
-      `Activity store read failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
-    );
-  const store = createReader(env, { retry: { delaysMs: refreshRetryDelaysMs, onRetry: warn } });
+  const { store, surfaceStore } = writerStores(env);
   const sources = createSources(env, store);
-  // A surface step has a 60 s budget for its preparation and its write, so its reads wait
-  // less between tries than the core's; a refused read past them fails only that surface.
-  const surfaceStore = createReader(env, {
-    retry: { delaysMs: surfaceRetryDelaysMs, onRetry: warn },
-  });
   const registry = registerSurfaces(surfaces, surfaceStore);
   const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
   const lifetime = new AbortController();

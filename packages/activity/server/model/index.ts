@@ -1075,6 +1075,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         } finally {
           publishMs = performance.now() - started;
         }
+        // The publish committed: kept surfaces hear it before anything after it can throw.
+        announcePublished(keptSteps, published.id);
+        keptSteps = [];
         // A publish writes the whole generation into the WAL. Once it is checkpointed, truncating
         // it gives its page-cache pages back to the read model file, which reads need resident.
         const checkpointed = walCheckpoint.get();
@@ -1082,8 +1085,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           console.warn(
             "Activity could not truncate the WAL after publishing: a reader was active."
           );
-        announcePublished(keptSteps, published.id);
-        keptSteps = [];
         return published;
       } catch (error) {
         writeFailure.run(refreshFailure, previous?.id ?? null);
