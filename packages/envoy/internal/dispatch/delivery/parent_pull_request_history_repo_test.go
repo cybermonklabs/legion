@@ -2,10 +2,12 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -146,9 +148,15 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 // that url. The refresh does, also where the parent was renamed (GitHub answers the old name's
 // pull request with the new base name, its head still in the fork). The close step (forClose) and
 // the merge window's reads (ownPullRequest) name the fork's own pull request of the number, which
-// they act on, and read the fork. A row whose url names a repository whose pull request of the
-// number has its head there and not in the fork (a fork's rename, a transfer) is read from the
-// fork as before.
+// they act on, and read the fork.
+//
+// The fork's own pull request of the number is another pull request, so the refresh never reads it
+// in place of the one the url names: where the url's repository holds no pull request of the number,
+// or holds one whose head is not in the fork (a fork renamed or transferred since the row was
+// written), the read asks the fork nothing and leaves the row unread with a refusal (POLL's
+// acceptance of 2a27f732, HIGH 1).
+//
+// Mutant: an answer of "" from the url's repository falls back to the fork (M-OwnFallback).
 func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -156,13 +164,16 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 		mode          headReadMode
 		renamed       bool
 		parentRenamed bool
+		absent        bool
 		wantRepo      string
+		wantRefusal   bool
 	}{
 		{name: "the refresh", wantRepo: parentRepo},
 		{name: "the refresh of a renamed parent's pull request", parentRenamed: true, wantRepo: parentRepo},
 		{name: "the close step", mode: headReadMode{forClose: true}, wantRepo: forkRepo},
 		{name: "the merge window", mode: headReadMode{ownPullRequest: true}, wantRepo: forkRepo},
-		{name: "a url naming a repository the head is not in", renamed: true, wantRepo: forkRepo},
+		{name: "a url naming a repository the head is not in", renamed: true, wantRepo: parentRepo, wantRefusal: true},
+		{name: "the url's repository holds no pull request of the number", absent: true, wantRepo: parentRepo, wantRefusal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -196,13 +207,19 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 					mu.Lock()
 					read = append(read, repo)
 					mu.Unlock()
+					if tc.absent && repo == parentRepo {
+						w.WriteHeader(http.StatusNotFound)
+						fmt.Fprint(w, `{"message":"Not Found"}`)
+						return
+					}
 					mustEncode(t, w, pull)
 				})
 				fake.handle("GET /repos/"+repo+"/pulls/22417/commits", func(w http.ResponseWriter, _ *http.Request) {
 					mustEncode(t, w, []any{})
 				})
 			}
-			if _, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), slog.Default(), pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode); err != nil {
+			got, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), slog.Default(), pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode)
+			if err != nil {
 				t.Fatalf("read (%s, 22417): %v", forkRepo, err)
 			}
 			mu.Lock()
@@ -210,7 +227,19 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			if len(read) == 0 || read[len(read)-1] != tc.wantRepo {
 				t.Fatalf("the read asked %v for #22417, want its answer from %s", read, tc.wantRepo)
 			}
-			if tc.wantRepo == forkRepo && !tc.renamed && len(read) != 1 {
+			if tc.wantRefusal {
+				if !errors.Is(got.refusal, errOwnPullRequestUnread) {
+					t.Errorf("the read's refusal is %v, want one naming the pull request the url names unread: the fork's #22417 is another pull request", got.refusal)
+				}
+				if slices.Contains(read, forkRepo) {
+					t.Errorf("the read asked %v for #22417, want no read of %s: its own pull request of the number is another pull request", read, forkRepo)
+				}
+				return
+			}
+			if got.refusal != nil {
+				t.Errorf("the read refused with %v, want an answer", got.refusal)
+			}
+			if tc.wantRepo == forkRepo && len(read) != 1 {
 				t.Fatalf("the read asked %v for #22417, want only %s: it names the fork's own pull request", read, forkRepo)
 			}
 		})

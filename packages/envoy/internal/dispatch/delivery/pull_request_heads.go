@@ -3450,6 +3450,13 @@ func (a *Attributor) readPullRequestHead(
 	}, false, nil
 }
 
+// errOwnPullRequestUnread is a read of a row whose url names another repository's pull request
+// (storedHead.own) that could not answer from that repository: the App cannot read it, it holds no
+// pull request of the number, or the pull request it holds is not one whose head is the row's own
+// repository (a fork renamed or transferred since the row was written). The row's own pull request
+// of the number is another pull request, so the read answers no facts of this one.
+var errOwnPullRequestUnread = errors.New("the pull request the row's url names could not be read")
+
 // readOwnRepository reads a parent's pull request a fork's commit read keyed under the fork
 // (repoFull), where the App is installed on the parent (readThroughRowKey), from own, the
 // repository the row's url names (storedHeadOf), with that repository's installation token:
@@ -3457,8 +3464,9 @@ func (a *Attributor) readPullRequestHead(
 // request and the token, or "" where the App cannot read own, or own's pull request of the number
 // is not one of another repository whose head lives in repoFull (crossRepositoryBase: a fork's
 // rename or a transfer names another head repository; a parent's rename keeps the head in
-// repoFull and is read). The refresh then reads repoFull as for any other row. A rate limit, or a
-// read that failed, is answered as the error.
+// repoFull and is read). Its caller leaves the row unread with a refusal where it answers "",
+// since repoFull's own pull request of the number is another pull request. A rate limit, or a read
+// that failed, is answered as the error.
 func (a *Attributor) readOwnRepository(ctx context.Context, waits pageClock, client *githubapp.Client, repoFull, own string, number int) (string, pullRequestPayload, string, error) {
 	owner, repo, err := refs.SplitGitHubRepo(own)
 	if err != nil {

@@ -230,3 +230,45 @@ func TestAParentPullRequestReadThroughEitherRepositoryFirstStands(t *testing.T) 
 		})
 	}
 }
+
+// TestAForeignRepositorysPassAtTheGatesCommitIsNoEvidence: the gate reads the merge bot's claimed
+// pull request, a parent's #70 whose head is the fork's commit. A pass recorded at that commit of a
+// third repository, neither the pull request's nor its head's, is that repository's own and is no
+// evidence of this head, whether or not the issue resolves to a repository of its own: the gate
+// scopes its evidence to the head group it was asked about, as the results route does (POLL's
+// acceptance of 2a27f732, HIGH 3).
+//
+// Mutant: the gate's named basis names no repository, so any result at the commit stands
+// (M-GateEvidence).
+func TestAForeignRepositorysPassAtTheGatesCommitIsNoEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		issueRepo string
+	}{
+		{"the issue resolves to the fork", matrixFork},
+		{"the issue resolves to no repository", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newParentMatrixRig(t, checkStatesBlock("k1", ciCheckOrdinary, "The server answers."))
+			r.seedParentHead(t, matrixShapes[0], matrixHolders[0])
+			if tc.issueRepo == "" {
+				r.exec(t, `update projects set default_repo = null where key = $1`, ciJobProject)
+			}
+			storedResult(t, r.checkStatesRig, "k1", "tester", "pass", eachHeadH1, matrixThird)
+			r.settle(t)
+			failing := func(stage string, want bool) {
+				t.Helper()
+				got, err := r.gate.ResultsAt(t.Context(), r.issue, eachHeadH1, matrixParent, "main", 70)
+				if err != nil || !got.Read || slices.Contains(got.Failing, "k1") != want {
+					t.Errorf("%s: the gate answered %+v, %v; want read with k1 failing %v", stage, got, err, want)
+				}
+			}
+			failing("a pass of a third repository at the head's commit", true)
+			storedResult(t, r.checkStatesRig, "k1", "tester", "pass", eachHeadH1, matrixParent)
+			r.settle(t)
+			failing("control: the same pass recorded as the parent's", false)
+		})
+	}
+}

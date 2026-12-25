@@ -163,6 +163,24 @@ func TestTheLegacyCIModeReadsAParentHeadByTheSameRule(t *testing.T) {
 				map[string]string{matrixParent: absence})
 			rig.owe(t, rig.issue)
 			settleOwed(t, rig.checkStatesRig)
+			// k6, whose ci_repo names the parent, has no record to fall back to: both readers must
+			// answer unknown, never no_result (POLL's acceptance of 2a27f732, HIGH 3).
+			unknownAt := func(what string, got stateAt) {
+				t.Helper()
+				if got.state != "unknown" || got.ciCase == ciCaseAbsent {
+					t.Errorf("%s answers k6 %s, want unknown: the parent's listing is unreadable (its installation is %s)", what, got, absence)
+				}
+			}
+			if row, published := publishedRow(t, rig.database, rig.issue, matrixParent, eachHeadH1, "k6"); !published {
+				t.Errorf("the settler publishes no state of k6 at %s@%.7s", matrixParent, eachHeadH1)
+			} else {
+				unknownAt("the settler", stateAt{row.state, row.reason, row.ciCase, row.roles})
+			}
+			if subject, held := routeSubjects(t, route, rig.issue, "k6", matrixFork)[matrixParent+"@"+eachHeadH1]; !held {
+				t.Errorf("the results route names no subject of k6 at %s@%.7s", matrixParent, eachHeadH1)
+			} else {
+				unknownAt("the results route", subject)
+			}
 			for _, check := range []string{"k3", "k5"} {
 				wantPublished(t, check+" in the settler", rig.checkStatesRig, check, matrixParent, eachHeadH1, failure)
 				subject, held := routeSubjects(t, route, rig.issue, check, matrixFork)[matrixParent+"@"+eachHeadH1]
