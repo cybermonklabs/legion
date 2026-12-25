@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const (
@@ -138,6 +140,21 @@ type SessionConsumers struct {
 	pastEndWait   time.Duration
 
 	fresh *freshSessions
+
+	// readFloorBounds are the bounds of the read floor of firstOwnMessage, streamfloor.Default
+	// when zero.
+	readFloorBounds streamfloor.Bounds
+	belowFloor      *metrics.Counter
+}
+
+// sessionStartBelowFloorLine is logged when a session consumer starts at the read floor while every
+// message on the session's own agent subject lies below it.
+const sessionStartBelowFloorLine = "session consumer starts at the read floor, and the session's messages below it are not delivered"
+
+// SetBelowFloorCounter counts the messages on a session's own agent subject that its new consumer
+// leaves below the read floor, when none lies at or above it (firstOwnMessage).
+func (s *SessionConsumers) SetBelowFloorCounter(counter *metrics.Counter) {
+	s.belowFloor = counter
 }
 
 func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, logger *slog.Logger, options ...ConnectOption) (*SessionConsumers, error) {
