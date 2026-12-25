@@ -10,13 +10,25 @@ import {
   type SelectionRead,
   scopeFilter,
 } from "../../selection";
-import { preparedTargets, type TargetKind, targetWork } from "../timeline/target-work";
-import type { Section, WorkEvent, WorkSummary } from "./contract";
+import { type TargetKind, targetWork } from "../timeline/target-work";
+import type { Section, WorkEvent, WorkMeasure, WorkSummary } from "./contract";
+import { hasCurrentSummaryCells } from "./summary-cell-read";
+import {
+  containsGroup,
+  directPair,
+  possiblePair,
+  unresolvedPair,
+  verifiedPair,
+} from "./summary-group-sql";
 import { quarterHourMs, snapAgentWorkRead } from "./window";
 
 export type Focus = Omit<WorkSummary["focus"], "label">;
-export type EventSummary = Omit<WorkSummary, "receipt" | "focus" | "modelClock"> & {
+export type EventSummary = Omit<
+  WorkSummary,
+  "receipt" | "focus" | "modelClock" | "availability"
+> & {
   partialClaims: string[];
+  unresolvedPairs: boolean;
 };
 export type EventPosition = [number, string, string, string, string];
 export type EventPoint = {
@@ -77,12 +89,19 @@ type GroupRow = Omit<
   endedAt: number | null;
 };
 
-const noFocus = { issue: null, experimentId: null, host: null, session: null };
 const measures = {
   command: "commands",
   model: "model records",
   compaction: "compactions",
 } as const;
+const labels: Record<WorkMeasure, string> = {
+  commands: "commands",
+  modelRecords: "model records",
+  subagents: "subagents",
+  messages: "messages received",
+  compactions: "compactions",
+  betweenIssues: "messages between issues",
+};
 const mergedPeriods = `ordered AS (
   SELECT host, session_id, from_at, to_at,
     max(to_at) OVER (PARTITION BY host, session_id ORDER BY from_at, to_at
@@ -149,13 +168,6 @@ function memberScope(scope: Scope, { from, to }: Window, focus: Focus): Sql {
     bindings: values,
   };
 }
-
-const containsGroup = "p.from_at <= e.first_at AND p.to_at > e.last_at";
-const directDelivery = `e.channel IN ('envoy-agent', 'codex-agent') AND e.peer_host IS NOT NULL
-  AND e.peer_session IS NOT NULL`;
-const distinctIssues = "e.source_issue <> e.target_issue";
-const directPair = `${directDelivery} AND ${distinctIssues}`;
-const possiblePair = `${directDelivery} AND (${distinctIssues} OR e.source_issue IS NULL OR e.target_issue IS NULL)`;
 
 function bucketJoin(peer = false) {
   const host = peer ? "peer_host" : "host";
@@ -260,20 +272,24 @@ function summarizeEvents(
   `)
     .get(bindings);
   const between = db
-    .query<{ count: number; partial: number }, Bindings>(`${prefix}, candidates AS (
+    .query<
+      { count: number; partial: number; unresolved: number },
+      Bindings
+    >(`${prefix}, candidates AS (
     SELECT e.host, e.session_id, e.bucket_at, e.name, e.channel, e.count,
-      ${containsGroup} AS contained, ${distinctIssues} AS verified
+      ${containsGroup} AS contained, ${verifiedPair} AS verified, ${unresolvedPair} AS unresolved
     FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin()} WHERE ${possiblePair}
     UNION ALL
     SELECT e.host, e.session_id, e.bucket_at, e.name, e.channel, e.count,
-      ${containsGroup} AS contained, ${distinctIssues} AS verified
+      ${containsGroup} AS contained, ${verifiedPair} AS verified, ${unresolvedPair} AS unresolved
     FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin(true)} WHERE ${possiblePair}
   ), pairs AS (
     SELECT max(count) AS count, max(contained) AS contained, max(verified) AS verified,
-      max(NOT contained) AS overlaps_part FROM candidates
+      max(NOT contained) AS overlaps_part, max(unresolved) AS unresolved FROM candidates
     GROUP BY host, session_id, bucket_at, name, channel
   ) SELECT coalesce(sum(count) FILTER (WHERE contained AND verified), 0) AS count,
-    coalesce(max(NOT contained OR (verified IS NULL AND overlaps_part)), 0) AS partial FROM pairs
+    coalesce(max(NOT contained OR (unresolved AND overlaps_part)), 0) AS partial,
+    coalesce(max(unresolved), 0) AS unresolved FROM pairs
   `)
     .get(bindings);
   const { total: received, partial, ...activity } = messageActivity(db, window, prefix, bindings);
@@ -304,19 +320,9 @@ function summarizeEvents(
       .map(({ name, count, outputTokens }) => ({ name, count, outputTokens }))
       .slice(0, 12),
     partialClaims: [...partialClaims].sort(),
+    unresolvedPairs: between?.unresolved === 1,
     ...activity,
   };
-}
-
-/** Summarizes the new quarter rows from the current writer transaction's core membership. */
-export function summarizePublishedEvents(
-  db: Database,
-  window: Window,
-  project: string
-): EventSummary {
-  const scope: Scope = project ? { kind: "project", project } : { kind: "all" };
-  const { sql, bindings } = memberScope(scope, window, noFocus);
-  return summarizeEvents(db, window, `WITH ${sql}, ${mergedPeriods}`, bindings);
 }
 
 function groupId({ kind, session, at, host, name, channel, peerSession }: GroupRow): string {
@@ -343,6 +349,7 @@ export class AgentWorkRead {
   private readonly members: Sql;
   private readonly prefix: string;
   private readonly target: BroadTarget | null;
+  private readonly cellPeriods: boolean;
   private readonly hasMembers: boolean;
   private readonly evidenceSession: Pick<EventPoint, "host" | "session"> | undefined;
 
@@ -357,26 +364,49 @@ export class AgentWorkRead {
     if (!published || !hasSessionSpans(db, generation)) {
       throw new HttpError(503, "unavailable", "Agent work needs the next data refresh.", 5);
     }
-    this.snapshot = snapAgentWorkRead(snapshot, published);
+    const snapped = snapAgentWorkRead(snapshot, published);
+    const checked = this.checkFocus(snapshot, snapped, focus);
+    this.snapshot =
+      checked.closed || snapped.from >= snapped.to
+        ? snapped
+        : {
+            ...snapped,
+            from: snapped.to,
+            bindings: { ...snapped.bindings, from: snapped.to },
+            receipt: {
+              ...snapped.receipt,
+              coverage: [
+                ...snapped.receipt.coverage,
+                {
+                  source: "agent work window",
+                  host: focus.host,
+                  state: "unknown",
+                  through: iso(published.to),
+                  detail: "The selected session has no complete quarter in this window.",
+                },
+              ],
+            },
+          };
     this.evidenceSession = evidenceSession;
     const { receipt, from, to } = this.snapshot;
     this.target = null;
-    if (preparedTargets(db, generation) && focus.issue === null && focus.session === null) {
+    if (focus.issue === null && focus.session === null) {
       if (receipt.scope.kind === "project") this.target = ["project", receipt.scope.project];
       else if (receipt.scope.kind === "all") this.target = ["all", ""];
     }
+    this.cellPeriods = this.target !== null && hasCurrentSummaryCells(db, generation);
     this.members =
-      this.target === null
+      this.target === null || !this.cellPeriods
         ? memberScope(receipt.scope, this.snapshot, focus)
         : {
             sql: `member_periods AS (
-        SELECT host, session_id, from_at, to_at FROM timeline_ties
-        WHERE kind = $targetKind AND target = $target AND from_at < $to AND to_at > $from
+        SELECT host, session_id, from_at, to_at FROM agent_work_summary_periods
+        WHERE scope_kind = $targetKind AND scope_id = $target AND from_at < $to AND to_at > $from
       )`,
             bindings: { from, to, targetKind: this.target[0], target: this.target[1] },
           };
-    this.prefix = `WITH ${this.members.sql}, ${this.target === null ? mergedPeriods : "periods AS (SELECT * FROM member_periods)"}`;
-    this.focus = { ...focus, label: this.checkFocus(focus) };
+    this.prefix = `WITH ${this.members.sql}, ${this.cellPeriods ? "periods AS (SELECT * FROM member_periods)" : mergedPeriods}`;
+    this.focus = { ...focus, label: checked.label };
     const hosts = from >= to ? [] : this.hostCoverage(evidenceSession);
     this.hasMembers = hosts.length > 0;
     this.receipt = { ...receipt, coverage: [...receipt.coverage, ...hosts] };
@@ -398,21 +428,19 @@ export class AgentWorkRead {
     );
   }
 
-  private checkFocus({ issue, experimentId, session }: Focus): string | null {
-    const {
-      receipt: { scope },
-      from,
-      to,
-    } = this.snapshot;
+  private checkFocus(original: SelectionRead, snapped: SelectionRead, focus: Focus) {
+    const { issue, experimentId, session } = focus;
+    const { scope } = original.receipt;
+    let label: string | null = null;
     if (issue !== null && scope.kind !== "experiments") {
       const row = this.db
         .query<{ title: string | null }, Bindings>(
-          `WITH ${this.snapshot.scoped} SELECT title FROM scoped WHERE issue_key = $focusIssue`
+          `WITH ${original.scoped} SELECT title FROM scoped WHERE issue_key = $focusIssue`
         )
-        .get({ ...this.snapshot.bindings, focusIssue: issue });
+        .get({ ...original.bindings, focusIssue: issue });
       if (!row)
         throw new HttpError(404, "issue_not_in_scope", "This issue is outside the selection.");
-      if (session === null || from >= to) return row.title;
+      label = row.title;
     }
     if (
       experimentId !== null &&
@@ -424,41 +452,57 @@ export class AgentWorkRead {
         "This experiment is outside the selection."
       );
     }
-    if (session === null || from >= to) return null;
+    if (session === null) return { label, closed: true };
+    const members = memberScope(scope, original, focus);
     const row = this.db
-      .query<{ title: string | null }, Bindings>(
-        `WITH ${this.members.sql} SELECT max(title) AS title FROM member_periods HAVING count(*) > 0`
+      .query<{ title: string | null; overlaps: number }, Bindings>(
+        `WITH ${members.sql} SELECT max(title) AS title,
+          max(from_at < $closedTo AND to_at > $closedFrom) AS overlaps
+          FROM member_periods HAVING count(*) > 0`
       )
-      .get(this.members.bindings);
+      .get({ ...members.bindings, closedFrom: snapped.from, closedTo: snapped.to });
     if (!row)
       throw new HttpError(
         404,
         "session_not_in_scope",
         "This session is outside the selection or window."
       );
-    return row.title;
+    return { label: row.title, closed: snapped.from < snapped.to && row.overlaps === 1 };
   }
 
   summary(prepared?: EventSummary): WorkSummary {
-    const { partialClaims, ...summary } =
+    const { partialClaims, unresolvedPairs, ...summary } =
       prepared ?? summarizeEvents(this.db, this.snapshot, this.prefix, this.members.bindings);
-    const coverage =
-      partialClaims.length === 0
-        ? this.receipt.coverage
-        : [
-            ...this.receipt.coverage,
-            {
-              source: "issue claims",
-              host: null,
-              through: iso(this.snapshot.to),
-              state: "partial" as const,
-              detail: `Some groups overlap an issue claim boundary. Their contributions are unknown for ${partialClaims.join(", ")}.`,
-            },
-          ];
+    const coverage = [...this.receipt.coverage];
+    if (partialClaims.length > 0)
+      coverage.push({
+        source: "issue claims",
+        host: null,
+        through: iso(this.snapshot.to),
+        state: "partial",
+        detail: `Some groups overlap an issue claim boundary. Their contributions are unknown for ${partialClaims.join(", ")}.`,
+      });
+    if (unresolvedPairs)
+      coverage.push({
+        source: "issue pairs",
+        host: null,
+        through: iso(this.snapshot.to),
+        state: "partial",
+        detail:
+          "Some direct deliveries in the selection lack a single identifiable issue or host at an endpoint.",
+      });
+    const uncertain = (Object.keys(labels) as WorkMeasure[]).filter(
+      (measure) =>
+        partialClaims.includes(labels[measure]) || (measure === "betweenIssues" && unresolvedPairs)
+    );
     return {
       receipt: { ...this.receipt, coverage },
       focus: this.focus,
       ...summary,
+      availability: {
+        window: this.snapshot.from < this.snapshot.to ? "complete" : "unavailable",
+        uncertain,
+      },
       modelClock: this.modelClock(),
     };
   }
@@ -498,8 +542,10 @@ export class AgentWorkRead {
   private endpoint(launch: boolean, peer = false) {
     const host = peer ? "peer_host" : "host";
     const session = peer ? "peer_session" : "session_id";
-    const table = this.target === null ? "periods" : "timeline_ties";
-    const target = this.target === null ? "" : "AND p.kind = $targetKind AND p.target = $target";
+    const table = this.cellPeriods ? "agent_work_summary_periods" : "periods";
+    const target = this.cellPeriods
+      ? "AND p.scope_kind = $targetKind AND p.scope_id = $target"
+      : "";
     const contains = launch
       ? "p.from_at <= e.started_at AND p.to_at > e.started_at"
       : containsGroup;
@@ -534,10 +580,48 @@ export class AgentWorkRead {
     const order = keys.map((key) => `${key} DESC`).join(", ");
     const bindings: Bindings = { ...this.members.bindings, limit };
     const conditions = [`${at} >= $from AND ${at} < $to`];
-    const inbound = this.endpoint(launch);
-    conditions.push(
-      cross ? `${directPair} AND (${inbound} OR ${this.endpoint(false, true)})` : inbound
-    );
+    let source = `${table} e`;
+    const focused = point === undefined && this.focus.host !== null && this.focus.session !== null;
+    const scopedFirst = point === undefined && !focused && this.target === null;
+    if (focused) {
+      const recipient = "e.host = $host AND e.session_id = $session";
+      if (cross) {
+        source = `(
+          SELECT e.* FROM agent_work_deliveries e INDEXED BY sqlite_autoindex_agent_work_deliveries_1
+          WHERE ${recipient} AND e.bucket_at >= $from AND e.bucket_at < $to
+          UNION ALL
+          SELECT e.* FROM agent_work_deliveries e INDEXED BY agent_work_deliveries_peer
+          WHERE e.peer_host = $host AND e.peer_session = $session
+            AND e.peer_host IS NOT NULL AND e.peer_session IS NOT NULL
+            AND e.bucket_at >= $from AND e.bucket_at < $to AND NOT (${recipient})
+        ) e`;
+      } else {
+        conditions.push(recipient);
+        source = `${table} e INDEXED BY sqlite_autoindex_${table}_1`;
+      }
+    } else if (scopedFirst) {
+      if (cross) {
+        source = `(
+          SELECT e.* FROM periods p CROSS JOIN agent_work_deliveries e INDEXED BY sqlite_autoindex_agent_work_deliveries_1
+            ON ${bucketJoin()} AND ${containsGroup} WHERE ${directPair}
+          UNION
+          SELECT e.* FROM periods p CROSS JOIN agent_work_deliveries e INDEXED BY agent_work_deliveries_peer
+            ON ${bucketJoin(true)} AND ${containsGroup} WHERE ${directPair}
+        ) e`;
+      } else {
+        const match = launch
+          ? `e.host = p.host AND e.session_id = p.session_id
+            AND e.started_at >= max(p.from_at, $from) AND e.started_at < min(p.to_at, $to)`
+          : `${bucketJoin()} AND ${containsGroup}`;
+        source = `periods p CROSS JOIN ${table} e INDEXED BY sqlite_autoindex_${table}_1 ON ${match}`;
+      }
+    }
+    if (!scopedFirst) {
+      const inbound = this.endpoint(launch);
+      conditions.push(
+        cross ? `${directPair} AND (${inbound} OR ${this.endpoint(false, true)})` : inbound
+      );
+    }
     if (!delivery && !launch) {
       conditions.push("e.kind = $kind");
       bindings.kind = section;
@@ -619,7 +703,7 @@ export class AgentWorkRead {
     const rawKind = cross ? "message" : section;
     const projection = `SELECT ${at} AS at, e.host, e.session_id AS session, e.name,
       '${rawKind}' AS kind, '${section}' AS section, ${delivery ? "e.channel" : "NULL AS channel"},
-      ${aggregates}, ${peer}, ${nativeBounds} FROM ${table} e WHERE ${where} ORDER BY ${order} LIMIT $limit`;
+      ${aggregates}, ${peer}, ${nativeBounds} FROM ${source} WHERE ${where} ORDER BY ${order} LIMIT $limit`;
     if (point)
       return this.db
         .query<GroupRow, Bindings>(

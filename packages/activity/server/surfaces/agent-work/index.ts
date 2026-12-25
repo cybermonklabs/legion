@@ -21,10 +21,15 @@ import {
   readAgentWorkEvidence,
 } from "./source";
 import { refresh as refreshSource, migrations as sourceMigrations } from "./storage";
-import { publishSummaries, readPreparedSummary, summaryMigration } from "./summary-snapshot";
+import {
+  publishSummaries,
+  readPreparedSummary,
+  summaryCellsMigration,
+  summaryMigration,
+} from "./summary-snapshot";
 
-export const migrations = [...sourceMigrations, summaryMigration].sort((a, b) =>
-  a.id.localeCompare(b.id)
+export const migrations = [...sourceMigrations, summaryMigration, summaryCellsMigration].sort(
+  (a, b) => a.id.localeCompare(b.id)
 );
 
 /** Publishes prepared summaries in the same transaction as their evidence. */

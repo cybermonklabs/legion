@@ -10,12 +10,23 @@ import {
   type AgentWorkSession,
   agentWorkQuarterMs,
   readAgentWork,
-  readAgentWorkParents,
   readAgentWorkQuarterKeys,
-  readAgentWorkUsageChanges,
   readSubagentWork,
   sessionKey,
 } from "./source";
+import {
+  readAgentWorkChangedLaunches,
+  readAgentWorkChanges,
+  readAgentWorkExpiredReplays,
+  readAgentWorkResets,
+} from "./warm-source";
+import {
+  clearWarmScope,
+  publishWarmScope,
+  stageWarmScope,
+  type WarmScope,
+  warmInsert,
+} from "./warm-storage";
 
 const indexes = [
   "agent_work_activity_order ON agent_work_activity (kind,bucket_at DESC,host DESC,session_id DESC,name DESC)",
@@ -206,101 +217,143 @@ async function prepare(
   const window = completeCut(cut);
   const hosts = sessionHosts(sessions.values());
   const dirty = indexKeys(changed);
+  const factStarts = new Map<string, number>();
+  const launchStarts = new Map<string, number>();
+  const children = new Map<string, AgentWorkSession>();
   const peerChanges = new Set<string>();
-  const tail = new Map<string, AgentWorkSession>();
+  const changeFact = (host: string, sessionId: string, at: number) => {
+    const key = sessionKey(host, sessionId);
+    const bucket = Math.floor(at / agentWorkQuarterMs) * agentWorkQuarterMs;
+    factStarts.set(key, Math.max(window.from, Math.min(bucket, factStarts.get(key) ?? Infinity)));
+    dirty.set(key, [host, sessionId]);
+  };
   if (previous) {
     for (const [key, pair] of previous.sessions) {
       if (sessions.has(key)) continue;
-      dirty.set(key, pair);
+      changeFact(...pair, window.from);
       peerChanges.add(pair[1]);
+      launchStarts.set(key, window.from);
     }
     for (const [key, pair] of sessions) {
       if (previous.sessions.has(key)) continue;
-      dirty.set(key, pair);
+      changeFact(...pair, window.from);
       peerChanges.add(pair[1]);
+      launchStarts.set(key, window.from);
     }
-    for await (const [host, id] of readAgentWorkUsageChanges(
+    const cases = indexKeys(changed);
+    for await (const { host, sessionId } of readAgentWorkResets(
       store,
       window,
-      [...sessions.values()],
-      signal
-    ))
-      dirty.set(sessionKey(host, id), [host, id]);
-    if (window.from > previous.completeFrom) {
-      const retired = modelPath
-        ? retiredDeliveryKeys(modelPath, window.from)
-        : await Array.fromAsync(
-            readAgentWorkQuarterKeys(
-              store,
-              { ...window, from: previous.completeFrom, to: window.from },
-              [...sessions.values()],
-              signal,
-              true
-            )
-          );
-      for (const [host, id] of retired) {
-        const key = sessionKey(host, id);
-        if (sessions.has(key)) dirty.set(key, [host, id]);
-      }
-    }
-    if (window.to > previous.completeTo) {
-      const waiting = [...sessions].flatMap(([key, pair]) => (dirty.has(key) ? [] : [pair]));
-      for await (const [host, id] of readAgentWorkQuarterKeys(
-        store,
-        { ...window, from: Math.max(window.from, previous.completeTo) },
-        waiting,
-        signal
-      ))
-        tail.set(sessionKey(host, id), [host, id]);
-    }
-  }
-  const refreshKeys = previous
-    ? [...dirty].flatMap(([key, pair]) => (sessions.has(key) ? [pair] : []))
-    : [...sessions.values()];
-  const parents = indexKeys(refreshKeys);
-  const tailParents = [...tail.values()];
-  if (previous && window.from < window.to) {
-    for await (const [host, id] of readAgentWorkParents(
-      store,
-      window,
-      [...dirty.values()],
+      [...hosts.keys()],
       signal
     )) {
-      const key = sessionKey(host, id);
+      const key = sessionKey(host, sessionId);
       if (sessions.has(key)) {
-        parents.set(key, [host, id]);
+        changeFact(host, sessionId, window.from);
+      }
+      if (dirty.has(key) || previous.sessions.has(key)) {
+        children.set(key, [host, sessionId]);
+        cases.delete(key);
+      }
+    }
+    if (window.from < window.to) {
+      for await (const change of readAgentWorkChanges(store, window, [...cases.values()], signal)) {
+        const { host, sessionId, earliestAt, wholeSession, launchTouched } = change;
+        const key = sessionKey(host, sessionId);
+        if (sessions.has(key) && (wholeSession || earliestAt !== null))
+          changeFact(host, sessionId, wholeSession ? window.from : (earliestAt ?? window.from));
+        if (launchTouched) children.set(key, [host, sessionId]);
+      }
+      if (window.from > previous.completeFrom) {
+        const possible = modelPath
+          ? retiredDeliveryKeys(modelPath, window.from)
+          : [...sessions.values()];
+        const keys = possible.filter(([host, id]) => {
+          const key = sessionKey(host, id);
+          return sessions.has(key) && factStarts.get(key) !== window.from;
+        });
+        for await (const { host, sessionId, earliestAt } of readAgentWorkExpiredReplays(
+          store,
+          window,
+          keys,
+          previous.completeFrom,
+          signal
+        ))
+          changeFact(host, sessionId, earliestAt);
+      }
+      if (window.to > previous.completeTo) {
+        const start = Math.max(window.from, previous.completeTo);
+        for await (const [host, id] of readAgentWorkQuarterKeys(
+          store,
+          { ...window, from: start, observedAt: previous.observedAt },
+          [...sessions.values()],
+          signal
+        )) {
+          const key = sessionKey(host, id);
+          changeFact(host, id, start);
+          if (!launchStarts.has(key)) launchStarts.set(key, start);
+        }
       }
     }
   }
+  const warmScope: WarmScope | null = previous
+    ? {
+        from: window.from,
+        sessions: [...dirty.values()],
+        children: [...children.values()],
+        peerChanges,
+        facts: [...factStarts].flatMap(([key, at]) => {
+          const pair = dirty.get(key);
+          return pair ? [[...pair, at] as const] : [];
+        }),
+        launches: [...launchStarts].flatMap(([key, at]) => {
+          const pair = dirty.get(key);
+          return pair ? [[...pair, at] as const] : [];
+        }),
+      }
+    : null;
   const taskSizes = 256;
   const partitions = (function* (): Generator<AsyncIterable<QuarterRow>> {
     if (window.from >= window.to) return;
-    const parentKeys = [...parents.values()];
-    for (
-      let offset = 0;
-      offset < Math.max(refreshKeys.length, parentKeys.length);
-      offset += taskSizes
-    ) {
-      if (offset < refreshKeys.length)
-        yield readAgentWork(store, window, refreshKeys.slice(offset, offset + taskSizes), signal);
-      if (offset < parentKeys.length)
-        yield readSubagentWork(store, window, parentKeys.slice(offset, offset + taskSizes), signal);
+    if (!warmScope) {
+      const keys = [...sessions.values()];
+      for (let offset = 0; offset < keys.length; offset += taskSizes) {
+        const batch = keys.slice(offset, offset + taskSizes);
+        yield readAgentWork(store, window, batch, signal);
+        yield readSubagentWork(store, window, batch, signal);
+      }
+      return;
     }
-    if (!previous || (tail.size === 0 && tailParents.length === 0)) return;
-    const start = Math.max(window.from, previous.completeTo);
-    const tailKeys = [...tail.values()];
-    const newParents = tailParents.filter(([host, id]) => !parents.has(sessionKey(host, id)));
-    for (
-      let offset = 0;
-      offset < Math.max(tailKeys.length, newParents.length);
-      offset += taskSizes
-    ) {
-      const slice = tailKeys.slice(offset, offset + taskSizes);
-      if (slice.length) yield readAgentWork(store, window, slice, signal, { bucketFrom: start });
-      const launchSlice = newParents.slice(offset, offset + taskSizes);
-      if (launchSlice.length)
-        yield readSubagentWork(store, { ...window, from: start }, launchSlice, signal);
+    const factKeys = warmScope.facts.flatMap(([host, id]) =>
+      sessions.has(sessionKey(host, id)) ? [[host, id] as const] : []
+    );
+    for (let offset = 0; offset < factKeys.length; offset += taskSizes)
+      yield readAgentWork(store, window, factKeys.slice(offset, offset + taskSizes), signal, {
+        suffixes: factStarts,
+      });
+    const parentRanges = new Map<number, AgentWorkSession[]>();
+    for (const [host, id, from] of warmScope.launches) {
+      if (!sessions.has(sessionKey(host, id))) continue;
+      const parents = parentRanges.get(from);
+      if (parents) parents.push([host, id]);
+      else parentRanges.set(from, [[host, id]]);
     }
+    for (const [from, parents] of parentRanges)
+      for (let offset = 0; offset < parents.length; offset += taskSizes)
+        yield readSubagentWork(
+          store,
+          { ...window, from },
+          parents.slice(offset, offset + taskSizes),
+          signal
+        );
+    const changedLaunches = async function* (keys: readonly AgentWorkSession[]) {
+      for await (const row of readAgentWorkChangedLaunches(store, window, keys, signal)) {
+        const from = launchStarts.get(sessionKey(row.host, row.sessionId));
+        if (from === undefined || row.at < from) yield row;
+      }
+    };
+    for (let offset = 0; offset < warmScope.children.length; offset += taskSizes)
+      yield changedLaunches(warmScope.children.slice(offset, offset + taskSizes));
   })();
   const chunks: Array<{ table: number; rows: Uint8Array<ArrayBuffer> }> = [];
   let failed = false;
@@ -322,14 +375,11 @@ async function prepare(
         for await (const row of next.value) {
           if (failed) break;
           if ("childSession" in row) {
+            if (!sessions.has(sessionKey(row.host, row.sessionId))) continue;
             append(2, [row.host, row.sessionId, row.childSession, row.at, row.endedAt, row.name]);
           } else if (row.kind === "message") {
             const candidates = row.peerSession ? hosts.get(row.peerSession) : undefined;
-            const peerHost = candidates?.includes(row.host)
-              ? row.host
-              : candidates?.length === 1
-                ? (candidates[0] ?? null)
-                : null;
+            const peerHost = candidates?.length === 1 ? (candidates[0] ?? null) : null;
             append(1, [
               row.host,
               row.sessionId,
@@ -372,40 +422,28 @@ async function prepare(
   signal.throwIfAborted();
 
   return (db, id) => {
-    if (previous) {
+    if (previous && warmScope) {
       const current = db
         .query<{ id: string }, []>(`SELECT g.id FROM generation g
         JOIN agent_work_generation a ON a.id = g.id AND a.buckets_id = g.id AND a.complete_from IS NOT NULL`)
         .get();
       if (current?.id !== previous.id)
         throw new Error("The published Agent work generation changed during refresh.");
-      db.run("DELETE FROM agent_work_activity WHERE bucket_at < ?", [window.from]);
-      db.run("DELETE FROM agent_work_deliveries WHERE bucket_at < ?", [window.from]);
-      db.run("DELETE FROM agent_work_launches WHERE started_at < ?", [window.from]);
-      const removeActivity = db.query(
-        "DELETE FROM agent_work_activity WHERE host = ? AND session_id = ?"
-      );
-      const removeDelivery = db.query(
-        "DELETE FROM agent_work_deliveries WHERE host = ? AND session_id = ?"
-      );
-      const removeLaunches = db.query(
-        "DELETE FROM agent_work_launches WHERE host = ? AND session_id = ?"
-      );
-      const removeChild = db.query(
-        "DELETE FROM agent_work_launches WHERE host = ? AND child_session = ?"
-      );
-      for (const [key, pair] of dirty) {
-        removeActivity.run(...pair);
-        removeDelivery.run(...pair);
-        if (!sessions.has(key)) removeLaunches.run(...pair);
-        removeChild.run(...pair);
+      const attributedPeer = db.query(`SELECT 1 FROM agent_work_deliveries
+        WHERE peer_session = ? AND peer_host IS NOT NULL LIMIT 1`);
+      for (const [peer, candidates] of hosts) {
+        if (candidates.length > 1 && !peerChanges.has(peer) && attributedPeer.get(peer))
+          peerChanges.add(peer);
       }
-      for (const pair of parents.values()) removeLaunches.run(...pair);
+      stageWarmScope(db, warmScope);
     } else {
+      clearWarmScope(db);
       db.exec(`DELETE FROM agent_work_activity; DELETE FROM agent_work_deliveries; DELETE FROM agent_work_launches;
         ${indexes.map((index) => `DROP INDEX ${index.split(" ", 1)[0]};`).join("\n")}`);
     }
-    const statements = insertStatements.map((sql) => db.query(sql));
+    const statements = insertStatements.map((sql, index) =>
+      db.query(warmScope ? warmInsert(sql, index) : sql)
+    );
     const decoder = new TextDecoder();
     for (const { table, rows } of chunks) {
       const insert = statements[table];
@@ -413,13 +451,12 @@ async function prepare(
       const batch = JSON.parse(decoder.decode(Bun.gunzipSync(rows))) as SQLQueryBindings[][];
       for (const row of batch) insert.run(...row);
     }
-    attributeDeliveries(
-      db,
-      previous ? [...dirty.values(), ...tail.values()] : null,
-      peerChanges,
-      hosts
-    );
-    if (!previous) db.exec(createIndexes);
+    if (warmScope) {
+      publishWarmScope(db, warmScope, hosts);
+    } else {
+      attributeDeliveries(db, "agent_work_deliveries", peerChanges, hosts);
+      db.exec(createIndexes);
+    }
     db.run("DELETE FROM agent_work_generation");
     db.run(
       "INSERT INTO agent_work_generation (id,buckets_id,complete_from,complete_to) VALUES (?,?,?,?)",

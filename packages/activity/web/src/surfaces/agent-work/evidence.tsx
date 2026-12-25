@@ -13,7 +13,7 @@ import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
 import { readFocus } from "./focus";
-import { countLabel, duration, number, period, stamp } from "./format";
+import { duration, measureLabel, number, period, stamp } from "./format";
 
 export const evidenceId = (section: Section) => `agent-work-${section}-evidence`;
 
@@ -32,7 +32,7 @@ function Action({ label, action }: { label: string; action: WorkEvidenceRow["bef
         {label}
         {action && <time dateTime={action.at}>{stamp(action.at, true)} UTC</time>}
       </dt>
-      <dd className="agent-work-transcript">{action?.text ?? "No action recorded"}</dd>
+      <dd className="agent-work-transcript">{action?.text ?? "No action available"}</dd>
     </div>
   );
 }
@@ -164,11 +164,12 @@ function Transcript(request: TranscriptRequest) {
 
 function EventRow({
   event,
+  uncertain,
   selection,
   query,
   reloadSummary,
   onFocus,
-}: TranscriptRequest & { onFocus?: (event: WorkEvent) => void }) {
+}: TranscriptRequest & { uncertain: boolean; onFocus?: (event: WorkEvent) => void }) {
   const delivered = event.kind === "between" || event.kind === "message";
   const sessionLabel = `${event.host} / ${event.session}`;
   const channel =
@@ -216,16 +217,22 @@ function EventRow({
         </p>
       ) : (
         <p className="agent-work-muted">
-          {countLabel(event.count, rowNouns[event.kind], delivered ? "deliveries" : undefined)}
+          {measureLabel(
+            event.count,
+            uncertain,
+            rowNouns[event.kind],
+            delivered ? "deliveries" : undefined
+          )}
           {event.kind === "command" && (
             <>
               {" · "}
               {event.durationMs === null
                 ? "Duration unavailable"
-                : `${duration(event.durationMs)} total recorded duration`}
+                : `${duration(event.durationMs)} recorded duration`}
               {event.timed !== null &&
+                event.timed > 0 &&
                 event.timed < event.count &&
-                ` · ${number(event.timed)} timed`}
+                ` · ${uncertain ? "at least " : ""}${number(event.timed)} timed`}
             </>
           )}
           {event.kind === "model" && (
@@ -233,7 +240,7 @@ function EventRow({
               {" · "}
               {event.outputTokens === null
                 ? "Output tokens unavailable"
-                : `${number(event.outputTokens)} total recorded output tokens`}
+                : `${number(event.outputTokens)} recorded output tokens`}
             </>
           )}
         </p>
@@ -256,6 +263,7 @@ function EventRow({
 export function Evidence({
   selection,
   section,
+  uncertain,
   query,
   label,
   reloadSummary,
@@ -264,6 +272,7 @@ export function Evidence({
 }: {
   selection: Selection;
   section: Section;
+  uncertain: boolean;
   query: TranscriptRequest["query"];
   label: string;
   reloadSummary: () => void;
@@ -310,6 +319,7 @@ export function Evidence({
             <EventRow
               key={JSON.stringify([event.at, event.host, event.session, event.id])}
               event={event}
+              uncertain={uncertain}
               selection={selection}
               query={query}
               reloadSummary={reloadSummary}
@@ -319,7 +329,14 @@ export function Evidence({
         </ol>
       )}
       {pages.isSuccess && rows.length === 0 && (
-        <EmptyState label="Empty evidence" message="No matching evidence in the available data." />
+        <EmptyState
+          label="Empty evidence"
+          message={
+            uncertain
+              ? "No recorded evidence was available for this view."
+              : "No matching evidence in the available data."
+          }
+        />
       )}
       {!pages.error && pages.hasNextPage && (
         <Button

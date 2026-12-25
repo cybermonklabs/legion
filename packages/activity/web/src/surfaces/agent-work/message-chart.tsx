@@ -4,7 +4,7 @@ import { init, use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 import type { WorkSummary } from "../../../../server/surfaces/agent-work/contract";
-import { period, stamp } from "./format";
+import { measureValue, period, stamp } from "./format";
 
 use([BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
@@ -12,10 +12,12 @@ type Bucket = WorkSummary["messageBuckets"][number];
 
 export default function MessageChart({
   buckets,
+  uncertain,
   highlight,
   onSelect,
 }: {
   buckets: Bucket[];
+  uncertain: boolean;
   highlight?: { from: string; to: string };
   onSelect: (bucket: Bucket) => void;
 }) {
@@ -67,11 +69,17 @@ export default function MessageChart({
           axisLabel: { color: muted, fontSize: 12 },
           splitLine: { lineStyle: { color: border } },
         },
-        tooltip: { trigger: "item", renderMode: "richText", confine: true },
+        tooltip: {
+          trigger: "item",
+          renderMode: "richText",
+          confine: true,
+          valueFormatter: (value: unknown) =>
+            typeof value === "number" ? measureValue(value, uncertain) : String(value),
+        },
         series: [
           {
             type: "bar",
-            name: "Delivered messages",
+            name: uncertain ? "Recorded deliveries" : "Delivered messages",
             barMaxWidth: 40,
             data: buckets.map((bucket, index) => ({
               name: period(bucket.from, bucket.to, true),
@@ -96,6 +104,6 @@ export default function MessageChart({
       observer.disconnect();
       chart.dispose();
     };
-  }, [buckets, from, to]);
+  }, [buckets, from, to, uncertain]);
   return <div className="agent-work-chart" ref={element} aria-hidden="true" />;
 }

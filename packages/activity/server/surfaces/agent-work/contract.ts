@@ -21,6 +21,16 @@ const text = z.string().nullable();
 const focusedIssue = issueKeySchema.nullable();
 const action = z.strictObject({ at: timestampSchema, text: z.string() }).nullable();
 
+const measure = z.enum([
+  "commands",
+  "modelRecords",
+  "subagents",
+  "messages",
+  "compactions",
+  "betweenIssues",
+]);
+export type WorkMeasure = z.infer<typeof measure>;
+
 export const summarySchema = z.strictObject({
   receipt: receiptSchema,
   focus: z.strictObject({
@@ -29,6 +39,10 @@ export const summarySchema = z.strictObject({
     host: text,
     session: text,
     label: text,
+  }),
+  availability: z.strictObject({
+    window: z.enum(["complete", "unavailable"]),
+    uncertain: z.array(measure).max(measure.options.length),
   }),
   totals: z.strictObject({
     commands: count,

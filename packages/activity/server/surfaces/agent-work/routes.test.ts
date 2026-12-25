@@ -8,7 +8,7 @@ import * as timeline from "../timeline";
 import type { WorkEvent, WorkSummary } from "./contract";
 import * as agentWork from "./index";
 import { AgentWorkRead } from "./read";
-import { publishSummaries } from "./summary-snapshot";
+import { publishSummaries, rebuildSummaryCells } from "./summary-snapshot";
 import { quarterHourMs } from "./window";
 
 const start = Date.UTC(2026, 0, 2);
@@ -55,6 +55,7 @@ const sources: Sources = {
     };
     yield link("DEMO-1", "shared", host);
     yield link("DEMO-2", "shared", host);
+    yield { ...link("DEMO-1", "late", host), startedAt: q(4) + 100 };
     yield link("OTHER-1", "sender", remote);
     yield link("OTHER-1", "recipient", remote);
   },
@@ -67,6 +68,7 @@ const sources: Sources = {
     ] as const) {
       yield { host: machine, sessionId, from, to: to - 1 };
     }
+    yield { host, sessionId: "late", from: q(4) + 100, to: to - 1 };
   },
   async *activity() {},
   async *intervals() {},
@@ -306,6 +308,10 @@ test("rounds outward to complete quarters and reports partially covered groups b
     expect(claims?.detail).toContain("commands");
     expect(claims?.detail).toContain("messages received");
     expect(claims?.detail).toContain("messages between issues");
+    expect(result.availability).toEqual({
+      window: "complete",
+      uncertain: ["commands", "messages", "betweenIssues"],
+    });
     expect((await summary(get, { root: "DEMO-1", related: "DEMO-2" })).totals).toEqual(
       result.totals
     );
@@ -321,7 +327,45 @@ test("keeps rolling bounds on the published quarters and labels an empty complet
     expect(empty.receipt.coverage).toContainEqual(
       expect.objectContaining({ source: "agent work window", state: "unknown" })
     );
+    expect(empty.availability.window).toBe("unavailable");
     expect((await summary(get, { project: "MISSING" })).totals).toEqual(empty.totals);
+  });
+});
+
+test("keeps a valid session that only starts in the open quarter and refuses a wrong host or scope", async () => {
+  await fixture(async (get) => {
+    const selected = { host, session: "late" };
+    const result = await summary(get, selected);
+    expect(result.focus).toMatchObject(selected);
+    expect(result.availability.window).toBe("unavailable");
+    expect(result.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "agent work window", state: "unknown" })
+    );
+    expect((await get("/api/agent-work", { ...selected, host: remote })).status).toBe(404);
+    expect((await get("/api/agent-work", { ...selected, project: "OTHER" })).status).toBe(404);
+    const empty = await summary(get, { project: "MISSING" });
+    expect(empty.availability).toEqual({ window: "complete", uncertain: [] });
+    expect(empty.totals.commands).toBe(0);
+  });
+});
+
+test("a direct delivery with an unresolved host makes the complete group unknown only for issue pairs", async () => {
+  await fixture(async (get, { db }, generation) => {
+    db.run(
+      `INSERT INTO agent_work_deliveries VALUES (?, 'receiver', ?, 'Unresolved peer', 'envoy-agent',
+      5, 'native-peer', NULL, NULL, 'DEMO-1', ?, ?)`,
+      [host, q(2), q(2) + 1, q(2) + 2]
+    );
+    const query = { project: "DEMO", from: stamp(q(2)), to: stamp(q(3)) };
+    const computed = await summary(get, query);
+    expect(computed.availability).toEqual({ window: "complete", uncertain: ["betweenIssues"] });
+    expect(computed.totals.messages).toBe(11);
+    expect(computed.totals.betweenIssues).toBe(5);
+    expect(computed.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "issue pairs", state: "partial" })
+    );
+    db.transaction(() => publishSummaries(db, generation, from, to))();
+    expect(await summary(get, query)).toEqual(computed);
   });
 });
 
@@ -448,15 +492,217 @@ test("pages tied groups and rejects a cursor for a different selection or genera
   });
 });
 
+test("seeks focused metadata by session and keeps both directions of issue pairs", async () => {
+  await fixture(async (get, model, generation) => {
+    const originalQuery = model.db.query.bind(model.db);
+    const plans: string[][] = [];
+    model.db.query = ((sql: string) => {
+      const statement = originalQuery(sql);
+      if (!sql.includes("page AS MATERIALIZED")) return statement;
+      return {
+        all(bindings: Record<string, string | number | null>) {
+          const plan = originalQuery<{ detail: string }, typeof bindings>(
+            `EXPLAIN QUERY PLAN ${sql}`
+          )
+            .all(bindings)
+            .map(({ detail }) => detail);
+          plans.push(plan);
+          return statement.all(bindings);
+        },
+      };
+    }) as typeof model.db.query;
+    const selected = { host, session: "receiver" };
+    const { rows: commands } = await metadata(get, generation, { ...selected, section: "command" });
+    expect(commands.map(({ name }) => name)).toEqual(["git"]);
+    const { rows: pairs } = await metadata(get, generation, { ...selected, section: "between" });
+    expect(pairs.map(({ session, count }) => [session, count])).toEqual([
+      ["recipient", 2],
+      ["receiver", 3],
+    ]);
+    expect(plans).toHaveLength(2);
+    expect(
+      plans[0]?.some((step) => /SEARCH e USING PRIMARY KEY \(host=\? AND session_id=\?/.test(step))
+    ).toBe(true);
+    expect(
+      plans[1]?.some((step) => /SEARCH e USING PRIMARY KEY \(host=\? AND session_id=\?/.test(step))
+    ).toBe(true);
+    expect(
+      plans[1]?.some((step) =>
+        /SEARCH e USING INDEX agent_work_deliveries_peer \(peer_host=\? AND peer_session=\?/.test(
+          step
+        )
+      )
+    ).toBe(true);
+
+    const rootSet = { root: "DEMO-1", related: "DEMO-2" };
+    const { rows: rootCommands } = await metadata(get, generation, {
+      ...rootSet,
+      section: "command",
+    });
+    expect(rootCommands.map(({ session, count }) => [session, count])).toEqual([
+      ["shared", 3],
+      ["receiver", 2],
+    ]);
+    const { rows: rootPairs } = await metadata(get, generation, { ...rootSet, section: "between" });
+    expect(rootPairs.map(({ session, count }) => [session, count])).toEqual([
+      ["recipient", 2],
+      ["receiver", 3],
+    ]);
+    expect(
+      plans[2]?.some((step) => /SEARCH e USING PRIMARY KEY \(host=\? AND session_id=\?/.test(step))
+    ).toBe(true);
+    expect(
+      plans[3]?.some((step) => /SEARCH e USING PRIMARY KEY \(host=\? AND session_id=\?/.test(step))
+    ).toBe(true);
+    expect(
+      plans[3]?.some((step) =>
+        /SEARCH e USING INDEX agent_work_deliveries_peer \(peer_host=\? AND peer_session=\?/.test(
+          step
+        )
+      )
+    ).toBe(true);
+  });
+});
+
 test("prepared and computed summaries agree for exact bounds and partial claims", async () => {
   await fixture(async (get, { db }, generation) => {
     const queries: Record<string, string>[] = [
       { hours: "24" },
       { scope: "all", hours: "168" },
       { project: "MISSING", hours: "24" },
+      { project: "DEMO", issue: "DEMO-1", hours: "168" },
+      { root: "DEMO-1", related: "DEMO-2", hours: "168" },
     ];
     const expected = await Promise.all(queries.map((query) => summary(get, query)));
     db.transaction(() => publishSummaries(db, generation, from, to))();
     expect(await Promise.all(queries.map((query) => summary(get, query)))).toEqual(expected);
+  });
+});
+
+test("warm cells match a rebuild and the comparison detects an unreported old scope", async () => {
+  await fixture(async (_get, { db }, generation) => {
+    const publish = (end = to) =>
+      db.transaction(() => publishSummaries(db, generation, from, end))();
+    publish();
+    expect(
+      db.query(`SELECT name FROM sqlite_schema WHERE name = 'agent_work_summary_cells'`).get()
+    ).toEqual({ name: "agent_work_summary_cells" });
+    const cells = () =>
+      db
+        .query(`SELECT * FROM agent_work_summary_cells
+      ORDER BY scope_kind, scope_id, bucket_at, kind, name`)
+        .all();
+    const full = (end = to) => {
+      db.transaction(() => rebuildSummaryCells(db, generation, from, end))();
+      return cells();
+    };
+    const dirtySession = (session: string) =>
+      db.run("INSERT OR IGNORE INTO agent_work_refresh_sessions VALUES (?, ?)", [host, session]);
+    const dirtyQuarter = (session: string, at: number) =>
+      db.run("INSERT OR IGNORE INTO agent_work_refresh_quarters VALUES (?, ?, ?)", [
+        host,
+        session,
+        at,
+      ]);
+    const clear = () =>
+      db.exec("DELETE FROM agent_work_refresh_sessions; DELETE FROM agent_work_refresh_quarters");
+    const compare = (end = to) => {
+      publish(end);
+      const incremental = cells();
+      expect(incremental).toEqual(full(end));
+      clear();
+    };
+    db.exec(`CREATE TEMP TABLE agent_work_refresh_sessions (
+      host TEXT, session_id TEXT, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID;
+    CREATE TEMP TABLE agent_work_refresh_quarters (
+      host TEXT, session_id TEXT, bucket_at INTEGER, PRIMARY KEY (host, session_id, bucket_at)
+    ) WITHOUT ROWID`);
+    const original = cells();
+    compare();
+    expect(cells()).toEqual(original);
+
+    db.run(
+      `UPDATE agent_work_activity SET count = count + 1 WHERE host = ? AND session_id = 'receiver'
+      AND bucket_at = ? AND kind = 'model'`,
+      [host, q(2)]
+    );
+    dirtyQuarter("receiver", q(2));
+    compare();
+
+    db.run(
+      `UPDATE membership_claims SET from_at = ? WHERE issue_key = 'DEMO-1' AND host = ? AND session_id = 'receiver'`,
+      [claimFrom - 1, host]
+    );
+    dirtySession("receiver");
+    compare();
+
+    db.run(
+      `UPDATE memberships SET issue_key = 'OTHER-1', evidence = '["title"]'
+      WHERE issue_key = 'DEMO-1' AND host = ? AND session_id = 'receiver'`,
+      [host]
+    );
+    dirtySession("receiver");
+    compare();
+    expect(cells()).toContainEqual(
+      expect.objectContaining({ scope_kind: "issue", scope_id: "OTHER-1", kind: "model", count: 5 })
+    );
+    expect(cells()).not.toContainEqual(
+      expect.objectContaining({ scope_kind: "issue", scope_id: "DEMO-1", kind: "model" })
+    );
+
+    db.run(
+      `UPDATE agent_work_activity SET bucket_at = ?, first_at = ?, last_at = ?
+      WHERE host = ? AND session_id = 'receiver' AND kind = 'model'`,
+      [q(3), q(3) + 10, q(3) + 20, host]
+    );
+    dirtyQuarter("receiver", q(2));
+    dirtyQuarter("receiver", q(3));
+    compare();
+
+    db.run("DELETE FROM agent_work_activity WHERE host = ? AND session_id = 'receiver'", [host]);
+    for (const at of [q(1), q(2), q(3)]) dirtyQuarter("receiver", at);
+    compare();
+
+    db.run(
+      `INSERT INTO memberships (issue_key, host, session_id, title, started_at, ended_at, evidence)
+      VALUES ('DEMO-2', ?, 'fresh', 'Fresh session', ?, ?, '["title"]')`,
+      [host, q(3), q(5)]
+    );
+    db.run("INSERT INTO session_spans VALUES (?, 'fresh', ?, ?)", [host, q(3), q(5)]);
+    db.run(
+      `INSERT INTO agent_work_activity VALUES (?, 'fresh', ?, 'command', 'fresh', 1, 0,
+      NULL, NULL, ?, ?)`,
+      [host, q(3), q(3), q(3)]
+    );
+    dirtySession("fresh");
+    dirtyQuarter("fresh", q(3));
+    compare();
+
+    db.run("UPDATE agent_work_generation SET complete_from = ?, complete_to = ?", [q(2), q(5)]);
+    db.run("DELETE FROM agent_work_deliveries WHERE bucket_at = ?", [q(1)]);
+    db.run(
+      `INSERT INTO agent_work_deliveries VALUES (?, 'receiver', ?, 'Sender', 'envoy-agent', 4,
+      'sender', ?, 'OTHER-1', 'OTHER-1', ?, ?)`,
+      [host, q(4), remote, q(4) + 10, q(4) + 20]
+    );
+    dirtyQuarter("receiver", q(1));
+    dirtyQuarter("receiver", q(4));
+    compare(q(5));
+    expect(cells()).not.toContainEqual(expect.objectContaining({ bucket_at: q(1) }));
+    expect(cells()).toContainEqual(
+      expect.objectContaining({
+        scope_kind: "issue",
+        scope_id: "OTHER-1",
+        bucket_at: q(4),
+        kind: "message",
+        count: 4,
+      })
+    );
+
+    db.run("DELETE FROM memberships WHERE host = ? AND session_id = 'receiver'", [host]);
+    publish(q(5));
+    const missedOldScope = cells();
+    expect(missedOldScope).not.toEqual(full(q(5)));
   });
 });

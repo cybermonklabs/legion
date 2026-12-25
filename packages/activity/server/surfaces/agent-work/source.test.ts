@@ -461,3 +461,299 @@ test("splits only over-budget aggregate batches that have returned no rows", asy
   );
   expect(calls).toEqual([2]);
 });
+
+test("a membership-only change refreshes attribution and records both endpoints without fetching transcript facts", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const reads: Params[] = [];
+    const [step] = refresh(fixtureReader(reads));
+    const first = await model.refresh(modelFixture, cut, signal, [step]);
+    reads.length = 0;
+    const write = await step.prepare(
+      { ...cut, previous: cut.observedAt, observedAt: cut.observedAt + 1 },
+      signal,
+      {
+        allSessions,
+        changedSessions: [sender],
+        previousGeneration: first.id,
+        previousTo: cut.to,
+      }
+    );
+    expect(reads.some(({ bucketFrom }) => bucketFrom !== undefined)).toBe(false);
+    model.db.transaction(() => {
+      model.db.run(
+        "DELETE FROM memberships WHERE issue_key = 'DEMO-2' AND host = ? AND session_id = ?",
+        [...sender]
+      );
+      write(model.db, "membership-only");
+    })();
+    expect(
+      model.db
+        .query("SELECT source_issue FROM agent_work_deliveries WHERE channel = 'envoy-agent'")
+        .get()
+    ).toEqual({ source_issue: null });
+    expect(model.db.query("SELECT * FROM agent_work_refresh_sessions").all()).toEqual([
+      { host: sender[0], session_id: sender[1] },
+    ]);
+    expect(model.db.query("SELECT * FROM agent_work_refresh_quarters ORDER BY host").all()).toEqual(
+      [
+        { host: recipient[0], session_id: recipient[1], bucket_at: quarter },
+        { host: sender[0], session_id: sender[1], bucket_at: quarter },
+      ]
+    );
+  } finally {
+    model.close();
+  }
+});
+
+test("keeps the prefix, records both moved quarters, and deletes a reset session with no replacements", async () => {
+  const model = openModel(":memory:", migrations);
+  const base = { from: 0, to: 5 * quarter, observedAt: 6 * quarter };
+  const oldRows = [
+    { ...group, bucketAt: 0, firstAt: 10, lastAt: 20 },
+    { ...group, bucketAt: quarter, firstAt: quarter + 10, lastAt: quarter + 20 },
+    { ...group, bucketAt: 2 * quarter, firstAt: 2 * quarter + 10, lastAt: 2 * quarter + 20 },
+  ];
+  let phase = "cold";
+  const suffixes: unknown[] = [];
+  const store: StoreReader = async function* (sql, params, decode) {
+    if (sql.includes("sumOrNull(f.durationMs)")) {
+      if (!(params.hosts as readonly string[]).includes(recipient[0])) return;
+      if (phase !== "cold") suffixes.push(params.suffixes);
+      const rows =
+        phase === "cold"
+          ? oldRows
+          : phase === "moved"
+            ? [
+                ...oldRows.slice(0, 1),
+                oldRows[2],
+                {
+                  ...group,
+                  bucketAt: 3 * quarter,
+                  firstAt: 3 * quarter + 10,
+                  lastAt: 3 * quarter + 20,
+                },
+              ]
+            : [];
+      for (const row of rows)
+        if (row && row.bucketAt >= Number(params.bucketFrom)) yield decode(row);
+    } else if (sql.includes("max(whole) AS wholeSession") && phase === "moved") {
+      yield decode({
+        host: recipient[0],
+        sessionId: recipient[1],
+        earliestAt: quarter + 10,
+        wholeSession: 0,
+        launchTouched: 0,
+      });
+    } else if (sql.includes("FROM transcripts.resets FINAL") && phase === "reset") {
+      yield decode({ host: recipient[0], sessionId: recipient[1] });
+    }
+  };
+  try {
+    const [step] = refresh(store);
+    const cold = await model.refresh(modelFixture, base, signal, [step]);
+    phase = "moved";
+    const later = { ...base, observedAt: base.observedAt + 1, previous: base.observedAt };
+    const warm = await step.prepare(later, signal, {
+      allSessions,
+      changedSessions: [recipient],
+      previousGeneration: cold.id,
+      previousTo: base.to,
+    });
+    model.db.transaction(() => {
+      warm(model.db, "moved");
+      model.db.run("UPDATE generation SET id = 'moved', observed_at = ?", [later.observedAt]);
+    })();
+    expect(suffixes).toEqual([[quarter]]);
+    expect(
+      model.db.query("SELECT bucket_at FROM agent_work_activity ORDER BY bucket_at").all()
+    ).toEqual([{ bucket_at: 0 }, { bucket_at: 2 * quarter }, { bucket_at: 3 * quarter }]);
+    expect(
+      model.db.query("SELECT bucket_at FROM agent_work_refresh_quarters ORDER BY bucket_at").all()
+    ).toEqual([{ bucket_at: quarter }, { bucket_at: 3 * quarter }]);
+    phase = "reset";
+    const next = await step.prepare(
+      { ...later, observedAt: later.observedAt + 1, previous: later.observedAt },
+      signal,
+      {
+        allSessions,
+        changedSessions: [],
+        previousGeneration: "moved",
+        previousTo: base.to,
+      }
+    );
+    model.db.transaction(() => next(model.db, "reset"))();
+    expect(suffixes).toEqual([[quarter], [0]]);
+    expect(model.db.query("SELECT * FROM agent_work_activity").all()).toEqual([]);
+    expect(
+      model.db.query("SELECT bucket_at FROM agent_work_refresh_quarters ORDER BY bucket_at").all()
+    ).toEqual([{ bucket_at: 0 }, { bucket_at: 2 * quarter }, { bucket_at: 3 * quarter }]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a displaced archived receipt replaces the first surviving replay and leaves the earlier retained bucket intact", async () => {
+  const path = join(modelDirectory(), "model.sqlite");
+  const model = openModel(path, migrations);
+  const base = { from: 0, to: 5 * quarter, observedAt: 6 * quarter };
+  let phase = "cold";
+  const suffixes: unknown[] = [];
+  const archived = {
+    ...group,
+    kind: "message",
+    channel: "envoy-agent",
+    peerSession: sender[1],
+    timed: 0,
+    durationMs: null,
+    bucketAt: 0,
+    firstAt: 45,
+    lastAt: 55,
+    count: 1,
+  };
+  const surviving = {
+    ...archived,
+    bucketAt: 2 * quarter,
+    firstAt: 2 * quarter + 10,
+    lastAt: 2 * quarter + 10,
+  };
+  const store: StoreReader = async function* (sql, params, decode) {
+    if (sql.includes("sumOrNull(f.durationMs)")) {
+      if (!(params.hosts as readonly string[]).includes(recipient[0])) return;
+      if (phase === "archive") suffixes.push(params.suffixes);
+      const rows = phase === "cold" ? [group, archived] : [surviving];
+      for (const row of rows) if (row.bucketAt >= Number(params.bucketFrom)) yield decode(row);
+    } else if (sql.includes("min(retained.at)")) {
+      expect(params.sessions).toEqual([recipient[1]]);
+      yield decode({ host: recipient[0], sessionId: recipient[1], earliestAt: surviving.firstAt });
+    }
+  };
+  try {
+    const [step] = refresh(store, path);
+    const first = await model.refresh(modelFixture, base, signal, [step]);
+    phase = "archive";
+    const late = await step.prepare(
+      { ...base, from: quarter, previous: base.observedAt, observedAt: base.observedAt + 1 },
+      signal,
+      { allSessions, changedSessions: [], previousGeneration: first.id, previousTo: base.to }
+    );
+    model.db.transaction(() => late(model.db, "new"))();
+    expect(suffixes).toEqual([[2 * quarter]]);
+    expect(model.db.query("SELECT bucket_at FROM agent_work_activity").all()).toEqual([
+      { bucket_at: quarter },
+    ]);
+    expect(model.db.query("SELECT bucket_at FROM agent_work_deliveries").all()).toEqual([
+      { bucket_at: 2 * quarter },
+    ]);
+    expect(
+      model.db
+        .query(
+          "SELECT bucket_at, count(*) n FROM agent_work_refresh_quarters GROUP BY bucket_at ORDER BY bucket_at"
+        )
+        .all()
+    ).toEqual([
+      { bucket_at: 0, n: 2 },
+      { bucket_at: 2 * quarter, n: 2 },
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+const mirroredSender = [recipient[0], sender[1]] as const;
+
+function mirroredFixture(includesMirror: () => boolean, changed: () => boolean): Sources {
+  return {
+    ...modelFixture,
+    async *memberships(range, signal) {
+      yield* modelFixture.memberships(range, signal);
+      if (includesMirror())
+        yield {
+          host: mirroredSender[0],
+          sessionId: mirroredSender[1],
+          issueKey: "DEMO-1",
+          title: null,
+          role: null,
+          startedAt: quarter,
+          endedAt: 3 * quarter,
+          evidence: ["title"],
+        };
+    },
+    async *transcriptSpans(range) {
+      const keys =
+        range.sessions ??
+        (includesMirror() ? [...allSessions, mirroredSender] : allSessions).map(
+          ([host, sessionId]) => ({ host, sessionId })
+        );
+      for (const { host, sessionId } of keys) yield { host, sessionId, from: 0, to: 3 * quarter };
+    },
+    async *changedSessions() {
+      if (changed()) yield { host: mirroredSender[0], sessionId: mirroredSender[1] };
+    },
+  };
+}
+
+const directDelivery = `SELECT count, peer_session, peer_host, source_issue, target_issue
+  FROM agent_work_deliveries WHERE channel = 'envoy-agent'`;
+const ambiguousDelivery = {
+  count: 2,
+  peer_session: sender[1],
+  peer_host: null,
+  source_issue: null,
+  target_issue: "DEMO-1",
+};
+
+test("a mirrored sender stays unresolved even when one copy shares the recipient host", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    await model.refresh(
+      mirroredFixture(
+        () => true,
+        () => false
+      ),
+      cut,
+      signal,
+      refresh(fixtureReader([]))
+    );
+    expect(model.db.query(directDelivery).get()).toEqual(ambiguousDelivery);
+  } finally {
+    model.close();
+  }
+});
+
+test("warm attribution clears the sender host when a mirror appears or was previously resolved", async () => {
+  const model = openModel(":memory:", migrations);
+  const reads: Params[] = [];
+  const steps = refresh(fixtureReader(reads));
+  let hasMirror = false;
+  let addedMirror = false;
+  const fixture = mirroredFixture(
+    () => hasMirror,
+    () => addedMirror
+  );
+  try {
+    await model.refresh(fixture, cut, signal, steps);
+    expect(model.db.query(directDelivery).get()).toEqual({
+      ...ambiguousDelivery,
+      peer_host: sender[0],
+      source_issue: "DEMO-2",
+    });
+    hasMirror = true;
+    addedMirror = true;
+    await model.refresh(fixture, { ...cut, observedAt: cut.observedAt + 1 }, signal, steps);
+    expect(model.db.query(directDelivery).get()).toEqual(ambiguousDelivery);
+
+    model.db.run(
+      `UPDATE agent_work_deliveries SET peer_host = ?, source_issue = target_issue
+      WHERE channel = 'envoy-agent'`,
+      [mirroredSender[0]]
+    );
+    addedMirror = false;
+    reads.length = 0;
+    await model.refresh(fixture, { ...cut, observedAt: cut.observedAt + 2 }, signal, steps);
+    expect(model.db.query(directDelivery).get()).toEqual(ambiguousDelivery);
+    expect(reads.some(({ bucketFrom }) => bucketFrom !== undefined)).toBe(false);
+  } finally {
+    model.close();
+  }
+});

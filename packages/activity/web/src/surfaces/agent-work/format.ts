@@ -24,6 +24,16 @@ export function countLabel(value: number, noun: string, plural = `${noun}s`) {
   return `${number(value)} ${value === 1 ? noun : plural}`;
 }
 
+export function measureValue(value: number, uncertain: boolean) {
+  if (!uncertain) return number(value);
+  return value === 0 ? "Unknown" : `At least ${number(value)}`;
+}
+
+export function measureLabel(value: number, uncertain: boolean, noun: string, plural = `${noun}s`) {
+  if (uncertain && value === 0) return `Unknown number of ${plural}`;
+  return `${measureValue(value, uncertain)} ${value === 1 ? noun : plural}`;
+}
+
 export function duration(value: number) {
   if (value < 1_000) return `${number(value)} ms`;
   if (value < 60_000) return `${decimals.format(value / 1_000)} s`;

@@ -4,7 +4,7 @@ import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import * as timeline from "../timeline";
-import { detailSchema } from "./contract";
+import { detailSchema, summarySchema } from "./contract";
 import * as agentWork from "./index";
 import { quarterHourMs } from "./window";
 
@@ -123,6 +123,91 @@ test("only a focused evidence request for an event in scope reads session text",
       expect(value).toContain("selected");
       expect(value).not.toContain("foreign");
     }
+  } finally {
+    model.close();
+  }
+});
+
+test("a core refresh transfers a session's existing summary cells to its new issue", async () => {
+  let destination = "DEMO-1";
+  const moving: Sources = {
+    ...sources,
+    async *memberships() {
+      yield {
+        issueKey: destination,
+        host: "fixture-host",
+        sessionId: "selected",
+        title: null,
+        role: null,
+        startedAt: from,
+        endedAt: to,
+        evidence: ["title"],
+      };
+    },
+    async *changedSessions() {
+      yield { host: "fixture-host", sessionId: "selected" };
+    },
+    async *transcriptSpans() {
+      yield { host: "fixture-host", sessionId: "selected", from, to: to - 1 };
+    },
+  };
+  let captured = 0;
+  const store: StoreReader = async function* (sql, _params, decode) {
+    if (!sql.includes("sumOrNull(f.durationMs)")) return;
+    captured++;
+    yield decode({
+      host: "fixture-host",
+      sessionId: "selected",
+      bucketAt: from,
+      kind: "command",
+      name: "git",
+      count: 2,
+      timed: 2,
+      durationMs: 500,
+      outputTokens: null,
+      channel: null,
+      peerSession: null,
+      firstAt: at,
+      lastAt: at + 10,
+    });
+  };
+  const registry = registerSurfaces([agentWork], store);
+  const model = registry.openWriter(":memory:");
+  const signal = new AbortController().signal;
+  try {
+    const handler = createHandler(registry.routes({ model, sources: moving }));
+    const summary = async (root: string) => {
+      const response = await handler(
+        new Request(`http://localhost/api/agent-work?root=${root}`, {
+          headers: { "Tailscale-User-Login": "fixture" },
+        })
+      );
+      expect(response.status).toBe(200);
+      return summarySchema.parse(await response.json());
+    };
+    await model.refresh(moving, { from, to, observedAt: to }, signal);
+    expect((await summary("DEMO-1")).totals.commands).toBe(2);
+    expect((await summary("OTHER-1")).totals.commands).toBe(0);
+    expect(captured).toBe(1);
+
+    destination = "OTHER-1";
+    const next = await model.refresh(moving, { from, to, observedAt: to + 1 }, signal);
+    const previousIssue = await summary("DEMO-1");
+    const nextIssue = await summary("OTHER-1");
+    expect(previousIssue.receipt.generation).toBe(next.id);
+    expect(nextIssue.receipt.generation).toBe(next.id);
+    expect(previousIssue.totals.commands).toBe(0);
+    expect(nextIssue.totals.commands).toBe(2);
+    expect(
+      model.db.query(`SELECT cells_id FROM agent_work_generation WHERE id = ?`).get(next.id)
+    ).toEqual({ cells_id: next.id });
+    expect(
+      model.db
+        .query(`SELECT scope_id, count FROM agent_work_summary_cells
+        WHERE scope_kind = 'issue' AND kind = 'command'`)
+        .all()
+    ).toEqual([{ scope_id: "OTHER-1", count: 2 }]);
+    expect(captured).toBe(1);
   } finally {
     model.close();
   }

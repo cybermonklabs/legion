@@ -30,8 +30,9 @@ When model-lane workers stop before any has loaded, the start answers `/healthz`
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
 A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
-After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in memory.
-Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
+After each publish the writer tries to truncate the write-ahead log so it releases the pages held by that generation.
+Size the memory-backed volume for the read model and the write-ahead log.
+Size the writer's memory for its prepared rows and temporary SQLite tables.
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
@@ -161,6 +162,9 @@ A session's inspector starts reading the first transcript page when it opens, an
 
 A surface does not edit a shared list to register any of its six entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
+
+Agent work publishes its own summary cells from the core membership periods and prepared session rows.
+It uses the Timeline's classified-time reader for model time.
 
 ## Requests
 

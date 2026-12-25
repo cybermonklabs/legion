@@ -39,6 +39,19 @@ const nativeId = (fields: string) => `hex(SHA256(toJSONString((${fields}))))`;
 const messageId = nativeId(
   "raw_file, raw_line, toString(role), toString(kind), source_entry_id, source_entry_row"
 );
+
+export const agentWorkSql = {
+  committed,
+  visible,
+  selected,
+  selectedCall,
+  within,
+  millis,
+  messageKind,
+  compaction,
+  receivedRoles,
+  envelope,
+};
 const noText = "CAST(NULL, 'Nullable(String)')";
 
 function callQuery(evidence: boolean, addition = eventFrom) {
@@ -84,7 +97,7 @@ const messagePieces = `if(startsWith(text, 'envoy:\\n') OR
   (role = 'developer:harness' AND position(text, '\\nenvoy:\\n') > 0),
   arrayMap(x -> concat('envoy:\\n', substringUTF8(x, 1, 1600)), arraySlice(splitByString('\\nenvoy:\\n', concat('\\n', text)), 2)),
   [substringUTF8(text, 1, 1600)])`;
-function messageQuery(evidence: boolean) {
+export function agentWorkMessagePositions(evidence: boolean) {
   const mapped = evidence
     ? "tuple(capturedFact(piece, toString(role), session_id), piece)"
     : "capturedFact(piece, toString(role), session_id)";
@@ -126,18 +139,20 @@ const captured = `SELECT host, sessionId, at, kind, name, durationMs, outputToke
     SELECT host, sessionId, at, 'model', coalesce(nullIf(model, ''), 'Unknown model'),
       ${durationNull}, outputTokens, ${noText}, ${noText} FROM (${usageQuery(addition)})
     UNION ALL
-    SELECT host, sessionId, at, kind, name, durationMs, outputTokens, peerSession, channel FROM (${messageQuery(false)})
+    SELECT host, sessionId, at, kind, name, durationMs, outputTokens, peerSession, channel FROM (${agentWorkMessagePositions(false)})
   )`;
 
-const aggregateQuery = `SELECT host, sessionId,
+function aggregateQuery(suffixes: boolean) {
+  return `SELECT host, sessionId,
     at - modulo(modulo(at, ${agentWorkQuarterMs}) + ${agentWorkQuarterMs}, ${agentWorkQuarterMs}) AS bucketAt,
     kind, name, count() AS count, count(f.durationMs) AS timed, sumOrNull(f.durationMs) AS durationMs,
     sumOrNull(f.outputTokens) AS outputTokens, channel,
     if(uniqExact(f.peerSession) = 1 AND count(f.peerSession) = count(), any(f.peerSession), NULL) AS peerSession,
     min(at) AS firstAt, max(at) AS lastAt
   FROM (${captured}) AS f
-  WHERE at >= {bucketFrom:Int64}
+  WHERE at >= {bucketFrom:Int64}${suffixes ? " AND at >= mapFromArrays({sessions:Array(String)}, {suffixes:Array(Int64)})[sessionId]" : ""}
   GROUP BY host, sessionId, bucketAt, kind, name, channel`;
+}
 
 const childSelection = `WITH committed AS (${committed}), candidate AS (
     SELECT DISTINCT host, session_id FROM transcripts.sessions
@@ -160,10 +175,6 @@ const brief = `WITH committed AS (${committed})
     AND ((role IN ('user:agent', 'user', 'task_context') AND NOT ${envelope})
       OR (role = 'inter_agent' AND position(text, '\\nMessage Type: NEW_TASK\\n') > 0))
     AND text != ''`;
-
-const childParents = `SELECT host, session_id AS sessionId, assumeNotNull(parent_session) AS parentSession
-  FROM (${latestVisibleSessions(["parent_session", "started_at"], selected, "host IN {hosts:Array(String)}")})
-  WHERE ${within("started_at")} AND notEmpty(parent_session)`;
 
 const returned = `WITH committed AS (${committed})
   SELECT host, sessionId, at, id, origin, captured AS text FROM (
@@ -202,13 +213,6 @@ const neighbors = `WITH committed AS (${committed}), timeline AS (
     FROM timeline
   ) WHERE compact GROUP BY host, sessionId, at, id, beforeAt, beforeText, afterAt, afterText`;
 
-const usageChanges = `WITH committed AS (
-    SELECT host, batch FROM transcripts.loads FINAL WHERE host IN {hosts:Array(String)}
-      AND loaded_at >= fromUnixTimestamp64Milli({previous:Int64}, 'UTC') AND loaded_at < ${observation}
-  )
-  SELECT DISTINCT host, session_id AS sessionId FROM transcripts.resets FINAL
-  WHERE host IN {hosts:Array(String)} AND ${visible} AND scope = 'usage'`;
-
 const key = z.string().min(1);
 const text = z.string().nullable();
 const integer = z
@@ -225,7 +229,6 @@ const session = z.object({ host: key, sessionId: key });
 const row = session.extend({ at: integer, id: key });
 const child = row.extend({ title: text, role: text, format: key, endedAt: value });
 const returnedRow = row.extend({ origin: key, text: z.string() });
-const childParent = session.extend({ parentSession: key });
 const neighborhood = row.extend({
   beforeAt: value,
   beforeText: text,
@@ -325,22 +328,25 @@ async function* facts<T extends z.infer<typeof session>>(
   batch: readonly AgentWorkSession[],
   cut: ReadCut,
   signal: AbortSignal,
-  range: (row: T) => number,
-  extra: Params = {}
+  range: ((row: T) => number) | null,
+  parameters: Params | ((keys: readonly AgentWorkSession[]) => Params) = {}
 ): AsyncGenerator<T> {
   const expected = new Set(batch.map(([host, id]) => sessionKey(host, id)));
   let yielded = false;
   try {
     for await (const entry of store(
       sql,
-      { ...bindings(batch, cut), ...extra },
+      {
+        ...bindings(batch, cut),
+        ...(typeof parameters === "function" ? parameters(batch) : parameters),
+      },
       parse,
       signal,
       batchExecutionSeconds
     )) {
       signal.throwIfAborted();
       checkKey(entry, expected);
-      if (range(entry) < cut.from || range(entry) >= cut.to)
+      if (range && (range(entry) < cut.from || range(entry) >= cut.to))
         throw new Error("The transcript store returned Agent work outside the event window.");
       yielded = true;
       yield entry;
@@ -358,10 +364,12 @@ async function* facts<T extends z.infer<typeof session>>(
         cause: failure,
       });
     const midpoint = Math.floor(batch.length / 2);
-    yield* facts(store, sql, parse, batch.slice(0, midpoint), cut, signal, range, extra);
-    yield* facts(store, sql, parse, batch.slice(midpoint), cut, signal, range, extra);
+    yield* facts(store, sql, parse, batch.slice(0, midpoint), cut, signal, range, parameters);
+    yield* facts(store, sql, parse, batch.slice(midpoint), cut, signal, range, parameters);
   }
 }
+
+export { facts as readAgentWorkBatch };
 
 const nativeInterAgent =
   /^(\S+) -> (\S+)\nMessage Type: (MESSAGE|FINAL_ANSWER|NEW_TASK)\nTask name: ([^\n]+)\nSender: ([^\n]+)\nPayload:\n([\s\S]*)$/;
@@ -372,7 +380,7 @@ export async function* readAgentWork(
   cut: ReadCut,
   keys: readonly AgentWorkSession[],
   signal: AbortSignal,
-  options: { batchSize?: number; bucketFrom?: number } = {}
+  options: { batchSize?: number; bucketFrom?: number; suffixes?: ReadonlyMap<string, number> } = {}
 ): AsyncGenerator<AgentWorkAggregate> {
   const byHost = new Map<string, AgentWorkSession[]>();
   for (const pair of keys) {
@@ -380,39 +388,32 @@ export async function* readAgentWork(
     if (matches) matches.push(pair);
     else byHost.set(pair[0], [pair]);
   }
+  const floor = options.bucketFrom ?? cut.from;
+  const suffixes = options.suffixes;
   for (const hostKeys of byHost.values()) {
-    for (const batch of batched(hostKeys, options.batchSize ?? agentWorkBatchSize))
-      yield* facts(
+    for (const batch of batched(hostKeys, options.batchSize ?? agentWorkBatchSize)) {
+      const rows = facts(
         store,
-        aggregateQuery,
+        aggregateQuery(suffixes !== undefined),
         decode(aggregate),
         batch,
         cut,
         signal,
         ({ bucketAt }) => bucketAt,
-        { bucketFrom: options.bucketFrom ?? cut.from }
+        suffixes
+          ? (pairs) => {
+              const starts = pairs.map(([host, id]) => suffixes.get(sessionKey(host, id)) ?? floor);
+              return { bucketFrom: Math.min(...starts), suffixes: starts };
+            }
+          : { bucketFrom: floor }
       );
-  }
-}
-
-/** Reads parent links for dirty children even if the child has no issue or experiment membership. */
-export async function* readAgentWorkParents(
-  store: StoreReader,
-  cut: ReadCut,
-  keys: readonly AgentWorkSession[],
-  signal: AbortSignal
-): AsyncGenerator<AgentWorkSession> {
-  for (const batch of batched(keys, 256)) {
-    const expected = new Set(batch.map(([host, sessionId]) => sessionKey(host, sessionId)));
-    for await (const row of store(
-      childParents,
-      bindings(batch, cut),
-      decode(childParent),
-      signal
-    )) {
-      signal.throwIfAborted();
-      checkKey(row, expected);
-      yield [row.host, row.parentSession];
+      for await (const row of rows) {
+        if (row.bucketAt < (suffixes?.get(sessionKey(row.host, row.sessionId)) ?? floor))
+          throw new Error(
+            "The transcript store returned a quarter before the Agent work replacement."
+          );
+        yield row;
+      }
     }
   }
 }
@@ -521,7 +522,7 @@ export async function readAgentWorkBucketEvidence(
     sources = `SELECT at, concat('model-', id) AS id, coalesce(nullIf(model, ''), 'Unknown model') AS name,
       ${noText} AS piece FROM (${usageQuery(addition)})`;
   } else {
-    sources = `SELECT at, id, name, piece FROM (${messageQuery(true)})
+    sources = `SELECT at, id, name, piece FROM (${agentWorkMessagePositions(true)})
       WHERE kind = {kind:String} AND ifNull(channel, '') = {channel:String}`;
   }
   const params = {
@@ -699,93 +700,78 @@ export async function readAgentWorkEvidence(
   return evidence;
 }
 
-/** Finds committed usage-only resets that the model change feed excludes. */
-export async function* readAgentWorkUsageChanges(
+/** Finds already committed source keys in a newly closed interval. */
+export async function* readAgentWorkQuarterKeys(
   store: StoreReader,
   cut: ReadCut,
   keys: readonly AgentWorkSession[],
   signal: AbortSignal
 ): AsyncGenerator<AgentWorkSession> {
-  const observedAt = cut.observedAt ?? cut.to;
-  if (cut.previous === null || cut.previous >= observedAt || keys.length === 0) return;
-  const expected = new Set(keys.map(([host, id]) => sessionKey(host, id)));
-  const hosts = [...new Set(keys.map(([host]) => host))];
-  for await (const row of store(
-    usageChanges,
-    { hosts, observedAt, previous: cut.previous },
-    decode(session),
-    signal
-  )) {
-    signal.throwIfAborted();
-    if (expected.has(sessionKey(row.host, row.sessionId))) yield [row.host, row.sessionId];
-  }
-}
-
-/** Locates candidate sessions in newly closed quarters or recipients in retired quarters. */
-export async function* readAgentWorkQuarterKeys(
-  store: StoreReader,
-  cut: ReadCut,
-  keys: readonly AgentWorkSession[],
-  signal: AbortSignal,
-  receiptsOnly = false
-): AsyncGenerator<AgentWorkSession> {
   if (cut.from >= cut.to || keys.length === 0) return;
-  const messageScope = `SELECT host, session_id AS sessionId FROM transcripts.messages
-    PREWHERE ${messageKind} AND host IN {hosts:Array(String)}
-    WHERE ${within("ts")} AND ${visible} AND
-      ${
-        receiptsOnly
-          ? `(${receivedRoles} AND ${envelope})`
-          : `((${compaction}) OR ${receivedRoles} OR role = 'inter_agent')`
-      }`;
-  const sql = `WITH committed AS (${committed})
-    SELECT DISTINCT host, sessionId FROM (${messageScope}
-      ${
-        receiptsOnly
-          ? ""
-          : `
-        UNION ALL
-        SELECT host, session_id AS sessionId FROM transcripts.tool_calls
-        WHERE host IN {hosts:Array(String)} AND ${within("started_at")} AND ${visible}
-        UNION ALL
-        SELECT host, session_id AS sessionId FROM transcripts.usage
-        WHERE host IN {hosts:Array(String)} AND ${within("ts")} AND ${visible} AND role = 'assistant'
-        UNION ALL
-        SELECT host, assumeNotNull(parent_session) AS sessionId FROM transcripts.sessions
-        WHERE host IN {hosts:Array(String)} AND ${within("started_at")} AND ${visible}
-          AND notEmpty(parent_session) AND role != 'main'`
-      })`;
+  const clauses = [
+    `SELECT DISTINCT host, session_id AS sessionId FROM transcripts.messages
+      PREWHERE ${messageKind} AND host IN {hosts:Array(String)} AND ${within("ts")}
+      WHERE ${visible} AND ((${compaction}) OR ${receivedRoles} OR role = 'inter_agent')`,
+    `SELECT DISTINCT host, session_id AS sessionId FROM transcripts.tool_calls
+      PREWHERE host IN {hosts:Array(String)} AND ${within("started_at")}
+      WHERE ${visible}`,
+    `SELECT DISTINCT host, session_id AS sessionId FROM transcripts.usage
+      PREWHERE host IN {hosts:Array(String)} AND ${within("ts")}
+      WHERE ${visible} AND role = 'assistant'`,
+    `SELECT DISTINCT host, assumeNotNull(parent_session) AS sessionId FROM transcripts.sessions
+      WHERE host IN {hosts:Array(String)} AND ${within("started_at")} AND ${visible}
+        AND notEmpty(parent_session) AND role != 'main'`,
+  ];
   const expected = new Set(keys.map(([host, id]) => sessionKey(host, id)));
-  const hosts = [...new Set(keys.map(([host]) => host))];
-  const slices = hosts[Symbol.iterator]();
-  const read = async () => {
+  const allHosts = [...new Set(keys.map(([host]) => host))];
+
+  async function read(
+    sql: string,
+    hosts: readonly string[],
+    from: number,
+    to: number
+  ): Promise<AgentWorkSession[]> {
     const matches: AgentWorkSession[] = [];
-    const day = 86_400_000;
-    for (const host of slices) {
-      for (let from = cut.from; from < cut.to; from += day) {
-        for await (const row of store(
-          sql,
-          {
-            hosts: [host],
-            from,
-            to: Math.min(cut.to, from + day),
-            observedAt: cut.observedAt ?? cut.to,
-          },
-          decode(session),
-          signal,
-          batchExecutionSeconds
-        )) {
-          signal.throwIfAborted();
-          if (expected.has(sessionKey(row.host, row.sessionId)))
-            matches.push([row.host, row.sessionId]);
-        }
+    let yielded = false;
+    try {
+      for await (const row of store(
+        `WITH committed AS (${committed}) ${sql}`,
+        { hosts, from, to, observedAt: cut.observedAt ?? cut.to },
+        decode(session),
+        signal,
+        batchExecutionSeconds
+      )) {
+        signal.throwIfAborted();
+        yielded = true;
+        if (expected.has(sessionKey(row.host, row.sessionId)))
+          matches.push([row.host, row.sessionId]);
       }
+      return matches;
+    } catch (failure) {
+      if (
+        yielded ||
+        signal.aborted ||
+        hosts.length === 1 ||
+        !(failure instanceof StoreResponseError) ||
+        (failure.clickHouseCode !== 159 && failure.clickHouseCode !== 241)
+      )
+        throw failure;
+      const midpoint = Math.floor(hosts.length / 2);
+      return [
+        ...(await read(sql, hosts.slice(0, midpoint), from, to)),
+        ...(await read(sql, hosts.slice(midpoint), from, to)),
+      ];
     }
-    return matches;
-  };
-  const reads = await Promise.allSettled(Array.from({ length: Math.min(hosts.length, 4) }, read));
-  for (const result of reads) {
-    if (result.status === "rejected") throw result.reason;
-    yield* result.value;
+  }
+
+  const day = 86_400_000;
+  for (let from = cut.from; from < cut.to; from += day) {
+    const reads = await Promise.allSettled(
+      clauses.map((sql) => read(sql, allHosts, from, Math.min(cut.to, from + day)))
+    );
+    for (const result of reads) {
+      if (result.status === "rejected") throw result.reason;
+      yield* result.value;
+    }
   }
 }

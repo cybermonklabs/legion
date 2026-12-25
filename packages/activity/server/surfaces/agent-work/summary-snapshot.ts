@@ -1,13 +1,12 @@
 import type { Database } from "bun:sqlite";
 import type { Migration } from "../../model";
-import type { SelectionRead } from "../../selection";
-import {
-  type EventSummary,
-  type Focus,
-  publishedAgentWorkWindow,
-  summarizePublishedEvents,
-} from "./read";
+import type { Bindings, SelectionRead } from "../../selection";
+import { type EventSummary, type Focus, publishedAgentWorkWindow } from "./read";
+import { type CellScope, hasCurrentSummaryCells, readSummaryCells } from "./summary-cell-read";
+import { writeSummaryCells } from "./summary-cells";
 import { ceilQuarterHour, floorQuarterHour } from "./window";
+
+export { summaryCellsMigration } from "./summary-cells";
 
 export const summaryMigration: Migration = {
   id: "agent-work.002",
@@ -22,43 +21,52 @@ export const summaryMigration: Migration = {
   `,
 };
 
-/** Writes the day and week summaries for the complete quarters in the new generation. */
-export function publishSummaries(db: Database, generation: string, from: number, to: number) {
-  db.run("DELETE FROM agent_work_summaries");
+function publishCells(db: Database, generation: string, from: number, to: number, force: boolean) {
   const complete = publishedAgentWorkWindow(db, generation);
   if (!complete) return;
-  const start = Math.max(ceilQuarterHour(from), complete.from);
-  const end = Math.min(floorQuarterHour(to), complete.to);
-  if (start >= end) return;
-  const projects = db
-    .query<{ project: string }, []>(`
-    SELECT DISTINCT i.project FROM memberships m JOIN issues i USING (issue_key) UNION SELECT ''
-  `)
-    .all();
-  const starts = new Set([24, 168].map((hours) => Math.max(start, end - hours * 3_600_000)));
-  const insert = db.query("INSERT INTO agent_work_summaries VALUES (?, ?, ?, ?, ?)");
-  for (const { project } of projects) {
-    for (const from of starts) {
-      const summary = summarizePublishedEvents(db, { from, to: end }, project);
-      insert.run(generation, project, from, end, JSON.stringify(summary));
-    }
-  }
+  writeSummaryCells(
+    db,
+    generation,
+    {
+      from: Math.max(ceilQuarterHour(from), complete.from),
+      to: Math.min(floorQuarterHour(to), complete.to),
+    },
+    force
+  );
 }
 
-/** Reads a prepared summary only for its exact generation, selection and bounds. */
+/** Publishes exact summary cells for the source transaction's changed scopes and quarters. */
+export function publishSummaries(db: Database, generation: string, from: number, to: number) {
+  publishCells(db, generation, from, to, false);
+}
+
+/** Reconstructs all summary cells from the existing per-session facts. */
+export function rebuildSummaryCells(db: Database, generation: string, from: number, to: number) {
+  publishCells(db, generation, from, to, true);
+}
+
+/** Reads cells when one additive scope matches the snapped selection. */
 export function readPreparedSummary(
   db: Database,
   read: SelectionRead,
   focus: Focus
 ): EventSummary | undefined {
-  if (focus.issue !== null || focus.session !== null) return;
   const { scope, generation } = read.receipt;
-  if (scope.kind !== "all" && scope.kind !== "project") return;
-  if (read.from >= read.to) return;
-  const row = db
-    .query<{ summary: string }, [string, string, number, number]>(`SELECT summary
-    FROM agent_work_summaries WHERE generation_id = ? AND project = ? AND from_at = ? AND to_at = ?
-      AND json_type(summary, '$.partialClaims') = 'array'`)
-    .get(generation, scope.kind === "all" ? "" : scope.project, read.from, read.to);
-  return row ? (JSON.parse(row.summary) as EventSummary) : undefined;
+  if (focus.session !== null || scope.kind === "experiments" || read.from >= read.to) return;
+  if (!hasCurrentSummaryCells(db, generation)) return;
+  let target: CellScope;
+  if (focus.issue !== null) target = ["issue", focus.issue];
+  else if (scope.kind === "all") target = ["all", ""];
+  else if (scope.kind === "project") target = ["project", scope.project];
+  else {
+    const issues = db
+      .query<{ issue_key: string }, Bindings>(
+        `WITH ${read.scoped} SELECT issue_key FROM scoped LIMIT 2`
+      )
+      .all(read.bindings);
+    const issue = issues[0];
+    if (issues.length !== 1 || !issue) return;
+    target = ["issue", issue.issue_key];
+  }
+  return readSummaryCells(db, target, read);
 }
