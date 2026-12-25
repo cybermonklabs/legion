@@ -117,12 +117,12 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   );
   const oldest = events.at(-1)?.seq;
   const cursor = log.hasNextPage && oldest !== undefined ? String(oldest) : undefined;
-  const [refused, setRefused] = useState<string | undefined>(undefined);
+  const [olderRefused, setOlderRefused] = useState(false);
   useEffect(() => {
-    if (log.isFetchNextPageError && cursor !== undefined) setRefused(cursor);
-  }, [log.isFetchNextPageError, cursor]);
+    if (log.isFetchNextPageError) setOlderRefused(true);
+  }, [log.isFetchNextPageError]);
   const loadOlder = () => {
-    setRefused(undefined);
+    setOlderRefused(false);
     void log.fetchNextPage();
   };
 
@@ -142,7 +142,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const firstRow = items.find(
     (item) => item.kind !== "day-divider" && item.kind !== "unread-divider"
   )?.id;
-  const olderFailed = refused !== undefined && refused === cursor && !log.isFetchingNextPage;
+  const olderFailed = olderRefused && log.hasNextPage && !log.isFetchingNextPage;
 
   return (
     <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8">

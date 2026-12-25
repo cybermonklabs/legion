@@ -366,6 +366,20 @@ test("a page of older events that fails keeps the events drawn and offers Retry 
     await afterFrameAndTasks();
     expect(olderReads(), "a live event asked for the refused page again without Retry").toBe(1);
 
+    act(() => {
+      queryClient.setQueryData(["events", "CORE-1"], {
+        pageParams: [null],
+        pages: [Array.from({ length: 200 }, (_, index) => message(202 - index))],
+      });
+    });
+    await waitFor(() => expect(list.querySelector('[data-event-seq="2"]')).toBeNull());
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(olderReads(), "a refreshed first page asked for older events again without Retry").toBe(
+      1
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load older activity.");
+
     older = Promise.resolve([message(0)]);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(list.querySelector('[data-event-seq="0"]')).not.toBeNull());
