@@ -1649,3 +1649,36 @@ test("the new token's one-time value stands in view once the New token dialog cl
     "the token's one-time value, once the dialog closed"
   ).toBeInViewport();
 });
+
+test("tester four: at 390 px the lines of each four-scope card and of the picture's three-scope card @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  const sets: Record<string, string[]> = { "Picture's laptop": ["person", "approve", "p0"] };
+  for (const left of WRITABLE_SCOPES.filter((scope) => scope !== "person")) {
+    const four = WRITABLE_SCOPES.filter((scope) => scope !== left);
+    sets[`Four without ${left}`] = [...four];
+  }
+  for (const [name, scopes] of Object.entries(sets)) {
+    await mintAsAlice({ name, scopes: scopes as never });
+  }
+  await page.goto("/settings");
+  await expect(page.getByRole("list", { name: "Agent tokens" })).toBeVisible();
+  const out: Record<string, unknown> = {};
+  for (const [name, scopes] of Object.entries(sets)) {
+    const card = tokenCard(page, name);
+    await expect(card).toHaveCount(1);
+    const labels = await labelsDrawn(card, name);
+    const line = await card.evaluate((root) => {
+      const row = root.children[1] as HTMLElement;
+      const left = row.getBoundingClientRect().left;
+      const parts = [...row.querySelectorAll("span, li > *")] as HTMLElement[];
+      const right = parts.reduce((most, part) => Math.max(most, part.getBoundingClientRect().right), left);
+      return { room: row.getBoundingClientRect().width, contentRight: right - left, className: row.className };
+    });
+    out[name] = { scopes, ...labels, cardLines: await drawnLinesOf(card), line };
+  }
+  writeFileSync(testInfo.outputPath("four-scope-cards.json"), JSON.stringify(out, null, 2));
+  await page
+    .getByRole("region", { name: "Agent tokens" })
+    .screenshot({ path: testInfo.outputPath("tester-four-scope-cards-390.png") });
+});
