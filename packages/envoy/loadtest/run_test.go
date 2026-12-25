@@ -407,11 +407,11 @@ func TestMinuteFailuresCountsEachRequestInTheMinuteItBegan(t *testing.T) {
 }
 
 func TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile(t *testing.T) {
-	const minimum, every, late = 200 * time.Millisecond, 20 * time.Millisecond, 2 * time.Second
+	const minimum, every = 200 * time.Millisecond, 20 * time.Millisecond
 	watch := func(t *testing.T, file string, bound time.Duration) (*spanEnd, time.Time) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), bound+10*time.Second)
-		t.Cleanup(cancel)
+		defer cancel()
 		g := newWarmupGate(time.Now(), minimum, bound, file, every)
 		go g.watch(ctx)
 		end, ok := g.wait(ctx)
@@ -430,164 +430,180 @@ func TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile(t *testing.T) {
 	}
 
 	t.Run("a file there from the start", func(t *testing.T) {
-		file := filepath.Join(t.TempDir(), "warm")
-		if err := os.WriteFile(file, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		g, end := watch(t, file, 5*time.Second)
-		ended(t, g, endedByFile, 5*time.Second)
-		if took := end.Sub(g.start); took < minimum || took > minimum+late {
-			t.Errorf("the warm-up ended %s after its start, want at its minimum %s, the first look", took, minimum)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "warm")
+			if err := os.WriteFile(file, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			g, end := watch(t, file, 5*time.Second)
+			ended(t, g, endedByFile, 5*time.Second)
+			if took := end.Sub(g.start); took != minimum {
+				t.Errorf("the warm-up ended %s after its start, want at its minimum %s, the first look", took, minimum)
+			}
+		})
 	})
 	t.Run("a file that appears after the minimum", func(t *testing.T) {
-		file := filepath.Join(t.TempDir(), "warm")
-		appeared := make(chan time.Time, 1)
-		time.AfterFunc(600*time.Millisecond, func() {
-			at := time.Now()
-			if err := os.WriteFile(file, nil, 0o644); err != nil {
-				t.Error(err)
+		synctest.Test(t, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "warm")
+			appeared := make(chan time.Time, 1)
+			time.AfterFunc(610*time.Millisecond, func() {
+				if err := os.WriteFile(file, nil, 0o644); err != nil {
+					t.Error(err)
+				}
+				appeared <- time.Now()
+			})
+			g, end := watch(t, file, 5*time.Second)
+			ended(t, g, endedByFile, 5*time.Second)
+			want := g.start.Add(620 * time.Millisecond)
+			if at := <-appeared; !at.Equal(g.start.Add(610*time.Millisecond)) || !end.Equal(want) {
+				t.Errorf("the warm-up ended at %s, the file appeared at %s; want the first look at %s after it", end, at, want)
 			}
-			appeared <- at
 		})
-		g, end := watch(t, file, 5*time.Second)
-		ended(t, g, endedByFile, 5*time.Second)
-		if at := <-appeared; end.Before(at) || end.Sub(at) > late {
-			t.Errorf("the warm-up ended at %s, the file appeared at %s; want the first look after it", end, at)
-		}
 	})
 	t.Run("a file that never appears", func(t *testing.T) {
-		g, end := watch(t, filepath.Join(t.TempDir(), "warm"), 400*time.Millisecond)
-		r := ended(t, g, warmupEndedByBound, 400*time.Millisecond)
-		if !end.Equal(g.start.Add(400*time.Millisecond)) || !r.End.Equal(end) {
-			t.Errorf("the warm-up ended at %s (recorded %s), want its bound %s", end, r.End, g.start.Add(400*time.Millisecond))
-		}
+		synctest.Test(t, func(t *testing.T) {
+			g, end := watch(t, filepath.Join(t.TempDir(), "warm"), 400*time.Millisecond)
+			r := ended(t, g, warmupEndedByBound, 400*time.Millisecond)
+			if !end.Equal(g.start.Add(400*time.Millisecond)) || !r.End.Equal(end) {
+				t.Errorf("the warm-up ended at %s (recorded %s), want its bound %s", end, r.End, g.start.Add(400*time.Millisecond))
+			}
+		})
 	})
 	t.Run("no end file", func(t *testing.T) {
-		g := newWarmupGate(time.Now(), minimum, 400*time.Millisecond, "", every)
-		end, ok := g.ended()
-		ended(t, g, warmupEndedByBound, 400*time.Millisecond)
-		if !ok || !end.Equal(g.start.Add(400*time.Millisecond)) {
-			t.Errorf("a warm-up without an end file ends at %s (%t), want its bound from the start", end, ok)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			g := newWarmupGate(time.Now(), minimum, 400*time.Millisecond, "", every)
+			end, ok := g.ended()
+			ended(t, g, warmupEndedByBound, 400*time.Millisecond)
+			if !ok || !end.Equal(g.start.Add(400*time.Millisecond)) {
+				t.Errorf("a warm-up without an end file ends at %s (%t), want its bound from the start", end, ok)
+			}
+		})
 	})
 }
 
+func spanEndTestAPI() *api {
+	return &api{base: "http://dispatch.example", token: "token", client: &http.Client{
+		Timeout: apiRequestTimeout,
+		Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+			status := http.StatusOK
+			if r.Method != http.MethodGet {
+				status = http.StatusCreated
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}),
+	}}
+}
+
 func TestTheWindowOpensWhereTheWarmUpEnded(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusCreated)
+	synctest.Test(t, func(t *testing.T) {
+		a := spanEndTestAPI()
+		mix, err := parseEventMix("comment=1")
+		if err != nil {
+			t.Fatal(err)
 		}
-		fmt.Fprint(w, `{}`)
-	}))
-	defer srv.Close()
-	mix, err := parseEventMix("comment=1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes, err := loadRouteMix("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sched, err := parseSchedule("1x:500ms,3x:500ms")
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "warm")
-	cfg := runConfig{sessions: 8, events: 30, requests: 40, warmup: 6 * time.Second, warmupMin: 300 * time.Millisecond,
-		warmupEndFile: file, endFilePoll: 50 * time.Millisecond, duration: sched.total(), schedule: sched,
-		human: 0.1, mix: mix, routes: routes, rngSeed: 1, out: t.TempDir(),
-		ep: endpoints{dispatch: srv.URL, pg: "postgres://127.0.0.1:1/none?connect_timeout=1"}}
-	lg := log.New(io.Discard, "", 0)
-	st := newStep(cfg, planFixtureSeed(8), lg, 1)
-	p := st.pops[0]
-	a := newAPI(srv.URL, "token", 64)
-	p.wr = newWriter(a, p.sf, p.loop, 1, lg)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	st.openWindow(time.Now())
-	if _, ok := st.warm.ended(); ok {
-		t.Fatal("the window opened as the step started, before the warm-up's minimum")
-	}
-	go st.warm.watch(ctx)
-	time.AfterFunc(700*time.Millisecond, func() {
-		if err := os.WriteFile(file, nil, 0o644); err != nil {
-			t.Error(err)
+		routes, err := loadRouteMix("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sched, err := parseSchedule("1x:500ms,3x:500ms")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "warm")
+		cfg := runConfig{sessions: 8, events: 30, requests: 40, warmup: 6 * time.Second, warmupMin: 300 * time.Millisecond,
+			warmupEndFile: file, endFilePoll: 50 * time.Millisecond, duration: sched.total(), schedule: sched,
+			human: 0.1, mix: mix, routes: routes, rngSeed: 1, out: t.TempDir(),
+			ep: endpoints{dispatch: a.base, pg: "postgres://127.0.0.1:1/none?connect_timeout=1"}}
+		lg := log.New(io.Discard, "", 0)
+		st := newStep(cfg, planFixtureSeed(8), lg, 1)
+		p := st.pops[0]
+		p.wr = newWriter(a, p.sf, p.loop, 1, lg)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		st.openWindow(time.Now())
+		if _, ok := st.warm.ended(); ok {
+			t.Fatal("the window opened as the step started, before the warm-up's minimum")
+		}
+		go st.warm.watch(ctx)
+		time.AfterFunc(710*time.Millisecond, func() {
+			if err := os.WriteFile(file, nil, 0o644); err != nil {
+				t.Error(err)
+			}
+		})
+		eventsDone := st.runEvents(ctx, p)
+		var requestsDone <-chan struct{}
+		p.reqs, requestsDone = st.runRequests(ctx, a, p)
+		ws, ok := st.warm.wait(ctx)
+		if !ok {
+			t.Fatal("the warm-up did not end")
+		}
+		st.setWindow(ws)
+		<-eventsDone
+		<-requestsDone
+		done := time.Now()
+
+		rec := st.warm.record()
+		if took := ws.Sub(st.start); rec.EndedBy != endedByFile || !rec.End.Equal(ws) || took != 750*time.Millisecond {
+			t.Fatalf("the warm-up ended %s after the start (%+v), want by the file, at the first look at 750ms after it appeared at 710ms", took, rec)
+		}
+		if !st.winEnd.Equal(ws.Add(cfg.duration)) || !done.Before(st.start.Add(cfg.warmup)) {
+			t.Errorf("the window runs to %s and the generators ended at %s; want the window -duration after the warm-up's end at %s, well before -warmup", st.winEnd, done, ws)
+		}
+
+		type arrival struct {
+			at int64
+			in bool
+		}
+		var want []arrival
+		var marker int64
+		openLoopPlan(cfg.rngSeed, p.eventStream, ratePlan(cfg.events, st.start, ws, sched), ws, st.winEnd, func(r *rand.Rand, at time.Time, in bool) bool {
+			marker++
+			planEvent(r, p, cfg, marker)
+			want = append(want, arrival{at.UnixNano(), in})
+			return true
+		})
+		var got []arrival
+		warm, window := 0, 0
+		for _, w := range p.writes.snapshot() {
+			got = append(got, arrival{w.Scheduled, w.InWindow})
+			if w.InWindow {
+				window++
+			} else {
+				warm++
+			}
+		}
+		slices.SortFunc(got, func(x, y arrival) int { return cmp.Compare(x.at, y.at) })
+		if warm == 0 || window == 0 || !slices.Equal(got, want) {
+			t.Errorf("the event writes are %d of the warm-up and %d of the window, %d in all; want the %d the open loop plans with the window at the warm-up's end, at their times", warm, window, len(got), len(want))
+		}
+
+		f := st.arrivals()
+		scheduled := func(rows []arrivalSecond, kind string) int {
+			n := 0
+			for _, s := range rows {
+				n += s.of(kind).scheduled
+			}
+			return n
+		}
+		if len(f.Warmup) != wholeSeconds(ws.Sub(st.start)) || len(f.Window) != wholeSeconds(cfg.duration) ||
+			scheduled(f.Warmup, paceEvents) != warm || scheduled(f.Window, paceEvents) != window {
+			t.Errorf("arrivals.json holds %d warm-up seconds with %d writes and %d window seconds with %d; want the warm-up's %s with its %d and the window's %s with its %d",
+				len(f.Warmup), scheduled(f.Warmup, paceEvents), len(f.Window), scheduled(f.Window, paceEvents), ws.Sub(st.start), warm, cfg.duration, window)
+		}
+		if in := len(p.reqs.recs.snapshot()); in == 0 || scheduled(f.Window, paceRequests) != in {
+			t.Errorf("the window holds %d request records, its pacer %d", in, scheduled(f.Window, paceRequests))
+		}
+		if st.inWindow(ws.Add(-time.Millisecond)) || !st.inWindow(ws) || st.inWindow(st.winEnd) {
+			t.Errorf("the window's rule does not hold the window to [%s, %s)", ws, st.winEnd)
+		}
+
+		ns := &natsSessions{receipts: newCollector[receipt](16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
+		live := &dashboard{sockets: &liveSockets{}, frames: newCollector[liveFrame](16)}
+		pr := &probes{smp: newSampler(cfg.ep), lp: &lockProbe{}, ls: &lockSampler{}, acc: newAcceptSampler(""), xs: &xactSampler{tr: newXactTracker(0)}}
+		if sum := st.buildSummary(ns, nil, &registrar{}, live, nil, pr, 0); sum.Warmup != rec {
+			t.Errorf("summary.json's warmup is %+v, want %+v", sum.Warmup, rec)
 		}
 	})
-	eventsDone := st.runEvents(ctx, p)
-	var requestsDone <-chan struct{}
-	p.reqs, requestsDone = st.runRequests(ctx, a, p)
-	ws, ok := st.warm.wait(ctx)
-	if !ok {
-		t.Fatal("the warm-up did not end")
-	}
-	st.setWindow(ws)
-	<-eventsDone
-	<-requestsDone
-	done := time.Now()
-
-	rec := st.warm.record()
-	if took := ws.Sub(st.start); rec.EndedBy != endedByFile || !rec.End.Equal(ws) || took < 700*time.Millisecond || took > 3*time.Second {
-		t.Fatalf("the warm-up ended %s after the start (%+v), want by the file, at the first look after it appeared at 700ms", took, rec)
-	}
-	if !st.winEnd.Equal(ws.Add(cfg.duration)) || !done.Before(st.start.Add(cfg.warmup)) {
-		t.Errorf("the window runs to %s and the generators ended at %s; want the window -duration after the warm-up's end at %s, well before -warmup", st.winEnd, done, ws)
-	}
-
-	type arrival struct {
-		at int64
-		in bool
-	}
-	var want []arrival
-	var marker int64
-	openLoopPlan(cfg.rngSeed, p.eventStream, ratePlan(cfg.events, st.start, ws, sched), ws, st.winEnd, func(r *rand.Rand, at time.Time, in bool) bool {
-		marker++
-		planEvent(r, p, cfg, marker)
-		want = append(want, arrival{at.UnixNano(), in})
-		return true
-	})
-	var got []arrival
-	warm, window := 0, 0
-	for _, w := range p.writes.snapshot() {
-		got = append(got, arrival{w.Scheduled, w.InWindow})
-		if w.InWindow {
-			window++
-		} else {
-			warm++
-		}
-	}
-	slices.SortFunc(got, func(x, y arrival) int { return cmp.Compare(x.at, y.at) })
-	if warm == 0 || window == 0 || !slices.Equal(got, want) {
-		t.Errorf("the event writes are %d of the warm-up and %d of the window, %d in all; want the %d the open loop plans with the window at the warm-up's end, at their times", warm, window, len(got), len(want))
-	}
-
-	f := st.arrivals()
-	scheduled := func(rows []arrivalSecond, kind string) int {
-		n := 0
-		for _, s := range rows {
-			n += s.of(kind).scheduled
-		}
-		return n
-	}
-	if len(f.Warmup) != wholeSeconds(ws.Sub(st.start)) || len(f.Window) != wholeSeconds(cfg.duration) ||
-		scheduled(f.Warmup, paceEvents) != warm || scheduled(f.Window, paceEvents) != window {
-		t.Errorf("arrivals.json holds %d warm-up seconds with %d writes and %d window seconds with %d; want the warm-up's %s with its %d and the window's %s with its %d",
-			len(f.Warmup), scheduled(f.Warmup, paceEvents), len(f.Window), scheduled(f.Window, paceEvents), ws.Sub(st.start), warm, cfg.duration, window)
-	}
-	if in := len(p.reqs.recs.snapshot()); in == 0 || scheduled(f.Window, paceRequests) != in {
-		t.Errorf("the window holds %d request records, its pacer %d", in, scheduled(f.Window, paceRequests))
-	}
-	if st.inWindow(ws.Add(-time.Millisecond)) || !st.inWindow(ws) || st.inWindow(st.winEnd) {
-		t.Errorf("the window's rule does not hold the window to [%s, %s)", ws, st.winEnd)
-	}
-
-	ns := &natsSessions{receipts: newCollector[receipt](16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
-	live := &dashboard{sockets: &liveSockets{}, frames: newCollector[liveFrame](16)}
-	pr := &probes{smp: newSampler(cfg.ep), lp: &lockProbe{}, ls: &lockSampler{}, acc: newAcceptSampler(""), xs: &xactSampler{tr: newXactTracker(0)}}
-	if sum := st.buildSummary(ns, nil, &registrar{}, live, nil, pr, 0); sum.Warmup != rec {
-		t.Errorf("summary.json's warmup is %+v, want %+v", sum.Warmup, rec)
-	}
 }
 
 func TestTheEndFileFlagsAreRefusedByName(t *testing.T) {
@@ -637,14 +653,16 @@ func TestTheEndFileFlagsAreRefusedByName(t *testing.T) {
 }
 
 func TestAWarmUpWithoutAnEndFileWaitsForEachTimeInIt(t *testing.T) {
-	g := newWarmupGate(time.Now(), 0, time.Second, "", endFilePoll)
-	at := time.Now().Add(200 * time.Millisecond)
-	if !g.waitBefore(context.Background(), at) || time.Now().Before(at) {
-		t.Errorf("waitBefore returned at %s, want at %s, the time it waited for", time.Now(), at)
-	}
-	if g.waitBefore(context.Background(), g.start.Add(time.Second)) {
-		t.Error("the warm-up's end is inside it")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		g := newWarmupGate(time.Now(), 0, time.Second, "", endFilePoll)
+		at := time.Now().Add(200 * time.Millisecond)
+		if !g.waitBefore(context.Background(), at) || !time.Now().Equal(at) {
+			t.Errorf("waitBefore returned at %s, want at %s, the time it waited for", time.Now(), at)
+		}
+		if g.waitBefore(context.Background(), g.start.Add(time.Second)) {
+			t.Error("the warm-up's end is inside it")
+		}
+	})
 }
 
 type windowEndRun struct {
@@ -656,13 +674,7 @@ type windowEndRun struct {
 
 func runWindowEndStep(t *testing.T, duration, appearAt time.Duration) windowEndRun {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusCreated)
-		}
-		fmt.Fprint(w, `{}`)
-	}))
-	t.Cleanup(srv.Close)
+	a := spanEndTestAPI()
 	mix, err := parseEventMix("comment=1")
 	if err != nil {
 		t.Fatal(err)
@@ -674,24 +686,22 @@ func runWindowEndStep(t *testing.T, duration, appearAt time.Duration) windowEndR
 	file := filepath.Join(t.TempDir(), "window-end")
 	cfg := runConfig{sessions: 8, events: 30, requests: 40, warmup: 200 * time.Millisecond, duration: duration,
 		windowEndFile: file, endFilePoll: 50 * time.Millisecond, human: 0.1, mix: mix, routes: routes, rngSeed: 1, out: t.TempDir(),
-		ep: endpoints{dispatch: srv.URL, pg: "postgres://127.0.0.1:1/none?connect_timeout=1"}}
+		ep: endpoints{dispatch: a.base, pg: "postgres://127.0.0.1:1/none?connect_timeout=1"}}
 	lg := log.New(io.Discard, "", 0)
 	st := newStep(cfg, planFixtureSeed(8), lg, 1)
 	p := st.pops[0]
-	a := newAPI(srv.URL, "token", 64)
 	p.wr = newWriter(a, p.sf, p.loop, 1, lg)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	defer cancel()
 	st.openWindow(time.Now())
 	go st.windowEnd.watch(ctx)
 	appeared := make(chan time.Time, 1)
 	if appearAt >= 0 {
 		time.AfterFunc(time.Until(st.winStart.Add(appearAt)), func() {
-			at := time.Now()
 			if err := os.WriteFile(file, nil, 0o644); err != nil {
 				t.Error(err)
 			}
-			appeared <- at
+			appeared <- time.Now()
 		})
 	}
 	eventsDone := st.runEvents(ctx, p)
@@ -715,57 +725,62 @@ func runWindowEndStep(t *testing.T, duration, appearAt time.Duration) windowEndR
 }
 
 func TestTheWindowEndsAtTheLookThatFindsItsEndFile(t *testing.T) {
-	run := runWindowEndStep(t, 6*time.Second, 700*time.Millisecond)
-	st := run.st
-	end, by := st.windowEnd.endedAs()
-	if by != endedByFile || end.Before(run.appeared) || end.Sub(run.appeared) > 500*time.Millisecond {
-		t.Fatalf("the window ended at %s by %q, the file appeared at %s; want it ended by the file at the first look after it", end, by, run.appeared)
-	}
-	if !run.done.Before(st.winStart.Add(3 * time.Second)) {
-		t.Errorf("the generators ended %s after the window opened, want at its end, %s after", run.done.Sub(st.winStart), end.Sub(st.winStart))
-	}
-	if !st.winEnd.Equal(end) || !run.meta.WindowEnd.Equal(end) || run.sum.Window != (windowRecord{EndedBy: endedByFile, End: end}) {
-		t.Errorf("the window's end is %s, meta.json's %s and summary.json's %+v; want each the file's end %s", st.winEnd, run.meta.WindowEnd, run.sum.Window, end)
-	}
-	window := 0
-	for _, w := range st.pops[0].writes.snapshot() {
-		at := time.Unix(0, w.Scheduled)
-		if !at.Before(end) || w.InWindow != !at.Before(st.winStart) {
-			t.Errorf("a write scheduled %s after the window opened is in the window: %t; the window is [0, %s)", at.Sub(st.winStart), w.InWindow, end.Sub(st.winStart))
+	synctest.Test(t, func(t *testing.T) {
+		run := runWindowEndStep(t, 6*time.Second, 710*time.Millisecond)
+		st := run.st
+		end, by := st.windowEnd.endedAs()
+		want := st.winStart.Add(750 * time.Millisecond)
+		if by != endedByFile || !run.appeared.Equal(st.winStart.Add(710*time.Millisecond)) || !end.Equal(want) {
+			t.Fatalf("the window ended at %s by %q, the file appeared at %s; want it ended by the file at the first look at %s after it", end, by, run.appeared, want)
 		}
-		if w.InWindow {
-			window++
+		if !run.done.Before(st.winStart.Add(3 * time.Second)) {
+			t.Errorf("the generators ended %s after the window opened, want at its end, %s after", run.done.Sub(st.winStart), end.Sub(st.winStart))
 		}
-	}
-	f := st.arrivals()
-	scheduled := 0
-	for _, s := range f.Window {
-		scheduled += s.of(paceRequests).scheduled
-	}
-	length := end.Sub(st.winStart)
-	if window == 0 || len(f.Window) != wholeSeconds(length) || scheduled != len(st.pops[0].reqs.recs.snapshot()) {
-		t.Errorf("the window holds %d writes, arrivals.json %d window seconds with %d requests against %d records; want the %s window's",
-			window, len(f.Window), scheduled, len(st.pops[0].reqs.recs.snapshot()), length)
-	}
-	if got, want := run.sum.Requests.SentPerS, float64(run.sum.Requests.Sent)/length.Seconds(); run.sum.Requests.Sent == 0 || got != want || len(run.sum.Minutes) != 1 {
-		t.Errorf("summary.json sends %g requests a second over %d minutes, want %g, its %d over the %s window, in its one minute", got, len(run.sum.Minutes), want, run.sum.Requests.Sent, length)
-	}
-	if !st.inWindow(end.Add(-time.Millisecond)) || st.inWindow(end) {
-		t.Errorf("the window's rule does not end the window at %s", end)
-	}
+		if !st.winEnd.Equal(end) || !run.meta.WindowEnd.Equal(end) || run.sum.Window != (windowRecord{EndedBy: endedByFile, End: end}) {
+			t.Errorf("the window's end is %s, meta.json's %s and summary.json's %+v; want each the file's end %s", st.winEnd, run.meta.WindowEnd, run.sum.Window, end)
+		}
+		window := 0
+		for _, w := range st.pops[0].writes.snapshot() {
+			at := time.Unix(0, w.Scheduled)
+			if !at.Before(end) || w.InWindow != !at.Before(st.winStart) {
+				t.Errorf("a write scheduled %s after the window opened is in the window: %t; the window is [0, %s)", at.Sub(st.winStart), w.InWindow, end.Sub(st.winStart))
+			}
+			if w.InWindow {
+				window++
+			}
+		}
+		f := st.arrivals()
+		scheduled := 0
+		for _, s := range f.Window {
+			scheduled += s.of(paceRequests).scheduled
+		}
+		length := end.Sub(st.winStart)
+		if window == 0 || len(f.Window) != wholeSeconds(length) || scheduled != len(st.pops[0].reqs.recs.snapshot()) {
+			t.Errorf("the window holds %d writes, arrivals.json %d window seconds with %d requests against %d records; want the %s window's",
+				window, len(f.Window), scheduled, len(st.pops[0].reqs.recs.snapshot()), length)
+		}
+		if got, want := run.sum.Requests.SentPerS, float64(run.sum.Requests.Sent)/length.Seconds(); run.sum.Requests.Sent == 0 || got != want || len(run.sum.Minutes) != 1 {
+			t.Errorf("summary.json sends %g requests a second over %d minutes, want %g, its %d over the %s window, in its one minute", got, len(run.sum.Minutes), want, run.sum.Requests.Sent, length)
+		}
+		if !st.inWindow(end.Add(-time.Millisecond)) || st.inWindow(end) {
+			t.Errorf("the window's rule does not end the window at %s", end)
+		}
+	})
 }
 
 func TestTheWindowRunsItsDurationWithoutItsEndFile(t *testing.T) {
-	run := runWindowEndStep(t, time.Second, -1)
-	st := run.st
-	end, by := st.windowEnd.endedAs()
-	want := st.winStart.Add(time.Second)
-	if by != windowEndedByDuration || !end.Equal(want) || !run.meta.WindowEnd.Equal(want) || run.sum.Window != (windowRecord{EndedBy: windowEndedByDuration, End: want}) {
-		t.Errorf("the window ended at %s by %q, meta.json's at %s and summary.json's %+v; want each at -duration, %s", end, by, run.meta.WindowEnd, run.sum.Window, want)
-	}
-	if f := st.arrivals(); len(f.Window) != 1 {
-		t.Errorf("arrivals.json holds %d window seconds, want the 1 of -duration", len(f.Window))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		run := runWindowEndStep(t, time.Second, -1)
+		st := run.st
+		end, by := st.windowEnd.endedAs()
+		want := st.winStart.Add(time.Second)
+		if by != windowEndedByDuration || !end.Equal(want) || !run.meta.WindowEnd.Equal(want) || run.sum.Window != (windowRecord{EndedBy: windowEndedByDuration, End: want}) {
+			t.Errorf("the window ended at %s by %q, meta.json's at %s and summary.json's %+v; want each at -duration, %s", end, by, run.meta.WindowEnd, run.sum.Window, want)
+		}
+		if f := st.arrivals(); len(f.Window) != 1 {
+			t.Errorf("arrivals.json holds %d window seconds, want the 1 of -duration", len(f.Window))
+		}
+	})
 }
 
 func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
