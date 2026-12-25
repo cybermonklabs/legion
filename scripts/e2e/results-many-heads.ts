@@ -1813,6 +1813,29 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (problem) =>
       problem.startsWith(`$.items[0].repo: ${JSON.stringify(otherRepository)}, want absent`)
   );
+  const countedRead = loadCell("c2-full")?.reads[0];
+  let extraFetch: JsonValue | undefined;
+  let extraFetchKey = "";
+  if (countedRead !== undefined) {
+    const routes = structuredClone(routesOf(cellDirOf("c2-full"), countedRead));
+    const [route, keys] =
+      Object.entries(routes).find(([, each]) => Object.keys(objectOf(each)).length > 0) ?? [];
+    const [key] = Object.keys(objectOf(keys));
+    if (route !== undefined && key !== undefined) {
+      const counts = objectOf(objectOf(keys)[key]);
+      counts.fetches = (numberOf(counts.fetches) ?? 0) + 1;
+      counts.requests = (numberOf(counts.requests) ?? 0) + 1;
+      extraFetch = routes;
+      extraFetchKey = `${route} ${key}: `;
+    }
+  }
+  plant(
+    "c2-full's GitHub counts with one key fetched once more inside its read",
+    extraFetch,
+    (value) => oncePerKeyProblems(value),
+    (problem) =>
+      extraFetchKey !== "" && problem.startsWith(extraFetchKey) && problem.includes(" fetches (")
+  );
   const kept = loadCell("c7-base")?.credentials ?? [];
   const base: readonly CredentialRow[] = kept.some(
     (row) => row.credential === "an unknown bearer" && row.status === 401
