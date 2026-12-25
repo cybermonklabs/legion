@@ -176,7 +176,7 @@ test("a host import cannot certify silence in another file", async () => {
         state: "recent",
         call: { tool: "bash", repeats: 2 },
       });
-      expect(roster.counts).toEqual({ total: 3, quiet: 1, unknown: 1 });
+      expect(roster.counts).toEqual({ total: 3, quiet: 1, unknown: 1, noTranscript: 0 });
     }
   );
 });
@@ -190,7 +190,7 @@ test("roster pages keep the generation, do not carry trees and never substitute 
     const first = await fetch(`/api/fleet?${bounds}`);
     expect(first.status).toBe(200);
     const page = fleetSchema.parse(await first.json());
-    expect(page.counts.total).toBe(63);
+    expect(page.counts).toMatchObject({ total: 63, noTranscript: 63 });
     expect(page.sessions.rows).toHaveLength(50);
     expect(page.sessions.next).not.toBeNull();
     const second = fleetSchema.parse(
