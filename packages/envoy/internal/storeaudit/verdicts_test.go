@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,10 +27,11 @@ const relayLineAsWritten = `{"time":"2026-12-24T09:19:24.402874029Z","level":"WA
 // without a hub: a server-observed request needs a confirmed record of its own connection and
 // subject, and its failure names the record files' candidates of both; a trace line the rig cannot
 // read or tie to a connection fails, a serving start that exits before the target stops it fails, a
-// missing-store hold needs two persisted retries, or two redeliveries of the relay's, after the
-// naming line, a kick waits until every candidate has ended and fails naming one that never does,
-// a driven session's consumer is no bind of the process, and an aliased call keeps its site. Each
-// row fails where its judgment is removed.
+// line a start writes once the rig signalled it to stop names no store, a missing-store hold needs
+// two persisted retries, or two redeliveries of the relay's, after the naming line, a kick waits
+// until every candidate has ended and fails naming one that never does, a driven session's consumer
+// is no bind of the process, and an aliased call keeps its site. Each row fails where its judgment
+// is removed.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	t.Run("confirmed exact socket requests", func(t *testing.T) {
 		candidate := siteRecord{ID: 1, Event: "candidate", Package: "github.com/nats-io/nats.go", Type: "JetStream", Method: "Subscribe", Subject: "$JS.API.STREAM.NAMES", Verb: "NAMES", LocalAddr: "127.0.0.1:40001", RemoteAddr: "127.0.0.1:4222"}
@@ -157,6 +160,24 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 					t.Fatalf("judgment = %v, want %d failures", got, row.want)
 				}
 			})
+		}
+	})
+	t.Run("a line a start writes as it stops names no store", func(t *testing.T) {
+		const served = `{"level":"INFO","msg":"listener opened KV_envoy_sessions"}`
+		const stopping = `{"level":"WARN","msg":"session reaper could not settle the session bucket's maximum age","error":"KV_envoy_sessions STREAM.INFO: no send answered when the wait ended: context canceled"}`
+		cmd := exec.Command("/bin/sh", "-c", `trap 'kill $!; echo "$STOPPING"; exit 0' TERM; echo "$SERVED"; sleep 600 >/dev/null 2>&1 & wait`)
+		cmd.Env = append(os.Environ(), "SERVED="+served, "STOPPING="+stopping)
+		s := &started{Process: cmdtest.Start(t, "a start that writes as it stops", cmd), began: time.Now()}
+		s.WaitForOutput(t, served)
+		if s.stop(t) {
+			t.Fatal("the start exited before the rig stopped it")
+		}
+		stores := []string{"KV_envoy_sessions"}
+		if all := namingLines(s.Output.String(), stores); !slices.Equal(all, []string{served, stopping}) {
+			t.Fatalf("the start's lines that name a store are %q, want the one it ran with and the one it stopped with", all)
+		}
+		if named := namingLines(s.beforeStop(), stores); !slices.Equal(named, []string{served}) {
+			t.Fatalf("the start's lines before its stop that name a store are %q, want only %q", named, served)
 		}
 	})
 	t.Run("persisted retry evidence", func(t *testing.T) {

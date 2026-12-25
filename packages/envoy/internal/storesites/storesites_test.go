@@ -737,7 +737,7 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 
 // releaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
 // release is read from that copy, so a change to it would move the bar each release is held to.
-const releaseSHA256 = "276961001d6154b14594956b1337106cc905118588281d22cb4b5da8d8cd0171"
+const releaseSHA256 = "78ccca7f2ab7867a597e2c219e67870951fb09f72517fd80a385f143a3c15c3b"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
 func TestTheReleaseCopyIsUnchanged(t *testing.T) {

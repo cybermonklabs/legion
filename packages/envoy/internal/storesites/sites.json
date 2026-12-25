@@ -60,6 +60,10 @@
           "reason": "the rig's connection: the host of the socket the rig holds"
         },
         {
+          "setting": "DISPATCH_PERIOD_CAP",
+          "reason": "the rig's timing setting, which the rig sets: each periodic loop longer than it runs at its value, so a run's windows hold a pass of each; it changes when a loop runs, never which store it touches"
+        },
+        {
           "setting": "DISPATCH_PORT",
           "reason": "the rig's connection: the port of the socket the rig holds"
         },
@@ -139,6 +143,10 @@
         {
           "setting": "ENVOY_LISTEN_FD",
           "reason": "the rig's connection: the socket the rig holds and hands the listener"
+        },
+        {
+          "setting": "ENVOY_PERIOD_CAP",
+          "reason": "the rig's timing setting, which the rig sets: each periodic loop longer than it runs at its value, so a run's windows hold a pass of each; it changes when a loop runs, never which store it touches"
         },
         {
           "setting": "ENVOY_STOREAUDIT_SITES",
@@ -264,6 +272,10 @@
           "reason": "the rig's connection: the socket the rig holds and hands the listener"
         },
         {
+          "setting": "ENVOY_PERIOD_CAP",
+          "reason": "the rig's timing setting, which the rig sets: each periodic loop longer than it runs at its value, so a run's windows hold a pass of each; it changes when a loop runs, never which store it touches"
+        },
+        {
           "setting": "ENVOY_STOREAUDIT_SITES",
           "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
         },
@@ -334,6 +346,10 @@
         {
           "setting": "ENVOY_LISTEN_FD",
           "reason": "the rig's connection: the socket the rig holds and hands the listener"
+        },
+        {
+          "setting": "ENVOY_PERIOD_CAP",
+          "reason": "the rig's timing setting, which the rig sets: each periodic loop longer than it runs at its value, so a run's windows hold a pass of each; it changes when a loop runs, never which store it touches"
         },
         {
           "setting": "ENVOY_STOREAUDIT_SITES",

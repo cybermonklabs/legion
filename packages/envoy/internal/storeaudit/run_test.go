@@ -63,15 +63,16 @@ type run struct {
 	sample func(t *testing.T)
 	// starts is how many times the run starts the process, 0 for a start and its one restart.
 	starts int
-	// withoutAdded leaves the register's added settings out of the launch, but for the rig's
-	// connection settings (connectionSetting).
+	// withoutAdded leaves the register's added settings out of the launch, but for those a run
+	// without them keeps (keptSetting).
 	withoutAdded bool
 	// unread reads no readiness probe after the serving point: a run on a hub that lacks a store the
 	// process needs judges none.
 	unread bool
-	// hold, where set, is how long a served start runs after its serving point, in place of the
-	// window after its events.
-	hold time.Duration
+	// floor, where set, is how long the run's starts last at least together, each from its serving
+	// point, or from its start where it serves none, to its end: the last start runs on until they
+	// have.
+	floor time.Duration
 	// until, where set, ends each start's wait for the serving point and its window once it answers
 	// true of the process's output; the start then runs on for untilHold and ends.
 	until     func(out string) bool
@@ -186,14 +187,23 @@ type result struct {
 
 // startReport is one start of a run's process.
 type startReport struct {
+	// Began and Ended are when the start began and when the rig ended it (started.ended), so the
+	// report shows how long each start ran.
+	Began       string `json:"began"`
+	Ended       string `json:"ended"`
 	ServedAfter string `json:"served_after,omitempty"`
 	// NamedAfter is how long after the start the run's until answered true, where it has one.
-	NamedAfter    string          `json:"named_after,omitempty"`
-	ReadinessRead bool            `json:"readiness_read"`
-	NamingHold    string          `json:"naming_hold,omitempty"`
-	Retries       []retryProgress `json:"retries_after_naming,omitempty"`
-	Exited        bool            `json:"exited_before_stop"`
-	ExitCode      int             `json:"exit_code"`
+	NamedAfter    string `json:"named_after,omitempty"`
+	ReadinessRead bool   `json:"readiness_read"`
+	// ReadinessReads is how many readiness reads the start made, and FirstRead and LastRead when
+	// the first and the last began, so a reader sees the span the reads cover.
+	ReadinessReads int             `json:"readiness_reads"`
+	FirstRead      string          `json:"first_readiness_read,omitempty"`
+	LastRead       string          `json:"last_readiness_read,omitempty"`
+	NamingHold     string          `json:"naming_hold,omitempty"`
+	Retries        []retryProgress `json:"retries_after_naming,omitempty"`
+	Exited         bool            `json:"exited_before_stop"`
+	ExitCode       int             `json:"exit_code"`
 }
 
 // storeVerb is one store request: its store ("" for the names and the list) and its verb.
@@ -273,6 +283,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		starts = 2
 	}
 	var startedAt []time.Time
+	var lasted time.Duration
 	for i := range starts {
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
 		recordPath := filepath.Join(dir, fmt.Sprintf("sites-%d.jsonl", i+1))
@@ -283,7 +294,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			retries.beginStart(t)
 		}
 		s := l.start(t, name)
-		report := startReport{}
+		report := startReport{Began: s.began.UTC().Format(time.RFC3339Nano)}
 		var until func() bool
 		if r.until != nil {
 			until = func() bool { return r.until(s.Output.String()) }
@@ -295,10 +306,14 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 				report.ServedAfter = after.Round(time.Millisecond).String()
 			}
 		}
+		from := s.began
+		if !served.IsZero() {
+			from = served
+		}
 		stop := make(chan struct{})
-		var failures <-chan []string
+		var reads <-chan readinessReads
 		if !served.IsZero() && !r.unread {
-			failures = l.readiness(t, s, stop)
+			reads = l.readiness(t, s, stop)
 			report.ReadinessRead = r.process.Readiness != nil
 		}
 		var recreating *recreation
@@ -314,13 +329,13 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			}
 		} else {
 			end := time.Now().Add(r.window(list))
-			if !served.IsZero() && r.hold > 0 {
-				end = served.Add(r.hold)
-			}
 			if served.IsZero() {
 				// A start that served no point within r.serving has run since it began: it runs on
 				// to one window from its start, and no further.
 				end = s.began.Add(r.window(list))
+			}
+			if floored := from.Add(r.floor - lasted); i == starts-1 && r.floor > 0 && floored.After(end) {
+				end = floored
 			}
 			wait := time.NewTimer(time.Until(end))
 			samples := time.NewTicker(sampleEvery)
@@ -351,7 +366,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 					}
 					break window
 				case <-exited:
-					if failures == nil && retries == nil {
+					if reads == nil && retries == nil {
 						break window
 					}
 					exited = nil
@@ -419,10 +434,17 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			r.during(t, i, s)
 		}
 		close(stop)
-		if failures != nil {
-			res.Readiness = append(res.Readiness, <-failures...)
+		if reads != nil {
+			read := <-reads
+			res.Readiness = append(res.Readiness, read.failed...)
+			report.ReadinessReads = read.count
+			if read.count > 0 {
+				report.FirstRead, report.LastRead = read.first.UTC().Format(time.RFC3339Nano), read.last.UTC().Format(time.RFC3339Nano)
+			}
 		}
 		report.Exited = s.stop(t)
+		report.Ended = s.ended.UTC().Format(time.RFC3339Nano)
+		lasted += s.ended.Sub(from)
 		if state := s.Cmd.ProcessState; state != nil {
 			report.ExitCode = state.ExitCode()
 		}
@@ -435,8 +457,9 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		}
 		res.Starts = append(res.Starts, report)
 		startedAt = append(startedAt, s.began)
-		res.Waited = append(res.Waited, namingLines(s.Output.String(), stores)...)
-		res.waitedEach = append(res.waitedEach, namingLines(s.Output.String(), stores))
+		named := namingLines(s.beforeStop(), stores)
+		res.Waited = append(res.Waited, named...)
+		res.waitedEach = append(res.waitedEach, named)
 		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
 	}
 	c.StopCallout(t)

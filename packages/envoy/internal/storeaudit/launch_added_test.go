@@ -4,27 +4,24 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/storesites"
 )
 
-// productionInterval is how long the run without the added settings holds after its serving
-// point. Under the rig's timing setting each periodic loop of the process runs at least every
-// periodCap, those whose production period is 5 minutes among them (Dispatch's CI reconcile,
-// cireconcile.Interval; the listeners' session consumer sweep and role claim reap), so periodCap
-// brings a pass of each and passMargin lets the last one answer. The added settings bring some of
-// that work sooner still; a run without them keeps the timing setting.
-const productionInterval = periodCap + passMargin
-
-// addedSettingsHideNoStore: the process with the variable, run with its added settings and run
-// without them but the rig's connection settings, requests in the second run no store the first
-// does not, and writes no store in either, in the untagged pass.
-func addedSettingsHideNoStore(t *testing.T, name string) {
-	with, without := addedPair(t, name, untagged)
-	if without == nil {
+// addedSettingsHideNoStore runs p without its added settings, but those a run without them keeps,
+// on a first hub of its own beside with, p's untagged run with them on the first hub under the
+// release's grant, and judges it as every run and on its writes, and against with: it requests no
+// store with does not, so no added setting hides one, and it drives each periodic task and event
+// with drove. A process that drops no setting (droppedSettings) has no run without them: with is
+// that run, as its report line says.
+func (c *cluster) addedSettingsHideNoStore(t *testing.T, list storesites.List, p storesites.Process, with *result) {
+	t.Helper()
+	if len(droppedSettings(p)) == 0 {
 		return
 	}
+	without := c.withoutAddedRun(t, list, p, untagged)
 	requested := func(res *result) map[string]bool {
 		stores := map[string]bool{}
 		for request := range res.requested {
@@ -35,87 +32,63 @@ func addedSettingsHideNoStore(t *testing.T, name string) {
 	first := requested(with)
 	for _, store := range slices.Sorted(maps.Keys(requested(without))) {
 		if !first[store] {
-			t.Errorf("%s without its added settings requested %s, which the run with them did not: an added setting hides that store", name, store)
+			t.Errorf("%s without its added settings requested %s, which the run with them did not: an added setting hides that store", p.Name, store)
+		}
+	}
+	events := func(res *result) map[string]bool {
+		names := map[string]bool{}
+		for _, event := range res.Events {
+			name, _, _ := strings.Cut(event, ":")
+			names[name] = true
+		}
+		return names
+	}
+	drove := events(without)
+	for _, event := range slices.Sorted(maps.Keys(events(with))) {
+		if !drove[event] {
+			t.Errorf("%s without its added settings drove no %s event, which the run with them drove", p.Name, event)
+		}
+	}
+	for _, task := range with.Tasks {
+		if !slices.Contains(without.Tasks, task) {
+			t.Errorf("%s without its added settings drove no periodic task %s, which the run with them drove", p.Name, task)
 		}
 	}
 }
 
-// addedSettingsRecord runs one of the pair's storeaudit passes, without its added settings or with
-// them, on an account of its own: each records each request's site and is judged on its writes and
-// its records alone, so the two need no test in common.
-func addedSettingsRecord(t *testing.T, name string, withoutAdded bool) {
-	list := register(t)
-	addedRun(t, list, processNamed(t, list, name), storeaudit, withoutAdded)
+// addedSettingsRecordWithoutThem runs the storeaudit pass of the process's run without its added
+// settings on the first hub (withoutAddedRun), a test of its own: it records each request's site and
+// is judged on its writes and its records alone.
+func addedSettingsRecordWithoutThem(t *testing.T, name string) {
+	list, p, c := soleRun(t, name)
+	c.withoutAddedRun(t, list, p, storeaudit)
 }
 
 // droppedSettings are the added settings of p that a run without its added settings leaves out:
-// each that is no setting of the rig's connection.
+// each that such a run does not keep (keptSetting).
 func droppedSettings(p storesites.Process) []string {
 	var dropped []string
 	for _, a := range p.Added {
-		if !connectionSetting(a.Setting) {
+		if !keptSetting(a.Setting) {
 			dropped = append(dropped, a.Setting)
 		}
 	}
 	return dropped
 }
 
-// addedPair runs the process twice in build b, one run after the other, as two subtests each on an
-// account of its own (addedRun): one with its added settings, the other without them. A process
-// that drops no setting (droppedSettings) has no second run: its run without them is its first, as
-// that run's report line says, and without is nil. It answers the results once both have ended.
-func addedPair(t *testing.T, name string, b build) (with, without *result) {
+// withoutAddedRun runs p in build b under its production settings with none of its added settings
+// but those a run without them keeps, on a first hub of its own, under the release's grant alone,
+// started and restarted, and judges it as every run and on its writes. It drives the events and
+// runs through the periods of the run with its added settings, with no floor: the first hub lacks
+// no store, so the process waits for none.
+func (c *cluster) withoutAddedRun(t *testing.T, list storesites.List, p storesites.Process, b build) *result {
 	t.Helper()
-	list := register(t)
-	p := processNamed(t, list, name)
-	pair := []bool{false, true}
-	if len(droppedSettings(p)) == 0 {
-		pair = pair[:1]
-	}
-	results := make([]*result, len(pair))
-	for i, withoutAdded := range pair {
-		t.Run(addedLabel(withoutAdded), func(t *testing.T) {
-			results[i] = addedRun(t, list, p, b, withoutAdded)
-		})
-	}
-	if slices.Contains(results, nil) {
-		t.FailNow()
-	}
-	if len(results) == 1 {
-		return results[0], nil
-	}
-	return results[0], results[1]
-}
-
-func addedLabel(withoutAdded bool) string {
-	if withoutAdded {
-		return "without its added settings"
-	}
-	return "with its added settings"
-}
-
-// addedRun runs p once in build b on an account of its own that the applied hub's makers fill, under
-// the release's grant alone: with its added settings, or under its production settings with only
-// the rig's connection settings added, held one production interval after its serving point. It
-// fails t on what fails every run and on a write, and answers the result.
-func addedRun(t *testing.T, list storesites.List, p storesites.Process, b build, withoutAdded bool) *result {
-	t.Helper()
-	dropped := droppedSettings(p)
-	c := clusterOfShard(t)
 	acc := c.account(t)
-	fill := c.fillApplied(t, list, acc)
-	r := productionRun(p, appliedHub+" "+addedLabel(withoutAdded), b, true)
-	r.starts = 1
-	r.grant = grantRelease + ", alone: a run with or without its added settings takes no reduced-grant run"
-	r.notes = []string{"one start, with no restart: a run with or without its added settings is started once"}
-	if len(dropped) == 0 {
-		r.notes = append(r.notes, "its run without its added settings is this run: each setting it adds is of the rig's connection")
-	}
-	if withoutAdded {
-		r.withoutAdded = true
-		r.hold = productionInterval
-		r.notes = append(r.notes, fmt.Sprintf("held %s after its serving point, one production interval; it leaves out %v", productionInterval, dropped))
-	}
+	fill := c.fillFirst(t, list, acc)
+	r := productionRun(p, firstHub+" without its added settings", b, true)
+	r.withoutAdded = true
+	r.grant = grantRelease + ", alone: the run without the added settings takes no reduced-grant run"
+	r.notes = []string{fmt.Sprintf("without its added settings %v; it keeps the rig's connection and timing settings", droppedSettings(p))}
 	res := c.execute(t, list, acc, r, fill)
 	judgeRun(t, res)
 	judgeNoWrites(t, res)

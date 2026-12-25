@@ -136,7 +136,8 @@ type launch struct {
 	env      map[string]string
 	fd       string
 	apiToken string
-	// timing is the rig's timing setting in env (timingSettings), which the register does not name.
+	// timing is the rig's timing setting in env (timingSettings), as the register adds it; nil for
+	// a process the register adds none for.
 	timing map[string]string
 }
 
@@ -163,6 +164,10 @@ func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b bu
 	if b == storeaudit {
 		sites = conn.sitesFile
 	}
+	timing, ok := timingSettings[p.Command[0]]
+	if !ok {
+		t.Fatalf("the rig has no timing setting of %s", p.Command[0])
+	}
 	rig := map[string]string{
 		"NATS_URLS":                         conn.natsURLs,
 		"NATS_SERVICE_TOKEN_FILE":           conn.tokenFile,
@@ -174,6 +179,7 @@ func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b bu
 		"DISPATCH_IDENTITY":                 "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":  "1",
 		"DISPATCH_TEST_REDELIVERY_INTERVAL": conn.redelivery,
+		timing:                              periodCap.String(),
 	}
 	switch p.Command[0] {
 	case "envoy-listener":
@@ -196,15 +202,11 @@ func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b bu
 		t.Fatal(err)
 	}
 	l.env = env
-	setting, ok := timingSettings[p.Command[0]]
-	if !ok {
-		t.Fatalf("the rig has no timing setting of %s", p.Command[0])
+	if value, ok := env[timing]; ok {
+		l.timing = map[string]string{timing: value}
+	} else if p.ServingPoint != "" {
+		t.Fatalf("the register adds no %s for %s, so its periodic loops would keep production's periods, longer than a run's windows", timing, p.Name)
 	}
-	if _, named := p.Settings[setting]; named || slices.ContainsFunc(p.Added, func(a storesites.Added) bool { return a.Setting == setting }) {
-		t.Fatalf("the register names %s, the rig's timing setting, for %s", setting, p.Name)
-	}
-	l.timing = map[string]string{setting: periodCap.String()}
-	l.env[setting] = periodCap.String()
 	return l
 }
 
@@ -214,19 +216,31 @@ func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b bu
 const periodCap = 3 * time.Second
 
 // timingSettings are the settings by which each program takes periodCap. Each changes when a loop
-// runs, never which store it touches, so the register names it for no process, a run under it is
-// still a run under production's settings, and a run without the added settings keeps it.
+// runs, never which store it touches, so a run under it is still a run under production's
+// settings: the register adds it, with no value, for each process whose program reads it, the rig
+// sets it to periodCap, and a run without the added settings keeps it (keptSetting).
 var timingSettings = map[string]string{
 	"envoy-listener": "ENVOY_PERIOD_CAP",
 	"envoy-dispatch": "DISPATCH_PERIOD_CAP",
 }
 
+// timingSetting is whether key is a program's timing setting (timingSettings).
+func timingSetting(key string) bool {
+	for _, setting := range timingSettings {
+		if setting == key {
+			return true
+		}
+	}
+	return false
+}
+
 // environment is p's environment under run, from the register alone: each setting of run, a
-// value of storesites.Set made by set; each setting a requirement of a value of run needs; and,
-// with added, each added setting, its value the register's or the rig's (rig), left out where the
-// rig has none for this launch. fd, the setting the rig's held socket is passed in, is set as the
-// socket is passed. It refuses a setting none of the three names, and an added setting that is a
-// setting of p.
+// value of storesites.Set made by set; each setting a requirement of a value of run needs; and
+// each added setting, its value the register's or the rig's (rig), left out where the rig has none
+// for this launch: without added, only those a run without the added settings keeps
+// (keptSetting). fd, the setting the rig's held socket is passed in, is set as the socket is
+// passed. It refuses a setting none of the three names, an added setting that is a setting of p,
+// and a timing setting the register gives a value, which the rig sets.
 func environment(p storesites.Process, run storesites.Settings, set func(string) string, rig map[string]string, added bool, fd string) (map[string]string, error) {
 	env := map[string]string{}
 	allowed := map[string]bool{}
@@ -260,11 +274,14 @@ func environment(p storesites.Process, run storesites.Settings, set func(string)
 		if _, setting := p.Settings[a.Setting]; setting {
 			return nil, fmt.Errorf("the register's %s adds %s, a setting of the process itself", p.Name, a.Setting)
 		}
-		if !connectionSetting(a.Setting) && !soonerSetting(a.Setting) {
-			return nil, fmt.Errorf("the register's %s adds %s, which is neither a setting of the rig's connection nor one that only brings periodic work sooner", p.Name, a.Setting)
+		if !keptSetting(a.Setting) && !soonerSetting(a.Setting) {
+			return nil, fmt.Errorf("the register's %s adds %s, which is neither a setting of the rig's connection, nor the rig's timing setting, nor one that only brings periodic work sooner", p.Name, a.Setting)
+		}
+		if timingSetting(a.Setting) && a.Value != "" {
+			return nil, fmt.Errorf("the register's %s adds %s with the value %q, where the rig sets its timing setting to %s", p.Name, a.Setting, a.Value, periodCap)
 		}
 		allowed[a.Setting] = true
-		if !added && !connectionSetting(a.Setting) {
+		if !added && !keptSetting(a.Setting) {
 			continue
 		}
 		v := a.Value
@@ -286,10 +303,16 @@ func environment(p storesites.Process, run storesites.Settings, set func(string)
 	return env, nil
 }
 
-// connectionSetting is a setting of the rig's connection, which a run without the added settings
-// keeps: the servers, the token, the ports and sockets, the database, the stand-in GitHub, the
-// rig's sign-in to Dispatch's API and the listeners', in place of production's, and the storeaudit
-// build's record file, which the untagged build has none of.
+// keptSetting is an added setting that a run without the added settings keeps: a setting of the
+// rig's connection, or the rig's timing setting.
+func keptSetting(key string) bool {
+	return connectionSetting(key) || timingSetting(key)
+}
+
+// connectionSetting is a setting of the rig's connection: the servers, the token, the ports and
+// sockets, the database, the stand-in GitHub, the rig's sign-in to Dispatch's API and the
+// listeners', in place of production's, and the storeaudit build's record file, which the untagged
+// build has none of.
 func connectionSetting(key string) bool {
 	switch key {
 	case "NATS_URLS", "NATS_SERVICE_TOKEN_FILE", "PORT", "ENVOY_LISTEN_FD", "ENVOY_API_TOKEN", "ENVOY_STOREAUDIT_SITES",
@@ -302,7 +325,7 @@ func connectionSetting(key string) bool {
 
 // soonerSetting is an added setting that only brings periodic work sooner: Dispatch's test hooks,
 // which a run without the added settings leaves out. The rig's timing setting (timingSettings) also
-// brings periodic work sooner, but it is no added setting, and every run keeps it.
+// brings periodic work sooner, and every run keeps it (keptSetting).
 func soonerSetting(key string) bool {
 	switch key {
 	case "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_AT_START":
@@ -316,6 +339,13 @@ type started struct {
 	*cmdtest.Process
 	port  int
 	began time.Time
+	// ended is when the rig ended the start: when it sent the stop signal, or found the process
+	// exited by itself.
+	ended time.Time
+	// signalled is whether the rig sent the process its stop signal, and atSignal the length of its
+	// output then.
+	signalled bool
+	atSignal  int
 }
 
 // start starts l's process, with the rig's held socket where it serves.
@@ -361,12 +391,25 @@ func (s *started) exited() bool {
 // and says whether it had exited before the stop.
 func (s *started) stop(t *testing.T) bool {
 	t.Helper()
+	s.ended = time.Now()
 	exited := s.exited()
 	if !exited {
+		s.signalled, s.atSignal = true, len(s.Output.String())
 		s.Terminate(t)
 	}
 	s.WaitExit(t, "SIGTERM at the end of its run")
 	return exited
+}
+
+// beforeStop is the output the process wrote before the rig's stop signal, or the whole of it where
+// the process exited by itself: what it writes as it stops, such as a read the signal cut off,
+// says nothing of how it ran.
+func (s *started) beforeStop() string {
+	out := s.Output.String()
+	if s.signalled {
+		return out[:min(s.atSignal, len(out))]
+	}
+	return out
 }
 
 // probe is one HTTP read of a started process's own port.
@@ -414,43 +457,56 @@ func (l *launch) servingPoint(s *started, bound time.Duration, stop func() bool)
 	return after, served
 }
 
+// readinessReads is what a start's readiness reads showed: each read that failed, and how many
+// reads there were and when the first and the last began, so the report shows the span they cover.
+type readinessReads struct {
+	failed      []string
+	count       int
+	first, last time.Time
+}
+
 // readiness reads l's production readiness probe, as the register records it, every 100 ms until
-// stop is closed, and sends each read that does not pass as production's probe passes it within
-// the probe's timeout: any answer, or a 2xx answer.
-func (l *launch) readiness(t *testing.T, s *started, stop <-chan struct{}) <-chan []string {
+// stop is closed, and sends what the reads showed, each read that does not pass as production's
+// probe passes it within the probe's timeout, any answer or a 2xx answer, as failed.
+func (l *launch) readiness(t *testing.T, s *started, stop <-chan struct{}) <-chan readinessReads {
 	t.Helper()
-	failures := make(chan []string, 1)
+	reads := make(chan readinessReads, 1)
 	r := l.process.Readiness
 	if r == nil {
-		failures <- nil
-		return failures
+		reads <- readinessReads{}
+		return reads
 	}
 	timeout, err := time.ParseDuration(r.Timeout)
 	if err != nil {
 		t.Fatalf("the register's readiness timeout of %s, %q: %v", l.name, r.Timeout, err)
 	}
 	go func() {
-		var failed []string
+		var read readinessReads
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
 		for {
 			select {
 			case <-stop:
-				failures <- failed
+				reads <- read
 				return
 			case <-tick.C:
 			}
-			at := time.Since(s.began).Round(time.Millisecond)
+			began := time.Now()
+			if read.count == 0 {
+				read.first = began
+			}
+			read.count, read.last = read.count+1, began
+			at := began.Sub(s.began).Round(time.Millisecond)
 			status, err := s.probe(r.Path, "", timeout)
 			switch {
 			case err != nil:
-				failed = append(failed, fmt.Sprintf("%s at %s: %v", r.Path, at, err))
+				read.failed = append(read.failed, fmt.Sprintf("%s at %s: %v", r.Path, at, err))
 			case r.Pass == "2xx" && (status < 200 || status > 299):
-				failed = append(failed, fmt.Sprintf("%s at %s: %d", r.Path, at, status))
+				read.failed = append(read.failed, fmt.Sprintf("%s at %s: %d", r.Path, at, status))
 			}
 		}
 	}()
-	return failures
+	return reads
 }
 
 // dispatchDatabase is a new database for one Dispatch process: a clone of the server's template of
