@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "place_key": {
+      "type": "string"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "workspace": {
+      "enum": [
+        "issue",
+        "worktree",
+        "pod"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace",
+    "place_key"
+  ],
+  "type": "object"
+}

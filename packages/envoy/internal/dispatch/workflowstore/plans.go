@@ -202,10 +202,31 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	}
 
 	if write.Tasks == nil {
-		return "", nil, refusal(ErrPlanInput, "tasks is required: a list of tasks, each {id, steps}")
+		return "", nil, refusal(ErrPlanInput, "tasks is required")
 	}
 	if len(write.Tasks) == 0 {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
+	}
+	if taskPlan(write.Tasks) {
+		if err := validateTaskPlan(write.Tasks); err != nil {
+			return "", nil, err
+		}
+		if write.Group != "" {
+			switch write.Group {
+			case "owner", "default", "owner-alone":
+			default:
+				return "", nil, refusal(ErrPlanInput, "invalid plan experiment group %q", write.Group)
+			}
+			if write.Group == "owner-alone" && !ownerOnlyPlan(write.Tasks) {
+				return "", nil, refusal(ErrPlanInput, "the owner-alone plan requires implementation and acceptance by the architect")
+			}
+			stated = append(stated, attribute{AttributePlanGroup, write.Group, write.Group})
+		}
+		tasks, err := planTasksAttribute(id, write.Tasks)
+		if err != nil {
+			return "", nil, err
+		}
+		return id, append(stated, tasks), nil
 	}
 	named := map[string]bool{}
 	for _, task := range write.Tasks {
@@ -319,6 +340,7 @@ type planAttributes struct {
 	Project    string     `json:"project"`
 	Generation int64      `json:"generation"`
 	Source     string     `json:"source"`
+	Group      string     `json:"plan_group"`
 	ArtifactID string     `json:"artifact_id"`
 	Version    int        `json:"version"`
 	Tasks      []PlanTask `json:"tasks"`
@@ -333,11 +355,17 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 		return Plan{}, fmt.Errorf("decode the attributes of plan %s: %w", id, err)
 	}
 	plan := Plan{
-		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source,
+		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source, Group: held.Group,
 		Generation: held.Generation, Tasks: held.Tasks,
 	}
 	if held.ArtifactID != "" {
 		plan.Document = &PlanDocument{ArtifactID: held.ArtifactID, Version: held.Version}
 	}
 	return plan, nil
+}
+
+func ownerOnlyPlan(tasks []PlanTask) bool {
+	return len(tasks) == 2 &&
+		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "implementer" && task.Agent == "owner" }) &&
+		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "acceptance" && task.Agent == "owner" })
 }

@@ -1,0 +1,81 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/TaskAttempt"
+      },
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCheckSet"
+      },
+      "type": "array"
+    },
+    "ci_failures": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCIFailure"
+      },
+      "type": "array"
+    },
+    "defects": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDefect"
+      },
+      "type": "array"
+    },
+    "failure_rounds": {
+      "items": {
+        "$ref": "#/components/schemas/TaskFailureRound"
+      },
+      "type": "array"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "people": {
+      "$ref": "#/components/schemas/WorkflowPeople"
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PlanRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/TaskPull"
+      },
+      "type": "array"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskSlot"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "plan",
+    "people"
+  ],
+  "type": "object"
+}
