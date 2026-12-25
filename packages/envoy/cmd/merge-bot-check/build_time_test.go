@@ -255,7 +255,7 @@ func TestBuildTimeFromFile(t *testing.T) {
 					}
 				}
 			}
-		}, 0, "the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
+		}, 3, "names no manager UID, so no create can be bound to it"},
 		{"eleven-minutes", eachResultAfter(11), 1, "the 90th percentile of the week's 10 group runs is 11m0s, over 10 minutes"},
 		{"journal-push-time-late", allEdits(eachResultAfter(11), withJournalLate(2)), 1, "the 90th percentile of the week's 10 group runs is 11m0s, over 10 minutes"},
 		{"pushed-launch-without-job-left-out", withEarlierPush("a1000001", 5, buildRun{outcome: "none", resultAt: 1}), 1,
@@ -384,7 +384,15 @@ func TestBuildTimeFromFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			code, text := runEditedFixture(t, "build-time", "week", tc.edit)
-			checkFindings(t, fixtureCase{tc.name, tc.code, tc.fault}, nil, code, text)
+			expected := fixtureCase{tc.name, tc.code, tc.fault}
+			if tc.name == "legacy-recording-without-manager-uids" {
+				checkResult(t, expected, code, text)
+				if n := strings.Count(text, "UNKNOWN: "); n != 11 {
+					t.Fatalf("got %d unknown findings, want one for each of the eleven plan Jobs: %s", n, text)
+				}
+				return
+			}
+			checkFindings(t, expected, nil, code, text)
 		})
 	}
 	t.Run("github-push-600ms-after-journal", func(t *testing.T) {

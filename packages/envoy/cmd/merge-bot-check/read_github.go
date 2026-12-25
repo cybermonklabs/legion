@@ -21,9 +21,10 @@ const githubResultLimit = 1000
 // A listRead names one GitHub list: key is the envelope's list key, empty for a bare array; limit
 // is the API's result cap, 0 for none.
 type listRead struct {
-	source, key string
-	limit       int
-	maxPages    int
+	source, key   string
+	limit         int
+	maxPages      int
+	stopAfterPage func([]json.RawMessage) bool
 }
 
 // listPages is a list read as GitHub gave it. The rows stay raw, so a record holds what the read
@@ -44,10 +45,6 @@ type listEnvelope struct {
 }
 
 func (c *apiClient) readListPages(ctx context.Context, spec listRead, path string) (listPages, error) {
-	return c.readListPagesUntil(ctx, spec, path, nil)
-}
-
-func (c *apiClient) readListPagesUntil(ctx context.Context, spec listRead, path string, stop func([]json.RawMessage) (bool, error)) (listPages, error) {
 	out := listPages{Source: cmp.Or(spec.source, path), Key: spec.key, Rows: []json.RawMessage{}, Limit: spec.limit}
 	maxPages := cmp.Or(spec.maxPages, githubPageLimit)
 	first, err := c.newRequest(ctx, http.MethodGet, path, nil)
@@ -56,7 +53,7 @@ func (c *apiClient) readListPagesUntil(ctx context.Context, spec listRead, path 
 	}
 	query := first.URL.Query()
 	query.Set("per_page", "100")
-	if stop == nil {
+	if spec.stopAfterPage == nil {
 		query.Set("page", "1")
 	}
 	first.URL.RawQuery = query.Encode()
@@ -85,11 +82,8 @@ func (c *apiClient) readListPagesUntil(ctx context.Context, spec listRead, path 
 		}
 		out.Rows = append(out.Rows, rows...)
 		out.Pages = page
-		if stop != nil {
-			done, err := stop(rows)
-			if err != nil || done {
-				return out, err
-			}
+		if spec.stopAfterPage != nil && spec.stopAfterPage(rows) {
+			return out, nil
 		}
 		next, err = nextLink(strings.Join(headers.Values("Link"), ","), c.github)
 		if err != nil || next == "" {

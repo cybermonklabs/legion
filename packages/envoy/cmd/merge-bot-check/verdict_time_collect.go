@@ -239,23 +239,28 @@ func (c *apiClient) activitySince(ctx context.Context, repo string, since time.T
 
 func (c *apiClient) readActivitySince(ctx context.Context, repo string, since time.Time) (listPages, error) {
 	source := "GitHub " + repo + " activity"
+	var cutoffErr error
 	covered := false
-	read, err := c.readListPagesUntil(ctx, listRead{source: source}, "/repos/"+repo+"/activity", func(rows []json.RawMessage) (bool, error) {
+	read, err := c.readListPages(ctx, listRead{source: source, stopAfterPage: func(rows []json.RawMessage) bool {
 		if len(rows) == 0 {
-			return false, nil
+			return false
 		}
 		type activityTime struct {
 			Timestamp time.Time `json:"timestamp"`
 		}
 		tail, g := decodeStrict[activityTime](source, rows[len(rows)-1], false)
 		if len(g) != 0 {
-			return false, fmt.Errorf("%s: the last row on a page has no readable timestamp", source)
+			cutoffErr = fmt.Errorf("%s: the last row on a page has no readable timestamp", source)
+			return true
 		}
 		covered = !tail.Timestamp.IsZero() && tail.Timestamp.Before(since)
-		return covered, nil
-	})
+		return covered
+	}}, "/repos/"+repo+"/activity")
 	if err != nil {
 		return listPages{}, err
+	}
+	if cutoffErr != nil {
+		return listPages{}, cutoffErr
 	}
 	if !covered {
 		return listPages{}, fmt.Errorf("%s ends before %s", source, since.Format(time.RFC3339))

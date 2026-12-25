@@ -3,11 +3,14 @@ package main
 type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
 	run, self                                                            int64
+	cluster, project, namespace, principal                               string
 	days, layers                                                         int
 	attempt                                                              int
 	members                                                              []causeMember
 	staging                                                              bool
 	refPrefix, since, until                                              string
+	foreignJob, ownJob, ownJobToCancel                                   string
+	live                                                                 bool
 	githubTokenCommand                                                   string
 	jobMinutesFile                                                       string
 	mainRef                                                              string
@@ -16,9 +19,6 @@ type options struct {
 	before                                                               string
 	beforeTaken                                                          string
 	rollbackStarted                                                      string
-	foreignJob, ownJob, ownJobToCancel                                   string
-	cluster, project, namespace, principal                               string
-	live                                                                 bool
 }
 
 var subcommands = []subcommand{
