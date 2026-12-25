@@ -423,18 +423,7 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			if err := drainKeptRole(ctx, drain, role, drain.now); err != nil {
 				t.Fatalf("drain role %s: %v", role, err)
 			}
-			stored, err := readStored(ctx, client, bus.KeptGivenUpSubject(role))
-			if err != nil {
-				t.Fatalf("read role %s's given-up notices: %v", role, err)
-			}
-			var notices []bus.KeptLaneGivenUp
-			for _, msg := range stored {
-				var notice bus.KeptLaneGivenUp
-				if err := json.Unmarshal(msg.Data, &notice); err != nil {
-					t.Fatalf("decode the notice at %d: %v", msg.Sequence, err)
-				}
-				notices = append(notices, notice)
-			}
+			notices := givenUpNotices(t, client, role)
 			counted := gaveUp() - before
 			cursor, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleCursorSubject(role))
 			if err != nil {
@@ -459,6 +448,122 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			}
 			if len(passed) != 1 || passed[0]["from"] != float64(ended+1) || passed[0]["through"] != float64(floor-1) {
 				t.Fatalf("the drain logged %v, want one line naming the stretch %d through %d", passed, ended+1, floor-1)
+			}
+		})
+	}
+}
+
+func givenUpNotices(t *testing.T, client *bus.Client, role string) []bus.KeptLaneGivenUp {
+	t.Helper()
+	stored, err := readStored(testwait.Context(t), client, bus.KeptGivenUpSubject(role))
+	if err != nil {
+		t.Fatalf("read role %s's given-up notices: %v", role, err)
+	}
+	var notices []bus.KeptLaneGivenUp
+	for _, msg := range stored {
+		var notice bus.KeptLaneGivenUp
+		if err := json.Unmarshal(msg.Data, &notice); err != nil {
+			t.Fatalf("decode the notice at %d: %v", msg.Sequence, err)
+		}
+		notices = append(notices, notice)
+	}
+	return notices
+}
+
+// TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice keeps one copy on a role's lane
+// after 30 filler messages and drains the lane three times with no holder, so the copy waits,
+// under a read floor set by bytes that lies below the copy and moves up one filler message, and
+// what the drain before stored, before each later drain. The first drain gives the lane up from
+// its cursor to below the floor in one notice and then reads the copy from the floor; the later
+// drains must store no notice, whether no sweep state serves them or a seeding pass left the lane
+// unseen. The control row's first drain reads a copy from the stream's first sequence and waits at
+// it, and the floor then moves past the copy: the next drain stores one notice whose stretch holds
+// it.
+func TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		unseen  bool
+		control bool
+	}{
+		{name: "no sweep state serves the drains"},
+		{name: "a seeding pass left the lane unseen", unseen: true},
+		{name: "control: the floor moves past the copy the first drain waited at", control: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			cfg, client, ctx := harness.config, harness.client, testwait.Context(t)
+			const role = "given-up-waiting-copy"
+			filler := make([]byte, 2000)
+			fill := func(n int) {
+				t.Helper()
+				for range n {
+					if _, err := client.JS().Publish(sweepBlockFiller, filler, natsgo.Context(ctx)); err != nil {
+						t.Fatalf("store a filler message: %v", err)
+					}
+				}
+			}
+			drain := cfg
+			drain.keptFloorBytes = 40_000
+			walk := func() uint64 {
+				t.Helper()
+				// A drain reuses a floor for keptFloorReuse, and these drains run seconds apart.
+				drain.keptIndex.keepFloor("", keptFloor{}, time.Time{})
+				floor, _, _, err := client.ReadFloor(ctx, drain.keptReadFloorAge(), drain.keptReadBytesBound())
+				if err != nil {
+					t.Fatalf("read the drain's read floor: %v", err)
+				}
+				if err := drainKeptRole(ctx, drain, role, drain.now); err != nil {
+					t.Fatalf("drain role %s: %v", role, err)
+				}
+				return floor
+			}
+			if row.control {
+				fill(2)
+				waiting := keepUnended(t, client, role)
+				fill(2)
+				first := walk()
+				fill(30)
+				passed := walk()
+				notices := givenUpNotices(t, client, role)
+				t.Logf("role %s's copy at %d; the first drain's floor %d, the second's %d; given-up notices %+v", role, waiting, first, passed, notices)
+				if first != 1 || passed <= waiting {
+					t.Fatalf("UNKNOWN: the first floor %d is not the stream's first sequence, or the second %d is not past the copy at %d", first, passed, waiting)
+				}
+				if len(notices) != 1 || notices[0].From > waiting || notices[0].Through < waiting {
+					t.Fatalf("the drains stored %+v, want one notice whose stretch holds the copy at %d", notices, waiting)
+				}
+				return
+			}
+			fill(30)
+			waiting := keepUnended(t, client, role)
+			if row.unseen {
+				seed := cfg
+				seed.keptPassReadsMax = 1
+				sweepAgain(t, seed, newKeptRoleSweep())
+				if view := cfg.keptIndex.view(keptLane{role: role}); !view.ready || !view.open.unseen {
+					t.Fatalf("UNKNOWN: after the seeding pass the sweep holds role %s's lane as %+v, want it unseen", role, view)
+				}
+			}
+			var floors []uint64
+			for i := range 3 {
+				if i != 0 {
+					fill(1)
+				}
+				floors = append(floors, walk())
+			}
+			notices := givenUpNotices(t, client, role)
+			cursor, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleCursorSubject(role))
+			if err != nil {
+				t.Fatalf("read role %s's cursor: %v", role, err)
+			}
+			t.Logf("role %s's copy at %d; the drains' floors %v; given-up notices %+v; the cursor %+v", role, waiting, floors, notices, cursor.Cursor)
+			if floors[0] <= 1 || floors[0] >= floors[1] || floors[1] >= floors[2] || floors[2] > waiting {
+				t.Fatalf("UNKNOWN: the floors %v do not rise from past the stream's first sequence to at most the copy at %d", floors, waiting)
+			}
+			if len(notices) != 1 || notices[0].From != 1 || notices[0].Through != floors[0]-1 || cursor.Cursor.Kept != waiting-1 {
+				t.Fatalf("the drains stored %+v and left the cursor %+v, want one notice, of 1 through %d below the first drain's floor, and the cursor at %d, below the copy that waits", notices, cursor.Cursor, floors[0]-1, waiting-1)
 			}
 		})
 	}
