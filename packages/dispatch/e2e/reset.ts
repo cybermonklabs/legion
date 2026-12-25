@@ -64,6 +64,10 @@ const tables = [
   "events",
   "session_titles",
   "issue_sessions",
+  "agent_activity",
+  "agent_roster",
+  "agent_roster_state",
+  "user_agent_unread",
   "issue_facts",
   "issue_facts_cursor",
   "issue_facts_computed",
@@ -109,7 +113,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -207,8 +210,6 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -337,6 +338,9 @@ const kept: Readonly<Record<string, string>> = {
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
   issue_sessions_fill: keptFillOwed,
   session_titles_backfill: keptFillOwed,
+  agent_activity_fill: keptFillOwed,
+  user_agent_unread_fill: keptFillOwed,
+  comment_anchor_artifacts_fill: keptFillOwed,
   session_projects_filled: "marks a fill done",
   search_coverage_filled:
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",
