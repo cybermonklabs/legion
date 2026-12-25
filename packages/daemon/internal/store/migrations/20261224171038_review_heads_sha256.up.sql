@@ -13,9 +13,12 @@
 -- checks admit, and reads a stored head as text (record/submitted_reviews.go), so it runs on them
 -- as on its own. A 64-digit submission keeps its GitHub review id, so after the roll forward the
 -- retry of that review finds its receipt and posts no second review. A 64-digit assignment stays
--- as well: the release before's role-init refuses its head, so that reviewer cannot start before
--- the roll forward. A way back that put the 40-digit checks back would have to delete those rows
--- first, and one that kept the checks would leave a schema other than the release before's.
+-- as well. The release before refuses its head when it reads the assignment, before role-init
+-- (daemon/github_reads.go), and charges that refusal to the reviewer's claim, which can fail the
+-- claim (supervise/machine.go). After the roll forward, retry each reviewer claim that failed so:
+-- the controller's retry, or the operator's `legion claims retry`. A way back that put the 40-digit
+-- checks back would have to delete those rows first, and one that kept the checks would leave a
+-- schema other than the release before's.
 --
 -- It carries no way back.
 alter table review_assignments
