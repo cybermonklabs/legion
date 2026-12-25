@@ -11,8 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,22 +31,32 @@ type transactionRuleRows struct {
 	DeleteCount, Marked, Restores                   int
 }
 
-func readTransactionRuleRows(t *testing.T, database *store.Store, issueKey, artifactID string) transactionRuleRows {
+type transactionRuleSnapshot struct {
+	transactionRuleRows
+	DeletionRows, UpdateRows, EventRows string
+}
+
+func readTransactionRuleRows(t *testing.T, database *store.Store, issueKey, artifactID string) transactionRuleSnapshot {
 	t.Helper()
-	var rows transactionRuleRows
+	var rows transactionRuleSnapshot
 	if err := database.Pool.QueryRow(context.Background(), `
+		with deletion as (select * from artifact_deletions where artifact_id = $2::uuid),
+		     updates as (select * from doc_updates where artifact_id = $2::uuid),
+		     history as (select * from events where issue_key = $1 or artifact_id = $2::uuid)
 		select (select count(*)::int from artifacts where id = $2::uuid),
-			(select count(*)::int from artifact_deletions where artifact_id = $2::uuid),
-			(select count(*)::int from doc_updates where artifact_id = $2::uuid),
-			(select count(*)::int from events where issue_key = $1 or artifact_id = $2::uuid),
-			(select count(*)::int from events
-				where issue_key = $1 and type = 'artifact.removed' and payload->'artifact'->>'id' = $2::text),
-			coalesce((select delete_count from artifact_deletions where artifact_id = $2::uuid), 0),
-			(select count(*)::int from artifact_deletions where artifact_id = $2::uuid and deleted_at is not null),
-			(select count(*)::int from events
-				where issue_key = $1 and type = 'artifact.restored' and payload->'artifact'->>'id' = $2::text)
+			(select count(*)::int from deletion),
+			(select count(*)::int from updates),
+			count(*)::int,
+			count(*) filter (where type = 'artifact.removed' and payload->'artifact'->>'id' = $2::text)::int,
+			coalesce((select delete_count from deletion), 0),
+			(select count(*)::int from deletion where deleted_at is not null),
+			count(*) filter (where type = 'artifact.restored' and payload->'artifact'->>'id' = $2::text)::int,
+			coalesce((select to_jsonb(deletion)::text from deletion), 'null'),
+			coalesce((select jsonb_agg(updates order by version)::text from updates), '[]'),
+			coalesce(jsonb_agg(history order by id)::text, '[]')
+		from history
 	`, issueKey, artifactID).Scan(&rows.Artifacts, &rows.Deletions, &rows.Updates, &rows.Events, &rows.Removals,
-		&rows.DeleteCount, &rows.Marked, &rows.Restores); err != nil {
+		&rows.DeleteCount, &rows.Marked, &rows.Restores, &rows.DeletionRows, &rows.UpdateRows, &rows.EventRows); err != nil {
 		t.Fatalf("read the rows of the document %s: %v", artifactID, err)
 	}
 	return rows
@@ -72,29 +80,34 @@ func transactionRuleFixture(t *testing.T, markWrite, restore bool, title string)
 	t.Helper()
 	options := testServerOptions{settle: pastTheRun}
 	if markWrite {
-		options.documentDeleteFile = filepath.Join(t.TempDir(), "document-delete")
-		if err := os.WriteFile(options.documentDeleteFile, []byte("on\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		options.documentDeleteFile = documentDeleteOn(t)
 	}
 	handler, database, deps := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "BOUND", title, "# Spec\n")
 	var document model.Artifact
 	if markWrite {
 		document = uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Draft notes.md", "# Notes\n\nWritten before the delete.\n").Artifact
+		if document.Kind != "doc" || document.ID == issue.PrimaryArtifactID {
+			t.Fatalf("the written fixture is not a secondary document: %+v", document)
+		}
+		var written bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select exists (select from doc_updates where artifact_id = $1 and content_changed)
+		`, document.ID).Scan(&written); err != nil || !written {
+			t.Fatalf("written fixture %s has no stored content update: %v", document.ID, err)
+		}
 	} else {
 		document = emptyDocument(t, handler, issue.Key, "Draft notes")
 	}
 	if restore {
-		markDeleted(t, database, document.ID, 1)
+		removedDocument(t, handler, document.ID)
+		requireDeletedBy(t, database, document.ID, "user", "alice")
 	}
 	return handler, database, deps, issue.Key, document
 }
 
 const expectedTransactionBound = 5 * time.Second
 
-// The proxy refuses PostgreSQL cancellation requests so a disconnected client cannot hide a
-// backend left waiting beyond the transaction's own deadline.
 func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 	limit := expectedTransactionBound + 500*time.Millisecond
 	for _, write := range transactionRuleWrites {
@@ -114,37 +127,45 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 
 			proxy := newPostgresProxy(t, deps)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
-			started := time.Now()
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- write.send(t, callHandler, document.ID) }()
+			started, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
+				return write.send(t, callHandler, document.ID)
+			})
+			by := started.Add(limit)
 			if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answered); early {
 				t.Fatalf("%s answered before it queued behind the issue's owner lock: status=%d body=%s",
 					write.name, response.Code, response.Body.String())
 			}
-			response := answerWithin(t, write.name+" while the issue's owner lock stayed held", started, limit, answered)
-			took := time.Since(started)
+			answer, inTime := testwait.Within(answered, time.Until(by))
+			if !inTime {
+				if err := holder.Rollback(ctx); err != nil {
+					t.Errorf("let the issue's owner lock go: %v", err)
+				}
+				if late, ok := testwait.Within(answered, limit); ok {
+					t.Fatalf("%s: the answer comes before the bound: got status=%d body=%s after %s, only once the owner lock was released",
+						write.name, late.Code, late.Body.String(), late.at.Sub(started))
+				}
+				t.Fatalf("%s: the answer comes before the bound: no answer within %s while the owner lock stayed held",
+					write.name, limit)
+			}
+			response := requireTransactionRuleAnswerBy(t, write.name+" behind the owner lock", started, by, answer)
 			if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
 				t.Fatalf("%s behind the held owner lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
 					write.name, response.Code, response.Body.String())
 			}
-			if took < expectedTransactionBound {
-				t.Fatalf("%s answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out",
-					write.name, took, expectedTransactionBound)
-			}
-			requireBackendGoneBy(t, database, callPID, started.Add(limit))
-
-			if err := holder.Rollback(ctx); err != nil {
-				t.Fatalf("let the issue's owner lock go: %v", err)
-			}
+			requireBackendGoneBy(t, database, callPID, by)
+			testwait.Span(t, time.Until(by), "the owner lock must stay held through the deadline")
 			if after := readTransactionRuleRows(t, database, issueKey, document.ID); after != before {
 				t.Fatalf("%s that answered 503 TRANSACTION_TIMEOUT changed the document's rows from %+v to %+v",
 					write.name, before, after)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("the issue's owner lock did not stay held through the deadline: %v", err)
 			}
 		})
 
 		t.Run(write.name+": late lock wait", func(t *testing.T) {
 			ctx := t.Context()
-			_, database, deps, issueKey, document := transactionRuleFixture(t, write.markWrite, write.restore, "A write whose last lock wait starts late")
+			handler, database, deps, issueKey, document := transactionRuleFixture(t, write.markWrite, write.restore, "A write whose last lock wait starts late")
 			before := readTransactionRuleRows(t, database, issueKey, document.ID)
 
 			room, err := database.Pool.Begin(ctx)
@@ -166,9 +187,11 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 
 			proxy := newPostgresProxy(t, deps)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
-			started := time.Now()
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- write.send(t, callHandler, document.ID) }()
+			proxy.keepBackend.Store(callPID)
+			started, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
+				return write.send(t, callHandler, document.ID)
+			})
+			by := started.Add(limit)
 			if response, early := storetest.WaitForQueuedBehind(t, owner, callPID, answered); early {
 				t.Fatalf("%s answered before it queued behind the issue's owner lock: status=%d body=%s",
 					write.name, response.Code, response.Body.String())
@@ -188,25 +211,20 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s answered before it queued behind the document's room lock: status=%d body=%s",
 					write.name, response.Code, response.Body.String())
 			}
+			requireBackendGoneBy(t, database, callPID, by)
 			response := answerWithin(t, write.name+" whose wait for the room lock began late", started, limit, answered)
-			took := time.Since(started)
 			if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
 				t.Fatalf("%s behind the held room lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
 					write.name, response.Code, response.Body.String())
 			}
-			if took < expectedTransactionBound {
-				t.Fatalf("%s answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out",
-					write.name, took, expectedTransactionBound)
-			}
-			requireBackendGoneBy(t, database, callPID, started.Add(limit))
-			requireOwnerLockFree(t, database, issueKey)
-
-			if err := room.Rollback(ctx); err != nil {
-				t.Fatalf("let the document's room lock go: %v", err)
-			}
+			testwait.Span(t, time.Until(by), "the room lock must stay held beyond the whole-transaction observation window")
 			if after := readTransactionRuleRows(t, database, issueKey, document.ID); after != before {
 				t.Fatalf("%s that answered 503 TRANSACTION_TIMEOUT changed the document's rows from %+v to %+v",
 					write.name, before, after)
+			}
+			requireLaterIssueWrite(t, handler, issueKey)
+			if err := room.Rollback(ctx); err != nil {
+				t.Fatalf("the document's room lock did not stay held through the later issue write: %v", err)
 			}
 		})
 
@@ -217,21 +235,21 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 			proxy := newPostgresProxy(t, deps)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 			proxy.dropNextCommitAnswerOf(callPID)
-			started := time.Now()
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- write.send(t, callHandler, document.ID) }()
+			started, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
+				return write.send(t, callHandler, document.ID)
+			})
 			response := answerWithin(t, write.name+" whose COMMIT's answer the proxy drops", started, limit, answered)
 			select {
 			case <-proxy.commitAnswerDropped:
 			default:
-				t.Fatalf("%s answered status=%d body=%s, and the proxy dropped the answer to no COMMIT of its backend %d, so the case proves nothing",
+				t.Fatalf("%s answered status=%d body=%s, but the proxy discarded no COMMIT success response from Postgres backend %d",
 					write.name, response.Code, response.Body.String(), callPID)
 			}
 			if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_OUTCOME_UNKNOWN" {
 				t.Fatalf("%s whose COMMIT reached Postgres and whose answer was lost: status=%d body=%s, want 503 TRANSACTION_OUTCOME_UNKNOWN: "+
 					"the answer says that the outcome is unknown", write.name, response.Code, response.Body.String())
 			}
-			written := before
+			written := before.transactionRuleRows
 			written.Events++
 			switch {
 			case write.restore:
@@ -245,8 +263,13 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				written.Removals++
 			}
 			requireBackendGoneBy(t, database, callPID, started.Add(limit))
-			if got := readTransactionRuleRows(t, database, issueKey, document.ID); got != written {
-				t.Fatalf("%s whose COMMIT answer was lost left document rows %+v, want %+v", write.name, got, written)
+			committed := readTransactionRuleRows(t, database, issueKey, document.ID)
+			if committed.transactionRuleRows != written {
+				t.Fatalf("%s whose COMMIT answer was lost left document rows %+v, want %+v", write.name, committed.transactionRuleRows, written)
+			}
+			if write.markWrite && committed.UpdateRows != before.UpdateRows {
+				t.Fatalf("%s whose COMMIT answer was lost changed doc_updates from %s to %s",
+					write.name, before.UpdateRows, committed.UpdateRows)
 			}
 
 			again := write.send(t, handler, document.ID)
@@ -264,21 +287,15 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 					t.Fatalf("retry of a committed permanent removal: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND", again.Code, again.Body.String())
 				}
 			}
-			if after := readTransactionRuleRows(t, database, issueKey, document.ID); after != written {
-				t.Fatalf("%s and its second send left the document's rows %+v, from %+v: want one change and one event, %+v",
-					write.name, after, before, written)
+			if after := readTransactionRuleRows(t, database, issueKey, document.ID); after != committed {
+				t.Fatalf("%s changed rows on its second send: after its first send: %+v; after its second send: %+v",
+					write.name, committed, after)
 			}
 		})
 	}
 }
 
-// A delete sent under an Idempotency-Key runs the keyed layer's step that marks the key committed
-// inside its transaction, just before its COMMIT (markRequestKeyCommitted, store.WithBeforeCommit).
-// The proxy passes that step's statement to Postgres and drops everything Postgres sends after it,
-// so the bound ends the transaction while the step waits for its answer, and the COMMIT is never
-// sent. The call answers 503 TRANSACTION_TIMEOUT, since nothing was written, not
-// TRANSACTION_OUTCOME_UNKNOWN; once Postgres has ended the call's backend the document's rows are
-// as they were, and the delete sent again under the same key removes the document.
+// The keyed write waits for a database statement before it sends COMMIT, so losing that statement's answer is not an unknown commit.
 func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.T) {
 	limit := expectedTransactionBound + 500*time.Millisecond
 	const key = "keyed-delete"
@@ -290,11 +307,9 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 	proxy := newPostgresProxy(t, deps)
 	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 	proxy.dropAnswersFromStatementOf(callPID, "update request_keys set committed_at")
-	started := time.Now()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- keyedRequest(t, callHandler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice", key)
-	}()
+	started, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
+		return keyedRequest(t, callHandler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice", key)
+	})
 	response := answerWithin(t, "a keyed delete whose commit step's answer the proxy drops", started, limit, answered)
 	select {
 	case <-proxy.statementAnswerDropped:
@@ -316,13 +331,13 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 		t.Fatalf("the keyed delete sent again under the same key after 503 TRANSACTION_TIMEOUT: status=%d body=%s, want 204",
 			again.Code, again.Body.String())
 	}
-	removed := before
+	removed := before.transactionRuleRows
 	removed.Artifacts, removed.Updates = 0, 0
 	removed.Events++
 	removed.Removals++
-	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != removed {
+	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after.transactionRuleRows != removed {
 		t.Fatalf("the keyed delete and its second send left the document's rows %+v, from %+v: want one change and one event, %+v",
-			after, before, removed)
+			after.transactionRuleRows, before.transactionRuleRows, removed)
 	}
 }
 
@@ -331,7 +346,6 @@ const lateLockWaitStart = 3 * time.Second
 func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by time.Time) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("Postgres to hold no session or lock of the call's backend %d", pid), func() (string, bool) {
-		read := time.Now()
 		var open, locks bool
 		if err := database.Pool.QueryRow(context.Background(), `
 			select exists (select from pg_stat_activity where pid = $1),
@@ -339,42 +353,66 @@ func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by ti
 		).Scan(&open, &locks); err != nil {
 			t.Fatalf("read whether the call's backend %d is open: %v", pid, err)
 		}
-		if (open || locks) && read.After(by) {
-			t.Fatalf("the call's session is gone by the bound plus 0.5 s: no, backend %d still had a session (%v) or locks (%v) %s past it, so Postgres did not end its transaction at the bound",
-				pid, open, locks, read.Sub(by).Round(time.Millisecond))
+		read := time.Now()
+		if read.After(by) {
+			if open || locks {
+				t.Fatalf("the call's session is gone by the bound plus 0.5 s: backend %d still had session=%v locks=%v at %s past the deadline",
+					pid, open, locks, read.Sub(by).Round(time.Millisecond))
+			}
+			t.Fatalf("backend %d had no session or locks, but the observation arrived %s past the deadline", pid, read.Sub(by).Round(time.Millisecond))
 		}
 		return fmt.Sprintf("session=%v locks=%v", open, locks), !open && !locks
 	})
 }
 
-func requireOwnerLockFree(t *testing.T, database *store.Store, issueKey string) {
+func requireLaterIssueWrite(t *testing.T, handler http.Handler, issueKey string) {
 	t.Helper()
-	ctx := context.Background()
-	later, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin a later writer of %s: %v", issueKey, err)
-	}
-	defer func() { _ = later.Rollback(ctx) }()
-	if _, err := later.Exec(ctx, `set local lock_timeout = '200ms'`); err != nil {
-		t.Fatalf("bound the later writer's lock wait: %v", err)
-	}
-	if err := store.LockOwner(ctx, later, store.IssueOwner(issueKey)); err != nil {
-		t.Fatalf("a later writer of %s could not take the issue's owner lock within 200 ms: %v", issueKey, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments",
+		map[string]any{"body": "The later issue write took its owner lock."}, "alice").WithContext(ctx)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("a later write to %s could not take the issue's owner lock: status=%d body=%s",
+			issueKey, response.Code, response.Body.String())
 	}
 }
 
-func answerWithin(t *testing.T, what string, started time.Time, limit time.Duration, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+type transactionRuleAnswer struct {
+	*httptest.ResponseRecorder
+	at time.Time
+}
+
+func startTransactionRuleCall(send func() *httptest.ResponseRecorder) (time.Time, <-chan transactionRuleAnswer) {
+	started := time.Now()
+	answered := make(chan transactionRuleAnswer, 1)
+	go func() {
+		answered <- transactionRuleAnswer{send(), time.Now()}
+	}()
+	return started, answered
+}
+
+func answerWithin(t *testing.T, what string, started time.Time, limit time.Duration, answered <-chan transactionRuleAnswer) *httptest.ResponseRecorder {
 	t.Helper()
-	deadline := time.NewTimer(time.Until(started.Add(limit)))
-	defer deadline.Stop()
-	select {
-	case response := <-answered:
-		return response
-	case <-deadline.C:
-		t.Fatalf("%s gave no answer within %s of its start, the bound of one server transaction plus 0.5 s: the answer comes before the bound",
-			what, limit)
-		return nil
+	by := started.Add(limit)
+	answer, ok := testwait.Within(answered, time.Until(by))
+	if !ok {
+		t.Fatalf("%s: the answer comes before the bound: no answer within %s of the call's start", what, limit)
 	}
+	return requireTransactionRuleAnswerBy(t, what, started, by, answer)
+}
+
+func requireTransactionRuleAnswerBy(t *testing.T, what string, started, by time.Time, answer transactionRuleAnswer) *httptest.ResponseRecorder {
+	t.Helper()
+	if answer.at.After(by) {
+		t.Fatalf("%s: the answer comes before the bound: got status=%d body=%s after %s, want within %s",
+			what, answer.Code, answer.Body.String(), answer.at.Sub(started), by.Sub(started))
+	}
+	if elapsed := answer.at.Sub(started); elapsed < expectedTransactionBound {
+		t.Fatalf("%s answered in %s, before the %s transaction bound ended", what, elapsed, expectedTransactionBound)
+	}
+	return answer.ResponseRecorder
 }
 
 func proxiedConnectionHandler(t *testing.T, deps Deps, proxy *postgresProxy) (http.Handler, uint32) {
@@ -391,9 +429,16 @@ const (
 	postgresProtocolMajor3    = 3
 )
 
+const (
+	passPostgresAnswers uint32 = iota
+	dropPostgresCommitAnswer
+	dropPostgresStatementAnswers
+)
+
 type postgresProxy struct {
 	listener               net.Listener
 	network, address       string
+	keepBackend            atomic.Uint32
 	armed                  atomic.Uint32
 	commitAnswerDropped    chan struct{}
 	statementArmed         atomic.Uint32
@@ -471,12 +516,17 @@ func (p *postgresProxy) serve(client net.Conn) {
 		return
 	}
 	p.track(upstream)
-	defer func() { _ = upstream.Close() }()
+	var pid atomic.Uint32
+	defer func() {
+		// The late-wait case must see PostgreSQL end its own wait, not react to a lost client.
+		if backend := pid.Load(); backend == 0 || backend != p.keepBackend.Load() {
+			_ = upstream.Close()
+		}
+	}()
 	if _, err := upstream.Write(startup); err != nil {
 		return
 	}
-	var pid atomic.Uint32
-	var dropping atomic.Bool
+	var dropping atomic.Uint32
 	p.served.Go(func() {
 		defer func() { _ = client.Close() }()
 		p.answer(upstream, client, &pid, &dropping)
@@ -487,15 +537,15 @@ func (p *postgresProxy) serve(client net.Conn) {
 			return
 		}
 		backend := pid.Load()
-		if message[0] == 'Q' && isCommitQuery(message[5:]) {
-			if backend != 0 && p.armed.CompareAndSwap(backend, 0) {
-				dropping.Store(true)
-				close(p.commitAnswerDropped)
-			}
+		if message[0] == 'X' && backend != 0 && backend == p.keepBackend.Load() {
+			return
+		}
+		if message[0] == 'Q' && isCommitQuery(message[5:]) && backend != 0 && p.armed.CompareAndSwap(backend, 0) {
+			dropping.Store(dropPostgresCommitAnswer)
 		}
 		if (message[0] == 'Q' || message[0] == 'P') && backend != 0 && p.statementArmed.Load() == backend &&
 			bytes.Contains(message[5:], p.statementText) && p.statementArmed.CompareAndSwap(backend, 0) {
-			dropping.Store(true)
+			dropping.Store(dropPostgresStatementAnswers)
 			close(p.statementAnswerDropped)
 		}
 		if _, err := upstream.Write(message); err != nil {
@@ -504,9 +554,9 @@ func (p *postgresProxy) serve(client net.Conn) {
 	}
 }
 
-func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dropping *atomic.Bool) {
+func (p *postgresProxy) answer(upstream, client net.Conn, pid, dropping *atomic.Uint32) {
 	reader := bufio.NewReader(upstream)
-	for pid.Load() == 0 {
+	for {
 		message, err := readTypedMessage(reader)
 		if err != nil {
 			return
@@ -514,20 +564,15 @@ func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dr
 		if message[0] == 'K' && len(message) >= 9 {
 			pid.Store(binary.BigEndian.Uint32(message[5:9]))
 		}
-		if _, err := client.Write(message); err != nil {
-			return
-		}
-	}
-	buffer := make([]byte, 32<<10)
-	for {
-		n, err := reader.Read(buffer)
-		if n > 0 && !dropping.Load() {
-			if _, err := client.Write(buffer[:n]); err != nil {
+		switch dropping.Load() {
+		case passPostgresAnswers:
+			if _, err := client.Write(message); err != nil {
 				return
 			}
-		}
-		if err != nil {
-			return
+		case dropPostgresCommitAnswer:
+			if message[0] == 'C' && bytes.Equal(message[5:], []byte("COMMIT\x00")) {
+				close(p.commitAnswerDropped)
+			}
 		}
 	}
 }
@@ -566,15 +611,6 @@ func isCommitQuery(body []byte) bool {
 	return bytes.EqualFold(bytes.TrimSpace(bytes.TrimRight(body, "\x00")), []byte("commit"))
 }
 
-// A failure is answered 503 only where the request's own transaction bound (boundedTransaction)
-// ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
-// context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
-// lock_not_available for lock_timeout, and transaction_timeout's FATAL, 25P04, at a statement or
-// at the COMMIT), or a COMMIT the bound ended before it was sent, the end of a commit step that ran
-// before it (store.BeforeCommitError) among them. TRANSACTION_OUTCOME_UNKNOWN is a COMMIT that was
-// sent and whose answer the bound cut off (commitUnderBound). A deadline of another's, a limit of a
-// request with no bound, and an error of the request's own once the bound has passed, keep the 500
-// every failed statement answers.
 func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	past := time.Now().Add(-time.Second)
@@ -628,10 +664,6 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 	}
 }
 
-// A context that keeps the bound's mark and has lost its deadline, as context.WithoutCancel of a
-// boundedTransaction context has, sets no limits: there is no bound left to set, and the time left
-// until no deadline would give every statement a limit of 1 ms. It returns before it sends a
-// statement, so the transaction is never read.
 func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
 	t.Parallel()
 	bounded, cancel := boundedTransaction(context.Background())
