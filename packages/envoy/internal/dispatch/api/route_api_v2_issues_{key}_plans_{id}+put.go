@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
 			"To select new text for an imported positional plan, send the selected previous_version, " +
 			"the same artifact_id, a higher version and an empty tasks list. Task structure stays fixed. " +
+			"Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. " +
 			"For an imported positional plan, write the plan one run of the issue ran from, " +
 			"a bearer naming its session in actor: the Legion daemon writes it under the " +
 			"uuid it derives for the run's plan, when the run's work starts and again at each later version of " +
@@ -51,6 +52,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: planRecordInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.PlanRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		KeyedFor: func(r *http.Request) (keyedRoute, bool) {
+			return keyedRoute{unkeyed: true}, v2Body[planRecordInput](r).PreviousVersion != nil
+		},
 		IDs: &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal,

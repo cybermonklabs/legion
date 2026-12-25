@@ -64,6 +64,8 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
+	// A mode with its own replay must reach its handler to check current authority.
+	unkeyed bool
 	// as every route does (refuseKeyed).
 	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	reread keyedReread
@@ -237,6 +239,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}
 		if refused, ok := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); ok {
+			if route.unkeyed {
+				writeGoingRequestNotFound(w, r)
+				return
+			}
 			// A request whose run withinGoingRun refused, left to its key: answered from the key
 			s.answerRefusedRun(w, r, mounted, wildcards, refused.login, refused.key, route)
 			return
@@ -249,6 +255,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		if err != nil {
 			s.refuseKeyed(w, r, route, err, nil)
+			return
+		}
+		if route.unkeyed {
+			handler(w, r)
 			return
 		}
 		actor, human, err := s.optionalActor(r)

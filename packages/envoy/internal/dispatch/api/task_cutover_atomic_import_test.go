@@ -13,7 +13,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestTaskCutoverImportRollsBackOnALateMismatchedReport(t *testing.T) {
@@ -392,5 +394,100 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 	reply := decodeBody[receipt](t, wantStatus(t, "replay after retiring the launch", put(1, 3, rig.daemon), http.StatusOK))
 	if !reflect.DeepEqual(reply.PlanRecord, want) || !reflect.DeepEqual(reply.Attempts, []custody{waiting}) {
 		t.Errorf("replay after retiring the launch = %+v, want the exact selection and waiting attempt %+v", reply, waiting)
+	}
+}
+
+func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	issue := rig.issue.Key
+	const oldText, newText = "Build the parser.", "Build the parser and explain the grammar."
+	document := createIssueDocument(t, rig.handler, issue, "plan.md", ":::plan_task{#build steps=\"implementer\"}\n"+oldText+"\n:::\n")
+	editToVersion(t, rig.handler, document.ID, 2, map[string]any{"op": "replace", "find": oldText, "with": newText})
+	team := activateTaskTeam(t, rig)
+	readCustody := func() *workflowstore.TaskSlot {
+		t.Helper()
+		return decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the current plan holder",
+			rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK)).PlanCustody
+	}
+	custody := readCustody()
+	if custody == nil || custody.Attempt == "" {
+		t.Fatalf("fixture did not take a plan attempt: %+v", custody)
+	}
+	planID, importID, attemptID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	worker := rig.worker(t, "session-retained-implementer")
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": document.ID, "version": 1,
+			"tasks": []map[string]any{{"id": "build", "role": "implementer", "text": oldText, "merges": false}}},
+		"attempts": []map[string]any{{"id": attemptID, "task": "build", "team_run": team, "current": true,
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+				"placement": map[string]any{"workspace": "issue", "place_key": "default/build"}}}}},
+	}), importID, planID, 1)
+	const oldSession, newSession = "session-architect", "session-architect-replacement"
+	key := uuid.NewString()
+	put := func(session, requestKey string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.requestFor(t, http.MethodPut, "/plans/"+planID, rig.daemon, map[string]any{
+			"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{},
+			"artifact_id": document.ID, "previous_version": 1, "version": 2,
+			"plan_attempt": custody.Attempt, "architect_session": session,
+		})
+		if requestKey != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
+		}
+		return rig.serve(request)
+	}
+	first := decodeBody[model.PlanRecord](t, wantStatus(t, "select edited text with a key", put(oldSession, key), http.StatusOK))
+	if first.Version == nil || *first.Version != 2 || len(first.Attempts) != 1 || first.Attempts[0].Attempt != attemptID {
+		t.Fatalf("the first keyed write did not return the expected selected revision and running custody: %+v", first)
+	}
+	again := decodeBody[model.PlanRecord](t, wantStatus(t, "authorized holder can replay with the same key", put(oldSession, key), http.StatusOK))
+	if !reflect.DeepEqual(again, first) {
+		t.Fatalf("same holder got %+v from the keyed retry, want %+v", again, first)
+	}
+	before, err := currentTaskArchitect(t.Context(), rig.database.Pool, issue)
+	if err != nil || before != oldSession {
+		t.Fatalf("the original proven holder was %q (%v), want %q", before, err, oldSession)
+	}
+	wantStatus(t, "replace the architect without releasing plan custody",
+		rig.call(t, http.MethodPut, "/role-holder-session-set", rig.daemon, map[string]any{
+			"holders": []map[string]any{{"role": "architect", "session": newSession}},
+		}), http.StatusOK)
+	after, err := currentTaskArchitect(t.Context(), rig.database.Pool, issue)
+	if got := readCustody(); err != nil || after != newSession || after == before || got == nil || got.Attempt != custody.Attempt {
+		t.Fatalf("failed to replace the proven holder while keeping its attempt: before %q, after %q (%v), slot %+v", before, after, err, got)
+	}
+	wantStatus(t, "the old holder cannot replay without a key", put(oldSession, ""), http.StatusForbidden)
+	t.Run("a keyed receipt cannot bypass the replaced holder", func(t *testing.T) {
+		wantStatus(t, "the old holder cannot replay with its original key", put(oldSession, key), http.StatusForbidden)
+	})
+	wantStatus(t, "the replacement holder can obtain the exact selection", put(newSession, ""), http.StatusOK)
+}
+
+func TestOrdinaryPlanWritesStillUseKeyedReplay(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		task map[string]any
+	}{
+		{"native", map[string]any{"id": "work", "role": "implementer"}},
+		{"legacy", map[string]any{"id": "work", "steps": []string{"implementer"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			path, key := "/plans/"+uuid.NewString(), uuid.NewString()
+			put := func() *httptest.ResponseRecorder {
+				request := rig.requestFor(t, http.MethodPut, path, rig.daemon, map[string]any{
+					"source": "default", "generation": 1, "tasks": []any{tt.task},
+				})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.serve(request)
+			}
+			first := decodeBody[model.PlanRecord](t, wantStatus(t, "first keyed plan write", put(), http.StatusOK))
+			replay := wantStatus(t, "same key replays the ordinary plan write", put(), http.StatusOK)
+			if !replayed(replay) || !reflect.DeepEqual(first, decodeBody[model.PlanRecord](t, replay)) {
+				t.Fatalf("ordinary plan retry did not return the keyed receipt: %v %s", replay.Header(), replay.Body)
+			}
+		})
 	}
 }

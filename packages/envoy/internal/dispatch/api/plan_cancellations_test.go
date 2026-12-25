@@ -24,10 +24,11 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			const reason = "The work is outside this issue's scope."
 			removal := map[string]any{"source": "default", "generation": 2, "tasks": []any{keep},
 				"cancellations": []map[string]string{{"task": "drop", "reason": reason}}}
-			put := func(body map[string]any) *httptest.ResponseRecorder {
+			putWithKey := func(body map[string]any, key string) *httptest.ResponseRecorder {
 				route := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.issue.Key + "/plans/" + plan}}
-				return rig.serve(rig.request(t, route, tourRequest{As: rig.daemon, Body: body}, ""))
+				return rig.serve(rig.request(t, route, tourRequest{As: rig.daemon, Body: body, Key: key}, ""))
 			}
+			put := func(body map[string]any) *httptest.ResponseRecorder { return putWithKey(body, "") }
 			first := wantStatus(t, "remove the task with its reason", put(removal), http.StatusOK).Body.String()
 			before := rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType)
 			assertReplay := func() {
@@ -38,6 +39,14 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 				}
 			}
 			assertReplay()
+			if version == "v2" {
+				key := uuid.NewString()
+				wantStatus(t, "write the exact cancellation with a request key", putWithKey(removal, key), http.StatusOK)
+				keyed := wantStatus(t, "replay cancellation through its request key", putWithKey(removal, key), http.StatusOK)
+				if !replayed(keyed) || keyed.Body.String() != first {
+					t.Errorf("the ordinary keyed cancellation lost its original receipt: %v %s", keyed.Header(), keyed.Body)
+				}
+			}
 			for _, cancellations := range []any{[]map[string]string{{"task": "drop", "reason": "A different reason."}}, nil} {
 				changed := map[string]any{"source": "default", "generation": 2, "tasks": []any{keep}}
 				if cancellations != nil {
