@@ -25,7 +25,7 @@ func rankAdmission() Admission {
 
 func TestTheSlotsReadingCountsNoHolderBelowAFirstWaitingIssueWhenNoneWaits(t *testing.T) {
 	t.Parallel()
-	reading := record.SlotsReadingOf(2, nil, nil, nil, record.OrderPlace{})
+	reading := record.SlotsReadingOf(2, nil, nil, nil, nil)
 	if want := (record.BelowFirstWaiting{}); reading.BelowFirstWaiting == nil || *reading.BelowFirstWaiting != want {
 		t.Fatalf("the reading with no issue waiting carries belowFirstWaiting %+v, want %+v: Dispatch's committed order is always there to count against", reading.BelowFirstWaiting, want)
 	}
