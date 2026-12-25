@@ -51,11 +51,18 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
 `create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
-else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
-own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
-configuration the listeners' bus declares for it - file storage, one value a key, and the session
-bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age. It reads each
-named bucket first, and changes no bucket that is there, so it can run again:
+else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with every other
+setting of the bucket's row in the topology table this release carries (`packages/envoy/topology`,
+the table `envoy-infra topology list --json` prints): its byte limit, file storage, one value a
+key, and the session bucket's age, the known sessions' 30 days and the CI state's 7 days of age.
+The session bucket's age is `ENVOY_SESSION_MAX_AGE`, read as the topology Job reads it: 2 hours
+where it is unset or blank, and a value that is no positive Go duration exits 2. The bucket's
+stream carries the row's stamps, `envoy.topology.version` and `envoy.topology.inputs`, so the
+topology Job's `apply` and `check` find nothing to change on a bucket `create` made at the row's
+copies, 3 on a clustered hub. The server reserves each byte limit in its file store as it makes the
+bucket, and refuses the create where its `max_file_store` has no room for it: `envoy_ci_state`'s
+limit is 22,723 MiB. It reads each named bucket first, and changes no bucket that is there, so it
+can run again:
 
 - a bucket there at those copies with that configuration is present: the run prints
   `<bucket> present at <n> copies with its own configuration: left as it is` and exits 0;
@@ -64,14 +71,15 @@ named bucket first, and changes no bucket that is there, so it can run again:
   a cap on its messages or consumers, a sealed stream, writes persisted asynchronously, a mirror,
   a source or a republish, among others), refuses the run with exit 1, naming each difference
   (`differs: KV_<bucket>: replicas 1, want 3`), and nothing is created, the absent buckets
-  included. It is compared with the stream nats.go's create makes of the bucket's configuration
-  (`bus.CopiedBucketStreamConfig`), field by field, both read as the server answers a stream's
+  included. It is compared with the stream nats.go's create makes of the bucket's row
+  (`bus.CreatedCopiedBucketStream`), field by field, both read as the server answers a stream's
   configuration (`bus.ServedStreamConfig`): every field nats-server 2.15 answers, `persist_mode`,
   `allow_atomic` and the other fields nats.go's legacy configuration drops among them. A field
-  this build's nats.go does not hold, as a newer server can answer, fails the read naming it. Two
+  this build's nats.go does not hold, as a newer server can answer, fails the read naming it. These
   values are not compared: the session bucket's age, which the listeners set from
-  `ENVOY_SESSION_MAX_AGE` on the running bucket, and the metadata nats-server writes on every
-  stream itself (its `_nats.` keys);
+  `ENVOY_SESSION_MAX_AGE` on the running bucket; the byte limit and the two topology stamps, which
+  the topology Job's `apply` raises and sets, so a bucket an older `create` made with neither is
+  present; and the metadata nats-server writes on every stream itself (its `_nats.` keys);
 - a read the server does not answer fails the run with exit 1, and nothing is created;
 - a connection that reports no server version, as one that is not connected does, refuses the run
   with exit 1 before any read (`refused: the connection reports no server version`), and nothing

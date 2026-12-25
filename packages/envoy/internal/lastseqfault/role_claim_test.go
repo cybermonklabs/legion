@@ -99,13 +99,26 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 }
 
 // roleClaimExpect is what A4's planted controls show where it is not the default, by shape. A4's
-// harm of Envoy's code, the first claim lost under the second's write, is in asks.Declared.
+// harm of Envoy's code before the landing, the first claim lost under the second's write, is in
+// asks.Declared.
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
-	lastseqfault.AfterLanding: {
+	lastseqfault.AfterLanding: guardedClaimExpect(),
+}
+
+func guardedClaimExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
+	expect := map[lastseqfault.Trial]lastseqfault.Expectation{
 		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {
 			None: "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
 		},
-	},
+	}
+	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.AfterLanding}).Trials() {
+		if trial.Variant == lastseqfault.PlantedSuccess {
+			expect[trial] = lastseqfault.Expectation{HarmOrNone: "the second claim reads the first one, or, where its read finds no entry, writes only through the guard " +
+				"(store.Registry.SetRoleWithPrevious, bus.CreateIfAbsentKeepingRead), whose filtered STREAM.INFO lists the landed claim, " +
+				"so it writes nothing, whether the claim reads or not: the planted-control rule does not reach a guarded writer"}
+		}
+	}
+	return expect
 }
 
 // readClaims reads faultRole's claim through each contender's registry, and answers each reading,

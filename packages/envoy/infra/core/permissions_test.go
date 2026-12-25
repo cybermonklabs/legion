@@ -139,6 +139,7 @@ var sessionConsumerPublish = []string{
 const namesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
 
 var selectionBucketPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_session_consumers",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 	"$KV.envoy_session_consumers.>",
 }

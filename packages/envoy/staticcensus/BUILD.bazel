@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "staticcensus",
+    srcs = [
+        "authconf.go",
+        "staticcensus.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/staticcensus",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_server_v2//conf",
+    ],
+)
+
+go_test(
+    name = "staticcensus_test",
+    srcs = ["staticcensus_test.go"],
+    deps = [":staticcensus"],
+)

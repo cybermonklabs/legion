@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -19,9 +20,41 @@ var errStoreUnavailable = errors.New("the known-session bucket is not open")
 var errStoreBound = errors.New("the census bucket reached its byte limit")
 
 type knownBucketStore struct {
-	bucket func() (bus.KeyValue, bool)
-	rows   func(func(string, session.CensusRow))
-	age    time.Duration
+	bucket        func() (bus.KeyValue, bool)
+	rows          func(func(string, session.CensusRow))
+	age           time.Duration
+	unreadable    *metrics.Counter
+	guardRequests guardRequests
+}
+
+const clockWriter = "census_clock"
+
+// UnreadableSeries names the envoy_unreadable_subject_total series of the census clock's first
+// write (WithUnreadableSubjects), which Run also exports at 0 when the census starts.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: "KV_" + bus.KnownSessionBucket, Writer: clockWriter}}
+}
+
+type guardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+type leaderRequests struct{ conn *nats.Conn }
+
+func (l leaderRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return bus.RequestConfirmedOnConn(ctx, l.conn, subject, data)
+}
+
+func newKnownBucketStore(bucket func() (bus.KeyValue, bool), rows func(func(string, session.CensusRow)), unreadable *metrics.Counter) *knownBucketStore {
+	bus.JetStreamAPI{Unreadable: unreadable}.RegisterUnreadableSeries(UnreadableSeries()...)
+	return &knownBucketStore{bucket: bucket, rows: rows, unreadable: unreadable}
+}
+
+func (s *knownBucketStore) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
+	if s.guardRequests != nil {
+		return bus.JetStreamAPI{Requests: s.guardRequests, Unreadable: s.unreadable}
+	}
+	return bus.JetStreamAPI{Requests: leaderRequests{conn: kv.Conn()}, Unreadable: s.unreadable}
 }
 
 func (s *knownBucketStore) handle() (bus.KeyValue, error) {
@@ -62,7 +95,12 @@ func (s *knownBucketStore) writeClock(ctx context.Context, expected uint64, reco
 	if err != nil {
 		return clockEntry{}, err
 	}
-	revision, _, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.UpdateWithin(ctx, clockKey, value, expected) })
+	revision, _, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+		if expected == 0 {
+			return s.createClock(ctx, kv, value)
+		}
+		return kv.UpdateWithin(ctx, clockKey, value, expected)
+	})
 	if bus.IsCASConflict(err) {
 		return clockEntry{}, errFenced
 	}
@@ -74,6 +112,16 @@ func (s *knownBucketStore) writeClock(ctx context.Context, expected uint64, reco
 		return clockEntry{}, fmt.Errorf("read the stored time of census clock revision %d: %w", revision, err)
 	}
 	return clockEntry{Record: record, Stored: stored.Created(), Revision: revision}, nil
+}
+
+func (s *knownBucketStore) createClock(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+	revision, err := bus.CreateIfAbsent(ctx, s.subjectGuard(kv), "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+clockKey, clockWriter, func(ctx context.Context, expected uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, clockKey, value, expected)
+	})
+	if errors.Is(err, bus.ErrSubjectExists) {
+		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
+	return revision, err
 }
 
 func (s *knownBucketStore) load(ctx context.Context) (map[string]storedMark, error) {

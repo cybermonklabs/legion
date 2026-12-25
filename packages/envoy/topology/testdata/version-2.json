@@ -1,0 +1,877 @@
+{
+  "version": "2",
+  "inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+  "stores": [
+    {
+      "name": "ENVOY_NOTIFICATIONS",
+      "backed_up": true,
+      "config": {
+        "name": "ENVOY_NOTIFICATIONS",
+        "subjects": [
+          "notifications.agent.\u003e",
+          "notifications.dispatch.\u003e",
+          "notifications.github.\u003e",
+          "notifications.slack.\u003e",
+          "notifications.legion.\u003e",
+          "notifications.ghostwispr.\u003e",
+          "notifications.whatsapp.\u003e",
+          "notifications.team.\u003e",
+          "notifications.envoy.exceptions.notifications.agent.\u003e",
+          "notifications.envoy.exceptions.notifications.team.\u003e",
+          "notifications.envoy.kept.\u003e",
+          "notifications.envoy.resume.\u003e",
+          "notifications.envoy.takeover.\u003e",
+          "envoy.private.direct_send.\u003e",
+          "notifications.envoy.github_rate.\u003e",
+          "private.*.notifications.legion.*.wake",
+          "notifications.envoy.agentinput.cut",
+          "notifications.envoy.context.\u003e",
+          "notifications.envoy.retire.*",
+          "notifications.envoy.fanout.owner.\u003e",
+          "notifications.envoy.authority.\u003e",
+          "notifications.envoy.deadletter.*.*",
+          "notifications.envoy.deadletter.r.*.*",
+          "notifications.envoy.catchup.visibility",
+          "notifications.envoy.catchup.witness",
+          "notifications.envoy.hold.barrier",
+          "notifications.envoy.brokerwake.\u003e",
+          "notifications.envoy.notice.\u003e",
+          "notifications.envoy.mark.owner.\u003e",
+          "notifications.envoy.ownerwake.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 24000,
+        "max_msgs": 0,
+        "max_bytes": 109947387904,
+        "discard": "new",
+        "max_age": 259200000000000,
+        "max_msgs_per_subject": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 259200000000000,
+        "compression": "none",
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "allow_batched": true,
+      "held_subjects": [
+        "notifications.envoy.brokerwake.\u003e",
+        "notifications.envoy.notice.\u003e"
+      ],
+      "create_only_subjects": [
+        "notifications.envoy.mark.owner.\u003e",
+        "notifications.envoy.ownerwake.\u003e"
+      ],
+      "reserved": true,
+      "consumers": [
+        {
+          "durable_name": "clickhouse-notifications",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 60000000000,
+          "max_deliver": -1,
+          "filter_subjects": [
+            "notifications.dispatch.\u003e",
+            "notifications.legion.*.state",
+            "notifications.legion.*.worker",
+            "notifications.github.\u003e",
+            "notifications.envoy.refused_message_end.\u003e",
+            "notifications.envoy.github_rate.\u003e"
+          ],
+          "replay_policy": "instant",
+          "max_ack_pending": 10000,
+          "num_replicas": 0
+        }
+      ]
+    },
+    {
+      "name": "ENVOY_MAILBOXES",
+      "backed_up": true,
+      "config": {
+        "name": "ENVOY_MAILBOXES",
+        "subjects": [
+          "notifications.envoy.mailbox.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 0,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 0,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 259200000000000,
+        "deny_purge": true,
+        "compression": "none",
+        "republish": {
+          "src": "notifications.envoy.mailbox.session.\u003e",
+          "dest": "envoy.live.session.\u003e"
+        },
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": true
+      },
+      "allow_atomic": true,
+      "reserved": true
+    },
+    {
+      "name": "ENVOY_CONTROL",
+      "backed_up": true,
+      "config": {
+        "name": "ENVOY_CONTROL",
+        "subjects": [
+          "notifications.envoy.control.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 0,
+        "discard": "new",
+        "max_age": 172800000000000,
+        "max_msgs_per_subject": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "deny_delete": true,
+        "deny_purge": true,
+        "compression": "none",
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "KV_envoy_dpop_proofs",
+      "config": {
+        "name": "KV_envoy_dpop_proofs",
+        "subjects": [
+          "$KV.envoy_dpop_proofs.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 32505856,
+        "discard": "new",
+        "max_age": 181000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "KV_legion_agents",
+      "config": {
+        "name": "KV_legion_agents",
+        "subjects": [
+          "$KV.legion_agents.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 67108864,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "KV_legion_tasks",
+      "config": {
+        "name": "KV_legion_tasks",
+        "subjects": [
+          "$KV.legion_tasks.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 67108864,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "ENVOY_MEASURE",
+      "config": {
+        "name": "ENVOY_MEASURE",
+        "subjects": [
+          "envoy-measure.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 1048576,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 0,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "compression": "none",
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "ENVOY_CI_EVENTS",
+      "backed_up": true,
+      "config": {
+        "name": "ENVOY_CI_EVENTS",
+        "subjects": [
+          "notifications.ci.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 298605084672,
+        "discard": "new",
+        "max_age": 259200000000000,
+        "max_msgs_per_subject": 0,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 259200000000000,
+        "compression": "none",
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "consumers": [
+        {
+          "durable_name": "clickhouse-ci",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 60000000000,
+          "max_deliver": -1,
+          "filter_subject": "notifications.ci.\u003e",
+          "replay_policy": "instant",
+          "max_ack_pending": 10000,
+          "num_replicas": 0
+        }
+      ]
+    },
+    {
+      "name": "ENVOY_CI_COPIES",
+      "config": {
+        "name": "ENVOY_CI_COPIES",
+        "subjects": [
+          "envoy.ci.copies.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 1002000000000,
+        "discard": "new",
+        "max_age": 43200000000000,
+        "max_msgs_per_subject": 0,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 43200000000000,
+        "deny_delete": true,
+        "compression": "none",
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "consumers": [
+        {
+          "durable_name": "dispatch-ci",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 120000000000,
+          "max_deliver": -1,
+          "filter_subject": "envoy.ci.copies.\u003e",
+          "replay_policy": "instant",
+          "max_ack_pending": 1000,
+          "num_replicas": 0
+        }
+      ]
+    },
+    {
+      "name": "ENVOY_CI_RECEIPTS",
+      "config": {
+        "name": "ENVOY_CI_RECEIPTS",
+        "subjects": [
+          "envoy.ci.receipts.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 303000000000,
+        "discard": "new",
+        "max_age": 259200000000000,
+        "max_msgs_per_subject": 0,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 259200000000000,
+        "deny_delete": true,
+        "compression": "none",
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "consumers": [
+        {
+          "durable_name": "dispatch-ci-receipts",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 120000000000,
+          "max_deliver": -1,
+          "filter_subject": "envoy.ci.receipts.\u003e",
+          "replay_policy": "instant",
+          "max_ack_pending": 1000,
+          "num_replicas": 0
+        }
+      ]
+    },
+    {
+      "name": "KV_envoy_interests",
+      "backed_up": true,
+      "config": {
+        "name": "KV_envoy_interests",
+        "subjects": [
+          "$KV.envoy_interests.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 94371840,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "copied": true
+    },
+    {
+      "name": "KV_envoy_sessions",
+      "backed_up": true,
+      "config": {
+        "name": "KV_envoy_sessions",
+        "subjects": [
+          "$KV.envoy_sessions.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 47185920,
+        "discard": "new",
+        "max_age": 7200000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "copied": true
+    },
+    {
+      "name": "KV_envoy_known_sessions",
+      "backed_up": true,
+      "config": {
+        "name": "KV_envoy_known_sessions",
+        "subjects": [
+          "$KV.envoy_known_sessions.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 612368384,
+        "discard": "new",
+        "max_age": 2592000000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "copied": true
+    },
+    {
+      "name": "KV_envoy_roles",
+      "backed_up": true,
+      "config": {
+        "name": "KV_envoy_roles",
+        "subjects": [
+          "$KV.envoy_roles.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 123731968,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "copied": true
+    },
+    {
+      "name": "KV_envoy_ci_state",
+      "backed_up": true,
+      "config": {
+        "name": "KV_envoy_ci_state",
+        "subjects": [
+          "$KV.envoy_ci_state.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 23826792448,
+        "discard": "new",
+        "max_age": 604800000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "copied": true
+    },
+    {
+      "name": "KV_envoy_webhook_redelivery",
+      "backed_up": true,
+      "config": {
+        "name": "KV_envoy_webhook_redelivery",
+        "subjects": [
+          "$KV.envoy_webhook_redelivery.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 120586240,
+        "discard": "new",
+        "max_age": 259200000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "ENVOY_INTAKE_DELIVERIES",
+      "config": {
+        "name": "ENVOY_INTAKE_DELIVERIES",
+        "subjects": [
+          "envoy.intake.deliveries.github.\u003e",
+          "envoy.intake.deliveries.slack.\u003e",
+          "envoy.intake.deliveries.fence"
+        ],
+        "retention": "interest",
+        "max_consumers": 0,
+        "max_msgs": 1600000,
+        "max_bytes": 40443576320,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 0,
+        "max_msg_size": 1048576,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "compression": "none",
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      },
+      "consumers": [
+        {
+          "durable_name": "envoy-intake-github",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "max_deliver": -1,
+          "filter_subject": "envoy.intake.deliveries.github.\u003e",
+          "replay_policy": "instant",
+          "max_ack_pending": 1000,
+          "num_replicas": 3
+        },
+        {
+          "durable_name": "envoy-intake-slack",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "max_deliver": -1,
+          "filter_subject": "envoy.intake.deliveries.slack.\u003e",
+          "replay_policy": "instant",
+          "max_ack_pending": 100,
+          "num_replicas": 3
+        }
+      ]
+    },
+    {
+      "name": "OBJ_envoy_intake_bodies",
+      "config": {
+        "name": "OBJ_envoy_intake_bodies",
+        "subjects": [
+          "$O.envoy_intake_bodies.C.\u003e",
+          "$O.envoy_intake_bodies.M.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 4669308928,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 0,
+        "storage": "file",
+        "num_replicas": 3,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "KV_envoy_listener",
+      "config": {
+        "name": "KV_envoy_listener",
+        "subjects": [
+          "$KV.envoy_listener.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 67108864,
+        "discard": "new",
+        "max_age": 1200000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "KV_envoy_last_seen",
+      "config": {
+        "name": "KV_envoy_last_seen",
+        "subjects": [
+          "$KV.envoy_last_seen.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 67108864,
+        "discard": "new",
+        "max_age": 15300000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "KV_envoy_private_projects",
+      "config": {
+        "name": "KV_envoy_private_projects",
+        "subjects": [
+          "$KV.envoy_private_projects.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 67108864,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": -1,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "KV_envoy_ci_evidence",
+      "backed_up": true,
+      "config": {
+        "name": "KV_envoy_ci_evidence",
+        "subjects": [
+          "$KV.envoy_ci_evidence.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 208326885376,
+        "discard": "new",
+        "max_age": 691200000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": 983040,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    },
+    {
+      "name": "KV_envoy_fanout",
+      "backed_up": true,
+      "config": {
+        "name": "KV_envoy_fanout",
+        "subjects": [
+          "$KV.envoy_fanout.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 67108864,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": 1047836,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 120000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": true
+      },
+      "allow_atomic": true
+    },
+    {
+      "name": "KV_envoy_fanout_liveness",
+      "config": {
+        "name": "KV_envoy_fanout_liveness",
+        "subjects": [
+          "$KV.envoy_fanout_liveness.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": -1,
+        "max_msgs": -1,
+        "max_bytes": 67108864,
+        "discard": "new",
+        "max_age": 10000000000,
+        "max_msgs_per_subject": 1,
+        "max_msg_size": 361,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 10000000000,
+        "deny_delete": true,
+        "allow_rollup_hdrs": true,
+        "compression": "none",
+        "allow_direct": true,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "2"
+        },
+        "allow_msg_ttl": false
+      }
+    }
+  ]
+}

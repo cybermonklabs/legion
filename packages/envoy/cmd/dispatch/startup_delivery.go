@@ -66,7 +66,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if natsClient != nil {
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+				bus.WithWriteDeadline(delivery.IntakeWriteDeadline), bus.WithStoreFullRefusals(state.storeFullRefusals))...)
 		}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
@@ -89,7 +89,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			state.exitBoot()
 		}
 		connectCIIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name), bus.WithStoreFullRefusals(state.storeFullRefusals))...)
 		}
 		window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
 		stopCIIntake, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met, window)

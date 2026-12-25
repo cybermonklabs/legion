@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -65,5 +67,75 @@ func TestTheListenerServesEverySeriesOfItsList(t *testing.T) {
 	if len(missing) > 0 || len(unlisted) > 0 {
 		t.Fatalf("the listener's /metrics differs from %s (go test -run '^TestTheListenerServesEverySeriesOfItsList$' ./cmd/listener/ -update writes it again):\nlisted and not served:\n%s\nserved and not listed:\n%s",
 			servedSeriesFile, strings.Join(missing, "\n"), strings.Join(unlisted, "\n"))
+	}
+}
+
+// Every envoy_unreadable_subject_total series of a writer the listener's settings open reads 0
+// from the counter's registration at the listener's start, before any writer opens, and no other
+// series is there; envoy_unreadable_subjects serves each of them at 0 from then too. Managed
+// Prometheus drops the first sample it scrapes of each counter series, so a series that first
+// appeared when its writer opened could lose that writer's first counts.
+func TestTheListenerExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testing.T) {
+	t.Parallel()
+	always := []string{
+		`stream="ENVOY_NOTIFICATIONS",writer="handover_record"`,
+		`stream="ENVOY_NOTIFICATIONS",writer="takeover_record"`,
+		`stream="ENVOY_NOTIFICATIONS",writer="kept_role_cursor"`,
+		`stream="ENVOY_NOTIFICATIONS",writer="direct_send_receipt"`,
+		`stream="KV_envoy_session_consumers",writer="consumer_name"`,
+		`stream="KV_envoy_roles",writer="role_claim"`,
+		`stream="KV_envoy_interests",writer="interest_record"`,
+		`stream="KV_envoy_sessions",writer="session_registration"`,
+		`stream="KV_envoy_sessions",writer="session_read"`,
+		`stream="KV_legion_agents",writer="legion_agent"`,
+		`stream="KV_envoy_known_sessions",writer="known_session_record"`,
+		`stream="KV_envoy_known_sessions",writer="known_session_read"`,
+	}
+	github := []string{
+		`stream="KV_envoy_ci_state",writer="ci_record"`,
+		`stream="KV_envoy_ci_state",writer="ci_read_request"`,
+		`stream="KV_envoy_ci_state",writer="ci_pending_jobs"`,
+		`stream="KV_envoy_merge_state",writer="merge_state"`,
+	}
+	absenceCensus := []string{`stream="KV_envoy_known_sessions",writer="census_clock"`}
+	for _, row := range []struct {
+		name                  string
+		github, absenceCensus bool
+		want                  []string
+	}{
+		{"a listener with no GitHub route and no census", false, false, always},
+		{"a listener with a GitHub route", true, false, slices.Concat(always, github)},
+		{"a listener that runs the census", false, true, slices.Concat(always, absenceCensus)},
+		{"a listener with a GitHub route that runs the census", true, true, slices.Concat(always, github, absenceCensus)},
+	} {
+		registry := metrics.New()
+		bus.RegisterUnreadableSubjects(registry, listenerUnreadableSeries(row.github, row.absenceCensus)...)
+		var exported []string
+		for line := range strings.Lines(string(registry.Text("envoy_unreadable_subject_total"))) {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+				exported = append(exported, line)
+			}
+		}
+		var missing, unopened []string
+		for _, labels := range row.want {
+			if line := "envoy_unreadable_subject_total{" + labels + "} 0"; !slices.Contains(exported, line) {
+				missing = append(missing, line)
+			}
+		}
+		for _, line := range exported {
+			if !slices.ContainsFunc(row.want, func(labels string) bool { return line == "envoy_unreadable_subject_total{"+labels+"} 0" }) {
+				unopened = append(unopened, line)
+			}
+		}
+		if len(missing) > 0 || len(unopened) > 0 {
+			t.Errorf("%s exports at its start, before any writer opens:\n%s\nmissing, so first exported when its writer opens:\n%s\nexported for no writer its settings open:\n%s",
+				row.name, strings.Join(exported, "\n"), strings.Join(missing, "\n"), strings.Join(unopened, "\n"))
+		}
+		gauge := strings.Split(string(registry.Text("envoy_unreadable_subjects")), "\n")
+		for _, labels := range row.want {
+			if line := "envoy_unreadable_subjects{" + labels + "} 0"; !slices.Contains(gauge, line) {
+				t.Errorf("%s serves at its start no line %s, only:\n%s", row.name, line, strings.Join(gauge, "\n"))
+			}
+		}
 	}
 }

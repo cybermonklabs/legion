@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/metrics",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -37,6 +38,7 @@ go_test(
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",
         "delivery_review_test.go",
+        "expect_empty_writes_test.go",
         "interest_review_test.go",
         "mergestate_test.go",
         "move_review_test.go",
@@ -63,6 +65,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/modelreplay",

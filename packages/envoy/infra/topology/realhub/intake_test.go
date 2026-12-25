@@ -4,9 +4,11 @@ package realhub_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -80,7 +83,8 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	receiverToken := mint(googleReceiver, intakeAudience, signing)
 	apply := func(token string) result {
 		env := append(cleanEnvironment(), googleMetadataSetting(t, token))
-		return runCommand(t, h.bin.infra, []string{"topology", "apply", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}, env, nil)
+		args := append([]string{"topology", "apply", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}, fixtureMsgSizeArgs()...)
+		return runCommand(t, h.bin.infra, args, env, nil)
 	}
 	admin := h.open(t, user("admin")).conn
 	js, err := admin.JetStream(testnats.MaxWait(t))
@@ -91,10 +95,21 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, admin.Flush())
-	noWrites := func(t *testing.T) {
+	const probe = "$JS.API.STREAM.CREATE." + topology.CIEventsStream
+	takeWrites := func(t *testing.T) []string {
 		t.Helper()
 		require.NoError(t, admin.Flush())
-		require.Empty(t, writes)
+		var subjects []string
+		for len(writes) > 0 {
+			if msg := <-writes; msg.Subject != probe || json.Valid(msg.Data) {
+				subjects = append(subjects, msg.Subject)
+			}
+		}
+		return subjects
+	}
+	noWrites := func(t *testing.T) {
+		t.Helper()
+		require.Empty(t, takeWrites(t))
 	}
 	for _, row := range []struct{ name, token, refusal string }{
 		{"unlisted identity", mint(googleUnlisted, intakeAudience, signing), "Authorization Violation"},
@@ -113,14 +128,10 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 			}
 		})
 	}
-	apply(writerToken).want(t, 0, madeLines...)
+	apply(writerToken).wantDenied(t, madeLines()...)
 	h.settle(t)
-	require.NoError(t, admin.Flush())
-	require.Len(t, writes, len(madeLines), "watch must see the first apply's writes")
-	for len(writes) > 0 {
-		<-writes
-	}
-	apply(writerToken).want(t, 0)
+	require.Len(t, takeWrites(t), len(madeLines()), "watch must see the first apply's writes")
+	apply(writerToken).wantDenied(t)
 	noWrites(t)
 
 	applied, err := js.StreamInfo(bodyStream)
@@ -130,13 +141,17 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	require.True(t, applied.Config.AllowRollup)
 	require.True(t, applied.Config.AllowDirect)
 	require.NoError(t, js.DeleteStream(bodyStream))
-	_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: bodyBucket, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 3181 << 20})
+	_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: bodyBucket, Storage: nats.FileStorage, Replicas: 3, MaxBytes: topology.IntakeBodiesBytes})
 	require.NoError(t, err)
 	clientMade, err := js.StreamInfo(bodyStream)
 	require.NoError(t, err)
-	require.Equal(t, clientMade.Config, applied.Config)
+	appliedConfig := applied.Config
+	appliedConfig.Metadata = maps.Clone(applied.Config.Metadata)
+	delete(appliedConfig.Metadata, topology.VersionMetadataKey)
+	delete(appliedConfig.Metadata, topology.InputsMetadataKey)
+	require.Equal(t, clientMade.Config, appliedConfig)
 	require.NoError(t, js.DeleteStream(bodyStream))
-	apply(writerToken).want(t, 0, "made stream "+bodyStream)
+	apply(writerToken).wantDenied(t, "made stream "+bodyStream)
 	testnats.AwaitSettledStream(t, js, bodyStream)
 
 	t.Run("receiver sees clean topology and stores a large body", func(t *testing.T) {

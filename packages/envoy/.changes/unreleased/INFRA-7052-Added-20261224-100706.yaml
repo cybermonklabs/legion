@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  `envoy-infra topology apply` holds the reserved rows, `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`,
+  while `ENVOY_TOPOLOGY_HOLD` is unset or `reserved`: it sends no create or update of them, makes
+  only the declared consumers their existing streams lack, reports every other difference as
+  refused and exits 0; `off` holds nothing. A refused limit keeps the hub's value while the store's
+  other settings apply, and an update the hub has no file-store room for is reported while the
+  store's consumers and the later stores still apply. A stream it has no room to make is reported
+  too, and the later stores still apply. Apply never makes a bucket a listener copies:
+  it names a missing one with the repair `ENVOY_COPIED_BUCKET_REPAIR` selects and exits 1, and the
+  topology grant no longer holds their creates. Its first request probes whether its grant holds
+  the create of `ENVOY_CI_EVENTS`, and it exits without acting unless the probe shows the grant its
+  pod input expects. With `ENVOY_TOPOLOGY_REPORT` set it records its run, digest, result, refused
+  and owed differences and `job-hold` in that ConfigMap. A create of `ENVOY_NOTIFICATIONS` now
+  carries its owner captures, and only its two keyed lanes are owed. `ENVOY_NOTIFICATIONS` and
+  `ENVOY_MAILBOXES` state their `max_msg_size` as owed, to production's measurement of the largest
+  retained source and to that source limit plus the largest per-copy growth, so `apply` makes
+  neither and keeps a held stream's value, `check`, `apply` and the record report it owed as
+  `unresolved`, `list --json` names it under `maxMsgSizeOwed`, and `--fixture-msg-size` gives such
+  a stream a value on a fixture hub.
+time: 2026-12-24T10:07:06Z
+custom:
+  Issue: INFRA-7052

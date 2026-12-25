@@ -253,6 +253,9 @@ func prodRenderDispatchInputs() map[string]property.Value {
 	}
 }
 
+// prodRenderClusteredInputs renders the clustered hub at the natsCpu and natsMemory the memory floor
+// requires today, 13 CPU and 83Gi, not production's: production's 5Gi on 1 CPU is refused, which
+// TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID pins.
 func prodRenderClusteredInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"kubeconfig":        property.New(prodRenderKubeconfig).WithSecret(true),
@@ -266,8 +269,8 @@ func prodRenderClusteredInputs() map[string]property.Value {
 		"clientNamespaces":  prodRenderStrings("envoy", "example-legion", "example-dispatch", "example-sessions"),
 		"monitorNamespaces": prodRenderStrings("example-legion"),
 		"streamMaxBytes":    prodRenderInt(40 << 30),
-		"natsCpu":           prodRenderString("1"),
-		"natsMemory":        prodRenderString("5Gi"),
+		"natsCpu":           prodRenderString(sizedCPU),
+		"natsMemory":        prodRenderString("83Gi"),
 		"users":             prodRenderUsers(prodRenderMoveDestination),
 		"sessionUser":       prodRenderSessionUser(),
 	}

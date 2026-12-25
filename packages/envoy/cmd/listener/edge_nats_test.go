@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -103,6 +104,29 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 				t.Errorf("the edge listener's client runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
 			}
 		})
+	}
+}
+
+func TestTheOwningAndTheEdgeListenersClientsExportTheHandoverRecordsUnreadableSeriesAtZero(t *testing.T) {
+	t.Parallel()
+	const series = `envoy_unreadable_subject_total{stream="` + bus.Stream + `",writer="handover_record"} 0`
+	cfg := config.Service{NATSURLs: []string{testnats.URL(t)}}
+	for _, listener := range []struct {
+		name string
+		edge *edgeGrant
+	}{
+		{"the listener that owns the stream", nil},
+		{"the edge listener", testEdgeGrant(t, metrics.New())},
+	} {
+		registry := metrics.New()
+		client, err := connectListenerBus(cfg, listener.edge, listenerTryInstance, newNATSStart(listenerCredentialWait), bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
+		if err != nil {
+			t.Fatalf("connect %s: %v", listener.name, err)
+		}
+		t.Cleanup(client.Close)
+		if exported := string(registry.Text("envoy_unreadable_subject_total")); !slices.Contains(strings.Split(exported, "\n"), series) {
+			t.Fatalf("%s's client exports %q, want the handover record's series at 0 from its start (%s)", listener.name, exported, series)
+		}
 	}
 }
 

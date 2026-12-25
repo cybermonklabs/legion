@@ -17,11 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/mergestate"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const mergeStateCaller = "merge_state"
 
-func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
+func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter, unreadable *metrics.Counter) (*duty.WokenLoop, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -30,7 +31,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 		return nil, err
 	}
 	logger := slog.Default().With(slog.String("loop", "merge-state"))
-	bucket := &mergestate.Bound{Client: natsClient, Log: logger}
+	bucket := &mergestate.Bound{Client: natsClient, Log: logger, Unreadable: unreadable}
 	reader := &mergestate.Reader{
 		Bucket: func() (mergestate.Bucket, error) {
 			if !natsClient.Connected() {
@@ -47,6 +48,10 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: func(ctx context.Context) time.Time {
 		return reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
 	}}, nil
+}
+
+func mergeStateUnreadableSeries() []bus.UnreadableSeries {
+	return mergestate.UnreadableSeries()
 }
 
 type appMergeStates struct{ client *githubapp.Client }

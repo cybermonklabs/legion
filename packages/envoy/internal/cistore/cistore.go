@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const recordBudget = 2 * time.Second
@@ -473,6 +474,8 @@ type Store struct {
 	casHook         func(key string)
 	queueHook       func(key string)
 	pendingJobs     sync.Map
+	unreadable      *metrics.Counter
+	guardRequests   guardRequests
 }
 
 type openOpts struct {
@@ -484,6 +487,7 @@ type openOpts struct {
 	mergeWindowApp  string
 	mergeBotApp     string
 	verdictApp      string
+	unreadable      *metrics.Counter
 }
 
 // Option configures Open.
@@ -567,6 +571,18 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.summaryObserver = observer }
 }
 
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which the store's writes that expect their key empty count on
+// through their guard (bus.CreateIfAbsent): a head's first record, under the writer ci_record, a
+// read request, under ci_read_request, and a commit's first pending-jobs entry, under
+// ci_pending_jobs, which also counts a read of the pending jobs that finds none and confirms it
+// through the stream's leader (bus.ReadSubject). A process that opens the store names those three
+// series (StoreUnreadableSeries) when it registers the counter, so they read 0 from the process's
+// start; Open exports them at 0 too. A store opened without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) Option {
+	return func(o *openOpts) { o.unreadable = counter }
+}
+
 // Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
 // listener copies, which bus.EnsureKeyValue creates only through a test fixture's connection
 // (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
@@ -605,7 +621,9 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		ownWindowApp:    o.mergeWindowApp,
 		ownBotApp:       o.mergeBotApp,
 		verdictApp:      o.verdictApp,
+		unreadable:      o.unreadable,
 	}
+	bus.JetStreamAPI{Unreadable: s.unreadable}.RegisterUnreadableSeries(StoreUnreadableSeries()...)
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
 	s.kv = func() bus.KeyValue { return s.watcher.KV() }
@@ -632,6 +650,7 @@ type writerOpts struct {
 	clock          clock.Clock
 	mergeWindowApp string
 	mergeBotApp    string
+	unreadable     *metrics.Counter
 }
 
 // WriterOption configures OpenWriter.
@@ -648,6 +667,17 @@ func WithWriterClock(c clock.Clock) WriterOption {
 			o.clock = c
 		}
 	}
+}
+
+// WithWriterUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which a writer's first record of a head counts on through its
+// guard (bus.CreateIfAbsent), under the writer ci_record, and the read of the head's pending jobs
+// that follows it, where it finds none and confirms that through the stream's leader
+// (bus.ReadSubject), under ci_pending_jobs. A process that binds a writer names both series
+// (WriterUnreadableSeries) when it registers the counter, so they read 0 from the process's start;
+// OpenWriter exports them at 0 too. A writer opened without it counts nothing.
+func WithWriterUnreadableSubjects(counter *metrics.Counter) WriterOption {
+	return func(o *writerOpts) { o.unreadable = counter }
 }
 
 // WithWriterMergeApps names the GitHub Apps that post the merge window's and the merge bot's own
@@ -685,9 +715,10 @@ func WithWriterMergeApps(window, bot string) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock, WithWriterMergeApps). The listener's Open
-// owns the bucket's copies and TTL, verify, the marking of the merge window's and the merge bot's
-// runs and the summary observer. No Option of Open's reaches a Writer.
+// Its options are WriterOptions alone (WithWriterClock, WithWriterMergeApps,
+// WithWriterUnreadableSubjects). The listener's Open owns the bucket's copies and TTL, verify, the
+// marking of the merge window's and the merge bot's runs and the summary observer. No Option of
+// Open's reaches a Writer.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
@@ -704,8 +735,10 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 		clock:        o.clock,
 		ownWindowApp: o.mergeWindowApp,
 		ownBotApp:    o.mergeBotApp,
+		unreadable:   o.unreadable,
 	}
 	s.kv = func() bus.KeyValue { return kv }
+	bus.JetStreamAPI{Unreadable: s.unreadable}.RegisterUnreadableSeries(WriterUnreadableSeries()...)
 	return &Writer{store: s, requests: requests}, nil
 }
 

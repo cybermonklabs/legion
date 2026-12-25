@@ -1,6 +1,10 @@
 package gcp
 
-import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+import (
+	"math/big"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
 
 type CloudConfig = cloudConfig
 
@@ -37,7 +41,7 @@ type ClusteredNatsHubSettings struct {
 	NatsImage, ReloaderImage, ExporterImage     string
 	NatsReplicas, StreamMaxBytes                int
 	DiskSizeGb, MaxFileStoreGb                  int
-	NatsCPU, NatsMemory                         string
+	NatsCPU, NatsMemory, GoMemLimit             string
 	StorageClassName, PriorityClassName         string
 	ClientNamespaces                            []string
 	MonitorNamespaces                           []string
@@ -75,7 +79,7 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsImage: s.images.nats, ReloaderImage: s.images.reloader, ExporterImage: s.images.exporter,
 		NatsReplicas: s.natsReplicas, StreamMaxBytes: s.streamMaxBytes,
 		DiskSizeGb: s.size.diskSizeGb, MaxFileStoreGb: s.size.maxFileStoreGb,
-		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
+		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory, GoMemLimit: s.size.goMemLimit,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
 		AuthConf:    s.authConf,
@@ -97,6 +101,22 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		settings.RouteSecretName, settings.RouteSecretKey, settings.RouteStage = r.secretName, r.secretKey, r.stage.String()
 	}
 	return settings, nil
+}
+
+func ClusteredHubStoreNeed(streamMaxBytes *int) (*big.Rat, []string, error) {
+	return clusteredHubStoreNeed(streamMaxBytes)
+}
+
+var ClusteredHubMessageIDBytes, ClusteredHubSubjectEntryBytes = clusteredHubMessageIDBytes, clusteredHubSubjectEntryBytes
+
+var ClusteredHubGoMemLimit = clusteredHubGoMemLimit
+
+func ClusteredHubMemoryFloor(streamMaxBytes int) (floor *big.Rat, owed []string, err error) {
+	index, owed, err := clusteredHubSubjectIndex()
+	if err != nil {
+		return nil, nil, err
+	}
+	return clusteredHubMemoryFloor(big.NewRat(int64(streamMaxBytes), 1), index), owed, nil
 }
 
 var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]

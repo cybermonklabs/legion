@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `kvask.Ask` now takes the connection its handle's stream is read through (`Ask(ctx, conn, kv, request, opts...)`) and writes the ask only where the guard's leader reads find its key empty: a key the stream's leader lists but cannot read answers an error and writes nothing, and a delete marker is written over at its revision. `kvask.WithUnreadableSubjects` names the process's `envoy_unreadable_subject_total` counter, on which the guard counts such a key under the writer `ci_read_request`.
+time: 2026-12-24T09:00:00Z
+custom:
+    Issue: INFRA-7052

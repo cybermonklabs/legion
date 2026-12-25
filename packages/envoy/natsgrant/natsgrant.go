@@ -100,7 +100,7 @@ func ConsumerRepairs() []string {
 // stream lists its consumers before it moves the role lanes off a stream an older listener made
 // with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
 // connects as Dispatch's user, so Dispatch holds that read too.
-// Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
+// Then come the session consumers' selection bucket's leader reads and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
 // WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
@@ -224,15 +224,16 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
 // stream's create, its update and its direct get, the purges of the interest bucket and of the
 // known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
-// consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
+// consumers' calls, the session consumers' selection bucket's leader reads (KVRecordStore of
 // consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
-// but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
-// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
-// (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
-// alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
-// durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
-// sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
+// fresh mode's selection records and their first writes' guard take, and which hold no direct get,
+// and the repair claims' calls but the repairs bucket's create (ConsumerRepairs), so an edge
+// listener reads and writes the claims in a bucket a full listener made. Its writes to the
+// selection bucket are narrowed (edgeSelectionWrites): a session's record, under a key of one
+// token, and its own durable's record alone, so it writes neither the sentinel
+// (consumernames.SentinelKey) nor another listener's durable record. A shared listener's sweep ends
+// the bucket's replay mode, which rewrites the sentinel; an edge listener's sweep does not
+// (cmd/listener's sessionConsumerSweep).
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
@@ -397,6 +398,7 @@ func KVWrite(bucket string) []string {
 
 func KVRecordStore(bucket string) []string {
 	return []string{
+		jsAPI + "STREAM.INFO." + kvStream + bucket,
 		jsAPI + "STREAM.MSG.GET." + kvStream + bucket,
 		kvSubjects + bucket + ".>",
 	}
@@ -843,11 +845,11 @@ func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
-		publish = append(publish,
-			jsAPI+"STREAM.INFO."+stream,
-			jsAPI+"STREAM.CREATE."+stream,
-			jsAPI+"STREAM.UPDATE."+stream,
-		)
+		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
+		if !store.Copied {
+			publish = append(publish, jsAPI+"STREAM.CREATE."+stream)
+		}
+		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}

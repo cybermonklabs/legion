@@ -771,6 +771,7 @@ go_test(
         "registration_memory_test.go",
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
+        "registration_write_unknown_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
         "relay_log_live_test.go",
@@ -974,6 +975,7 @@ go_test(
         "starting_health_test.go",
         "startup_test.go",
         "stopped_agent_thread_reply_test.go",
+        "store_full_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
         "stream_read_lost_test.go",
@@ -999,6 +1001,7 @@ go_test(
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     args = [
         "-test.skip",

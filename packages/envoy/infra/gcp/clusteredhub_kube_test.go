@@ -169,6 +169,24 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	require.NotEmpty(t, s.AuthConf)
 }
 
+// With syncAlways on, every server's JetStream block takes sync_interval always, which a server
+// reads only at its start, so the pods also carry it in a restart annotation; off, nothing names
+// sync_interval and nats-server keeps its default.
+func TestClusteredHubChartValuesSyncAlways(t *testing.T) {
+	t.Parallel()
+	on := clusteredArgs()
+	on.SyncAlways = true
+	values := chartValues(t, runClusteredHub(t, on))
+	jetstream := values["config"].(map[string]any)["jetstream"].(map[string]any)
+	require.Equal(t, map[string]any{"sync_interval": "always"}, jetstream["merge"], "with syncAlways on, config.jetstream.merge sets sync_interval always")
+	require.Equal(t, "always", podAnnotations(values)["envoy-infra.sjawhar.dev/sync-interval"], "with syncAlways on, the pods roll for the setting")
+
+	rendered, err := json.Marshal(chartValues(t, runClusteredHub(t, clusteredArgs())))
+	require.NoError(t, err)
+	require.NotContains(t, string(rendered), "sync_interval", "with syncAlways off, its default, the values set no sync_interval")
+	require.NotContains(t, string(rendered), "envoy-infra.sjawhar.dev/sync-interval", "with syncAlways off, no annotation rolls the pods for it")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketChartValues(t *testing.T) {
 	t.Parallel()
@@ -334,8 +352,8 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
 	args.StorageClassName = pulumi.StringRef("premium-rwo")
-	args.DiskSizeGb = pulumi.IntRef(40)
-	args.MaxFileStoreGb = pulumi.IntRef(30)
+	args.DiskSizeGb = pulumi.IntRef(tableStoreGiB + 23)
+	args.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB)
 	args.NatsCpu = pulumi.StringRef("2")
 	args.NatsMemory = pulumi.StringRef("4Gi")
 	values := chartValues(t, runClusteredHub(t, args))
@@ -344,11 +362,11 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	require.NoError(t, err)
 	want := wantChartValues(s.AuthConf)
 	want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-		"pvc": map[string]any{"size": "40Gi", "storageClassName": "premium-rwo"}, "maxSize": "30Gi",
+		"pvc": map[string]any{"size": "2315Gi", "storageClassName": "premium-rwo"}, "maxSize": "2292Gi",
 	}
 	want["container"].(map[string]any)["resources"] = appResources("2", "4Gi")
 	want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": "3276MiB"}
-	podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "30Gi"
+	podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "2292Gi"
 	require.Equal(t, want, values)
 }
 
@@ -360,22 +378,22 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	for _, row := range []struct {
 		name, natsMemory, memory, goMemLimit string
 	}{
-		{"default natsMemory", "", "5Gi", "4096MiB"},
-		{"natsMemory 4.5Gi", "4.5Gi", "4.5Gi", "3686MiB"},
+		{"default natsMemory", "", "83Gi", "57223MiB"},
+		{"natsMemory 84Gi", "84Gi", "84Gi", "57940MiB"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
-			args.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
+			args.StreamMaxBytes, args.NatsCpu = pulumi.IntRef(infra546StreamMaxBytes), pulumi.StringRef(sizedCPU)
 			if row.natsMemory != "" {
 				args.NatsMemory = pulumi.StringRef(row.natsMemory)
 			}
 			want := wantChartValues(s.AuthConf)
 			want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-				"pvc": map[string]any{"size": "53Gi"}, "maxSize": "47Gi",
+				"pvc": map[string]any{"size": "2547Gi"}, "maxSize": "2292Gi",
 			}
-			want["container"].(map[string]any)["resources"] = appResources("1", row.memory)
+			want["container"].(map[string]any)["resources"] = appResources(sizedCPU, row.memory)
 			want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": row.goMemLimit}
-			podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "47Gi"
+			podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "2292Gi"
 			require.Equal(t, want, chartValues(t, runClusteredHub(t, args)))
 		})
 	}
@@ -444,12 +462,15 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, noAuthUserPath),
 		withoutKeys(changed, authConfPath, noAuthUserPath))
 
-	args = clusteredArgs()
-	args.MaxFileStoreGb = pulumi.IntRef(8)
-	lowered := chartValues(t, runClusteredHub(t, args))
-	require.Equal(t, "8Gi", lowered["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"].(map[string]any)["maxSize"])
-	require.Equal(t, "8Gi", podAnnotations(lowered)["envoy-infra.sjawhar.dev/max-file-store"], "a lower store rolls the pods")
-	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), storeMaxSizePath, maxFileStorePath),
+	store := func(gb int) map[string]any {
+		args := clusteredArgs()
+		args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+2), pulumi.IntRef(gb)
+		return chartValues(t, runClusteredHub(t, args))
+	}
+	lowered := store(tableStoreGiB)
+	require.Equal(t, "2292Gi", lowered["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"].(map[string]any)["maxSize"])
+	require.Equal(t, "2292Gi", podAnnotations(lowered)["envoy-infra.sjawhar.dev/max-file-store"], "a lower store rolls the pods")
+	require.Equal(t, withoutKeys(store(tableStoreGiB+1), storeMaxSizePath, maxFileStorePath),
 		withoutKeys(lowered, storeMaxSizePath, maxFileStorePath))
 
 	args = clusteredArgs()

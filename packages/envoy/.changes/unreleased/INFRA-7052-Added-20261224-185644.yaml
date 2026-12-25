@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Every write a full store refuses is now counted once, in `envoy_store_full_refusals_total`, by
+  `store` (the store's stream: `ENVOY_NOTIFICATIONS`, or `KV_<bucket>`) and by `method` (`publish`,
+  `window_publish`, `window_request`, `put`, `create`, `update`, `delete` or `purge`). The bus
+  client counts it where it names the refusal `bus.ErrStoreFull`, so every writer on a client with
+  the counter (`bus.WithStoreFullRefusals`) is counted, and no deliveries or other refusals are.
+  The listener's clients and Dispatch's server and intake clients carry it, and serve a series at 0
+  for each store the topology declares. `bus.ErrStoreFull` and `bus.FullStoreName` name a full
+  stream or bucket; `bus.ErrStreamFull` is one kind of it. A route a full bucket refuses now answers
+  503 with `Retry-After: 1` and the full-store text, as a full stream's send and publish already did:
+  every route that answers the bus's error, the Legion agent routes, and a broker token whose spent
+  DPoP proof the full `envoy_dpop_proofs` refused (logged with reason `store_full`). A send or
+  publish a full bucket refused is recorded `stream_full`.
+time: 2026-12-24T18:56:44Z
+custom:
+    Issue: INFRA-7052

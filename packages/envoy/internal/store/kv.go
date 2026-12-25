@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func JSONKeys(t reflect.Type) []string {
@@ -132,6 +133,8 @@ type Registry struct {
 	legacySubjects        LegacySubjectCounter
 	timers                clock.Clock
 	reaperCounters        ReaperCounters
+	unreadableSubjects    *metrics.Counter
+	subjectGuardRequests  roleGuardRequests
 }
 
 type OpenOption func(*openOpts)
@@ -149,6 +152,8 @@ type openOpts struct {
 	roleScan       roleScanSeams
 	requestWait    time.Duration
 	staleBound     time.Duration
+	unreadable     *metrics.Counter
+	guardRequests  roleGuardRequests
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -221,6 +226,22 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 	return func(o *openOpts) { o.legacySubjects = counter }
 }
 
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which the guarded writes over no entry count on: a role claim's
+// (SetRoleWithPrevious), under the writer role_claim, and an interest record's head
+// (putInterestAt), under the writer interest_record. A process that opens the registry names both
+// series (UnreadableSeries) when it registers the counter, so they read 0 from the process's start;
+// Open exports them at 0 too. A registry opened without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) OpenOption {
+	return func(o *openOpts) { o.unreadable = counter }
+}
+
+// UnreadableSeries names the envoy_unreadable_subject_total series of a Registry's guarded writes
+// (WithUnreadableSubjects), which Open also exports at 0.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: "KV_" + bus.RoleClaimBucket, Writer: roleClaimWriter}, {Stream: "KV_" + bus.InterestBucket, Writer: interestRecordWriter}}
+}
+
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := newOpenOpts(options)
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
@@ -254,7 +275,10 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		restoredRoleRevisions: restoredRoleRevisions,
 		legacySubjects:        opts.legacySubjects,
 		reaperCounters:        opts.reaperCounters,
+		unreadableSubjects:    opts.unreadable,
+		subjectGuardRequests:  opts.guardRequests,
 	}
+	bus.JetStreamAPI{Unreadable: r.unreadableSubjects}.RegisterUnreadableSeries(UnreadableSeries()...)
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)

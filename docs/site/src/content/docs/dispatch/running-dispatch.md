@@ -721,6 +721,14 @@ publish also logs at ERROR, naming the subject: `dispatch outbox: publish event`
 `dispatch outbox: publish fallback copy` for a mention's fallback copy, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
+`envoy_store_full_refusals_total` counts each write of Dispatch's server and intake clients that a
+full store refused, once, labelled `store`, the store's stream (`ENVOY_NOTIFICATIONS`, or
+`KV_<bucket>` for a bucket), and `method`, the write it refused (`publish`, `window_publish`,
+`window_request`, `put`, `create`, `update`, `delete`, `purge`). Each store the topology declares
+has a series at 0 for each of its methods from the server's start. An outbox send the full stream
+refused is counted here and is also a `failed` destination above. The listener exports the same
+counter for its own writes.
+
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or

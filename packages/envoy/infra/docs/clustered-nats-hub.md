@@ -46,17 +46,19 @@ zone, held hard (`topology.kubernetes.io/zone`, `maxSkew: 1`, `DoNotSchedule`, `
 on a cluster with nodes in fewer than three zones a pod stays Pending rather than share a zone. A
 change of `users` rewrites `auth.conf` alone, which the reloader applies without restarting a
 server; while `authCallout` is set, only a change of a user's grant or name does, since a name is
-only a comment in `auth.conf` and keeps its key in `auth_users`. Four changes restart the hub
+only a comment in `auth.conf` and keeps its key in `auth_users`. Five changes restart the hub
 pods one at a time instead, each through an annotation on the pod template, since nats-server
 refuses to reload them: a change of `sessionUser` (a changed `no_auth_user`); a change of the
 file store's limit, `maxFileStoreGb` given or derived (a lower `max_file_store` is refused, and a
 refused reload blocks every later one, a `users` change's included, until the server restarts);
-and, while `authCallout` is set, a change of the callout's lines (`core.Authorization.CalloutLines()`:
+while `authCallout` is set, a change of the callout's lines (`core.Authorization.CalloutLines()`:
 the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag), which a
 change of `authCallout`, of `privateProjects`, of the keys in `users`, a user added or removed
 among them, or of the session listener's key, its move between a seed and `natsAudience` included,
-makes (`auth_users` lists every user's key, and a listener with `natsAudience` has none); and a
-change to any value of the rendered WebSocket block (its annotation is the SHA-256 of that block).
+makes (`auth_users` lists every user's key, and a listener with `natsAudience` has none); a
+change to any value of the rendered WebSocket block (its annotation is the SHA-256 of that block);
+and a change of `syncAlways` (its annotation, `envoy-infra.sjawhar.dev/sync-interval: always`, is
+there only while the input is on).
 [A reload, not a replacement](nats-hub.md#a-reload-not-a-replacement) says why a change of
 the ping lines or the server tag, either of which nats-server can reload, rolls the pods too.
 The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's ConfigMap
@@ -100,12 +102,13 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
-| `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
+| `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` and selects the rule for `GOMEMLIMIT` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `notificationsRetention` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NOTIFICATIONS_RETENTION`, the retention of the listener's notification stream, `limits` or `interest` exactly as written. `limits` leaves the stream's retention as deployed. `interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists. Set `interest` only after every consumer of the stream runs a build that supports it, and in production only once the hub runs, pinned by digest, a nats-server build in which a consumer delete on an interest stream checks only the deleted consumer's messages, and a server start, a leader change and the switch to interest each read the stream once for all consumers, and the production-shaped load test passes at that build against limits retention: with consumers deleted, interest retention keeps limits retention's publish rate, a server restart and a leader change recover within production's grace, and the switch itself completes. On nats-server 2.15.4 each consumer delete held every publish for up to 16 seconds; a server restart or leader change, which checks every stored message against every consumer, was not healthy 30 minutes after a clean stop; and the switch itself checks the stream against every consumer (see [`ENVOY_NOTIFICATIONS_RETENTION`](../../deploy/README.md#listener-settings)). Unset, the variable is unset and the listener keeps the deployed retention. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
+| `syncAlways` | `false` | `true` sets JetStream's `sync_interval: always` on every server: each replicated store's Raft log syncs every write to disk, the leader's before it sends it and a follower's before it answers, so an acknowledged write is on disk on two of the three servers and survives one server's OS or VM failure. It slows every write. `false` renders no `sync_interval`, and nats-server keeps its default, a sync every 2 minutes, which covers only a process crash. A change restarts the hub pods one at a time (see above). |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
-| `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` is larger (see [Sizing](#sizing)) | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
+| `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` defaults to the memory floor (see [Sizing](#sizing)), 83Gi at today's table, which Autopilot runs only with `natsCpu` of at least `12699m`, 13 in whole CPUs | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
 | `clientNamespaces` | required | The namespaces admitted to NATS's client port, 4222: at least one, each a DNS label, none repeated. |
 | `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
@@ -156,12 +159,13 @@ input:
 - a `notificationsRetention` other than `limits` or `interest`, the empty string included, and a
   `notificationsRetention` without a session listener (`listener` or `tailnet.listener`), which
   alone takes it;
-- a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or, with `streamMaxBytes`, below the store
-  that limit needs (see [Sizing](#sizing)), naming both inputs; a `diskSizeGb` at or below the
+- a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or below the file store the topology table
+  needs (see [Sizing](#sizing)), with or without `streamMaxBytes`; a `diskSizeGb` at or below the
   `maxFileStoreGb` it gives by default;
 - a `natsCpu` or `natsMemory` that is empty or not a quantity, and a size at which Autopilot would
-  not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory that
-  limit needs, naming both inputs (see [Sizing](#sizing));
+  not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory
+  floor that limit and the topology table need, naming the floor, the 32 GiB servers where the
+  floor is above them, and the subject counts still owed (see [Sizing](#sizing));
 - a `storageClassName` that is not a DNS subdomain, the empty string included;
 - a `priorityClassName` that is empty, not a DNS subdomain, or in the `system-` prefix Kubernetes
   reserves for its own `system-cluster-critical` and `system-node-critical`;
@@ -644,34 +648,82 @@ token of every caller, the tailnet's clients included.
 
 ### Sizing
 
-Without `streamMaxBytes`, each claim is 10 GiB (`diskSizeGb`), JetStream's file store
-`⌊0.9 × diskSizeGb⌋` GiB and at least 1 (`maxFileStoreGb`, so 9 by default), and nats-server's
-memory `2Gi`.
+Without `streamMaxBytes` and `maxFileStoreGb`, each claim is 10 GiB (`diskSizeGb`), JetStream's
+file store `⌊0.9 × diskSizeGb⌋` GiB and at least 1 (`maxFileStoreGb`, so 9 by default), and
+nats-server's memory `2Gi`.
 
-With `streamMaxBytes` L, the sizes follow the measurements of the listener's notification stream
-in sjawhar/legion#2362 ("Sizing of ENVOY_STREAM_MAX_BYTES"): a stored message's mean size,
-1,682,300 / 809 bytes (16,823 bytes per second over 8.09 messages per second); 172.9 bytes of heap
-per retained message id in the stream's duplicate map; 1 GiB for the KV buckets; and 10% of the
-limit for the Raft log. nats-server's idle memory is 38,486,016 bytes, its resident memory once a
-three-server JetStream cluster of nats-server 2.15.1 formed.
+N, the file store the topology table needs, is what each server must hold, since every store keeps
+one copy on each of the three servers and JetStream refuses a store past `max_file_store`. It is
+the sum of every byte limit `topology.Declared()` declares, with the session consumers' bucket at
+its recorded input (`topology.SessionConsumersInput`), `ENVOY_NOTIFICATIONS`' at the larger of
+`streamMaxBytes` and its own; a tenth of that sum for the Raft log; and the held raise's headroom:
+3 lossy recoveries in 72 hours × (the largest W of one + P_src_max), plus the hold barriers of the
+other 144 holds the table counts in 72 hours, since what a returned raise admitted stays stored
+until it ages out. A term the table still owes counts at the least the spec or the table states:
+a row whose byte limit is a placeholder, none yet or the 64 MiB floor, below what its stated terms
+hold counts at the limit those terms give (`topology.Store.StatedLimit`: their bytes at ten times
+÷ 0.5, the table's rule, rounded up to a MiB), today `KV_envoy_fanout` at 157,049,421,824 B,
+`ENVOY_CONTROL` at 618,659,840 B and
+`ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a lossy recovery's W count at 15,931,738,800 B,
+8 × 21,690 heads × 91,815 B (4,608 B of each the `Nats-Stream-Source` header), while the table
+holds no `KV_envoy_context_records` row. N is then a lower bound, and a hub that holds it has not
+shown that it fits. At today's table N is 2,291.59 GiB.
 
-- `maxFileStoreGb` holds S = 1.1 × L + 1 GiB, in GiB: ⌈S⌉ by default, and a value below S is
-  refused, since JetStream refuses to create a stream past `max_file_store`.
-- `diskSizeGb` is ⌈`maxFileStoreGb` / 0.9⌉ by default, and at least `maxFileStoreGb` + 1, so the
-  filesystem's own overhead never fills the claim before JetStream's limit holds.
-- `natsMemory` holds F = (L / the mean message size × 172.9 bytes + the idle memory) / 0.8: ⌈F⌉
-  in whole Gi by default, never below `2Gi`, and a value below F is refused.
+- An explicit `maxFileStoreGb` below N is refused, with or without `streamMaxBytes`; nothing above
+  N is refused.
+- With `streamMaxBytes` and no `maxFileStoreGb`, `maxFileStoreGb` is ⌈N⌉.
+- With `streamMaxBytes`, `diskSizeGb` is ⌈`maxFileStoreGb` / 0.9⌉ by default, and at least
+  `maxFileStoreGb` + 1, so the filesystem's own overhead never fills the claim before JetStream's
+  limit holds.
 
-For `streamMaxBytes: 44023414784` (41 GiB), S = 1.1 × 41 + 1 = 46.1 GiB, so `maxFileStoreGb` 47
-and `diskSizeGb` ⌈47 / 0.9⌉ = 53; the stream holds about 21.17 million messages at that limit,
-whose ids take about 3.41 GiB, and with the idle memory over 0.8 F is about 4.31 GiB, so
-`natsMemory` is `5Gi`.
+With `streamMaxBytes` L, the memory floor counts three parts against nats-server's `GOMEMLIMIT`,
+each cost the largest heap rise of any of three nats-server 2.15.4 servers
+(dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz): the stream's message
+ids for its duplicate window, L ÷ the mean message size of 1,682,300 / 809 bytes (sjawhar/legion#2362,
+"Sizing of ENVOY_STREAM_MAX_BYTES"), at 343,525,786 / 2,064,165 = 166.42 bytes each; the subject
+index of every store `topology.Declared()` declares, its subject count at 512,179,135 / 1,600,000
+= 320.11 bytes an entry; and the idle memory, 38,486,016 bytes, a three-server JetStream cluster's
+resident memory once formed.
 
-nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of `natsMemory`, in whole MiB, as the chart's README
-recommends: `4096MiB` for `5Gi`, `1638MiB` for `2Gi`, `3686MiB` for `4.5Gi`. Without it the Go
-runtime lets the heap grow to about twice its live size before it collects, so a live duplicate
-map of 3.4 GiB could reach the container's limit and have it OOM-killed; with it the runtime
-collects before the heap reaches the limit, which is why F divides by 0.8.
+A store's subject count (`topology.Store.SubjectCount`) is the first of these that applies: its
+message-count limit (`ENVOY_INTAKE_DELIVERIES`, 1,600,000); the count its row states
+(`ENVOY_CI_EVENTS`, 12,120: the CI census model's 404 repositories × 3 event kinds, at ten times);
+for a store production holds, ten times its measured subject count, or the messages its Sizing's
+rates write in their hold at ten times where that is larger (`KV_envoy_dpop_proofs`, 92,310); and
+for a new store, its byte limit ÷ the mean size of the messages its Sizing counts
+(`KV_envoy_ci_evidence`, 15,099,203). A row whose input is owed counts the messages its stated
+terms count where its byte limit is a placeholder below them (`KV_envoy_fanout`, 151,001,859),
+else its byte limit ÷ their mean size, and is named owed. At today's table the stores hold
+174,023,207 subjects, five of the counts owed.
+
+- `natsMemory` holds F = (L ÷ the mean message size × 166.42 bytes + the subject counts × 320.11
+  bytes + the idle memory + 2,271 MiB) ÷ 0.7, where 2,271 MiB is the most memory measured outside
+  nats-server's heap: ⌈F⌉ in whole Gi by default, never below `2Gi`, and a value below F is
+  refused. While a count is owed, F is a lower bound, and the refusal names each owed count.
+
+For `streamMaxBytes: 44023414784` (41 GiB), below `ENVOY_NOTIFICATIONS`' declared 109,947,387,904 B,
+`maxFileStoreGb` is ⌈N⌉ = 2292 and `diskSizeGb` ⌈2292 / 0.9⌉ = 2547. The stream holds about 21.17
+million messages at that limit, whose ids take about 3.28 GiB, and the subject index takes about
+51.88 GiB, so with the idle memory and the 2,271 MiB, over 0.7, F is 82.03 GiB, rounded up.
+`natsMemory` is `83Gi` by default, and Autopilot runs that only with `natsCpu` of at least
+`12699m`, 13 in whole CPUs. F is above the 32 GiB each server of the clustered hub runs with
+([R9](dispatch://INFRA-7052/spec#b-storage-headroom)), so production's inputs today,
+`natsMemory: 5Gi` on 1 CPU, are refused: `natsMemory "5Gi" is below the 82.03 GiB that
+streamMaxBytes 44023414784 and the topology table need`, with the costs, the 32 GiB servers and
+the five owed counts.
+
+Without `streamMaxBytes`, nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of `natsMemory`, in whole
+MiB, as the chart's README recommends: `1638MiB` for `2Gi`. With `streamMaxBytes`, it runs with
+`GOMEMLIMIT` at ⌊70% of `natsMemory` − 2,271 MiB⌋, in whole MiB: `57223MiB` for `83Gi`. The
+2,271 MiB leaves room for the memory outside the heap, so resident memory stays at or under 70% of
+the container's limit. On nats-server 2.15.4 at 32 GiB, resident memory peaked at 24,301 to 24,942
+MiB with `GOMEMLIMIT` at 26,214 MiB, the 80% rule, above 70% (22,937 MiB); with 20,666 MiB, the
+70% rule, two runs peaked at 19,533 to 19,808 MiB with no refused publish.
+
+Without `GOMEMLIMIT` the Go runtime lets the heap grow to about twice its live size before it
+collects, so a live duplicate map and subject index could reach the container's limit and have it
+OOM-killed; with it the runtime collects before the heap reaches the limit, which is why F is the
+`natsMemory` at which `GOMEMLIMIT` equals the three parts.
 
 Autopilot sizes a pod by its containers' sum, so the component holds each pod to Autopilot's
 general-purpose bounds for a pod with neither pod anti-affinity nor the safe-to-evict annotation,
@@ -734,6 +786,7 @@ resources:
       exporterImage: example/prometheus-nats-exporter@sha256:<digest>
       natsReplicas: 3
       streamMaxBytes: 44023414784
+      natsCpu: "13"
       priorityClassName: example-critical
       clientNamespaces: [envoy, dispatch]
       users:

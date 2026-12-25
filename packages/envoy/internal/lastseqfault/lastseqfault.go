@@ -103,6 +103,8 @@ func expected(run Trial, want Expectation) string {
 		return "no harm, or harm of a kind among " + strings.Join(sortedHarms(want.Varies), ", ") + ", once the fault landed"
 	case run.Variant == Envoy || run.Variant == FaultedRead || len(want.Harms) > 0:
 		return harmText(sortedHarms(want.Harms))
+	case want.HarmOrNone != "":
+		return "control outcome: harm or none: " + want.HarmOrNone
 	case want.None != "":
 		return "control outcome: none: " + want.None
 	}

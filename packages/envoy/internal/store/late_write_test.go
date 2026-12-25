@@ -88,22 +88,25 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 		t.Fatalf("the bucket holds %s's record at revision %d (%s) after its late planned write (answered %+v, %v): the write planned on no entry landed over the delete made after its plan",
 			sessionID, entry.Revision(), entry.Value(), row, err)
 	}
-	if !errors.Is(err, ErrInterestPlanConflict) {
-		t.Fatalf("the late planned write answered %+v (%v), want %v, so its caller plans again", row, err, ErrInterestPlanConflict)
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, ErrInterestPlanConflict) || bus.IsCASConflict(err) || row.SessionID != "" {
+		t.Fatalf("the late planned write answered %+v (%v), want %v alone and no row: the stream refused it and the subject holds no value, so it neither landed nor lost to another writer's row", row, err, bus.ErrWriteUnknown)
+	}
+	if cached, ok := reg.Cached(sessionID); ok {
+		t.Fatalf("the registry holds %s's row %+v after its late planned write answered %v: a write whose answer is unknown was kept as written", sessionID, cached, err)
 	}
 
-	replan, err := reg.PlanInterestAfterConflict(context.Background(), sessionID, topics)
+	next, err := reg.PlanInterest(context.Background(), sessionID, topics)
 	if err != nil {
-		t.Fatalf("plan the registration of %s again: %v", sessionID, err)
+		t.Fatalf("plan the next registration of %s: %v", sessionID, err)
 	}
-	if replan.Revision == 0 {
-		t.Fatalf("the plan made again over the delete read revision 0; its write would be refused over the delete marker for good")
+	if next.Revision == 0 {
+		t.Fatalf("the next registration's plan read revision 0; its write would be refused over the delete marker for good")
 	}
-	if _, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, replan, nil); err != nil {
-		t.Fatalf("the write planned over the delete at revision %d: %v", replan.Revision, err)
+	if _, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, next, nil); err != nil {
+		t.Fatalf("the next registration's write, planned over the delete at revision %d: %v", next.Revision, err)
 	}
 	if _, err := kv.Get(sessionID); err != nil {
-		t.Fatalf("the bucket holds no record of %s after the write planned over the delete: %v", sessionID, err)
+		t.Fatalf("the bucket holds no record of %s after the next registration's write: %v", sessionID, err)
 	}
 }
 
@@ -136,8 +139,44 @@ func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 		t.Fatalf("the role is held by %q at revision %d after the late soft claim (answered %v): the claim read on no record landed over the release made after its read",
 			stood.HolderSessionID, stood.Revision, err)
 	}
-	if !errors.Is(err, natsgo.ErrKeyExists) {
-		t.Fatalf("the late soft claim answered %v, want its write's refusal (nats.ErrKeyExists)", err)
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, natsgo.ErrKeyExists) {
+		t.Fatalf("the late soft claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never another writer's win", err)
+	}
+}
+
+func TestALateOutrightClaimOverAReleaseMadeAfterItsReadAnswersItsWriteUnknown(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg, _ := coldRegistry(t, conn)
+	const (
+		role     = "legion-implementer"
+		claimant = "ses_late_outright_claimant"
+		other    = "ses_claimed_and_released_under_the_outright_claim"
+	)
+	raw := reg.roleKV.Legacy()
+	late := &lateKeyWrite{KeyValue: raw, key: role, late: func() {
+		createdAndDeleted(t, raw, role, []byte(`{"holder_session_id":"`+other+`"}`))
+	}}
+	reg.roleKV = withTwin(late, reg.roleKV)
+
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+		SessionID: claimant,
+		MachineID: "example-host",
+		Role:      role,
+	})
+	if late.writes == 0 {
+		t.Fatal("the claim never reached its write, so nothing overtook it")
+	}
+	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
+		t.Fatalf("the role is held by %q at revision %d after the late outright claim (answered %v): the claim read on no record landed over the release made after its read",
+			stood.HolderSessionID, stood.Revision, err)
+	}
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, natsgo.ErrKeyExists) || errors.Is(err, ErrRoleClaimContended) {
+		t.Fatalf("the late outright claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never success, another writer's win or a contended claim", err)
+	}
+	if row := registeredRow(t, reg, claimant); len(row.Topics) != 0 {
+		t.Fatalf("%s's interest record follows %v after its claim answered the unknown, want no topic: only a claim that holds the role keeps its role topic", claimant, row.Topics)
 	}
 }
 
@@ -207,7 +246,7 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 }
 
 // If this test fails because it is brittle, delete it.
-func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing.T) {
+func TestALateConditionalClaimOverAClaimAndItsReleaseAnswersItsWriteUnknown(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -236,12 +275,12 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing
 	if err == nil {
 		t.Fatal("the late conditional claim answered success: it landed over the release made after its read")
 	}
-	var mismatch *ErrRoleClaimRevisionMismatch
-	if !errors.As(err, &mismatch) || mismatch.Expected != 0 || mismatch.Actual != 0 || mismatch.Holder != "" {
-		t.Fatalf("the late conditional claim answered %v (%+v), want a mismatch whose required and read revisions are both 0 and that names no holder", err, mismatch)
+	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
+		t.Fatalf("the role is held by %q at revision %d after the late conditional claim (answered %v): it landed over the release made after its read",
+			stood.HolderSessionID, stood.Revision, err)
 	}
-	want := "role " + role + "'s claim changed after this claim read it at revision 0: its conditional write lost to a write that landed since"
-	if got := mismatch.Error(); got != want {
-		t.Fatalf("the late conditional claim's refusal reads %q, want %q", got, want)
+	var mismatch *ErrRoleClaimRevisionMismatch
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.As(err, &mismatch) {
+		t.Fatalf("the late conditional claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never a mismatch that says another writer won", err)
 	}
 }

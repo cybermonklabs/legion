@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The record-store grant (`natsgrant.KVRecordStore`) now holds
+  `$JS.API.STREAM.INFO.KV_envoy_session_consumers`, the stream's filtered info that the guard of a
+  session's first consumer-name record reads from the stream's leader. The listener, listener host,
+  webhook listener and edge grants hold it. An operator who copied the listener's or the edge's
+  grant into a hub user must add it to that user: without it the server refuses the guard's read,
+  and no session's first consumer-name record is written.
+time: 2026-12-24T12:01:00Z
+custom:
+    Issue: INFRA-7052

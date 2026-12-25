@@ -78,6 +78,25 @@ func (r *roleClaimRetryRig) landsDuringTheClaimsWrite(claimant, winner, role str
 	})
 }
 
+func (r *roleClaimRetryRig) releasedDuringTheClaimsWrite(role, released string) {
+	r.t.Helper()
+	roles, err := setupPublishTestClient(r.t).JS().KeyValue(bus.RoleClaimBucket)
+	if err != nil {
+		r.t.Fatalf("open the role bucket the release is made through: %v", err)
+	}
+	r.relay.pause("HPUB $KV."+bus.RoleClaimBucket+"."+role+" ", 1, func() {
+		if _, err := roles.Put(role, []byte(`{"holder_session_id":"`+released+`"}`)); err != nil {
+			r.t.Errorf("the claim that lands under the one being made: %v", err)
+			return
+		}
+		if err := roles.Delete(role); err != nil {
+			r.t.Errorf("the release of the claim that landed under the one being made: %v", err)
+			return
+		}
+		r.raced.Store(true)
+	})
+}
+
 func (r *roleClaimRetryRig) claim(body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
@@ -166,5 +185,40 @@ func TestARoleClaimStatingItsOwnRevisionIsRefusedWhenItsRecordMovesAndIsNeverDec
 	if standing.HolderSessionID != winner {
 		t.Fatalf("%s is held by %q, want %q: a refused conditional claim is never decided again, and nothing is live under %q for it to supersede",
 			role, standing.HolderSessionID, winner, winner)
+	}
+}
+
+func TestARoleClaimWhoseWriteIsAnsweredUnknownIsAnsweredUnavailableAndHoldsNothing(t *testing.T) {
+	t.Parallel()
+	for name, soft := range map[string]bool{"an outright claim": false, "a soft claim": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const (
+				claimant = "ses_unknown_claimant"
+				released = "ses_unknown_released"
+				role     = "legion-unknown-write"
+			)
+			rig := newRoleClaimRetryRig(t, claimant)
+			rig.releasedDuringTheClaimsWrite(role, released)
+
+			recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":%t,"client_instance_id":"ci_unknown_claimant"}`, claimant, role, soft))
+
+			if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
+				t.Fatalf("%s whose write the stream refused over a release made under it: status %d, Retry-After %q, body %s; want 503 with Retry-After 1, never a grant",
+					name, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
+			}
+			var answer struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("decode the answer %s: %v", recorder.Body.String(), err)
+			}
+			if !strings.Contains(answer.Error, bus.ErrWriteUnknown.Error()) {
+				t.Fatalf("the 503 says %q, want the guard's unknown answer (%v)", answer.Error, bus.ErrWriteUnknown)
+			}
+			if claim := rig.standingClaim(role); claim.HolderSessionID != "" {
+				t.Fatalf("%s is held by %q at revision %d after the claim's write was answered unknown, want no holder", role, claim.HolderSessionID, claim.Revision)
+			}
+		})
 	}
 }

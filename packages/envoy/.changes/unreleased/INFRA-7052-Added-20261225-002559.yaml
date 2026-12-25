@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `envoy-infra topology list --json` gives every row `maxMsgsPerSubject`: a bucket's history, 1
+  where it sets none, and a stream's or object store's declared `max_msgs_per_subject`, -1 where it
+  sets none, so a reader can find each bucket that keeps one version of each key with no age limit.
+time: 2026-12-25T00:25:59Z
+custom:
+  Issue: INFRA-7052

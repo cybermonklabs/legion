@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  The first write of each of these records now goes through the expected-empty guard
+  (`bus.CreateIfAbsent`): the takeover record's resend, the kept-role cursor, the direct Send
+  receipts, the session registry, the known-session record, the census clock, the interest head,
+  the Legion agent key, the CI state, the CI read request, the CI pending jobs, the webhook
+  redelivery state, the consumer-name record and the merge-state record. Each is written only where
+  the stream's leader finds its key empty or holding a delete marker. Where the leader lists the key
+  but cannot read its last message, the write answers the store unavailable and writes nothing,
+  never another writer's win. The reads of the session registry, the known-session record, the
+  redelivery state and the CI pending jobs that find no value confirm that answer through the
+  stream's leader (`bus.ReadSubject`), and answer the store unavailable where the leader cannot
+  read the key. The listener and Dispatch count each such answer on
+  `envoy_unreadable_subject_total` under the writer's own label, and export the series of every
+  writer their settings open at 0 from the process's start, not from when the writer opens, so
+  that a writer's first counts are not lost with the first sample of a series. Both processes also
+  export each count as a gauge beside its counter, which serves each series the counter holds, at
+  its count at each scrape and at 0 from the process's start, and no other series:
+  `envoy_unreadable_subjects{stream,writer}` beside `envoy_unreadable_subject_total` and
+  `envoy_store_full_refusals{store,method}` beside `envoy_store_full_refusals_total`. Managed
+  Prometheus drops the first sample it scrapes of each counter series but keeps a gauge's, so a
+  reader that must see a first count reads the gauge.
+time: 2026-12-24T12:00:00Z
+custom:
+    Issue: INFRA-7052

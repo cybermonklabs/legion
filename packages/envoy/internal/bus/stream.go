@@ -150,6 +150,11 @@ func CopiedBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
 }
 
+// CopiedBucketRepair is the repair a finding of a missing copied bucket (CopiedBuckets) names where
+// the deployment chooses none (ENVOY_COPIED_BUCKET_REPAIR unset): the listener's and
+// `envoy-infra topology apply`'s.
+const CopiedBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+
 // The ages the copied buckets are created with: the session registry's record lifetime, which
 // ENVOY_SESSION_MAX_AGE changes on a running bucket (session.BucketMaxAge: session.GoneHorizon, an
 // hour, plus an hour, written out here since this package cannot import that one); a known
@@ -161,9 +166,10 @@ const (
 	CIStateBucketMaxAge      = 7 * 24 * time.Hour
 )
 
-// CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
-// replicas copies: file storage, and the age above where it has one. It answers false for any
-// other bucket.
+// CopiedBucketConfig is a copied bucket's configuration (CopiedBuckets) at replicas copies, with
+// no byte limit and no topology stamps: file storage, and the age above where it has one. Test
+// fixtures make copied buckets with it; `envoy-infra buckets create` makes each from its topology
+// row. It answers false for any other bucket.
 func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
 	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
 	switch bucket {

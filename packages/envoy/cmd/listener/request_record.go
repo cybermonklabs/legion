@@ -179,7 +179,7 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 		outcome = outcomeLateFrameUnsettled
 	case errors.Is(err, errStoredCopyUnread):
 		outcome = outcomeStoredCopyUnreadable
-	case errors.Is(err, bus.ErrStreamFull):
+	case errors.Is(err, bus.ErrStoreFull):
 		outcome = outcomeStreamFull
 	case status == http.StatusRequestEntityTooLarge:
 		outcome = outcomeTooLarge

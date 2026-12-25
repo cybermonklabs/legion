@@ -212,6 +212,9 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 	case errors.Is(err, legionagents.ErrMalformedRecord):
 		message = "envoy: the legion agent registry holds a record it cannot decode: " + message
 		code = listenerwire.CodeMalformedRecord
+	case status == http.StatusServiceUnavailable && errors.Is(err, bus.ErrStoreFull):
+		w.Header().Set("Retry-After", "1")
+		message = fmt.Sprintf("%s: %s", streamFullPrefix, message)
 	case status == http.StatusServiceUnavailable:
 		w.Header().Set("Retry-After", "1")
 		message = "envoy: the legion agent registry did not answer: " + message

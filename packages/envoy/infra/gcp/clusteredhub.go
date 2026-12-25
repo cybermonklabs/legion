@@ -40,16 +40,27 @@ const (
 	clusteredHubExporterMemory = "128Mi"
 )
 
+// clusteredHubMessageIDBytes and clusteredHubSubjectEntryBytes are the largest heap rise, on any
+// one of three nats-server 2.15.4 servers, for each retained message id and for each subject-index
+// entry (dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz,
+// result-a.json and result-b.json), so the floor bounds every count they were read at.
 var (
-	clusteredHubMeanMessageBytes = big.NewRat(1682300, 809)
-	clusteredHubMessageIDBytes   = big.NewRat(1729, 10)
-	clusteredHubKVBytes          = new(big.Rat).SetInt64(1 << 30)
-	clusteredHubRaftHeadroom     = big.NewRat(1, 10)
+	clusteredHubMeanMessageBytes  = big.NewRat(1682300, 809)
+	clusteredHubMessageIDBytes    = big.NewRat(343525786, 2064165)
+	clusteredHubSubjectEntryBytes = big.NewRat(512179135, 1600000)
+	clusteredHubRaftHeadroom      = big.NewRat(1, 10)
+	clusteredHubServerMemory      = new(big.Rat).SetInt64(32 << 30)
 )
 
+// clusteredHubResidentFraction is the part of natsMemory that the resident memory of a hub with
+// streamMaxBytes may take, and clusteredHubNonHeapMemory the most of it measured outside
+// nats-server 2.15.4's heap, at 32 GiB, so its GOMEMLIMIT is the first less the second.
+// clusteredHubGoMemLimitFraction is the GOMEMLIMIT of a hub without streamMaxBytes.
 var (
 	clusteredHubIdleMemory         = new(big.Rat).SetInt64(38486016)
 	clusteredHubGoMemLimitFraction = big.NewRat(4, 5)
+	clusteredHubResidentFraction   = big.NewRat(7, 10)
+	clusteredHubNonHeapMemory      = new(big.Rat).SetInt64(2271 << 20)
 )
 
 var dns1035LabelRule = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
@@ -78,6 +89,7 @@ type ClusteredNatsHubArgs struct {
 	StreamMaxBytes         *int                                `pulumi:"streamMaxBytes,optional"`
 	NotificationsRetention *string                             `pulumi:"notificationsRetention,optional"`
 	MaxFileStoreGb         *int                                `pulumi:"maxFileStoreGb,optional"`
+	SyncAlways             bool                                `pulumi:"syncAlways,optional"`
 	DiskSizeGb             *int                                `pulumi:"diskSizeGb,optional"`
 	StorageClassName       *string                             `pulumi:"storageClassName,optional"`
 	NatsCpu                *string                             `pulumi:"natsCpu,optional"`
@@ -171,6 +183,7 @@ type clusteredHubSettings struct {
 	images                       struct{ nats, reloader, exporter string }
 	natsReplicas, streamMaxBytes int
 	notificationsRetention       string
+	syncAlways                   bool
 	size                         clusteredHubSize
 	storageClassName             string
 	priorityClassName            string
@@ -344,6 +357,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 		s.notificationsRetention = *args.NotificationsRetention
 	}
+	s.syncAlways = args.SyncAlways
 	var err error
 	if s.size, err = hubSizing(args); err != nil {
 		return clusteredHubSettings{}, err
@@ -440,15 +454,26 @@ func openListenerBesidePrivateProjects() error {
 
 func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	defaultMemoryGi := int64(defaultClusteredHubNatsMemoryGi)
-	var limit, storeGiB, memoryFloor, memoryFloorGiB *big.Rat
-	var storeGb int
+	var limit, subjectIndex, memoryFloor, memoryFloorGiB *big.Rat
+	var subjectsOwed []string
 	if args.StreamMaxBytes != nil {
+		var err error
+		if subjectIndex, subjectsOwed, err = clusteredHubSubjectIndex(); err != nil {
+			return clusteredHubSize{}, err
+		}
 		limit = new(big.Rat).SetInt64(int64(*args.StreamMaxBytes))
-		storeGiB = new(big.Rat).Quo(clusteredHubStoreBytes(limit), gibibyte)
-		storeGb = int(ceilRat(storeGiB).Int64())
-		memoryFloor = clusteredHubMemoryFloor(limit)
+		memoryFloor = clusteredHubMemoryFloor(limit, subjectIndex)
 		memoryFloorGiB = new(big.Rat).Quo(memoryFloor, gibibyte)
 		defaultMemoryGi = max(defaultMemoryGi, ceilRat(memoryFloorGiB).Int64())
+	}
+	var needGiB *big.Rat
+	var owed []string
+	if args.MaxFileStoreGb != nil || args.StreamMaxBytes != nil {
+		need, owedTerms, err := clusteredHubStoreNeed(args.StreamMaxBytes)
+		if err != nil {
+			return clusteredHubSize{}, err
+		}
+		needGiB, owed = need.Quo(need, gibibyte), owedTerms
 	}
 	size := clusteredHubSize{diskSizeGb: defaultClusteredHubDiskSizeGb}
 	if args.DiskSizeGb != nil {
@@ -461,17 +486,16 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 		if size.maxFileStoreGb < 1 {
 			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d must be at least 1", size.maxFileStoreGb)
 		}
-		if storeGiB != nil && new(big.Rat).SetInt64(int64(size.maxFileStoreGb)).Cmp(storeGiB) < 0 {
-			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d is below the %s GiB that streamMaxBytes %d needs: the stream at that limit, the KV buckets' 1 GiB and the Raft log's 10%% of the limit, and JetStream refuses to create a stream past max_file_store; leave it unset for %d",
-				size.maxFileStoreGb, ceilDecimals(storeGiB, 1), *args.StreamMaxBytes, storeGb)
+		if new(big.Rat).SetInt64(int64(size.maxFileStoreGb)).Cmp(needGiB) < 0 {
+			return clusteredHubSize{}, storeBelowNeed(size.maxFileStoreGb, needGiB, owed, args.StreamMaxBytes != nil)
 		}
-	case storeGiB != nil:
-		size.maxFileStoreGb = storeGb
+	case args.StreamMaxBytes != nil:
+		size.maxFileStoreGb = int(ceilRat(needGiB).Int64())
 		storeDefault = fmt.Sprintf("its default for streamMaxBytes %d", *args.StreamMaxBytes)
 	default:
 		size.maxFileStoreGb = max(1, ninetyPercent(size.diskSizeGb))
 	}
-	if storeGiB != nil && args.DiskSizeGb == nil {
+	if args.StreamMaxBytes != nil && args.DiskSizeGb == nil {
 		var ok bool
 		if size.diskSizeGb, ok = tenNinths(size.maxFileStoreGb); !ok {
 			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d leaves no int for diskSizeGb's default, ⌈maxFileStoreGb / 0.9⌉", size.maxFileStoreGb)
@@ -491,28 +515,53 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	}
 	memory, _ := quantityValue(size.natsMemory)
 	if memoryFloor != nil && memory.Cmp(memoryFloor) < 0 {
-		messages := new(big.Rat).Quo(limit, clusteredHubMeanMessageBytes)
-		return clusteredHubSize{}, core.InputErrorf("natsMemory", "natsMemory %q is below the %s GiB that streamMaxBytes %d needs: nats-server holds the id of each of the stream's %s messages at that limit for its duplicate window, %s B each, beside its idle memory, and runs with GOMEMLIMIT at 80%% of natsMemory; leave it unset for %dGi",
-			size.natsMemory, ceilDecimals(memoryFloorGiB, 2), *args.StreamMaxBytes,
-			messages.FloatString(0), clusteredHubMessageIDBytes.FloatString(1), defaultMemoryGi)
+		return clusteredHubSize{}, memoryBelowFloor(size.natsMemory, *args.StreamMaxBytes, memoryFloor, subjectIndex, subjectsOwed, defaultMemoryGi)
 	}
-	size.goMemLimit = clusteredHubGoMemLimit(memory)
+	size.goMemLimit = clusteredHubGoMemLimit(memory, args.StreamMaxBytes != nil)
 	return size, nil
 }
 
-func clusteredHubStoreBytes(limit *big.Rat) *big.Rat {
-	store := new(big.Rat).Mul(limit, clusteredHubRaftHeadroom)
-	return store.Add(store, limit).Add(store, clusteredHubKVBytes)
+func storeBelowNeed(store int, needGiB *big.Rat, owed []string, streamMaxBytes bool) error {
+	fix := fmt.Sprintf("set it to at least %s", ceilRat(needGiB))
+	if streamMaxBytes {
+		fix = fmt.Sprintf("leave it unset for %s", ceilRat(needGiB))
+	}
+	text := fmt.Sprintf("maxFileStoreGb %d is below the %s GiB the topology table needs: every declared byte limit, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own, "+
+		"a tenth of their sum for the Raft log, and the held raise's headroom for 3 lossy recoveries and the other holds in 72 hours, and JetStream refuses a store past max_file_store; %s",
+		store, ceilDecimals(needGiB, 1), fix)
+	if len(owed) > 0 {
+		text += fmt.Sprintf(". The need is a lower bound while %d of its terms are owed, each counted at the least the spec or the table states: %s", len(owed), strings.Join(owed, "; "))
+	}
+	return core.InputErrorf("maxFileStoreGb", "%s", text)
 }
 
-func clusteredHubMemoryFloor(limit *big.Rat) *big.Rat {
+func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor, subjectIndex *big.Rat, owed []string, defaultMemoryGi int64) error {
+	messages := new(big.Rat).Quo(big.NewRat(int64(streamMaxBytes), 1), clusteredHubMeanMessageBytes)
+	subjects := new(big.Rat).Quo(subjectIndex, clusteredHubSubjectEntryBytes)
+	text := fmt.Sprintf("natsMemory %q is below the %s GiB that streamMaxBytes %d and the topology table need: nats-server holds the id of each of the stream's %s messages at that limit for its duplicate window, %s B each, "+
+		"and a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, beside its idle memory, and runs with GOMEMLIMIT at 70%% of natsMemory less 2271 MiB, the most memory measured outside its heap; leave it unset for %dGi",
+		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), streamMaxBytes, messages.FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
+		clusteredHubSubjectEntryBytes.FloatString(2), subjects.FloatString(0), defaultMemoryGi)
+	if floor.Cmp(clusteredHubServerMemory) > 0 {
+		text += ". That is above the 32 GiB each server of the clustered hub runs with (dispatch://INFRA-7052/spec#b-storage-headroom)"
+	}
+	if len(owed) > 0 {
+		text += fmt.Sprintf(". The floor is a lower bound while %d subject counts are owed: %s", len(owed), strings.Join(owed, "; "))
+	}
+	return core.InputErrorf("natsMemory", "%s", text)
+}
+
+func clusteredHubMemoryFloor(limit, subjectIndex *big.Rat) *big.Rat {
 	floor := new(big.Rat).Quo(limit, clusteredHubMeanMessageBytes)
-	floor.Mul(floor, clusteredHubMessageIDBytes).Add(floor, clusteredHubIdleMemory)
-	return floor.Quo(floor, clusteredHubGoMemLimitFraction)
+	floor.Mul(floor, clusteredHubMessageIDBytes).Add(floor, subjectIndex).Add(floor, clusteredHubIdleMemory).Add(floor, clusteredHubNonHeapMemory)
+	return floor.Quo(floor, clusteredHubResidentFraction)
 }
 
-func clusteredHubGoMemLimit(memory *big.Rat) string {
+func clusteredHubGoMemLimit(memory *big.Rat, streamMaxBytes bool) string {
 	limit := new(big.Rat).Mul(memory, clusteredHubGoMemLimitFraction)
+	if streamMaxBytes {
+		limit.Mul(memory, clusteredHubResidentFraction).Sub(limit, clusteredHubNonHeapMemory)
+	}
 	limit.Quo(limit, new(big.Rat).SetInt64(1<<20))
 	return new(big.Int).Quo(limit.Num(), limit.Denom()).String() + "MiB"
 }

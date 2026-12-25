@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -67,7 +68,11 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 	for _, identity := range static {
 		users = append(users, identity.user)
 	}
-	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys, users...)
+	start := testnats.LargeFileStoreLimit.StartClusterWithCallout
+	if runtime.GOOS == "linux" {
+		start = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
+	}
+	cluster := start(t, 3, keys, users...)
 	var entries []string
 	for _, service := range services {
 		entries = append(entries, service.entry.Text)
@@ -93,6 +98,9 @@ func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []reconcil
 func (h *isolationHub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
+		if store.Unresolved() {
+			continue
+		}
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumerCopies(store, consumer))
@@ -150,8 +158,10 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox}
 }
 
-// Applying as the topology service creates every declared store and durable. Removing only
-// clickhouse-ci's create permission from a copy of the grant makes Apply fail at that publish.
+// Applying as the topology service, under the hold before its stack's cut as the topology Job does,
+// creates every declared store and durable but the buckets a listener copies, which the operator
+// makes before it and the grant holds no create of. Removing only clickhouse-ci's create permission
+// from a copy of the grant makes Apply fail at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -166,28 +176,44 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	control := staticIdentity(t, "topology-without-consumer-create", natsgrant.TopologyInbox, restricted)
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
-	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+	for _, store := range topology.Declared() {
+		if store.Copied {
+			config := store.CreateConfig().StreamConfig
+			_, err := h.admin.AddStream(&config, nats.Context(testwait.Context(t)))
+			require.NoError(t, err)
+		}
+	}
+	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{Hold: true, BeforeCut: true})
 	require.NoError(t, err)
-	require.Equal(t, []reconcile.Change{
-		{Stream: "KV_" + topology.ListenerStateBucket},
-		{Stream: topology.MeasureStream},
-		{Stream: "KV_legion_tasks"},
-		{Stream: "KV_envoy_private_projects"},
-		{Stream: topology.CIEventsStream},
-		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
-		{Stream: "ENVOY_INTAKE_DELIVERIES"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
-		{Stream: "OBJ_envoy_intake_bodies"},
-		{Stream: "ENVOY_CI_COPIES"},
-		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
-		{Stream: "ENVOY_CI_RECEIPTS"},
-		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
-	}, changes)
+	var made []reconcile.Change
+	var unresolved, owed []string
+	for _, store := range topology.Declared() {
+		if store.Copied {
+			continue
+		}
+		if store.Unresolved() {
+			unresolved = append(unresolved, store.Name())
+			continue
+		}
+		made = append(made, reconcile.Change{Stream: store.Name()})
+		for _, consumer := range store.Consumers {
+			made = append(made, reconcile.Change{Stream: store.Name(), Consumer: consumer.Config.Durable})
+		}
+	}
+	changes = slices.DeleteFunc(changes, func(c reconcile.Change) bool {
+		if c.Owed != "" && c.Field == "" {
+			owed = append(owed, c.Stream)
+		}
+		return c.Owed != ""
+	})
+	require.Equal(t, made, changes)
+	require.Equal(t, unresolved, owed)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())
 	require.NoError(t, err)
-	require.Empty(t, differences)
+	for _, difference := range differences {
+		require.NotEmpty(t, difference.Owed, "Check returned %v, which no input or held step owes", difference)
+	}
 
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIEventsStream, topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))))
 	h.cluster.AwaitMetaApplied(t)
@@ -196,7 +222,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := reconcile.Apply(ctx, limited, topology.Declared())
+		_, err := reconcile.Apply(ctx, limited, topology.Declared(), reconcile.Options{})
 		returned <- err
 	}()
 	create := createPrefix + "." + topology.CIEventsSubjects

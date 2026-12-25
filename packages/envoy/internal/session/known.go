@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -153,6 +154,8 @@ type knownSessionsOpts struct {
 	bucketWrap func(bus.KeyValue) bus.KeyValue
 	censusView bool
 	repairs    func(error)
+	unreadable *metrics.Counter
+	guard      guardRequests
 }
 
 func WithKnownSessionReplicas(n int) KnownSessionsOption {
@@ -197,6 +200,18 @@ func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessi
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
 }
 
+// WithKnownSessionUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects). A record's write over no entry counts on it through the guard
+// of a write that expects its subject empty (bus.CreateIfAbsent), under the writer
+// known_session_record, and Read's confirmation of an absent record through the same reads
+// (bus.ReadSubject), under the writer known_session_read. A process that opens the store names both
+// series (KnownSessionsUnreadableSeries) when it registers the counter, so they read 0 from the
+// process's start; OpenKnownSessions exports them at 0 too. A store opened without it counts
+// nothing.
+func WithKnownSessionUnreadableSubjects(counter *metrics.Counter) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.unreadable = counter }
+}
+
 func WithKnownSessionCensusView(enabled bool) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.censusView = enabled }
 }
@@ -237,6 +252,8 @@ type KnownSessions struct {
 	counters         KnownSessionCounters
 	bucketWrap       func(bus.KeyValue) bus.KeyValue
 	repairs          func(error)
+	unreadable       *metrics.Counter
+	guard            guardRequests
 
 	mu                sync.RWMutex
 	records           kvwatch.Copy[knownRow]
@@ -289,6 +306,8 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		bucketWrap:   opts.bucketWrap,
 		censusView:   opts.censusView,
 		repairs:      opts.repairs,
+		unreadable:   opts.unreadable,
+		guard:        opts.guard,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -310,6 +329,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 			return CensusRow{Value: entry.Value, Written: entry.Created}, true, nil
 		},
 	})
+	bus.JetStreamAPI{Unreadable: s.unreadable}.RegisterUnreadableSeries(KnownSessionsUnreadableSeries()...)
 	return s
 }
 
@@ -625,6 +645,9 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 					return 0, err
 				}
 			}
+			if admission.revision == 0 {
+				return createIfAbsent(ctx, s.subjectGuard(kv), kv, record.SessionID, knownRecordWriter, value)
+			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, admission.revision)
 		}, sent)
 		if err != nil {
@@ -807,6 +830,23 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 }
 
 const knownKeepAttempts = 3
+
+const (
+	knownStream       = "KV_" + bus.KnownSessionBucket
+	knownRecordWriter = "known_session_record"
+	knownReader       = "known_session_read"
+)
+
+// KnownSessionsUnreadableSeries names the envoy_unreadable_subject_total series of the
+// known-session store's guarded write and read (WithKnownSessionUnreadableSubjects), which
+// OpenKnownSessions also exports at 0.
+func KnownSessionsUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: knownStream, Writer: knownRecordWriter}, {Stream: knownStream, Writer: knownReader}}
+}
+
+func (s *KnownSessions) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
+	return subjectGuard(s.guard, s.unreadable, kv)
+}
 
 func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 	_, err := kv.ReadStreamState(ctx)

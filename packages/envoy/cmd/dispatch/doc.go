@@ -405,6 +405,30 @@
 // The probes, /metrics and the web app's pages and files write no request line, so they and a
 // scrape are not timed.
 //
+// envoy_unreadable_subject_total{stream, writer} counts each read of the expected-empty guard
+// (bus.CreateIfAbsent, bus.ReadSubject) that found a subject the stream's leader lists but whose
+// last message it cannot read; the write it guarded, or the act an absent read would have
+// started, was not made. The process registers it once, when it connects to NATS, with a series
+// at 0 for each writer its settings open, and those writers count on it, each under its own
+// writer: the bus client's (handover_record, takeover_record, kept_role_cursor and
+// direct_send_receipt on ENVOY_NOTIFICATIONS, and consumer_name on KV_envoy_session_consumers),
+// and, where the GitHub App's private key is loaded, the webhook redelivery sweep's
+// (webhook_redelivery on KV_envoy_webhook_redelivery), the merge-state reader's (merge_state on
+// KV_envoy_merge_state) and the CI reconcile's record writer's (ci_record and ci_pending_jobs on
+// KV_envoy_ci_state). Each series reads 0 from that registration, before its writer opens, since
+// Managed Prometheus drops the first sample it scrapes of each counter series. The gauge
+// envoy_unreadable_subjects{stream, writer} serves the counter's value at each scrape, at 0 for
+// each of those streams and writers from the same registration, since Managed Prometheus keeps a
+// gauge's first sample: a reader that must see a first count reads it. A process with
+// DISPATCH_NATS_DISABLED=1 has neither.
+//
+// envoy_store_full_refusals_total{store, method} counts each write a full store refused, once,
+// where the bus client names the refusal bus.ErrStoreFull, by the store's stream
+// (ENVOY_NOTIFICATIONS or KV_<bucket>) and the client's write (publish, window_publish,
+// window_request, put, create, update, delete or purge); the process registers it when it connects
+// to NATS, with each declared store's series at 0. The gauge envoy_store_full_refusals{store,
+// method} beside it serves the counter's value at each scrape, at 0 from the same registration.
+//
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //

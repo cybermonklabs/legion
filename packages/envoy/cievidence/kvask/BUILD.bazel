@@ -7,6 +7,9 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/metrics",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
@@ -14,11 +17,19 @@ go_library(
 go_test(
     name = "kvask_test",
     size = "small",
-    srcs = ["kvask_test.go"],
+    srcs = [
+        "expect_empty_writes_test.go",
+        "kvask_test.go",
+        "wrong_last_sequence_zero_test.go",
+    ],
     deps = [
         ":kvask",
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )

@@ -42,7 +42,7 @@ const (
 	ciLaneStreamName   = "ENVOY_CI_EVENTS"
 	ciLaneSubjects     = "notifications.ci.>"
 	ciLaneSecret       = "ci-lane-secret"
-	ciLaneMaxBytes     = 134_836_387_840
+	ciLaneMaxBytes     = 298_605_084_672
 	clickHouseDurable  = "clickhouse-ci"
 	clickHouseAckWait  = 60 * time.Second
 	clickHouseInFlight = 10_000
@@ -571,7 +571,7 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	}
 }
 
-func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T) {
+func TestAFullCILaneRefusesANewDeliveryAndKeepsTheStoredOnes(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
 	small := ciEventsRow(t).Config()
@@ -585,15 +585,22 @@ func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T
 	if held := streamMessages(t, hub.js, ciLaneStreamName); len(held) != 1 {
 		t.Fatalf("one delivery sent twice left %d messages, want one", len(held))
 	}
+	refused := 0
 	for range 11 {
-		requireDelivered(t, listener, "workflow_job", uuid.NewString(), completed)
+		status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), completed)
+		switch {
+		case status >= 500:
+			refused++
+		case status >= 300:
+			t.Fatalf("a delivery to the full stream: status %d %q, want 2xx or 5xx", status, answer)
+		}
 	}
 	held := streamMessages(t, hub.js, ciLaneStreamName)
-	if len(held) == 0 || len(held) >= 12 {
-		t.Fatalf("the full stream holds %d messages, want fewer than the 12 sent and at least one", len(held))
+	if refused == 0 || len(held)+refused != 12 {
+		t.Fatalf("of 12 deliveries the full stream holds %d and the listener refused %d, want each one it does not hold refused 5xx and at least one refused", len(held), refused)
 	}
-	if held[0].Header.Get(natsgo.MsgIdHdr) == first {
-		t.Errorf("the full stream still holds the first delivery")
+	if held[0].Header.Get(natsgo.MsgIdHdr) != first {
+		t.Errorf("the full stream no longer holds the first delivery")
 	}
 }
 
