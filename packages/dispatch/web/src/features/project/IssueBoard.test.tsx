@@ -3184,3 +3184,106 @@ describe("board keymap with pointer focus on a scroll box", () => {
     }
   });
 });
+
+const CARD_PX = 96;
+
+const CARD_STEP = CARD_PX + 8;
+
+function installCardLayout(): { restore: () => void } {
+  const cards = () => [...document.querySelectorAll<HTMLElement>("[data-board-card]")];
+  let scrollY = 0;
+  const scrolled = Object.getOwnPropertyDescriptor(window, "scrollY");
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrollY });
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const all = cards();
+    const index = all.indexOf(this as HTMLElement);
+    const top = (index < 0 ? 0 : index * CARD_STEP) - scrollY;
+    const height = index < 0 ? all.length * CARD_STEP : CARD_PX;
+    return {
+      bottom: top + height,
+      height,
+      left: 0,
+      right: 288,
+      toJSON: () => ({}),
+      top,
+      width: 288,
+      x: 0,
+      y: top,
+    } as DOMRect;
+  });
+  const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.getBoundingClientRect().height;
+    },
+  });
+  const originalScrollTo = window.scrollTo;
+  window.scrollTo = ((x: number | ScrollToOptions, y?: number) => {
+    const top = typeof x === "number" ? y : x.top;
+    if (top === undefined) return;
+    scrollY = Math.max(0, top);
+    window.dispatchEvent(new Event("scroll"));
+  }) as typeof window.scrollTo;
+  return {
+    restore: () => {
+      rect.mockRestore();
+      window.scrollTo = originalScrollTo;
+      if (offsetHeight === undefined) {
+        Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      } else {
+        Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
+      }
+      if (scrolled === undefined) {
+        Reflect.deleteProperty(window, "scrollY");
+      } else {
+        Object.defineProperty(window, "scrollY", scrolled);
+      }
+    },
+  };
+}
+
+const windowedColumn: BoardFixtureIssue[] = Array.from({ length: 60 }, (_, index) =>
+  issue({
+    key: `CORE-${index + 1}`,
+    rank: String(index).padStart(4, "0"),
+    status: "todo",
+    title: `Row ${index + 1}`,
+  })
+);
+
+function mountedCardKeys(): string[] {
+  return [...document.querySelectorAll<HTMLElement>('[data-board-column="todo"] [data-board-card]')]
+    .map((card) => card.dataset.boardCard ?? "")
+    .filter((key) => key !== "");
+}
+
+test("the review's case: j onto a card outside the window, then k, leaves the focus where k went", async () => {
+  const layout = installCardLayout();
+  const { cleanup } = renderBoard({}, undefined, windowedColumn);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    await waitFor(() => expect(mountedCardKeys().length).toBeGreaterThan(2));
+    const keys = mountedCardKeys();
+    const last = keys[keys.length - 1] ?? "";
+    const beyond = `CORE-${Number(last.split("-")[1]) + 1}`;
+    expect(keys, "the j target was mounted at the start").not.toContain(beyond);
+    const card = within(board).getByRole("article", { name: new RegExp(`^${last} `) });
+    act(() => card.focus());
+    act(() => {
+      fireEvent.keyDown(document.activeElement ?? board, { bubbles: true, key: "j" });
+      fireEvent.keyDown(document.activeElement ?? board, { bubbles: true, key: "k" });
+    });
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(
+      (document.activeElement as HTMLElement | null)?.dataset.boardCard,
+      "the card j asked for took the focus when it mounted"
+    ).toBe(last);
+  } finally {
+    cleanup();
+    layout.restore();
+  }
+});
