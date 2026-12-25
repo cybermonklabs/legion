@@ -688,6 +688,25 @@ func (f *lookIDFixture) grant(session *liveSession) string {
 	return granted.GrantID
 }
 
+func (f *lookIDFixture) completeImplementation(session *liveSession, summary, commit string) (int, []byte) {
+	f.t.Helper()
+	request := map[string]any{"grantId": f.grant(session), "summary": summary, "commit": commit}
+	if f.r.base {
+		archived, ok := any(session).(interface{ handoff(string) string })
+		if !ok {
+			f.t.Fatal("the archived implementation fixture cannot write an implementation handoff")
+		}
+		request["handoffId"], request["handoffVersion"] = archived.handoff("implement"), 1
+	} else {
+		current, ok := any(session).(interface{ report(string) string })
+		if !ok {
+			f.t.Fatal("the current implementation fixture cannot write an implementation report")
+		}
+		request["report"] = current.report("implement")
+	}
+	return f.d.request(http.MethodPost, "/legion/v1/handoff/complete", request, false)
+}
+
 func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
@@ -697,10 +716,7 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	}
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
-	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
-		GrantID: f.grant(imp.liveSession), Summary: "implemented it", Commit: lookIDHead,
-		Report: imp.report("implement"),
-	}, false)
+	status, body := f.completeImplementation(imp.liveSession, "implemented it", lookIDHead)
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
 	}
@@ -2187,10 +2203,7 @@ func (r *lookIDLive) newRunToTesting(f *lookIDFixture, tester *lookIDAgent, impl
 	imp.ack(task)
 	imp.begin(task.ID)
 	f.nextPullRequest(f.key, f.number+1, lookIDHead2)
-	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
-		GrantID: f.grant(imp.liveSession), Summary: "implemented the next run", Commit: lookIDHead2,
-		Report: imp.liveSession.report("implement"),
-	}, false)
+	status, body := f.completeImplementation(imp.liveSession, "implemented the next run", lookIDHead2)
 	if status != http.StatusOK {
 		f.t.Fatalf("the new run's implementer completion = %d %s, want 200", status, body)
 	}
