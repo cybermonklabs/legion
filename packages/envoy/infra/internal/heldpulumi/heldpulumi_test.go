@@ -254,7 +254,7 @@ func TestTheCLIVersionIsTheManifestsRow(t *testing.T) {
 	}
 	for _, row := range []string{"pulumi-cli", "pulumi-cli-aarch64"} {
 		require.Equal(t, rows[row], heldpulumi.CLIVersion,
-			"the %s row of .github/ci-tools.yaml and cliVersion of heldpulumi.go name one release: move them together", row)
+			"the %s row of .github/ci-tools.yaml and CLIVersion of heldpulumi.go name one release: move them together", row)
 	}
 }
 

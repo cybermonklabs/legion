@@ -843,7 +843,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
 - `held`, a hold set, while only the operator should be connected: also the barrier
   stream `ENVOY_HOLD_BARRIER`'s create and delete; `STREAM.LIST`, `STREAM.NAMES` and
   `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the info, create and update of
-  each stream of the topology table (`topology.Declared()`), a bucket's `KV_<bucket>` included;
+  each stream of the topology table (`topology.Declared()`), a bucket's `KV_<bucket>` included; the
+  info and create of each consumer the table declares, by its stream and name, but
+  `clickhouse-notifications`, which the topology service makes;
   the session consumers' records, their bucket's create, snapshot,
   restore and purge, `$JS.API.STREAM.PURGE.KV_envoy_session_consumers`; each copied bucket's
   create, update, delete, snapshot and restore with its chunks, its barrier key

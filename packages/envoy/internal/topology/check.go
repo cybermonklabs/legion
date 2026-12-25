@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"github.com/sjawhar/envoy/internal/mutant"
 	"bytes"
 	"cmp"
 	"context"
@@ -172,7 +173,7 @@ func createdOwed(store topology.Store) []Difference {
 func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes, createOnly []string) {
 	subjects = store.Config().Subjects
 	for _, subject := range store.HeldSubjects {
-		if !slices.Contains(deployed, subject) {
+		if !slices.Contains(deployed, subject) && !mutant.On("whole-list") {
 			subjects = slices.DeleteFunc(subjects, func(s string) bool { return s == subject })
 			lanes = append(lanes, subject)
 		}

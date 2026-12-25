@@ -23,6 +23,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/mutant",
         "//packages/envoy/legiontasks",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

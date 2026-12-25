@@ -16,6 +16,7 @@
 package heldinputs
 
 import (
+	"github.com/sjawhar/envoy/internal/mutant"
 	"flag"
 	"fmt"
 	"io"
@@ -100,7 +101,7 @@ func (in *Inputs) ArgvOnly(names ...string) {
 // judges no other flag's value.
 func (in *Inputs) Parse(args []string, word, usage string, stdout, stderr io.Writer) int {
 	program := in.flags.Name()
-	if in.listAsked(args) {
+	if in.listAsked(args) && !mutant.On("list-late") {
 		if _, err := io.WriteString(stdout, in.list()); err != nil {
 			fmt.Fprintf(stderr, "%s: --%s: %v\n", program, listFlag, err)
 			return 1
@@ -172,7 +173,8 @@ func (in *Inputs) fill() []string {
 				problems = append(problems, fmt.Sprintf("--%s %s: %s", fileFlag, where, problem))
 			}
 		}
-	} else {
+	}
+	if given[fileFlag] == "" || mutant.On("env-beside-file") {
 		for _, name := range in.environment {
 			value := os.Getenv(name)
 			filled[name] = value != ""
@@ -197,7 +199,7 @@ func (in *Inputs) take(line, where string, given map[string]string, filled map[s
 		return "it is not name=value (not echoed)"
 	case f == nil:
 		return "it names no input of this command (not echoed: it can be the rest of a value)"
-	case in.argvOnly[name]:
+	case in.argvOnly[name] && !mutant.On("take-unlisted"):
 		return in.label(name) + " is given on the command line alone"
 	case given[name] == commandLine, given[name] != "" && !repeated(f):
 		return in.label(name) + " is given on " + given[name] + " too"

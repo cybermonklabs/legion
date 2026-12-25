@@ -1,6 +1,7 @@
 package topologyrecord
 
 import (
+	"github.com/sjawhar/envoy/internal/mutant"
 	"context"
 	"errors"
 	"fmt"
@@ -78,10 +79,10 @@ func (h *Held) End(ctx context.Context, o Outcome, keys HeldKeys) (superseded bo
 		}
 		superseded = object.Data[runIDKey] != h.run.ID
 		data := maps.Clone(object.Data)
-		if !superseded {
+		if !superseded || mutant.On("end-over-another") {
 			data = endData(data, o)
 		}
-		if !failed {
+		if !failed || mutant.On("keys-after-failure") {
 			data = keys.set(data)
 		}
 		if maps.Equal(data, object.Data) {

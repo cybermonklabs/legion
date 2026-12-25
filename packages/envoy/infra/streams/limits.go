@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
 // Ledger is the hold journal's record of the limits held commands set on each store
@@ -89,12 +90,17 @@ func loweredDeclarations(declared []streamset.Stream, present map[string]bool, l
 			if !lowers(target, current) {
 				continue
 			}
-			known := "the last the hold journals record is " + field.text(current)
-			if record.Applied == nil {
-				known = "the hold journals record no applied limit of this store"
+			hub, route := field.text(current), "run `envoy-infra streams lower`"
+			known := "the last the hold journals record is " + hub
+			if _, ok := settable[field.name]; !ok {
+				route = "no held command lowers it, since a lower one deletes stored messages"
 			}
-			lowered = append(lowered, Finding{Stream: stream.Name, What: fmt.Sprintf(
-				"%s: its declaration sets %s, and %s: streams update lowers no limit; run `envoy-infra streams lower`", field.name, field.text(target), known)})
+			if record.Applied == nil {
+				hub, known, route = "no recorded limit", "the hold journals record no applied limit of this store", "run `envoy-infra streams lower`"
+			}
+			what := fmt.Sprintf("%s: its declaration sets %s, and %s: streams update lowers no limit; %s", field.name, field.text(target), known, route)
+			lowered = append(lowered, Finding{Stream: stream.Name, What: what, Err: &reconcile.Refusal{
+				Difference: reconcile.Difference{Stream: stream.Name, Field: field.name, Declared: field.text(target), Deployed: hub}, Reason: what}})
 		}
 	}
 	return lowered

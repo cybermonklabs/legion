@@ -260,6 +260,29 @@ PARTS = [
     [
         "TestHoldMeasureReadsMoreThanTheHubMayOweIt",
     ],
+    [
+        "TestHoldAnUpdateWritesItsRunToTheRecord",
+    ],
+    [
+        "TestAnApplysProgramIsCheckedBeforeTheHold",
+        "TestHoldAnUpdateSetsTheRetentionOfTheRowItIsGiven",
+    ],
+    ["TestControlsWithoutAHub"],
+    ["TestControlStack01"],
+    ["TestControlStack02"],
+    ["TestControlStack03"],
+    ["TestControlStack04"],
+    ["TestControlStack05"],
+    ["TestControlStack06"],
+    ["TestControlStack07"],
+    ["TestControlStack08"],
+    ["TestControlStack09"],
+    ["TestControlStack10"],
+    ["TestControlStack11"],
+    ["TestControlStack12"],
+    ["TestControlStack13"],
+    ["TestControlStack14"],
+    ["TestControlStack15"],
 ]
 
 SUBTESTS = [
@@ -351,6 +374,42 @@ SUBTESTS = [
             "between the capture and the lowering",
         ],
     ),
+    (
+        "TestHoldAnOperationEndsItsHoldBeforeItsApply",
+        "writerhold_apply",
+        [
+            "the lanes",
+            "the lanes of a refused update",
+            "the lanes of a refused update for the caller",
+            "a longer session age",
+            "a shorter session age for the command",
+            "a shorter session age for the caller",
+            "an apply that fails",
+            "an update that fails",
+        ],
+    ),
+]
+
+# The tests that run git, in the checkout of a program that the command applies.
+_RUNS_GIT = [
+    "TestControlsWithoutAHub",
+    "TestControlStack01",
+    "TestControlStack02",
+    "TestControlStack03",
+    "TestControlStack04",
+    "TestControlStack05",
+    "TestControlStack06",
+    "TestControlStack07",
+    "TestControlStack08",
+    "TestControlStack09",
+    "TestControlStack10",
+    "TestControlStack11",
+    "TestControlStack12",
+    "TestControlStack13",
+    "TestControlStack14",
+    "TestControlStack15",
+    "TestAnApplysProgramIsCheckedBeforeTheHold",
+    "TestHoldAnOperationEndsItsHoldBeforeItsApply",
 ]
 
 NAMED = [name for cases in PARTS for name in cases] + [test for test, _, _ in SUBTESTS]
@@ -411,4 +470,5 @@ def writerhold_test_parts():
             args = args,
             check = ":writerhold_parts_check",
             shared = True,
+            tools = ["git"] if any([case in _RUNS_GIT for case in REQUIRED[name]]) else [],
         )

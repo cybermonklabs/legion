@@ -10,6 +10,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
 _PARTS = {
+    "streams_controlsconsumers_test": ["TestControlsConsumers"],
+    "streams_controlslanes_test": ["TestControlsLanes"],
+    "streams_controlslanereaders_test": ["TestControlsLaneReaders"],
+    "streams_controlsretention_test": ["TestControlsRetention"],
     "streams_check_test": ["TestStreamsCheckChangesNothing"],
     "streams_lower_test": [
         "TestStreamsLowerCountsAReadingOnlyAtItsBarrier",
@@ -30,6 +34,24 @@ _PARTS = {
     "streams_unknown_test": [
         "TestStreamsCensusThatCannotListIsUnknown",
         "TestStreamsUpdateIsUnknownWhenAWriteDrawsNoAnswer",
+    ],
+    "streams_update_consumers_test": [
+        "TestAnUpdatesOutcomeNamesWhatItRefused",
+        "TestHeldStreamsUpdateKeepsAChangedConsumer",
+        "TestHeldStreamsUpdateMakesTheDeclaredConsumers",
+    ],
+    "streams_update_lanes_test": [
+        "TestStreamsUpdateCapturesNoLaneAnUndeclaredConsumerReads",
+        "TestStreamsUpdateCapturesNoLaneOnAReadThatFails",
+        "TestStreamsUpdateCapturesTheLanesOnlyWhenGivenThem",
+        "TestStreamsUpdateIsUnknownWhenTheLanesWriteDrawsNoAnswer",
+    ],
+    "streams_update_retention_test": [
+        "TestAReportNamesARetentionChangeWhoseReadBackFails",
+        "TestSetRetentionChangesTheRetentionAlone",
+        "TestStreamsUpdateKeepsTheRetentionOfARowWhoseConsumerItMayNotMake",
+        "TestStreamsUpdateReturnsTheNotificationStreamToLimits",
+        "TestStreamsUpdateSetsTheNamedRowsRetention",
     ],
 }
 

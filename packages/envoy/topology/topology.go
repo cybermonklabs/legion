@@ -20,6 +20,7 @@
 package topology
 
 import (
+	"github.com/sjawhar/envoy/internal/mutant"
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
@@ -164,6 +165,9 @@ func (i Inputs) resolved() Inputs {
 // lowercase hex SHA-256 of the inputs' canonical JSON, {"session_max_age":"<Go duration>"}, each
 // unset input at its default.
 func InputsDigest(inputs Inputs) string {
+	if mutant.On("digest-without-age") {
+		inputs = Inputs{}
+	}
 	canonical := `{"session_max_age":"` + inputs.resolved().SessionMaxAge.String() + `"}`
 	sum := sha256.Sum256([]byte(canonical))
 	return "sha256:" + hex.EncodeToString(sum[:])

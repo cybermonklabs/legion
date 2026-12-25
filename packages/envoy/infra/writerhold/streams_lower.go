@@ -74,16 +74,13 @@ func (w *heldWord) lower() HeldCommand {
 				return nil, nil, err
 			}
 			barriers := &lowerBarriers{nc: nc, js: js, holdID: holdID, changes: map[string]Change{}}
-			held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
 			result, err := streams.Lower(ctx, nc, streams.LowerInput{
 				Declared:   w.declared,
 				Phase:      w.phase,
 				Ledger:     holdLedger{records: w.records, holdID: holdID, command: CommandStreamsLower},
 				HasBarrier: hasBarrier,
 				Barrier:    barriers.put,
-				Publishes: func(subject string) bool {
-					return slices.ContainsFunc(held.Publish, func(entry string) bool { return bus.SubjectContains(entry, subject) })
-				},
+				Publishes:  heldPublishes(),
 			})
 			for _, reading := range result.Readings {
 				fmt.Fprintln(w.stdout, lowerLine(reading))
@@ -99,6 +96,14 @@ func (w *heldWord) lower() HeldCommand {
 			}
 			return barriers.changes, lowerOutputs(binding, result), nil
 		},
+	}
+}
+
+// heldPublishes reports whether the held operator may publish on a subject.
+func heldPublishes() func(subject string) bool {
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	return func(subject string) bool {
+		return slices.ContainsFunc(held.Publish, func(entry string) bool { return bus.SubjectContains(entry, subject) })
 	}
 }
 
@@ -257,16 +262,28 @@ func (w *heldWord) lowerRoute(ctx context.Context, stores StreamIDWriter) error 
 	if id == "" {
 		return failed
 	}
+	if err := w.endHold(ctx, stores, id, commands[at], failed); err != nil {
+		return errors.Join(failed, w.unrecorded, err)
+	}
+	if w.unrecorded != nil {
+		return errors.Join(failed, w.unrecorded)
+	}
+	return failed
+}
+
+// endHold ends hold id, which the word's own run began, though ctx has ended: by release after a run
+// that did not fail, whose last command completed the workflow, and by abort after c failed.
+func (w *heldWord) endHold(ctx context.Context, stores StreamIDWriter, id string, c HeldCommand, failed error) error {
 	ending, cancel := uninterrupted(ctx, holdEndWithin)
 	defer cancel()
 	end := options{holdID: id, reason: w.o.reason}
 	if failed == nil {
 		return release(ending, w.records, w.op, end, w.stdout)
 	}
-	if err := w.abortRoute(ending, stores, end, commands[at], failed); err != nil {
-		return errors.Join(failed, fmt.Errorf("hold %s is still set, since its abort failed: end it with envoy-infra hold abort --hold %s --reason R --nats URL...: %w", id, id, err))
+	if err := w.abortRoute(ending, stores, end, c, failed); err != nil {
+		return fmt.Errorf("hold %s is still set, since its abort failed: end it with envoy-infra hold abort --hold %s --reason R --nats URL...: %w", id, id, err)
 	}
-	return failed
+	return nil
 }
 
 // abortRoute aborts end's hold after c failed with cause. The table admits the abort of a set hold
