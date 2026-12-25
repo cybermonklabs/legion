@@ -615,17 +615,214 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const carded = async (address: string, expected: string[], message: string): Promise<void> => {
+  const boardProofMode: string = "corrected";
+  const ledgerAddress = "/projects/CORE/issues?q=Ledger";
+  const ledgerTodo = "/api/v2/projects/CORE/issues?q=Ledger&status=todo&limit=50&offset=0";
+  const otherStatuses = [
+    "triage", "icebox", "backlog", "in_progress", "testing", "needs_review", "retro", "done",
+  ].sort();
+  const boardProof = {
+    active: false,
+    released: false,
+    polls: [] as { ids: string[]; released: boolean }[],
+  };
+  const originalCarded = async (address: string): Promise<string[]> => {
+    await page.goto(address);
+    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+    return page
+      .locator("[data-board-card]")
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""));
+  };
+  const correctedCarded = async (address: string, expected: string[], message: string): Promise<void> => {
     await page.goto(address);
     await expect
       .poll(
         () =>
           page
             .locator("[data-board-card]")
-            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? "")),
+            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""))
+            .then((ids) => {
+              if (boardProof.active && address === ledgerAddress) {
+                boardProof.polls.push({ ids, released: boardProof.released });
+              }
+              return ids;
+            }),
         { message }
       )
       .toEqual(expected);
+  };
+  const carded = async (
+    address: string,
+    expected: string[],
+    message: string
+  ): Promise<void> => {
+    if (address !== ledgerAddress) return correctedCarded(address, expected, message);
+    expect(expected, "the proof keeps the row's Ledger expectation").toEqual(["CORE-3"]);
+    const release = Promise.withResolvers<void>();
+    const finished = new Set<string>();
+    const fetched = new Set<string>();
+    const events: Record<string, unknown>[] = [];
+    const record = (event: string, details: Record<string, unknown>) => {
+      const entry = { event, mode: boardProofMode, at: Date.now(), ...details };
+      events.push(entry);
+      console.log("BOARD_READINESS_PROOF " + JSON.stringify(entry));
+    };
+    const matches = (url: URL) =>
+      url.pathname === "/api/v2/projects/CORE/issues" && url.searchParams.get("q") === "Ledger";
+    const onFinished = (request: import("@playwright/test").Request) => {
+      const url = new URL(request.url());
+      if (!matches(url) || request.method() !== "GET") return;
+      const status = url.searchParams.get("status");
+      if (status !== null) finished.add(status);
+    };
+    let capturedTodo: APIResponse | undefined;
+    let capturedEmpty: APIResponse | undefined;
+    let todoDelivered = false;
+    let helperState = "pending";
+    let helperOutcome: Promise<{ error?: unknown }> | undefined;
+    const routeErrors: string[] = [];
+    const handle = async (route: Route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const url = new URL(route.request().url());
+      const status = url.searchParams.get("status");
+      try {
+        expect(status, "each Board read names a known status").not.toBeNull();
+        expect(["todo", ...otherStatuses]).toContain(status);
+        expect(url.searchParams.get("offset")).toBe("0");
+        expect(url.searchParams.get("limit")).toBe(
+          status === "icebox" || status === "done" ? "1" : "50"
+        );
+        const response = await route.fetch();
+        expect(response.status(), "the proof requires a real successful server response").toBe(200);
+        const body = await response.text();
+        const answer = JSON.parse(body) as {
+          items: { key: string }[]; total: number; limit: number; offset: number;
+        };
+        record("real-response", {
+          url: route.request().url(), responseUrl: response.url(), status: response.status(), body,
+        });
+        expect(Array.isArray(answer.items), "the real response has an items array").toBe(true);
+        expect(answer.items.map((item) => item.key)).toEqual(status === "todo" ? ["CORE-3"] : []);
+        expect(answer.total).toBe(status === "todo" ? 1 : 0);
+        expect(answer.offset).toBe(0);
+        expect(answer.limit).toBe(Number(url.searchParams.get("limit")));
+        expect(fetched.has(status as string), "the proof admits one read per Board status").toBe(false);
+        fetched.add(status as string);
+        if (status === "triage") capturedEmpty = response;
+        if (status !== "todo") {
+          await route.fulfill({ response });
+          return;
+        }
+        expect(url.pathname + url.search, "the held response belongs to the exact Todo URL").toBe(ledgerTodo);
+        capturedTodo = response;
+        record("todo-held", { url: route.request().url(), keys: answer.items.map((item) => item.key) });
+        await release.promise;
+        const delivered = boardProofMode === "empty" ? capturedEmpty : response;
+        if (delivered === undefined) throw new Error("No real empty Board response was captured.");
+        record("todo-release", {
+          originalResponseUrl: response.url(), deliveredResponseUrl: delivered.url(),
+          sameResponse: delivered === response, body: await delivered.text(),
+        });
+        await route.fulfill({ response: delivered });
+        todoDelivered = true;
+      } catch (error) {
+        routeErrors.push(String(error));
+        record("route-error", { url: route.request().url(), error: String(error) });
+        await route.abort("failed");
+      }
+    };
+    page.on("requestfinished", onFinished);
+    await page.route(matches, handle);
+    boardProof.active = true;
+    try {
+      if (boardProofMode === "old") {
+        helperOutcome = originalCarded(address).then(
+          (ids) => {
+            record("original-helper-snapshot", { ids, released: boardProof.released });
+            expect(ids, "the original helper reads no card while Todo is held").toEqual([]);
+            expect(ids, message).toEqual(expected);
+            helperState = "passed";
+            return {};
+          },
+          (error: unknown) => {
+            helperState = "rejected";
+            return { error };
+          }
+        ).catch((error: unknown) => {
+          helperState = "rejected";
+          return { error };
+        });
+      } else {
+        helperOutcome = correctedCarded(address, expected, message).then(
+          () => { helperState = "passed"; return {}; },
+          (error: unknown) => { helperState = "rejected"; return { error }; }
+        );
+      }
+      await expect.poll(() => ({ captured: capturedTodo !== undefined, errors: routeErrors })).toEqual({
+        captured: true, errors: [],
+      });
+      await expect.poll(() => [...finished].sort(), {
+        message: "all eight other Board responses finish while the real Todo response stays held",
+      }).toEqual(otherStatuses);
+      expect(todoDelivered).toBe(false);
+      expect(boardProof.released).toBe(false);
+      await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+      const oldSnapshot = await page
+        .locator("[data-board-card]")
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""));
+      expect(oldSnapshot, "the original nonexact visibility and one-shot read still yield no card").toEqual([]);
+      record("before-release", {
+        oldSnapshot, finished: [...finished].sort(), fetched: [...fetched].sort(),
+        originalRegion: await page.getByRole("region", { name: "Project board" }).getAttribute("aria-label"),
+        helperState, released: boardProof.released,
+      });
+      if (boardProofMode === "old") {
+        const outcome = await helperOutcome;
+        if (outcome.error === undefined) throw new Error("Invalid proof: the original helper unexpectedly passed.");
+        expect(String(outcome.error)).toContain(message);
+        expect(String(outcome.error)).toContain("CORE-3");
+        record("old-fail", { error: String(outcome.error), released: boardProof.released });
+        throw outcome.error;
+      }
+      await expect.poll(() => boardProof.polls.length, {
+        message: "the corrected helper repeats the actual card-ID read before release",
+      }).toBeGreaterThanOrEqual(2);
+      expect(boardProof.polls.every((poll) => !poll.released && poll.ids.length === 0)).toBe(true);
+      expect(helperState, "the corrected helper must remain pending before delivery").toBe("pending");
+      record("corrected-pending", { helperState, polls: boardProof.polls, finished: [...finished].sort() });
+      boardProof.released = true;
+      release.resolve();
+      const outcome = await helperOutcome;
+      expect(routeErrors, "real responses must not be replaced after a fetch or shape failure").toEqual([]);
+      expect(todoDelivered).toBe(true);
+      if (boardProofMode === "empty") {
+        if (outcome.error === undefined) throw new Error("Invalid proof: the empty-page control unexpectedly passed.");
+        expect(String(outcome.error)).toContain(message);
+        expect(String(outcome.error)).toContain("CORE-3");
+        expect(String(outcome.error)).toContain("15000");
+        await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
+        expect(await page.locator("[data-board-card]").evaluateAll(
+          (nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? "")
+        )).toEqual([]);
+        record("empty-refusal", { error: String(outcome.error), polls: boardProof.polls });
+        throw outcome.error;
+      }
+      if (outcome.error !== undefined) throw outcome.error;
+      expect(helperState).toBe("passed");
+      expect(boardProof.polls.at(-1)).toEqual({ ids: ["CORE-3"], released: true });
+      record("new-pass", { helperState, polls: boardProof.polls, sameResponse: true });
+    } finally {
+      boardProof.released = true;
+      release.resolve();
+      await helperOutcome;
+      await page.unroute(matches, handle);
+      page.off("requestfinished", onFinished);
+      boardProof.active = false;
+      await test.info().attach("board-readiness-" + boardProofMode, {
+        body: JSON.stringify({ mode: boardProofMode, events, routeErrors }, null, 2),
+        contentType: "application/json",
+      });
+    }
   };
   await openIssuesTab(page, "CORE", "Board");
   await carded(
