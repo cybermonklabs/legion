@@ -16,11 +16,6 @@ const flowAfterEnd = `(exists (select 1 from flow_runs ended where ended.project
 	or exists (select 1 from flow_pre_record_ended p where p.project=i.project and p.issue=i.key))`
 const flowNoRetro = `not exists (select 1 from run_retros rr where rr.issue=i.key and rr.generation=i.generation)`
 
-func (s *Postgres) OpenFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string, holdsSlot bool) error {
-	_, err := s.OpenFlowRunID(ctx, tx, issue, at, by, holdsSlot)
-	return err
-}
-
 func (s *Postgres) OpenFlowRunID(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string, holdsSlot bool) (int64, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by)
