@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Workers use Oh My Pi `v18.18.6-sami.20261225-051717` (`edd82844`). A PostgreSQL lease check that times out leaves the session on its original ID. A later write can save pending entries after a fresh ownership check. The release also stops `omp --restore` from hanging on a cycle in a transcript's parent links.
+time: 2026-12-25T06:49:30Z
+custom:
+  Issue: INFRA-3570
