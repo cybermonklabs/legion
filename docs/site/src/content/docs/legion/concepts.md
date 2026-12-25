@@ -228,7 +228,7 @@ The round reads no check conclusion because the reviewer reads the code commit's
 An approved head reported `blocked` stays in `reviewing` while an ordinary check or commit status is running, mergeability is unknown, or a review request remains open.
 The round leaves out check runs that Dispatch writes, such as `Dispatch verification`, `merge-window` and `merge-bot`, because they can depend on the round ending.
 A pending commit status still holds the round even with the same name: Dispatch writes these checks as check runs, not commit statuses.
-Once the head is mergeable, its checks have settled, none of the checks the round waits for is running, and no review is requested, approval ends the round even if GitHub still reports `blocked`.
+Once the reviewer records its handoff and the head is mergeable, with its checks settled and no open review request, approval can end the round even if GitHub still reports `blocked`.
 That state can reflect a rule about the reader or another pull request's checks on the same commit, rather than a rule holding this merge.
 The merger then attempts the merge and brings GitHub's refusal, if any, to the architect.
 A red-check message names each check and its conclusion to the owning architect and the current phase's worker.
@@ -751,17 +751,17 @@ Legion uses GitHub's own review mechanisms rather than labels:
   only where the daemon's record names it, and it decides the round only when the head that record
   holds is the pull request's current head: GitHub rewrites a review's `commit_id` to the current
   head, so the record is the word for the code the review read. A review-App review that no record
-  names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
-  person's approval ends the round only once the reviewer has completed its round:
-  an agent can approve on a person's account, so until the completion a review the reviewer
-  submits decides the round instead. An approval counts for the head it names. If the head moves,
+  names is nobody's and decides nothing, and a person's review decides by its webhook alone.
+  An approval can end the round once the reviewer records its handoff.
+  The reviewer's own decision can supersede a person's approval before the handoff.
+  An approval counts for the head it names. If the head moves,
   it also counts when Dispatch confirms that only a clean base merge changed the head. A pending
   push or read does not count as approval. Other head changes set the approval aside.
   An approved head can advance when GitHub reports that it is behind. The merger updates it only
   if the repository requires it. A head GitHub holds blocked leaves the issue in `reviewing` while a check of
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
-  open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
-  asked for, the approval ends the round and the merger's merge answers the blocked state.
+  open. When the reviewer has recorded its handoff and the head is ready, the approval can end the
+  round and the merger's merge answers the blocked state.
   A project whose `review_on_github` is `comment` ([legion.yaml](/legion/legion/running-legion/#legionyaml))
   takes no review of the review App as deciding, the reviewer's own included: its reviewer submits
   a `COMMENT`, and a person's review decides as above.

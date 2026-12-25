@@ -1141,13 +1141,13 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: e.personApprovalUnreadReason(row, *pr)}
 			}
 		}
-		switch pr.State {
-		case record.PullRequestClosed:
+		switch {
+		case pr.State == record.PullRequestClosed:
 			return round{}
-		case record.PullRequestMerged:
-			return round{outcome: roundApproved}
-		}
-		if !classify.RoundWaitsOnMergeState(at, false, row, pr) {
+		case !classify.RoundWaitsOnMergeState(at, false, row, pr):
+			if !completed {
+				return round{}
+			}
 			return round{outcome: roundApproved}
 		}
 		outcome := classify.MergeOutcomeOf(*pr, e.now())
