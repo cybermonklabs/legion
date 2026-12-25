@@ -81,6 +81,13 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
 		},
+		"record Postgres.WaitEndCauses": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
+				Ref:   StepRef{task: TaskID{issue: "TEST-1", generation: 1, id: "default"}, kind: PlaceStep},
+				Claim: "legion-test-test-1-implementer", Role: "implementer",
+			}})
+			return err
+		},
 		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
