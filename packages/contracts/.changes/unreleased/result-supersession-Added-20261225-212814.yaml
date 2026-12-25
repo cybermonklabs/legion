@@ -1,5 +1,8 @@
 kind: Added
-body: Dispatch's results API accepts an optional run_branch when recording a measurement and uses the recorded branch to validate a supersession. Recording a supersession publishes a result.superseded event.
+body: |-
+  Dispatch accepts an optional run_branch with a measurement and checks it when a later result supersedes an earlier one.
+  An independent signed-in person can use attest_legacy_branches to attest to missing historical branches.
+  Recording a supersession publishes a result.superseded event.
 time: 2026-12-25T21:28:14Z
 custom:
   Issue: INFRA-3570

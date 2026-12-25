@@ -682,7 +682,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 // Free-form run prose and commit-only checkouts do not establish a branch.
 func switchedRunBranch(run string) string {
 	fields := switchedRunBranchPrefix.FindStringSubmatch(strings.TrimSpace(run))
-	if fields == nil || fields[1] == "HEAD" || commitid.Valid(fields[1]) {
+	if fields == nil || !validResultRunBranch(fields[1]) {
 		return ""
 	}
 	return fields[1]
@@ -693,13 +693,17 @@ func resultRunBranch(run, reported string) (string, error) {
 	if reported == "" {
 		return recorded, nil
 	}
-	if strings.ContainsFunc(reported, unicode.IsSpace) || reported == "HEAD" || commitid.Valid(reported) {
+	if !validResultRunBranch(reported) {
 		return "", errorf(apicode.ResultInput, "run_branch must name the branch the measurement ran on")
 	}
 	if recorded != "" && reported != recorded {
 		return "", errorf(apicode.ResultInput, "run_branch disagrees with the branch switch in the recorded command")
 	}
 	return reported, nil
+}
+
+func validResultRunBranch(branch string) bool {
+	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
 }
 
 func (input checkResultInput) refusal() error {

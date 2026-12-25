@@ -10,6 +10,10 @@
         }
       ]
     },
+    "attest_legacy_branches": {
+      "description": "Attest to missing run branches of measurements recorded before Dispatch captured run branches. Only a signed-in person can attest.",
+      "type": "boolean"
+    },
     "earlier_context": {
       "$ref": "#/components/schemas/CheckMeasurementContext"
     },

@@ -13,6 +13,10 @@
     "later_context": {
       "$ref": "#/components/schemas/CheckMeasurementContext"
     },
+    "legacy_branches_attested": {
+      "description": "The signed-in actor attested to historical run branches missing from the measurements.",
+      "type": "boolean"
+    },
     "reason": {
       "type": "string"
     },

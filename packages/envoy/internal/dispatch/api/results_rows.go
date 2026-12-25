@@ -17,6 +17,7 @@ const checkResultSelect = `select id::text, issue_key, check_issue_key, check_ar
 	check_results.recorded_at, run_branch, check_subject, check_program,
 	coalesce(earlier_result_id::text, ''), coalesce(reason, ''), recorded_by,
 	coalesce(earlier_context, '{}'::jsonb), coalesce(later_context, '{}'::jsonb),
+	coalesce(legacy_branches_attested, false),
 	coalesce(check_result_supersessions.created_at, check_results.created_at)
 	from check_results left join check_result_supersessions on later_result_id = id`
 
@@ -80,7 +81,8 @@ func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		&recordedAt, &result.RunBranch,
 		&result.CheckSubject, &result.CheckProgram,
 		&supersession.Supersedes, &supersession.Reason, &supersessionActor,
-		&supersession.EarlierContext, &supersession.LaterContext, &supersession.CreatedAt,
+		&supersession.EarlierContext, &supersession.LaterContext,
+		&supersession.LegacyBranchesAttested, &supersession.CreatedAt,
 	); err != nil {
 		return displaymodel.CheckResult{}, err
 	}

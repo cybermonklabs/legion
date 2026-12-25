@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -33,12 +34,17 @@ type branchNewestRig struct {
 
 func newBranchNewestRig(t *testing.T) branchNewestRig {
 	t.Helper()
+	return newBranchNewestRigAt(t, branchNewestC)
+}
+
+func newBranchNewestRigAt(t *testing.T, commit string) branchNewestRig {
+	t.Helper()
 	rig := newAfterMergeRig(t)
 	issue := rig.issue(t, "A check of the deploy", branchNewestChecks)
-	rig.github.carry("main", branchNewestC, branchNewestX, branchNewestY, branchNewestZ)
-	rig.github.hold(branchNewestC, branchNewestX, branchNewestY, branchNewestZ)
+	rig.github.carry("main", commit, branchNewestX, branchNewestY, branchNewestZ)
+	rig.github.hold(commit, branchNewestX, branchNewestY, branchNewestZ)
 	rig.github.fail(branchNewestW)
-	rig.github.setPull(31, afterMergePull(issue, 31, branchNewestH, "legion/"+issue, "main", branchNewestC, "2026-11-20T12:00:00Z"), 0)
+	rig.github.setPull(31, afterMergePull(issue, 31, branchNewestH, "legion/"+issue, "main", commit, "2026-11-20T12:00:00Z"), 0)
 	writeHeadOnBase(t, rig.database, "acme/widgets", 31, branchNewestH, "merged", issue, "main")
 	return branchNewestRig{rig: rig, issue: issue}
 }
@@ -342,6 +348,12 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	reviewerIdentity := liveNamedToken(reviewer.jkt)
 	reviewerIdentity.Session, reviewerIdentity.Person = "ses_0000000000bb", "bob"
 	rig.broker.Says(reviewerToken, reviewerIdentity)
+	attestation := supersessionBody(earlier.ID, explanation)
+	attestation["attest_legacy_branches"] = true
+	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, attestation))
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "only a signed-in person") {
+		t.Fatalf("a distinct authenticated session submitted an attestation: %d %s, want 403 for a non-person", response.Code, response.Body.String())
+	}
 	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, supersessionBody(earlier.ID, explanation)))
 	if response.Code != http.StatusOK {
 		t.Fatalf("the distinct proved reviewer was refused: %d %s", response.Code, response.Body.String())
@@ -430,5 +442,124 @@ func TestSupersessionCanUseLegacyRecordedBranchWithoutVerifiedWriter(t *testing.
 	annotateTestResult(t, rig.rig.handler, pass.ID, fail.ID)
 	if got := rig.stands(t, "c9"); got.Answer != "yes" || !slices.Equal(got.Results, []string{pass.ID}) {
 		t.Fatalf("the person-reviewed legacy pair with a recorded run branch answers %+v, want yes", got)
+	}
+}
+
+func TestBET2750ArchivedResultsRequireSignedInBranchAttestation(t *testing.T) {
+	t.Parallel()
+	const (
+		commit = "cdea829fc8dd3c9639ce3aae01071b29f284c3fe"
+		failID = "aa9e1558-8673-4155-8cd3-c091f3956a1d"
+		passID = "ce1c4a58-04c0-4f18-856f-a1d26f17f4d1"
+		reason = "The gateway repair changed the response from 403 to 429."
+	)
+	rig := newBranchNewestRigAt(t, commit)
+	check := checkOf(t, readResults(t, rig.rig.handler, rig.issue), "c9")
+	_, err := rig.rig.database.Pool.Exec(t.Context(), `
+		insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id,
+			check_version, check_sha256, role, commit_sha, failed, verdict, session, actor, created_at, recorded_at, run_branch)
+		values
+			($1, $3, $3, $4, 'c9', $5, $6, '', $7, 1, 'fail', 'ses-archived-failure',
+				'{"kind":"session","id":"ses-archived-failure","proven":true}', '2026-12-25T20:41:44.758749Z', null, ''),
+			($2, $3, $3, $4, 'c9', $5, $6, '', $7, 0, 'pass', 'ses-archived-recovery',
+				'{"kind":"session","id":"ses-archived-recovery","proven":true}', '2026-12-25T21:10:23.008225Z', null, '')`,
+		failID, passID, rig.issue, check.ArtifactID, check.Version, check.SHA256, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" ||
+		got.Commit != commit || !slices.Equal(got.Results, []string{passID, failID}) {
+		t.Fatalf("the archived pair answers %+v before review, want unknown/pass_and_fail naming both original results", got)
+	}
+	before := settledResultsCut(t, rig.rig.database, rig.rig.served)
+	path := "/api/v2/results/" + passID + "/supersession"
+	t.Run("no explicit attestation", func(t *testing.T) {
+		response := dispatchRequest(t, rig.rig.handler, http.MethodPut, path, supersessionBody(failID, reason), "alice")
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "attest_legacy_branches") {
+			t.Errorf("historical branch labels without attestation: %d %s, want 400 naming attest_legacy_branches", response.Code, response.Body.String())
+		}
+		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
+			t.Fatalf("the unreviewed historical pair answers %+v, want unknown/pass_and_fail", got)
+		}
+	})
+	t.Run("a commit name is not a branch attestation", func(t *testing.T) {
+		body := supersessionBody(failID, reason)
+		body["attest_legacy_branches"] = true
+		body["earlier_context"] = map[string]string{"branch": commit, "environment": "Original gateway"}
+		body["later_context"] = map[string]string{"branch": commit, "environment": "Repaired gateway"}
+		response := dispatchRequest(t, rig.rig.handler, http.MethodPut, path, body, "alice")
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("the attestation used the commit as a branch: %d %s, want 400", response.Code, response.Body.String())
+		}
+	})
+	t.Run("person attests the archived branches", func(t *testing.T) {
+		body := supersessionBody(failID, reason)
+		body["attest_legacy_branches"] = true
+		response := dispatchRequest(t, rig.rig.handler, http.MethodPut, path, body, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("signed-in person's attestation of the historical pair: %d %s, want 200", response.Code, response.Body.String())
+		}
+		record := decodeBody[displaymodel.CheckResultSupersession](t, response)
+		if !record.LegacyBranchesAttested {
+			t.Fatalf("the write has no recorded branch attestation: %s", response.Body.String())
+		}
+		read := checkOf(t, readResults(t, rig.rig.handler, rig.issue), "c9")
+		if len(read.Results) != 2 || read.Results[0].ID != passID || read.Results[1].ID != failID ||
+			read.Results[0].RunBranch != "" || read.Results[1].RunBranch != "" ||
+			read.Results[0].Retracted != nil || read.Results[1].Retracted != nil {
+			t.Fatalf("the archived rows must keep their IDs, blank branches and unretracted state: %+v", read.Results)
+		}
+		link := read.Results[0].Supersession
+		if link == nil || !link.LegacyBranchesAttested || link.Supersedes != failID || link.Reason != reason ||
+			link.Actor.Kind != "user" || link.Actor.ID != "alice" || !link.Actor.Proven ||
+			link.EarlierContext.Branch != "main" || link.LaterContext.Branch != "main" {
+			t.Fatalf("the recorded attestation does not attribute both branches to alice: %+v", link)
+		}
+		if got := rig.stands(t, "c9"); got.Answer != "yes" || got.Commit != commit || !slices.Equal(got.Results, []string{passID}) {
+			t.Fatalf("the attested archived pair answers %+v, want yes from the original recovery", got)
+		}
+		history := dispatchRequest(t, rig.rig.handler, http.MethodGet,
+			withAsOf(t, "/api/v1/issues/"+rig.issue+"/results", before), nil, "alice")
+		if history.Code != http.StatusOK {
+			t.Fatalf("read the pair before the attestation: %d %s", history.Code, history.Body.String())
+		}
+		past := checkOf(t, decodeBody[issueResults](t, history), "c9")
+		if len(past.Results) != 2 || past.Results[0].ID != passID || past.Results[1].ID != failID ||
+			past.Results[0].Supersession != nil || past.Results[0].Verdict != "pass" ||
+			past.Results[1].Verdict != "fail" || past.PassStands.Answer != "" {
+			t.Fatalf("before the attestation, want both original verdicts and no current comparison: %+v", past)
+		}
+	})
+}
+
+func TestBranchAttestationCannotFillFreshMeasurementBranches(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{"fail", "pass"} {
+		t.Run(missing, func(t *testing.T) {
+			t.Parallel()
+			rig := newBranchNewestRig(t)
+			record := func(verdict string) string {
+				t.Helper()
+				fields := map[string]any{"run_branch": "main"}
+				if verdict == missing {
+					delete(fields, "run_branch")
+				}
+				if verdict == "fail" {
+					fields["failed"] = 1
+				}
+				return recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+					resultBody("c9", verdict, branchNewestC, fields)).ID
+			}
+			fail, pass := record("fail"), record("pass")
+			body := supersessionBody(fail, "The gateway repair changed the response from 403 to 429.")
+			body["attest_legacy_branches"] = true
+			response := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+pass+"/supersession", body, "alice")
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "newly recorded measurement") {
+				t.Fatalf("attest to the fresh %s branch: %d %s, want 400 for missing run branch", missing, response.Code, response.Body.String())
+			}
+			if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
+				t.Fatalf("the fresh pair with a missing branch answers %+v, want unknown/pass_and_fail", got)
+			}
+		})
 	}
 }

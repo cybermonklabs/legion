@@ -110,12 +110,13 @@ type CheckMeasurementContext struct {
 }
 
 type CheckResultSupersession struct {
-	Supersedes     string                  `json:"supersedes"`
-	Reason         string                  `json:"reason"`
-	EarlierContext CheckMeasurementContext `json:"earlier_context"`
-	LaterContext   CheckMeasurementContext `json:"later_context"`
-	Actor          model.Actor             `json:"actor"`
-	CreatedAt      time.Time               `json:"created_at"`
+	Supersedes             string                  `json:"supersedes"`
+	Reason                 string                  `json:"reason"`
+	EarlierContext         CheckMeasurementContext `json:"earlier_context"`
+	LaterContext           CheckMeasurementContext `json:"later_context"`
+	LegacyBranchesAttested bool                    `json:"legacy_branches_attested,omitempty" description:"The signed-in actor attested to historical run branches missing from the measurements."`
+	Actor                  model.Actor             `json:"actor"`
+	CreatedAt              time.Time               `json:"created_at"`
 }
 
 // CheckBlock is one `check` block of a Verification document as a result read shows it: where it

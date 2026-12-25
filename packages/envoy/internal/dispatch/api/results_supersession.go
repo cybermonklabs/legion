@@ -21,11 +21,12 @@ import (
 )
 
 type checkResultSupersessionInput struct {
-	Actor          *model.Actor                         `json:"actor"`
-	Supersedes     string                               `json:"supersedes" required:"true"`
-	Reason         string                               `json:"reason" required:"true"`
-	EarlierContext displaymodel.CheckMeasurementContext `json:"earlier_context" required:"true"`
-	LaterContext   displaymodel.CheckMeasurementContext `json:"later_context" required:"true"`
+	Actor                *model.Actor                         `json:"actor"`
+	Supersedes           string                               `json:"supersedes" required:"true"`
+	Reason               string                               `json:"reason" required:"true"`
+	EarlierContext       displaymodel.CheckMeasurementContext `json:"earlier_context" required:"true"`
+	LaterContext         displaymodel.CheckMeasurementContext `json:"later_context" required:"true"`
+	AttestLegacyBranches bool                                 `json:"attest_legacy_branches" description:"Attest to missing run branches of measurements recorded before Dispatch captured run branches. Only a signed-in person can attest."`
 }
 
 func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +44,10 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	input := v2Body[checkResultSupersessionInput](r)
+	if input.AttestLegacyBranches && !human {
+		writeError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
+		return
+	}
 	actor, err := recordedActor(r, caller, human, input.Actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -59,7 +64,7 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	earlierContext, laterContext := measurementContext(input.EarlierContext), measurementContext(input.LaterContext)
-	if earlierContext.Branch == "" || laterContext.Branch != earlierContext.Branch ||
+	if !validResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
 		earlierContext.Environment == "" || laterContext.Environment == "" {
 		writeError(w, r, apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
 		return
@@ -67,6 +72,7 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	annotation := displaymodel.CheckResultSupersession{
 		Supersedes: earlier.String(), Reason: reason, Actor: actor,
 		EarlierContext: earlierContext, LaterContext: laterContext,
+		LegacyBranchesAttested: input.AttestLegacyBranches,
 	}
 	callerProject, _ := s.callerProject(r)
 	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject)
@@ -126,12 +132,13 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	if !sameMeasurementSubject(earlier, later) || !earlier.OrderTime().Before(later.OrderTime()) {
 		return displaymodel.CheckResultSupersession{}, invalidSupersessionPair()
 	}
-	if earlier.RunBranch != annotation.EarlierContext.Branch || later.RunBranch != annotation.LaterContext.Branch {
-		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionInput, "both measurements must carry the same recorded run branch as the annotation")
+	if err := validateSupersessionBranches(earlier, later, annotation); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
 	}
 	if present := later.Supersession; present != nil {
 		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason &&
 			present.EarlierContext == annotation.EarlierContext && present.LaterContext == annotation.LaterContext &&
+			present.LegacyBranchesAttested == annotation.LegacyBranchesAttested &&
 			actorIdentity(present.Actor) == actorIdentity(annotation.Actor) {
 			return *present, nil
 		}
@@ -146,9 +153,10 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
 	}
 	if err := tx.QueryRow(ctx, `
-		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by)
-		values ($1, $2, $3, $4, $5, $6) returning created_at`,
-		id, earlier.ID, annotation.Reason, annotation.EarlierContext, annotation.LaterContext, annotation.Actor).Scan(&annotation.CreatedAt); err != nil {
+		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by, legacy_branches_attested)
+		values ($1, $2, $3, $4, $5, $6, $7) returning created_at`,
+		id, earlier.ID, annotation.Reason, annotation.EarlierContext, annotation.LaterContext,
+		annotation.Actor, annotation.LegacyBranchesAttested).Scan(&annotation.CreatedAt); err != nil {
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("record a check result supersession: %w", err)
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(later.CheckIssueKey).event("result.superseded", annotation.Actor, map[string]string{
@@ -162,6 +170,37 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	}
 	s.publish(ctx, event)
 	return annotation, nil
+}
+
+func validateSupersessionBranches(earlier, later displaymodel.CheckResult, annotation displaymodel.CheckResultSupersession) error {
+	attested := verifiedLegacyBranchAttestation(annotation)
+	if annotation.LegacyBranchesAttested && earlier.RunBranch != "" && later.RunBranch != "" {
+		return errorf(apicode.ResultSupersessionInput, "attest_legacy_branches requires a missing historical run branch")
+	}
+	for _, result := range []displaymodel.CheckResult{earlier, later} {
+		if matchesSupersessionBranch(result, annotation.LaterContext.Branch, attested) {
+			continue
+		}
+		if result.RunBranch != "" {
+			return errorf(apicode.ResultSupersessionInput, "the annotation branch disagrees with a recorded run branch")
+		}
+		if !result.RecordedAt.IsZero() {
+			return errorf(apicode.ResultSupersessionInput, "a newly recorded measurement must carry its own run branch")
+		}
+		return errorf(apicode.ResultSupersessionInput, "a signed-in person must use attest_legacy_branches to attest to a missing historical run branch")
+	}
+	return nil
+}
+
+func verifiedLegacyBranchAttestation(annotation displaymodel.CheckResultSupersession) bool {
+	return annotation.LegacyBranchesAttested && annotation.Actor.Kind == "user" && annotation.Actor.Proven
+}
+
+func matchesSupersessionBranch(result displaymodel.CheckResult, branch string, attested bool) bool {
+	if result.RunBranch != "" {
+		return result.RunBranch == branch
+	}
+	return attested && result.RecordedAt.IsZero()
 }
 
 func measurementContext(context displaymodel.CheckMeasurementContext) displaymodel.CheckMeasurementContext {

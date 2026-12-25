@@ -311,17 +311,22 @@ func standingBranchResults(results []displaymodel.CheckResult) []displaymodel.Ch
 			continue
 		}
 		branch := later.CommitStands.Basis.Branch
-		if branch != "" && branch == later.RunBranch && branch == link.LaterContext.Branch && branch == link.EarlierContext.Branch {
-			superseded[resultAtBranch{link.Supersedes, branch}] = true
+		attested := verifiedLegacyBranchAttestation(*link)
+		if branch != "" && branch == link.LaterContext.Branch && branch == link.EarlierContext.Branch &&
+			matchesSupersessionBranch(later, branch, attested) {
+			key := resultAtBranch{link.Supersedes, branch}
+			superseded[key] = superseded[key] || attested
 		}
 	}
 	var standing []displaymodel.CheckResult
 	for _, result := range results {
 		switch standingCommit(result) {
 		case model.CommitAtBasis:
-			if basis := result.CommitStands.Basis; basis != nil && result.RunBranch == basis.Branch &&
-				superseded[resultAtBranch{result.ID, basis.Branch}] {
-				continue
+			if basis := result.CommitStands.Basis; basis != nil {
+				attested, linked := superseded[resultAtBranch{result.ID, basis.Branch}]
+				if linked && matchesSupersessionBranch(result, basis.Branch, attested) {
+					continue
+				}
 			}
 		case model.CommitUnknown:
 		default:

@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   Conflicting results at a branch code check's deciding commit remain unresolved until an independent reviewer records an explicit supersession.
-  A new superseding measurement needs a verified author. The two measurements must record the same run branch.
+  New measurements need a recorded run branch for supersession. An independent signed-in person can attest to a missing historical branch.
   Dispatch keeps both measurements readable and records the branch, environments, and reason for the supersession.
   Result records and their events share a historical timestamp. Dispatch orders results by insertion time.
 time: 2026-12-25T21:28:14Z
