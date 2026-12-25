@@ -1,8 +1,20 @@
 import { expect, spyOn, test } from "bun:test";
-import { errorSchema } from "../shared/contract";
-import { firstGenerationGate, firstGenerationWatch } from "./first-generation";
-import { openModel, refreshOperations } from "./model";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { errorSchema, type Selection } from "../shared/contract";
+import {
+  firstDataSetWords,
+  firstGenerationGate,
+  firstGenerationWatch,
+  readFirstGeneration,
+} from "./first-generation";
+import { HttpError } from "./http";
+import { openModel, openReadModel, refreshOperations } from "./model";
+import { withSelection } from "./selection";
 import type { Sources } from "./sources/types";
+import { superviseWriter } from "./writer-process";
+
+const temp = temporaryDirectories("activity-first-generation");
 
 const caller = { "Tailscale-User-Login": "reader@example.invalid" };
 const minute = 60_000;
@@ -70,109 +82,311 @@ test("a progress callback that throws neither stops the refresh nor holds the mo
   }
 });
 
-test("before the first generation, health and data reads say warming with the stage", async () => {
-  let published = false;
-  let now = 10 * minute;
-  const watch = firstGenerationWatch(
-    () => published,
-    () => now
+test("an empty model says it is building until a refresh fails, then says the failure", () => {
+  const model = openModel(":memory:");
+  const selection: Selection = { scope: { kind: "all" }, window: { hours: 24 } };
+  const answer = () => {
+    try {
+      withSelection(model, selection, (read) => read.receipt);
+    } catch (cause) {
+      if (cause instanceof HttpError) return [cause.status, cause.code, cause.message];
+    }
+    throw new Error("The read did not refuse.");
+  };
+  try {
+    expect(answer()).toEqual([
+      503,
+      "model_building",
+      "Activity is preparing its first data set. This page loads when the data set is ready.",
+    ]);
+    model.db.run("UPDATE generation SET refresh_error = 'The Activity writer stopped.'");
+    expect(answer()).toEqual([503, "model_unavailable", "The activity data refresh failed."]);
+  } finally {
+    model.close();
+  }
+});
+
+const total = refreshOperations.length;
+const stepOf = (operation: string) => refreshOperations.indexOf(operation) + 1;
+const building = () =>
+  Response.json(
+    { error: { code: "model_building", message: firstDataSetWords } },
+    { status: 503, headers: { "Retry-After": "10" } }
   );
-  now += 6 * minute;
-  watch.observe({ kind: "refresh-operation", operation: "reading coverage" });
-  watch.observe({ kind: "unrelated" });
-  const served: string[] = [];
-  // The service answers a model read 503 "model_unavailable" while no generation exists.
-  const gate = firstGenerationGate(async (request) => {
+const recordedFailure = () =>
+  Response.json(
+    { error: { code: "model_unavailable", message: "The activity data refresh failed." } },
+    { status: 503 }
+  );
+
+/** The service's own answers before any generation: `/healthz` says `health`, a read without a
+ * caller gets 401, and a Timeline read with one gets `data`. */
+function service(data: () => Response = building, health: unknown = { state: "ready" }) {
+  return async (request: Request) => {
     const path = new URL(request.url).pathname;
-    served.push(path);
-    if (path === "/api/timeline/summary" && request.headers.has("Tailscale-User-Login"))
+    if (path === "/healthz") return Response.json(health);
+    if (!request.headers.has("Tailscale-User-Login"))
       return Response.json(
-        { error: { code: "model_unavailable", message: "No refresh has finished." } },
-        { status: 503 }
+        { error: { code: "identity_required", message: "Sign in." } },
+        { status: 401 }
       );
-    if (path === "/healthz") return Response.json({ state: "ready" });
     if (path === "/api/busy")
       return Response.json(
         { error: { code: "busy", message: "Try again." } },
         { status: 503, headers: { "Retry-After": "1" } }
       );
+    if (path.startsWith("/api/timeline")) return data();
     return new Response("served");
-  }, watch);
+  };
+}
+const notPublished = () => ({ published: false, failure: null });
+
+test("while the first data set builds, health and data reads say warming with the last known stage", async () => {
+  // The service starts at 7 minutes and its writer at 10; elapsed time counts from the writer.
+  let now = 7 * minute;
+  const watch = firstGenerationWatch(() => now);
+  now = 10 * minute;
+  watch.observe({ kind: "refresh-operation", operation: "validating the refresh cut" });
+  now += 4 * minute;
+  watch.observe({ kind: "refresh-operation", operation: "reading coverage" });
+  now += 2 * minute;
+  // A stage this service does not know, and other messages, keep the last known stage.
+  watch.observe({ kind: "refresh-operation", operation: "a stage this service does not know" });
+  watch.observe({ kind: "unrelated" });
+  const gate = firstGenerationGate(service(), watch, notPublished);
+  const step = stepOf("reading coverage");
+  const words = `Activity is preparing its first data set. Step ${step} of ${total}: reading coverage. It started 6 minutes ago. This page loads when the data set is ready.`;
 
   const health = await gate(new Request("http://127.0.0.1/healthz"));
-  expect(health.status).toBe(503);
-  expect(health.headers.get("Retry-After")).toBe("10");
-  const step = refreshOperations.indexOf("reading coverage") + 1;
+  expect([health.status, health.headers.get("Retry-After")]).toEqual([503, "10"]);
   expect(await health.json()).toEqual({
     state: "warming",
-    progress: Math.floor(((step - 1) / refreshOperations.length) * 100) / 100,
-    detail: `Activity is building its first data set after a restart. Step ${step} of ${refreshOperations.length}: reading coverage. It started 6 minutes ago. This page loads when the data set is ready.`,
+    progress: Math.floor(((step - 1) / total) * 100) / 100,
+    detail: words,
   });
-
   const read = await gate(
-    new Request("http://127.0.0.1/api/timeline/summary?project=INFRA&hours=168", {
-      headers: caller,
-    })
+    new Request("http://127.0.0.1/api/timeline/summary?hours=24", { headers: caller })
   );
-  expect(read.status).toBe(503);
-  expect(read.headers.get("Retry-After")).toBe("10");
-  expect(read.headers.get("Cache-Control")).toBe("no-store");
-  const error = errorSchema.parse(await read.json()).error;
-  expect(error.code).toBe("warming");
-  expect(error.message).toContain(`Step ${step} of ${refreshOperations.length}: reading coverage.`);
+  expect([read.status, read.headers.get("Retry-After"), read.headers.get("Cache-Control")]).toEqual(
+    [503, "10", "no-store"]
+  );
+  expect(errorSchema.parse(await read.json()).error).toEqual({ code: "warming", message: words });
+});
 
-  // A read without a caller gets the service's own answer, so an unknown caller learns nothing
-  // about the data state; so does a 503 for another reason.
-  expect(await (await gate(new Request("http://127.0.0.1/api/timeline/summary"))).text()).toBe(
-    "served"
+test("before the writer names a stage, warming says only that the first data set is coming", async () => {
+  const gate = firstGenerationGate(service(), firstGenerationWatch(), notPublished);
+  expect(await (await gate(new Request("http://127.0.0.1/healthz"))).json()).toEqual({
+    state: "warming",
+    progress: 0,
+    detail: "Activity is preparing its first data set. This page loads when the data set is ready.",
+  });
+});
+
+test("a failed first refresh shows as failed, with its reason and when the next try runs", async () => {
+  const watch = firstGenerationWatch(() => Date.UTC(2026, 11, 25, 7, 40));
+  watch.observe({ kind: "refresh-operation", operation: "validating the refresh cut" });
+  watch.observe({ kind: "refresh-operation", operation: "reading issues" });
+  watch.observe({
+    kind: "refresh-failed",
+    reason: "Activity refresh failed while reading issues.",
+    nextAt: Date.UTC(2026, 11, 25, 7, 51, 30),
+  });
+  const failed = () => ({ published: false, failure: "The activity data refresh failed." });
+  const words =
+    "Activity could not prepare its first data set. Activity refresh failed while reading issues. The next try starts at 07:51 UTC.";
+  const answers = async (gate: (request: Request) => Promise<Response>) => {
+    const health = await gate(new Request("http://127.0.0.1/healthz"));
+    const read = await gate(
+      new Request("http://127.0.0.1/api/timeline/summary?hours=24", { headers: caller })
+    );
+    return [health.status, await health.json(), read.status, await read.json()];
+  };
+  const expected = [
+    503,
+    { state: "unavailable", detail: words },
+    503,
+    { error: { code: "model_unavailable", message: words } },
+  ];
+  expect(await answers(firstGenerationGate(service(recordedFailure), watch, failed))).toEqual(
+    expected
   );
+  // A read the worker answered before the failure was recorded says the failure too.
+  expect(await answers(firstGenerationGate(service(building), watch, failed))).toEqual(expected);
+
+  // The next try keeps the failure visible and says that it runs.
+  watch.observe({ kind: "refresh-operation", operation: "validating the refresh cut" });
+  watch.observe({ kind: "refresh-operation", operation: "preparing the read model" });
+  const retry = await firstGenerationGate(
+    service(recordedFailure),
+    watch,
+    failed
+  )(new Request("http://127.0.0.1/healthz"));
+  expect(await retry.json()).toEqual({
+    state: "unavailable",
+    detail: `Activity could not prepare its first data set. Activity refresh failed while reading issues. A new try is running: step 2 of ${total}: preparing the read model.`,
+  });
+});
+
+test("a failure recorded before the service started shows the recorded words", async () => {
+  const gate = firstGenerationGate(service(recordedFailure), firstGenerationWatch(), () => ({
+    published: false,
+    failure: "The activity data refresh failed.",
+  }));
+  const read = await gate(
+    new Request("http://127.0.0.1/api/timeline/summary", { headers: caller })
+  );
+  expect(errorSchema.parse(await read.json()).error).toEqual({
+    code: "model_unavailable",
+    message: "Activity could not prepare its first data set. The activity data refresh failed.",
+  });
+});
+
+test("identity refusals and every other answer come from the service, without a read model check", async () => {
+  let reads = 0;
+  const check = () => {
+    reads++;
+    return notPublished();
+  };
+  const gate = firstGenerationGate(service(), firstGenerationWatch(), check);
+  // A read without identity is refused before anything reads the read model.
+  const refused = await gate(new Request("http://127.0.0.1/api/timeline/summary"));
+  expect([refused.status, errorSchema.parse(await refused.json()).error.code]).toEqual([
+    401,
+    "identity_required",
+  ]);
   const busy = await gate(new Request("http://127.0.0.1/api/busy", { headers: caller }));
   expect(errorSchema.parse(await busy.json()).error.code).toBe("busy");
-  served.length = 0;
-
-  // The page, its assets and the revision route still come from the service.
   for (const path of ["/api/preview", "/timeline", "/assets/app.js"])
     expect(
       await (await gate(new Request(`http://127.0.0.1${path}`, { headers: caller }))).text()
     ).toBe("served");
-  expect(served).toEqual(["/api/preview", "/timeline", "/assets/app.js"]);
+  // A health state other than ready passes unchanged: an unavailable service, and a degraded
+  // one that still serves.
+  const unavailable = {
+    state: "unavailable",
+    readWorkers: { loaded: 0, expected: 2 },
+    detail: "No read worker has loaded the read model.",
+  };
+  const down = await firstGenerationGate(
+    async () => Response.json(unavailable, { status: 503, headers: { "Retry-After": "1" } }),
+    firstGenerationWatch(),
+    check
+  )(new Request("http://127.0.0.1/healthz"));
+  expect([down.status, down.headers.get("Retry-After"), await down.json()]).toEqual([
+    503,
+    "1",
+    unavailable,
+  ]);
+  const degraded = { ...unavailable, state: "degraded", readWorkers: { loaded: 1, expected: 2 } };
+  const serving = await firstGenerationGate(
+    async () => Response.json(degraded),
+    firstGenerationWatch(),
+    check
+  )(new Request("http://127.0.0.1/healthz"));
+  expect([serving.status, await serving.json()]).toEqual([200, degraded]);
+  expect(reads).toBe(0);
+});
 
+test("when the read model cannot be checked, the service's answer stands", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const gate = firstGenerationGate(service(), firstGenerationWatch(), () => {
+    throw new Error("unable to open database file");
+  });
+  try {
+    const health = await gate(new Request("http://127.0.0.1/healthz"));
+    expect([health.status, await health.json()]).toEqual([200, { state: "ready" }]);
+    const read = await gate(
+      new Request("http://127.0.0.1/api/timeline/summary", { headers: caller })
+    );
+    expect([read.status, errorSchema.parse(await read.json()).error.code]).toEqual([
+      503,
+      "model_building",
+    ]);
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("once a generation is published, every answer passes and the read model is not checked again", async () => {
+  let published = false;
+  let reads = 0;
+  const gate = firstGenerationGate(service(), firstGenerationWatch(), () => {
+    reads++;
+    return { published, failure: null };
+  });
+  expect((await (await gate(new Request("http://127.0.0.1/healthz"))).json()).state).toBe(
+    "warming"
+  );
   published = true;
+  // A read that the service answered just before the publication keeps its own answer, which the
+  // page tries again.
+  const spanning = await gate(
+    new Request("http://127.0.0.1/api/timeline/summary", { headers: caller })
+  );
+  expect(errorSchema.parse(await spanning.json()).error.code).toBe("model_building");
+  published = false;
   expect(await (await gate(new Request("http://127.0.0.1/healthz"))).json()).toEqual({
     state: "ready",
   });
-  published = false;
-  // A generation, once seen, stays: the watch does not ask again, and the service's own answer
-  // passes unchanged.
-  const after = await gate(
-    new Request("http://127.0.0.1/api/timeline/summary", { headers: caller })
-  );
-  expect(errorSchema.parse(await after.json()).error.code).toBe("model_unavailable");
+  expect(reads).toBe(2);
 });
 
-test("before any stage is known, warming names the start", async () => {
-  const watch = firstGenerationWatch(
-    () => false,
-    () => 0
-  );
-  const health = await firstGenerationGate(
-    async () => Response.json({ state: "ready" }),
-    watch
-  )(new Request("http://127.0.0.1/healthz"));
-  expect(await health.json()).toMatchObject({
-    state: "warming",
-    progress: 0,
-    detail:
-      "Activity is building its first data set after a restart. It is starting. It started 0 minutes ago. This page loads when the data set is ready.",
+test("the publication check reads only the generation row, not the activity points", async () => {
+  const path = join(await temp(), "model.sqlite");
+  const model = openModel(path);
+  try {
+    await model.refresh(
+      source(),
+      { from: 0, to: 100, observedAt: 200 },
+      new AbortController().signal
+    );
+    model.db.run("UPDATE generation SET refresh_error = 'The Activity writer stopped.'");
+    // Without the packed points, a read model that loads them cannot open this file.
+    model.db.run("DROP TABLE activity_index");
+  } finally {
+    model.close();
+  }
+  expect(() => openReadModel(path).close()).toThrow("activity_index");
+  expect(readFirstGeneration(path)).toEqual({
+    published: true,
+    failure: "The activity data refresh failed.",
   });
 });
 
-test("one minute reads as a minute", async () => {
+test("a stopped writer reports its recorded reason and when the next writer starts", async () => {
+  const path = join(await temp(), "model.sqlite");
+  openModel(path).close();
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const lifetime = new AbortController();
+  const stops: [string, number][] = [];
+  const before = Date.now();
+  try {
+    await superviseWriter(
+      {
+        database: path,
+        retryMs: 60_000,
+        spawn: () => ({ exited: Promise.resolve(1), kill() {} }),
+        onStop(reason, nextAt) {
+          stops.push([reason, nextAt]);
+          lifetime.abort();
+        },
+      },
+      lifetime.signal
+    );
+  } finally {
+    errors.mockRestore();
+  }
+  expect(stops.map(([reason]) => reason)).toEqual(["The Activity writer stopped."]);
+  expect(stops[0]?.[1]).toBeGreaterThanOrEqual(before + 60_000);
+  expect(stops[0]?.[1]).toBeLessThanOrEqual(Date.now() + 60_000);
+  expect(readFirstGeneration(path).failure).toBe("The activity data refresh failed.");
+});
+
+test("one minute reads as a minute", () => {
   let now = 0;
-  const watch = firstGenerationWatch(
-    () => false,
-    () => now
-  );
+  const watch = firstGenerationWatch(() => now);
+  watch.observe({ kind: "refresh-operation", operation: "reading issues" });
   now = 90_000;
-  expect(watch.warming()?.detail).toContain("It started 1 minute ago.");
+  expect(watch.building().detail).toContain("It started 1 minute ago.");
 });

@@ -7,15 +7,20 @@ interface WriterProcess {
   kill(signal: "SIGTERM"): void;
 }
 
+const writerStopped = "The Activity writer stopped.";
+
 export async function superviseWriter(
   {
     database,
     retryMs,
     spawn,
+    onStop,
   }: {
     database: string;
     retryMs: number;
     spawn: () => WriterProcess;
+    /** Called with the recorded reason and the time of the next start when a writer stops. */
+    onStop?: (reason: string, nextAt: number) => void;
   },
   signal: AbortSignal
 ): Promise<void> {
@@ -40,10 +45,11 @@ export async function superviseWriter(
     try {
       using db = new Database(database, { strict: true });
       db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
-      db.run("UPDATE generation SET refresh_error = ?", ["The Activity writer stopped."]);
+      db.run("UPDATE generation SET refresh_error = ?", [writerStopped]);
     } catch (cause) {
       console.error("Activity could not record the writer failure.", cause);
     }
+    onStop?.(writerStopped, Date.now() + retryMs);
     if (retryMs > 0) {
       try {
         await delay(retryMs, undefined, { signal });

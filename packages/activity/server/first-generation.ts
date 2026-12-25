@@ -1,99 +1,169 @@
 import { errorSchema } from "../shared/contract";
 import { healthPath } from "./http";
-import { refreshOperations } from "./model";
+import { openReadModel, refreshOperations } from "./model";
 
-/** The writer's message when it starts a refresh stage. */
-export type RefreshOperationMessage = { kind: "refresh-operation"; operation: string };
+/** The writer's messages to the service: the stage a refresh starts, and a refresh that failed. */
+export type WriterMessage =
+  | { kind: "refresh-operation"; operation: string }
+  | { kind: "refresh-failed"; reason: string; nextAt: number };
 
-const retrySeconds = 10;
+/** The answer of a read worker while no generation exists and no refresh has failed. */
+export const firstDataSetWords =
+  "Activity is preparing its first data set. This page loads when the data set is ready.";
+export const firstDataSetRetrySeconds = 10;
+
 const headers = {
   "Cache-Control": "no-store",
   "Content-Type": "application/json;charset=utf-8",
-  "Retry-After": String(retrySeconds),
+  "Retry-After": String(firstDataSetRetrySeconds),
   "X-Content-Type-Options": "nosniff",
 };
 
+const clock = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
 /**
- * Whether the read model has published a generation yet, and if not, how far the first build is.
- * `published` reads the read model; once it reports a generation the watch never asks again,
- * because a published generation is never removed.
+ * What the writer has told the service about the first data set: the last known stage of the
+ * running refresh, when the writer started, and the last refresh that failed with when the next
+ * try runs.
  */
 export type FirstGenerationWatch = {
   observe(message: unknown): void;
-  warming(): { progress: number; detail: string } | null;
+  /** The warming words while the first data set builds and no refresh has failed. */
+  building(): { progress: number; detail: string };
+  /** The words for a failed first data set; `recorded` is the read model's recorded failure. */
+  failed(recorded: string): string;
 };
 
-export function firstGenerationWatch(
-  published: () => boolean,
-  now: () => number = Date.now
-): FirstGenerationWatch {
-  const startedAt = now();
+export function firstGenerationWatch(now: () => number = Date.now): FirstGenerationWatch {
+  let startedAt: number | null = null;
   let operation: string | null = null;
-  let served = false;
+  let failure: { reason: string; nextAt: number } | null = null;
+  // Set by the first stage after a failure: the next try is running.
+  let retrying = false;
+  const step = () =>
+    operation === null
+      ? null
+      : `${refreshOperations.indexOf(operation) + 1} of ${refreshOperations.length}: ${operation}`;
   return {
-    /** Takes the writer's messages; anything else is ignored. */
+    /** Takes the writer's messages; anything else, and a stage it does not know, is ignored. */
     observe(message: unknown) {
-      const value = message as Partial<RefreshOperationMessage> | null;
-      if (value?.kind === "refresh-operation" && typeof value.operation === "string")
+      const value = message as Partial<WriterMessage & { reason: unknown; nextAt: unknown }> | null;
+      if (
+        value?.kind === "refresh-operation" &&
+        typeof value.operation === "string" &&
+        refreshOperations.includes(value.operation)
+      ) {
+        startedAt ??= now();
         operation = value.operation;
-    },
-    /** Null once a generation serves; until then the warming state with its stage. */
-    warming(): { progress: number; detail: string } | null {
-      if (served) return null;
-      if (published()) {
-        served = true;
-        return null;
+        if (failure) retrying = true;
+      } else if (
+        value?.kind === "refresh-failed" &&
+        typeof value.reason === "string" &&
+        typeof value.nextAt === "number" &&
+        Number.isFinite(value.nextAt)
+      ) {
+        failure = { reason: value.reason, nextAt: value.nextAt };
+        retrying = false;
       }
-      const index = operation === null ? -1 : refreshOperations.indexOf(operation);
+    },
+    building() {
+      const known = step();
+      if (known === null || startedAt === null) return { progress: 0, detail: firstDataSetWords };
       const minutes = Math.floor((now() - startedAt) / 60_000);
-      const stage =
-        index < 0
-          ? "It is starting."
-          : `Step ${index + 1} of ${refreshOperations.length}: ${operation}.`;
       return {
-        progress: Math.floor((Math.max(0, index) / refreshOperations.length) * 100) / 100,
-        detail: `Activity is building its first data set after a restart. ${stage} It started ${minutes} ${minutes === 1 ? "minute" : "minutes"} ago. This page loads when the data set is ready.`,
+        progress:
+          Math.floor(
+            (refreshOperations.indexOf(operation ?? "") / refreshOperations.length) * 100
+          ) / 100,
+        detail: `Activity is preparing its first data set. Step ${known}. It started ${minutes} ${minutes === 1 ? "minute" : "minutes"} ago. This page loads when the data set is ready.`,
       };
+    },
+    failed(recorded: string) {
+      const reason = failure?.reason ?? recorded;
+      const next = retrying
+        ? ` A new try is running: step ${step()}.`
+        : failure
+          ? ` The next try starts at ${clock.format(failure.nextAt)} UTC.`
+          : "";
+      return `Activity could not prepare its first data set. ${reason}${next}`;
     },
   };
 }
 
+/** Whether the read model has published a generation, and its recorded refresh failure. */
+export type FirstGenerationState = { published: boolean; failure: string | null };
+
+/** Reads only the generation row: no activity points are loaded. */
+export function readFirstGeneration(path: string): FirstGenerationState {
+  const model = openReadModel(path, { preload: false });
+  try {
+    return { published: model.current() !== null, failure: model.failure() };
+  } finally {
+    model.close();
+  }
+}
+
 /**
- * Answers for the service until its first generation serves. Where `/healthz` would say ready, it
- * says warming, so no probe sends traffic. A read that fails only because no generation exists yet (503
- * "model_unavailable") gets 503 "warming" with the same plain words, which the page shows while
- * it waits. Every other answer, identity refusals and the revision route included, comes from
- * `handler` unchanged.
+ * Answers for the service until its first generation serves. The handler answers first, so
+ * identity refusals and every other answer come from it unchanged. Only a ready `/healthz`
+ * answer and a data answer that no generation exists (503 "model_building" or
+ * "model_unavailable") make the gate read the read model's state with `check`:
+ * - while the first data set builds, they say "warming" with the writer's last known stage, so no
+ *   probe sends traffic and the page shows the words while it waits;
+ * - once a refresh failed, `/healthz` says "unavailable" and a data read 503 "model_unavailable",
+ *   both with the reason and when the next try runs;
+ * - once a generation is published, the handler's answer passes, and the gate never checks again.
+ * If `check` fails, the handler's answer stands.
  */
 export function firstGenerationGate(
   handler: (request: Request) => Response | Promise<Response>,
-  watch: FirstGenerationWatch
+  watch: FirstGenerationWatch,
+  check: () => FirstGenerationState
 ) {
+  let served = false;
   return async (request: Request): Promise<Response> => {
-    const warming = watch.warming();
-    if (!warming) return handler(request);
     const response = await handler(request);
-    if (new URL(request.url).pathname === healthPath) {
-      // A more specific state of the service, such as a read worker that cannot load, stays.
-      const health = (await response
-        .clone()
-        .json()
-        .catch(() => null)) as { state?: unknown } | null;
-      if (health?.state !== "ready") return response;
-      return new Response(JSON.stringify({ state: "warming", ...warming }), {
-        status: 503,
-        headers,
-      });
+    if (served) return response;
+    const health = new URL(request.url).pathname === healthPath;
+    // Only a 200 health answer or a 503 data answer can say ready or no generation.
+    if (response.status !== (health ? 200 : 503)) return response;
+    const body = (await response
+      .clone()
+      .json()
+      .catch(() => null)) as unknown;
+    if (health) {
+      if ((body as { state?: unknown } | null)?.state !== "ready") return response;
+    } else {
+      const answer = errorSchema.safeParse(body);
+      const code = answer.success ? answer.data.error.code : undefined;
+      if (code !== "model_building" && code !== "model_unavailable") return response;
     }
-    if (response.status !== 503) return response;
-    const answer = errorSchema.safeParse(
-      await response
-        .clone()
-        .json()
-        .catch(() => null)
-    );
-    if (!answer.success || answer.data.error.code !== "model_unavailable") return response;
-    const body = errorSchema.parse({ error: { code: "warming", message: warming.detail } });
-    return new Response(JSON.stringify(body), { status: 503, headers });
+    let state: FirstGenerationState;
+    try {
+      state = check();
+    } catch (cause) {
+      console.warn("Activity could not read whether its first generation is published.", cause);
+      return response;
+    }
+    if (state.published) {
+      served = true;
+      return response;
+    }
+    if (state.failure !== null) {
+      const detail = watch.failed(state.failure);
+      const failed = health
+        ? { state: "unavailable", detail }
+        : errorSchema.parse({ error: { code: "model_unavailable", message: detail } });
+      return new Response(JSON.stringify(failed), { status: 503, headers });
+    }
+    const building = watch.building();
+    const warming = health
+      ? { state: "warming", ...building }
+      : errorSchema.parse({ error: { code: "warming", message: building.detail } });
+    return new Response(JSON.stringify(warming), { status: 503, headers });
   };
 }

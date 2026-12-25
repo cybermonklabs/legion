@@ -48,6 +48,34 @@ test("while the service builds its first data set, the page shows the server's w
   }
 });
 
+test("a read that the service answered just before its first data set was published tries again", async () => {
+  const building =
+    "Activity is preparing its first data set. This page loads when the data set is ready.";
+  const responses = [
+    Response.json(
+      { error: { code: "model_building", message: building } },
+      { status: 503, headers: { "Retry-After": "1" } }
+    ),
+    Response.json({ receipt }),
+  ];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => responses.shift() ?? Response.json({ receipt }), {
+      preconnect: globalThis.fetch.preconnect,
+    })
+  );
+  const seen: (string | null)[] = [];
+  const stop = subscribeWarming(() => seen.push(warmingNotice()));
+  try {
+    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
+    expect(await read).toEqual({ receipt });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([building, null]);
+  } finally {
+    stop();
+    fetch.mockRestore();
+  }
+});
+
 test("a cancelled wait clears the notice", async () => {
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(

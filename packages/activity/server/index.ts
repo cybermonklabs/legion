@@ -3,7 +3,12 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
-import { firstGenerationGate, firstGenerationWatch } from "./first-generation";
+import {
+  firstGenerationGate,
+  firstGenerationWatch,
+  readFirstGeneration,
+  type WriterMessage,
+} from "./first-generation";
 import { refreshSecondsSetting } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
@@ -54,15 +59,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     if (!(cause instanceof Error && "code" in cause && cause.code === "EEXIST")) throw cause;
   }
   registry.openWriter(dbPath).close();
-  // Until the first generation is published, health and data reads say warming with its stage.
-  const firstGeneration = firstGenerationWatch(() => {
-    const model = openReadModel(dbPath);
-    try {
-      return model.current() !== null;
-    } finally {
-      model.close();
-    }
-  });
+  // Until the first generation is published, health and data reads say how its build goes: the
+  // writer's last stage, or the refresh that failed and when the next try runs.
+  const firstGeneration = firstGenerationWatch();
 
   const lifetime = new AbortController();
   const children = new Set<SurfaceChild>();
@@ -148,7 +147,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     server.reload({
       fetch: firstGenerationGate(
         createHandler([main, pool], { ...handlerOptions, health: pool.health }),
-        firstGeneration
+        firstGeneration,
+        () => readFirstGeneration(dbPath)
       ),
     });
     // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
@@ -165,6 +165,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
             // The channel closes when the service exits, even by SIGKILL, so the writer stops too.
             ipc: (message) => firstGeneration.observe(message),
           }),
+        onStop: (reason, nextAt) =>
+          firstGeneration.observe({ kind: "refresh-failed", reason, nextAt }),
       },
       lifetime.signal
     );
@@ -231,6 +233,13 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);
   let waitMs = sameWindow ? Math.max(0, saved.publishedAt + refreshMs - Date.now()) : 0;
+  // The service shows the first build's stage, or its failure and the next try, until a
+  // generation serves. A report that cannot be sent is dropped: a closed channel stops the writer.
+  const report = (message: WriterMessage) => {
+    try {
+      process.send?.(message);
+    } catch {}
+  };
   try {
     while (!lifetime.signal.aborted) {
       if (waitMs > 0) {
@@ -242,8 +251,7 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
           sources,
           { from: to - retainedMs, to },
           lifetime.signal,
-          // The service shows the first build's stage until a generation serves.
-          (operation) => process.send?.({ kind: "refresh-operation", operation })
+          (operation) => report({ kind: "refresh-operation", operation })
         );
         console.info(
           "Activity published generation",
@@ -252,7 +260,12 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
           model.lastPublishMs()
         );
       } catch (cause) {
-        if (!lifetime.signal.aborted) console.error("Activity refresh failed", cause);
+        if (!lifetime.signal.aborted) {
+          console.error("Activity refresh failed", cause);
+          // The model's refresh names only its stage and an SQLite code, never source data.
+          const reason = cause instanceof Error ? cause.message : "The refresh failed.";
+          report({ kind: "refresh-failed", reason, nextAt: Date.now() + refreshMs });
+        }
       }
       waitMs = refreshMs;
     }

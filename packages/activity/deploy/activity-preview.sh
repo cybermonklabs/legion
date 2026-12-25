@@ -131,8 +131,9 @@ probe() {
 
 # One real Timeline read with the probe caller. It must answer 200 with a generation. It may
 # answer 503 "busy" or "warming" for a while after a start; the read waits as Retry-After says,
-# up to read_seconds. On a read model that was empty before the start, "warming" or
-# "model_unavailable" (no generation yet) is accepted: the writer builds the first one.
+# up to read_seconds. On a read model that was empty before the start, "warming",
+# "model_building" or "model_unavailable" (no generation yet) is accepted: the writer builds the
+# first one.
 read_probe() {
     local empty=$1 deadline=$((SECONDS + read_seconds)) response status retry body code
     while true; do
@@ -145,7 +146,7 @@ read_probe() {
             return 0
         fi
         code=$(jq -r '.error.code // empty' <<< "$body" 2> /dev/null || true)
-        if [[ $status == 503 && $empty == yes && ($code == warming || $code == model_unavailable) ]]; then
+        if [[ $status == 503 && $empty == yes && ($code == warming || $code == model_building || $code == model_unavailable) ]]; then
             return 0
         fi
         if [[ $status == 503 && ($code == busy || $code == warming) ]] && ((SECONDS < deadline)); then

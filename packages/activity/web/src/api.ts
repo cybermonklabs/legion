@@ -14,12 +14,15 @@ export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
 }
 
-// The service answers 503 "warming" while it reads its data into memory after it starts; 503
-// "unavailable" when the read worker for a request stopped, the transcript store refused a read, or
-// no read worker could load the data; and 503 "busy" when a read passed its deadline. The read
-// stays pending, so the page keeps its loading state, and tries again after the time the server
-// names: while warming, until it ends; when unavailable or busy, at most `unavailableTries` times.
+// The service answers 503 "warming" while it reads its data into memory after it starts or builds
+// its first data set, and 503 "model_building" to a read it answered just before that data set was
+// published; 503 "unavailable" when the read worker for a request stopped, the transcript store
+// refused a read, or no read worker could load the data; and 503 "busy" when a read passed its
+// deadline. The read stays pending, so the page keeps its loading state, and tries again after the
+// time the server names: while warming or building, until it ends; when unavailable or busy, at
+// most `unavailableTries` times.
 const unavailableTries = 3;
+const warmingCodes = new Set(["warming", "model_building"]);
 const limitedTries = new Set(["unavailable", "busy"]);
 
 /** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
@@ -85,9 +88,10 @@ export async function untilWarm(
         .catch(() => null);
       const error = errorSchema.safeParse(body);
       const code = error.success ? error.data.error.code : undefined;
-      if (code !== "warming" && (!limitedTries.has(code ?? "") || ++unavailable > unavailableTries))
+      const warming = warmingCodes.has(code ?? "");
+      if (!warming && (!limitedTries.has(code ?? "") || ++unavailable > unavailableTries))
         return response;
-      if (code === "warming" && error.success) setWaiting(read, error.data.error.message);
+      if (warming && error.success) setWaiting(read, error.data.error.message);
       const seconds = Math.min(30, Math.max(1, Number(response.headers.get("Retry-After")) || 5));
       await wait(seconds * 1000, signal);
     }
