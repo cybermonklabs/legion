@@ -23,7 +23,7 @@ import (
 // each gap report with its reload hints, in the log of events the stand-in writes its requests to,
 // before it answers. Each case reads that log: the host's record of the report comes before the
 // registration that acknowledges the challenge's binding, and no registration replaces the state
-// before it.
+// before it. Case 5's run over a missing head, which each host answers new, has no report.
 
 const (
 	// reportHostAnswer is the sessions' SessionConfig.HostAnswer.
@@ -392,35 +392,74 @@ func TestGoVReportBeforeReplacementCase4ARestartReportsAgainAndReplacesOnce(t *t
 	}
 }
 
-// While the library holds a challenge, its host answering wait, another instance of the session
-// reports and registers the context again, so the stand-in refuses the acknowledged
+// go-v-report-before-replacement, case 5: while the library holds a challenge, another instance of
+// the session registers the context first, so the stand-in refuses the library's acknowledged
 // registration registration_moved, with a retry interval of 0, as catch-up refuses one that meets a
 // registered context. The library sends no retry of that registration: the tail check goes at once,
-// and its registered answer is taken as the context's registration; the library sends its refused
-// follow again against it and gives no second report. In a second run the head changes, so the
-// acknowledged registration meets a challenge with another binding: the library reports again and
-// acknowledges the new binding under another change id. Catches: a library that takes
-// registration_moved as a wait and sends the same registration again after its retry, one that
-// reports on registered, and one that acknowledges a binding it did not report.
+// its registered answer is taken as the context's registration in force, and the refused follow goes
+// again against it under its own change id. In the first run the challenge is of a retirement, and
+// the report given before that registration stays the only one. In the second the head is missing,
+// and two instances run, each with a host of its own that answers new: the stand-in commits the
+// other's registration, at a new pair, while the library holds its challenge, and the library's host
+// is asked once and given no report. In the third the head changes instead, so the acknowledged
+// registration meets a challenge with another binding: the library reports again and acknowledges
+// the new binding under another change id. Catches: in the first two runs a library that takes
+// registration_moved as a wait or sends the same registration again, and one that reports on
+// registered; in the second also one that asks its host again over the state it answered new; and in
+// the third one that acknowledges a binding it did not report.
 func TestGoVReportBeforeReplacementCase5AnotherInstanceOrAnotherBinding(t *testing.T) {
 	t.Parallel()
-	for _, run := range []string{"registered elsewhere", "another binding"} {
+	const missingHead = "registered elsewhere over a missing head"
+	for _, run := range []string{"registered elsewhere", missingHead, "another binding"} {
 		t.Run(run, func(t *testing.T) {
 			t.Parallel()
 			x := newReportRig(t, true)
 			x.h.outcomes = []string{string(nativeclient.HostWait)}
 			s := x.start(t, "s", nil, heldIssue)
 			x.connect(t, s)
+			refusal, inForce, seen := native.ContextRefusalRetired, x.pair, time.Time{}
+			b := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeRetired, stateOf("a retirement"), native.ContextRetirementPair{Seq: 31, Stream: x.pair.Stream}, time.Now())
+			registeredElsewhere := func() {}
+			if run == missingHead {
+				refusal, inForce.Seq, seen = native.ContextRefusalUnknown, 40, time.Now().Add(-5*time.Hour).UTC()
+				b = liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeUnknown, emptyState, native.ContextRetirementPair{}, time.Now())
+				otherHost := newScriptedHost(x.events)
+				for _, h := range []*scriptedHost{x.h, otherHost} {
+					h.mintedFor(seen.Add(2*time.Hour), seen.Add(3*time.Hour))
+				}
+				other := x.start(t, "other", func(cfg *nativeclient.SessionConfig) {
+					cfg.Host = otherHost
+					newWireTap().on(cfg)
+				}, heldIssue)
+				x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), b, seen)
+				// The stand-in takes one registration at a time: while the test holds the other
+				// instance's, the library's waits behind it.
+				otherReg := x.s.next(t, listenerwire.CatchupVerbRegister)
+				registeredElsewhere = func() {
+					req := otherReg.register(t)
+					x.s.registered(t, otherReg, req.Change, inForce, 0, time.Time{})
+					x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), inForce, 0, time.Time{})
+					x.awaitView(other, "the other instance's registration in force", func(v nativeclient.ContextView) bool {
+						return v.Registered && v.RegistrationSeq == inForce.Seq
+					})
+					newContextAcknowledged(t, otherHost, req, []native.ContextBinding{b}, seen)
+					// The instances share the rig's clock, where a timer the other one arms would
+					// read as the library's retry after registration_moved.
+					if err := other.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			done := topicCall(func() error { return s.Follow(testwait.Context(t), x.ctx, []string{pendingIssue}) })
 			follow := x.s.next(t, listenerwire.CatchupVerbFollow)
 			change := follow.change(t)
-			x.s.refuse(t, follow, native.ContextRefusalRetired, 0)
-			b := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeRetired, stateOf("a retirement"), native.ContextRetirementPair{Seq: 31, Stream: x.pair.Stream}, time.Now())
-			x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), b, time.Time{})
+			x.s.refuse(t, follow, refusal, 0)
+			x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), b, seen)
+			registeredElsewhere()
 			reg := x.s.next(t, listenerwire.CatchupVerbRegister)
 			req := reg.register(t)
 			acknowledgesLive(t, req, b, change)
-			if run == "registered elsewhere" {
+			if run != "another binding" {
 				armed := x.clock.Armed()
 				retry := x.clock.Now().Add(sessionPeriods.Heartbeat)
 				x.s.refuse(t, reg, native.ContextRefusalRegistrationMoved, 0)
@@ -432,17 +471,35 @@ func TestGoVReportBeforeReplacementCase5AnotherInstanceOrAnotherBinding(t *testi
 				if x.s.untaken(listenerwire.CatchupVerbTail) == 0 {
 					t.Fatalf("after registration_moved the session armed a retry at %v and sent no tail check, want the tail check at once and no retry of change %s", x.clock.Armed(), req.Change)
 				}
-				x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
-				again := x.s.next(t, listenerwire.CatchupVerbFollow)
+				x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), inForce, 0, time.Time{})
+				// A session that registers again sends its follow only once that registration is
+				// answered.
+				var again *scriptedCall
+				x.until("the follow sent again, or another registration", func() bool {
+					again = x.s.takeOf(x.ctx, listenerwire.CatchupVerbFollow)
+					return again != nil || x.s.untaken(listenerwire.CatchupVerbRegister) > 0
+				})
+				if again == nil {
+					t.Fatalf("after registration_moved of change %s the session registered again, its host asked %+v and given %+v, want the tail check's registered answer taken as the registration in force", req.Change, x.h.questionsAsked(), x.h.gaps())
+				}
 				if again.change(t) != change {
 					t.Fatalf("the follow went again under change %s, want %s", again.change(t), change)
 				}
-				x.s.commit(t, again, 40, x.pair)
+				x.s.commit(t, again, 41, inForce)
 				if err := x.topicDone("the follow", done); err != nil {
 					t.Fatalf("Follow: %v", err)
 				}
+				// The session admits a registration only once its host has answered every report it
+				// was given, so a report on the registered answer is recorded by then.
+				x.awaitView(s, "the registration in force", func(v nativeclient.ContextView) bool {
+					return v.Registered && v.RegistrationSeq == inForce.Seq
+				})
 				if n := x.s.untaken(listenerwire.CatchupVerbRegister); n != 0 {
 					t.Fatalf("the session sent %d more registrations after registration_moved of change %s, want none", n, req.Change)
+				}
+				if run == missingHead {
+					newContextAcknowledged(t, x.h, req, []native.ContextBinding{b}, seen)
+					return
 				}
 				x.reportedOnce(t, b, nativeclient.GapContextRetired, heldIssueHints, req.Change)
 				return
