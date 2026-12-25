@@ -96,6 +96,7 @@ func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) 
 		{"the tail dearer, 20 s", tailDearer, 20e-6, 20, 1_300_000},
 		// 500,000 + 8 s / 20 µs = 900,000, under 500,000 × 12 / 4 = 1,500,000.
 		{"the tail dearer, 12 s", tailDearer, 20e-6, 12, 900_000},
+		{"the tail dearer, a fractional block", tailDearer, 20e-6, 12.00001, 900_000},
 		// c = max(12 s / 900,000, 3 s / 300,000) = 13.3 µs; 500,000 + 16 s / 13.3 µs = 1,700,000.
 		{"the whole replay dearer, 20 s", replayDearer, 1.0 / 75_000, 20, 1_700_000},
 		// c = max(2 s / 4,000,000, 1 s / 1,000,000) = 1 µs; 500,000 × 20 / 4 = 2,500,000, under
