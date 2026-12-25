@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -317,6 +318,48 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.stepBot(b)
 		if !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) || len(stagings.left[0]) != 1 || stagings.left[0][0].Reason != LeftFailedAlone {
 			t.Fatalf("ends %v, left %+v, unknown %v: want the member to depart as failed alone", stagings.ended, stagings.left, stagings.unknown)
+		}
+	})
+	t.Run("bep_failed_configuration_then_passed_exit3", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		objects := r.partObjects(1, 3, nil)
+		label := r.plan().Parts[0].Targets[0]
+		objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"a"}}},"testSummary":{"overallStatus":"FAILED"}}`+"\n"+
+			`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label))
+		if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
+			t.Fatalf("state %v (%s), want the failure to reach R5", read.State, read.Reason)
+		}
+	})
+	t.Run("complete_between_reads", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		workerUID := r.admit(plan)
+		pod := BuildPod{Name: plan + "-pod", UID: "uid-" + plan + "-pod", OwnerUID: workerUID, Phase: "Running"}
+		r.setPod(workerUID, pod, false)
+		r.read()
+		objects := r.planObjects()
+		m := buildManifest{Pod: pod.Name, PodUID: pod.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
+		gen := r.bkt.write(r.tester.Settings.object(plan, BuildPlanObject), objects[BuildPlanObject])
+		m.Objects = []buildManifestObject{{Name: BuildPlanObject, Generation: gen, Size: int64(len(objects[BuildPlanObject])), SHA256: sha256Hex(objects[BuildPlanObject])}}
+		data := mustJSON(m)
+		r.bkt.write(r.tester.Settings.object(plan, BuildManifestObject), data)
+		r.bkt.write(r.tester.Settings.object(plan, BuildClaimObject), []byte(pod.Name+" 2026-12-25T12:00:00Z"))
+		r.wk.afterPods = func() {
+			ended := pod
+			ended.Phase = "Succeeded"
+			ended.Ended = []BuildContainerEnd{{Name: buildTestContainer, Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(data) + "\n"}}
+			r.wk.pods[workerUID] = []BuildPod{ended}
+			r.mgr.jobs[plan].job.Complete = true
+			r.wk.afterPods = nil
+		}
+		if read := r.read(); read.State != BuildPending {
+			t.Fatalf("the pass that saw the Job running: state %v (%s), want it to wait", read.State, read.Reason)
+		}
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
+			t.Fatalf("the next pass: state %v (%s), %d part Jobs; want the plan taken", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
 		}
 	})
 	t.Run("third_no_result_discards_followers", func(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -41,6 +42,9 @@ func NewKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource) (*K
 	}
 	if endpoint.Server == "" || namespace == "" {
 		return nil, errors.New("mergebotbuild: no API server or namespace")
+	}
+	if !strings.HasPrefix(endpoint.Server, "https://") {
+		return nil, fmt.Errorf("mergebotbuild: the API server %q is not https", endpoint.Server)
 	}
 	base := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
 	return &Kube{endpoint: endpoint, namespace: namespace, client: &http.Client{

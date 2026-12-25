@@ -95,4 +95,10 @@ func TestBuildJournalKeepsEachEventInOrder(t *testing.T) {
 	if _, err := p.Exec(ctx, `insert into merge_bot_build_journal(repo,kind,job,payload) values('acme/widgets','other','j','{}')`); err == nil {
 		t.Fatal("the journal took an event of an unknown kind")
 	}
+	if _, err := p.Exec(ctx, `update merge_bot_build_journal set job='changed' where kind='refusal'`); err == nil {
+		t.Fatal("the journal let a row change")
+	}
+	if _, err := p.Exec(ctx, `delete from merge_bot_build_journal where kind='refusal'`); err == nil {
+		t.Fatal("the journal let a row be deleted")
+	}
 }

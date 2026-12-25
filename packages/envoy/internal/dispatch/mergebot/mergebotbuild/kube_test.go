@@ -3,6 +3,7 @@ package mergebotbuild
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -16,13 +17,21 @@ import (
 
 func testKube(t *testing.T, h http.HandlerFunc) *Kube {
 	t.Helper()
-	srv := httptest.NewServer(h)
+	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
-	k, err := NewKube(Endpoint{Server: srv.URL}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}))
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	k, err := NewKube(Endpoint{Server: srv.URL, CAData: ca}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return k
+}
+
+func TestBuildKubeRefusesAPlainHTTPServer(t *testing.T) {
+	t.Parallel()
+	if _, err := NewKube(Endpoint{Server: "http://manager.example.invalid"}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"})); err == nil {
+		t.Fatal("NewKube took an http:// API server")
+	}
 }
 
 func TestBuildKubeCreateWithNoAnswerIsUnknown(t *testing.T) {

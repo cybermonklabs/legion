@@ -137,7 +137,7 @@ func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState) (BuildP
 	return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, which Dispatch did not see on the worker", fields[0]), nil
 }
 
-func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState, need []string) (buildTrusted, string, error) {
+func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState, need []string, budget *int64) (buildTrusted, string, error) {
 	pod, why, err := t.buildRunPod(ctx, j)
 	if err != nil || why != "" {
 		return buildTrusted{}, why, err
@@ -189,9 +189,16 @@ func (t *BuildTester) trustJob(ctx context.Context, s Staging, j *buildJobState,
 		if _, seen := trusted.objects[o.Name]; seen {
 			return buildTrusted{}, fmt.Sprintf("the manifest names object %s more than once", o.Name), nil
 		}
+		if !slices.Contains(need, o.Name) && o.Name != BuildFailedObject {
+			return buildTrusted{}, fmt.Sprintf("the manifest names object %s, which no Job of a run stores", o.Name), nil
+		}
 		if o.Size < 0 || o.Size > t.Settings.MaxObjectBytes {
 			return buildTrusted{}, fmt.Sprintf("object %s has size %d, and the limit is %d bytes", o.Name, o.Size, t.Settings.MaxObjectBytes), nil
 		}
+		if o.Size > *budget {
+			return buildTrusted{}, fmt.Sprintf("the run's objects pass the limit of %d bytes that Dispatch holds for a run", t.Settings.MaxRunBytes), nil
+		}
+		*budget -= o.Size
 		obj, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, o.Name), o.Generation, o.Size)
 		if errors.Is(err, ErrBuildObjectTooLarge) {
 			return buildTrusted{}, fmt.Sprintf("object %s is larger than the %d bytes its manifest gives", o.Name, o.Size), nil
@@ -295,21 +302,19 @@ type bepTargetEvent struct {
 }
 
 type bepTarget struct {
-	completed, success, aborted bool
-	summary                     string
+	built, buildFailed, aborted  bool
+	passedSummary, failedSummary bool
 }
 
 func (b bepTarget) result(test bool) buildTargetResult {
 	switch {
+	case b.failedSummary || b.buildFailed:
+		return buildTargetFailed
 	case b.aborted:
 		return buildTargetBlocked
-	case b.summary == "PASSED":
+	case b.passedSummary:
 		return buildTargetPassed
-	case b.summary != "":
-		return buildTargetFailed
-	case b.completed && !b.success:
-		return buildTargetFailed
-	case b.completed && !test:
+	case b.built && !test:
 		return buildTargetPassed
 	}
 	return 0
@@ -342,11 +347,20 @@ func bepTargetResults(data []byte) (map[string]bepTarget, error) {
 		case e.Aborted != nil && e.ID.TestSummary != nil:
 			edit(e.ID.TestSummary.Label, func(t *bepTarget) { t.aborted = true })
 		case e.TestSummary != nil && e.ID.TestSummary != nil:
-			edit(e.ID.TestSummary.Label, func(t *bepTarget) { t.summary = e.TestSummary.OverallStatus })
+			edit(e.ID.TestSummary.Label, func(t *bepTarget) {
+				if e.TestSummary.OverallStatus == "PASSED" {
+					t.passedSummary = true
+				} else {
+					t.failedSummary = true
+				}
+			})
 		case e.Completed != nil && e.ID.TargetCompleted != nil:
 			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) {
-				t.success = (!t.completed || t.success) && e.Completed.Success
-				t.completed = true
+				if e.Completed.Success {
+					t.built = true
+				} else {
+					t.buildFailed = true
+				}
 			})
 		}
 	}

@@ -24,3 +24,14 @@ create table merge_bot_build_journal (
 
 create index merge_bot_build_journal_run on merge_bot_build_journal (repo, staging, push, id);
 create index merge_bot_build_journal_job on merge_bot_build_journal (repo, job, id);
+
+-- Each row is written once: an update or a delete of a journal row is refused.
+create function merge_bot_build_journal_append_only() returns trigger language plpgsql as $$
+begin
+    raise exception 'merge_bot_build_journal is append-only';
+end
+$$;
+
+create trigger merge_bot_build_journal_append_only
+    before update or delete on merge_bot_build_journal
+    for each row execute function merge_bot_build_journal_append_only();

@@ -131,9 +131,10 @@ func (m *fakeManager) edit(name string, f func(*fakeBuildJob)) {
 }
 
 type fakeWorker struct {
-	mu     sync.Mutex
-	copies map[string]BuildJob
-	pods   map[string][]BuildPod
+	mu        sync.Mutex
+	copies    map[string]BuildJob
+	pods      map[string][]BuildPod
+	afterPods func()
 }
 
 func newFakeWorker() *fakeWorker {
@@ -150,7 +151,11 @@ func (w *fakeWorker) GetJob(_ context.Context, cluster, name string) (BuildJob, 
 func (w *fakeWorker) Pods(_ context.Context, _ string, jobUID string) ([]BuildPod, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return slices.Clone(w.pods[jobUID]), nil
+	pods := slices.Clone(w.pods[jobUID])
+	if w.afterPods != nil {
+		w.afterPods()
+	}
+	return pods, nil
 }
 
 type fakeBucket struct {

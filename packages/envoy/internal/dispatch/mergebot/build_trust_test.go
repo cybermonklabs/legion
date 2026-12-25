@@ -46,6 +46,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.wk.mu.Lock()
 			delete(r.wk.pods, workerUID)
 			r.wk.mu.Unlock()
+			r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
 			return r.read()
 		}},
 		{name: "pod_unwitnessed", want: "did not see on the worker", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -135,7 +136,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "manifest_extra_object_missing", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
-				m.Objects = append(m.Objects, buildManifestObject{Name: "extra.txt", Generation: 999, Size: 1, SHA256: strings.Repeat("0", 64)})
+				m.Objects = append(m.Objects, buildManifestObject{Name: BuildFailedObject, Generation: 999, Size: 1, SHA256: strings.Repeat("0", 64)})
 			}}})
 		}},
 		{name: "manifest_duplicate_name", want: "more than once", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -164,6 +165,29 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "arm_part_end_before_phase", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
 			r.arm[2] = true
 			return r.partsRun(map[int]jobRun{2: {claim: "-", pods: []runPod{{publishes: true, endsRunning: true}}}})
+		}},
+		{name: "bep_failed_configuration_then_passed_exit0", want: "Bazel exit is 0 beside", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			label := r.plan().Parts[0].Targets[0]
+			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"a"}}},"testSummary":{"overallStatus":"FAILED"}}`+"\n"+
+				`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_build_failure_then_passed_summary_exit0", want: "Bazel exit is 0 beside", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			label := r.plan().Parts[0].Targets[0]
+			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":false}}`+"\n"+
+				`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "manifest_unexpected_name", want: "which no Job of a run stores", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			objects["extra.bin"] = []byte("bytes a test stored")
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "run_bytes_over_cap", want: "Dispatch holds for a run", run: func(t *testing.T, r *buildRig) BuildRead {
+			r.tester.Settings.MaxRunBytes = int64(len(r.planObjects()[BuildPlanObject])) + 64
+			return r.partsRun(nil)
 		}},
 		{name: "delete_uid_mismatch", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()

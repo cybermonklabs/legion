@@ -131,9 +131,10 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		return BuildRead{}, nil
 	}
 	moved := false
+	seen := map[string]BuildJob{}
 	jobs := append([]*buildJobState{plan}, run.parts()...)
 	for _, j := range jobs {
-		m, err := t.witness(ctx, s, push.N, j, now)
+		m, err := t.witness(ctx, s, push.N, j, now, seen)
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -151,18 +152,23 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if run.lost != "" {
 		return t.abandon(ctx, s, push.N, jobs, run.lost)
 	}
-	planJob, ended, err := t.ended(ctx, plan)
-	if err != nil || !ended {
-		return BuildRead{Moved: moved}, err
+	if !t.ended(seen, plan) {
+		return BuildRead{Moved: moved}, nil
 	}
-	planEvidence, why, err := t.trustJob(ctx, s, plan, []string{BuildPlanObject})
+	parts := run.parts()
+	for _, j := range parts {
+		if !t.ended(seen, j) {
+			return BuildRead{Moved: moved}, nil
+		}
+	}
+	budget := t.Settings.MaxRunBytes
+	planEvidence, why, err := t.trustJob(ctx, s, plan, []string{BuildPlanObject}, &budget)
 	if err != nil {
 		return BuildRead{}, err
 	}
 	if why != "" {
 		return t.lose(ctx, s, push.N, jobs, plan, why)
 	}
-	_ = planJob
 	var p buildPlan
 	if err := json.Unmarshal(planEvidence.objects[BuildPlanObject], &p); err != nil {
 		return t.lose(ctx, s, push.N, jobs, plan, "plan.json does not decode: "+err.Error())
@@ -173,7 +179,6 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if planEvidence.manifest.TargetsSHA256 != p.TargetsSHA256 {
 		return t.abandon(ctx, s, push.N, jobs, "the plan's manifest gives another list digest than plan.json")
 	}
-	parts := run.parts()
 	if len(parts) == 0 {
 		for _, part := range p.Parts {
 			if err := t.launch(ctx, s, push.N, buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name}, now); err != nil {
@@ -187,11 +192,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	evidence := make([]buildTrusted, len(parts))
 	for i, j := range parts {
-		_, ended, err := t.ended(ctx, j)
-		if err != nil || !ended {
-			return BuildRead{Moved: moved}, err
-		}
-		trusted, why, err := t.trustJob(ctx, s, j, []string{BuildPartObject, BuildBEPObject, BuildExitObject})
+		trusted, why, err := t.trustJob(ctx, s, j, []string{BuildPartObject, BuildBEPObject, BuildExitObject}, &budget)
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -274,7 +275,7 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req build
 	}
 }
 
-func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *buildJobState, now time.Time) (bool, error) {
+func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *buildJobState, now time.Time, seen map[string]BuildJob) (bool, error) {
 	if j.lost != "" {
 		return false, nil
 	}
@@ -312,6 +313,7 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 	case job.Failed:
 		return lose(fmt.Sprintf("the Job ended Failed (%s)", job.FailedReason))
 	}
+	seen[j.name] = job
 	moved := false
 	if !j.admitted {
 		w, found, err := t.Manager.Workload(ctx, j.uid)
@@ -420,12 +422,9 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 	return moved, nil
 }
 
-func (t *BuildTester) ended(ctx context.Context, j *buildJobState) (BuildJob, bool, error) {
-	job, found, err := t.Manager.GetJob(ctx, j.name)
-	if err != nil || !found {
-		return BuildJob{}, false, err
-	}
-	return job, job.Complete && !job.Failed && job.UID == j.uid, nil
+func (t *BuildTester) ended(seen map[string]BuildJob, j *buildJobState) bool {
+	job, ok := seen[j.name]
+	return ok && job.Complete && !job.Failed && job.UID == j.uid
 }
 
 func (t *BuildTester) lose(ctx context.Context, s Staging, push int, jobs []*buildJobState, j *buildJobState, reason string) (BuildRead, error) {
