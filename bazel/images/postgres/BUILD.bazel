@@ -206,11 +206,14 @@ with_tools_test(
     with_tools_test(
         name = name,
         size = "small",
-        test = "postgres-image.test.sh",
         args = ["$(rlocationpath :postgres_image)"] + args,
         data = [":postgres_image"],
         tags = ["block-network"],
-        tools = ["jq", "tar"],
+        test = "postgres-image.test.sh",
+        tools = [
+            "jq",
+            "tar",
+        ],
     )
     for name, args in [
         ("postgres_image_test", []),
