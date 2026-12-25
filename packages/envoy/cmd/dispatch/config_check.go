@@ -59,8 +59,10 @@ func (p *settingProblems) group(class string, err error, names ...string) {
 	}
 }
 
-func (p *settingProblems) file(err *settingFileError) {
-	p.add(err.name, err.class, err)
+func (p *settingProblems) file(err error) {
+	if fileErr, ok := errors.AsType[*settingFileError](err); ok {
+		p.add(fileErr.name, fileErr.class, fileErr)
+	}
 }
 
 func (p *settingProblems) has(names ...string) bool {
@@ -138,14 +140,17 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
 			continue
 		}
-		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" {
+		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
 			continue
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
 			continue
 		}
+		if row.Name == natscred.NkeySeedEnvVar && !boot.NATSDisabled && !boot.NATSCredential.ServiceTokenFileSet && !boot.NATSCredential.ServiceGoogleAudienceSet {
+			continue
+		}
 		if _, set := env.lookup(row.fileVariable()); set {
-			if _, err := fileSetting(env, row.Name); err != nil {
+			if _, _, err := fileSetting(env, row.Name); err != nil {
 				problems.file(err)
 			}
 		}
@@ -184,7 +189,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	}
 	collectAppCredentials(boot, env, &problems)
 	if !boot.NATSDisabled {
-		collectNATSSettings(env, cfg, &problems)
+		collectNATSSettings(env, cfg, boot.NATSCredential, &problems)
 	}
 	return boot, cfg, problems.found
 }
@@ -274,7 +279,7 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 	return ""
 }
 
-func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *settingProblems) {
+func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential natscred.Credential, problems *settingProblems) {
 	proxy, proxySet := env.lookup(natscred.SOCKS5ProxyEnvVar)
 	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {
@@ -314,7 +319,9 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 		return
 	}
 	name := credentials[0]
-	if !problems.has(name) && strings.HasPrefix(natscred.CredentialName(env.lookup), "an unusable credential (") {
-		problems.invalid(name, fmt.Errorf("unusable NATS credential"))
+	if !problems.has(name) {
+		if _, _, err := credential.Option(); err != nil {
+			problems.invalid(name, fmt.Errorf("unusable NATS credential"))
+		}
 	}
 }

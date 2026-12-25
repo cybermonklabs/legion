@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Skill scenarios discover a scratch Dispatch server's address from the fields of its listening
+  line, read in either form, slog's text or JSON.
+time: 2026-12-20T00:10:00Z
+custom:
+  Issue: pr10477

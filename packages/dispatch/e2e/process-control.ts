@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { jsonLogFields } from "../scripts/dispatch-log-line";
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { sql } from "./psql";
@@ -82,18 +83,22 @@ export async function deregisterKilledProcess(target: DispatchProcess): Promise<
 }
 
 function registeredInstance(target: DispatchProcess): string {
-  const registered = processLogLines(target)
-    .map((line) =>
-      /msg="dispatch: registered this server process" instance=([0-9a-f-]{36})(?:\s|$)/u.exec(line)
-    )
-    .filter((match) => match !== null)
+  const instance = processLogLines(target)
+    .flatMap((line) => {
+      const fields = processLogFields(line);
+      return fields?.message === "dispatch: registered this server process" &&
+        typeof fields.instance === "string" &&
+        /^[0-9a-f-]{36}$/u.test(fields.instance)
+        ? [fields.instance]
+        : [];
+    })
     .at(-1);
-  if (registered === undefined) {
+  if (instance === undefined) {
     throw new Error(
       `Dispatch ${target.toUpperCase()} logged no registration, so its registry row cannot be named`
     );
   }
-  return registered[1] as string;
+  return instance;
 }
 
 export async function startProcess(
@@ -129,6 +134,10 @@ export function processLogLines(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+}
+
+export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
+  return jsonLogFields(line);
 }
 
 export async function restoreProcesses(): Promise<void> {

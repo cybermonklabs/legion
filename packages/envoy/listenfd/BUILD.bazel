@@ -32,6 +32,7 @@ go_test(
     srcs = [
         "check_test.go",
         "inspect_test.go",
+        "listenfd_number_test.go",
     ],
     embed = [":listenfd"],
     deps = select({

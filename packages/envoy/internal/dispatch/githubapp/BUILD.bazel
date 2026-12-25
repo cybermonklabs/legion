@@ -99,6 +99,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubreceipts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",

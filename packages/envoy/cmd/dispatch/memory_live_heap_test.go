@@ -3,13 +3,22 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 var liveHeapServerEnv = []string{
@@ -19,11 +28,9 @@ var liveHeapServerEnv = []string{
 
 var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, \d+ MB goal`)
 
-var logLine = regexp.MustCompile(`time=\d{4}-\d\d-\d\dT[^\n]*\n`)
-
 func collections(output string) ([]collection, error) {
 	var found []collection
-	for _, match := range gctraceLine.FindAllStringSubmatch(logLine.ReplaceAllString(output, ""), -1) {
+	for _, match := range gctraceLine.FindAllStringSubmatch(dispatchlog.WithoutServerLines(output), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
 			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
@@ -81,6 +88,96 @@ func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
 			idle.number+1, next-1, idle.number+1, last.number-1, gctraceLine, window)
 	}
 	return held - idle.live, nil
+}
+
+// TestCollectionsSkipsALogLineInsideATraceLine cuts a collection's trace line, as the runtime
+// wrote it under GODEBUG=gctrace=1, with a captured line of the server in each form its log
+// takes, which landed between the runtime's writes of it: collections reads that collection, and
+// the whole one after it, each with its live heap.
+func TestCollectionsSkipsALogLineInsideATraceLine(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		form, fixture string
+		read          func(string) (dispatchlog.Line, error)
+	}{
+		{"slog's text", "text.stderr", dispatchlog.TextLine},
+		{"slog's JSON", "text.stderr", dispatchlog.SlogJSONLine},
+		{"logging.NewCloudHandler's JSON", "json.stderr", dispatchlog.CloudLine},
+	} {
+		t.Run(row.form, func(t *testing.T) {
+			t.Parallel()
+			var logged string
+			for line := range strings.Lines(serverLinesFixture(t, row.fixture)) {
+				if _, err := row.read(strings.TrimSuffix(line, "\n")); err == nil {
+					logged = line
+					break
+				}
+			}
+			if logged == "" {
+				t.Fatalf("the captured %s holds no line in %s", row.fixture, row.form)
+			}
+			output := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->" + logged +
+				"9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n" +
+				"gc 53 @0.562s 28%: 0.11+4.0+0.003 ms clock, 0.34+0/8.1/0+0.011 ms cpu, 10->10->8 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
+			got, err := collections(output)
+			want := []collection{{number: 52, live: 9 << 20}, {number: 53, live: 8 << 20}}
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("collections of a trace line cut by a log line = %+v, %v; want %+v\n%s", got, err, want, output)
+			}
+		})
+	}
+}
+
+// TestBlockIndexPassInFindsEachLineOfThePass writes the block-index pass's tick, its
+// reconciliation error and a skipped document's error with each handler a build of the server
+// writes them with, at the start of a line and inside a collection's trace line under
+// GODEBUG=gctrace=1: blockIndexPassIn finds each one written after the window opened, and neither
+// a tick written before it nor another line.
+func TestBlockIndexPassInFindsEachLineOfThePass(t *testing.T) {
+	t.Parallel()
+	trace := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->%s9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
+	inside := func(logged string) string { return strings.Replace(trace, "%s", logged, 1) }
+	for _, form := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"logging.NewCloudHandler's JSON", logging.NewCloudHandler},
+	} {
+		write := func(at time.Time, level slog.Level, message string, attrs ...slog.Attr) string {
+			var written bytes.Buffer
+			record := slog.NewRecord(at, level, message, 0)
+			record.AddAttrs(attrs...)
+			if err := form.handler(&written).Handle(context.Background(), record); err != nil {
+				t.Fatalf("%s: write %q: %v", form.name, message, err)
+			}
+			return written.String()
+		}
+		opened := time.Now()
+		tick := write(opened.Add(time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
+		failed := write(opened.Add(time.Second), slog.LevelError, "dispatch: block index reconciliation", slog.String("error", "context deadline exceeded"))
+		skipped := write(opened.Add(time.Second), slog.LevelError, "dispatch: block index skipped a document it could not index", slog.String("document", "INFRA-1/spec"), slog.String("error", "unknown node"))
+		before := write(opened.Add(-time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
+		other := write(opened.Add(time.Second), slog.LevelInfo, "dispatch: listening", slog.String("addr", "127.0.0.1:8766"))
+		for _, row := range []struct {
+			what, window string
+			found        bool
+		}{
+			{"the tick", tick, true},
+			{"the tick inside a collection's line", inside(tick), true},
+			{"the reconciliation error", failed, true},
+			{"the reconciliation error inside a collection's line", inside(failed), true},
+			{"a skipped document", skipped, true},
+			{"a skipped document inside a collection's line", inside(skipped), true},
+			{"a tick before the window opened", before + inside(before), false},
+			{"another line of the server", other + inside(other), false},
+		} {
+			if line, found := blockIndexPassIn(row.window, opened); found != row.found {
+				t.Errorf("%s, %s: blockIndexPassIn = %q, %v; want found %v\n%s", form.name, row.what, line, found, row.found, row.window)
+			}
+		}
+	}
 }
 
 func recordColdLiveEdit(t *testing.T, name string, answer response, held int64) {

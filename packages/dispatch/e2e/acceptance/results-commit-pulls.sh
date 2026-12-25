@@ -323,8 +323,8 @@ for name in "${key_commits[@]}"; do record "$key" "$name"; done
 for name in "${fork_commits[@]}"; do record "$fork_key" "$name"; done
 pass setup "recorded a pass of k1 on $key at ${key_commits[*]} and on $fork_key at ${fork_commits[*]}"
 
-await_line setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
-  'msg="dispatch delivery: NATS consumer bound".* name=delivery-events( |$)'
+await_entry setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
+  '.message == "dispatch delivery: NATS consumer bound" and .name == "delivery-events"'
 deliver opened 97 "${sha[Y]}" open "Dispatch: $key"
 wait_value 30 "select ($(head_of 97)) || ' ' || (select (count(*) >= 1)::text from applied_deliveries where effect = 'pull_request_head')" \
   "open|${sha[Y]}|$key true" ||

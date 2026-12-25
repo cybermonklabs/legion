@@ -190,6 +190,34 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "harness_listeners_test",
+    size = "small",
+    srcs = ["e2e/harness-listeners.test.ts"],
+    bun_args = ["e2e/harness-listeners.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "listening_addr_test",
+    size = "small",
+    srcs = ["e2e/listening-addr.test.ts"],
+    bun_args = ["e2e/listening-addr.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "process_log_fields_test",
+    size = "small",
+    srcs = ["e2e/process-log-fields.test.ts"],
+    bun_args = ["e2e/process-log-fields.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -458,6 +486,7 @@ filegroup(
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
+        "scripts/dispatch-log-line.ts",
         "scripts/shell-quote.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
@@ -1448,6 +1477,7 @@ filegroup(
         ],
     ) + [
         "package.json",
+        "scripts/dispatch-log-line.ts",
         "scripts/shell-quote.ts",
         "tsconfig.json",
         "//packages/proof-editor:srcs",
@@ -1468,8 +1498,20 @@ exports_files(
 all_files()
 
 filegroup(
+    name = "dispatch_listening_lines",
+    srcs = glob(["e2e/fixtures/dispatch-listening/*.stderr"]),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_e2e_lib",
-    srcs = ["web/src/features/agent-view/renderable-frame.ts"],
+    srcs = [
+        "e2e/fixtures/dispatch-cloud-lines.json",
+        "e2e/fixtures/dispatch-text-lines.json",
+        "scripts/dispatch-log-line.ts",
+        "web/src/features/agent-view/renderable-frame.ts",
+        ":dispatch_listening_lines",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
@@ -1539,4 +1581,20 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["e2e/acceptance/dispatch-lines.jq"],
+    visibility = [
+        "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["e2e/fixtures/dispatch-cloud-lines.json"],
+    visibility = ["//packages/envoy/dispatchlog:__pkg__"],
 )

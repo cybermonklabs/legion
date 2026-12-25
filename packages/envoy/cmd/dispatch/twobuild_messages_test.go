@@ -25,24 +25,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
-	polls := 0
-	for line := range strings.Lines(p.Output.String()[cursor:]) {
-		line = strings.TrimRight(line, "\n")
-		message, _ := horizontest.Field(line, "msg")
-		lease, _ := horizontest.Field(line, "lease")
-		if message == "dispatch duty: leased pass ran" && lease == "delivery-consumer-"+durable {
-			polls++
-		}
-	}
-	return polls
+	return len(slices.DeleteFunc(p.linesOf(p.Output.String()[cursor:]), func(line logtest.Line) bool {
+		return !logLine("dispatch duty: leased pass ran", "lease", "delivery-consumer-"+durable).holds(line)
+	}))
 }
 
 func previousBuildPollsSettings(t *testing.T, builds *twoBuilds) bool {
@@ -306,7 +299,7 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 }
 
 func boundLines(p *dispatchProcess, durable string) int {
-	return len(p.logLines(`msg="dispatch delivery: NATS consumer bound"`, "name="+durable))
+	return len(p.logLines(logLine("dispatch delivery: NATS consumer bound", "name", durable)))
 }
 
 func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int) {
@@ -342,15 +335,16 @@ func readIntakeDecision(p *dispatchProcess, cursor *int) bool {
 		if start > 0 && output[start-1] != '\n' {
 			continue
 		}
-		line := output[start : *cursor-1]
-		if name, _ := horizontest.Field(line, "name"); name != bus.DispatchDeliveryDurable {
-			continue
-		}
-		switch message, _ := horizontest.Field(line, "msg"); message {
-		case "dispatch delivery: NATS consumer held by another process; standing by",
-			"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
-			"dispatch delivery: NATS consumer bound":
-			return true
+		for _, logged := range p.linesOf(output[start:*cursor]) {
+			if name, _ := logged.Field("name"); name != bus.DispatchDeliveryDurable {
+				continue
+			}
+			switch logged.Message {
+			case "dispatch delivery: NATS consumer held by another process; standing by",
+				"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
+				"dispatch delivery: NATS consumer bound":
+				return true
+			}
 		}
 	}
 	return false
@@ -487,7 +481,7 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 			bus.DispatchDeliveryDurable, strings.Join(r.durableReads, "\n"))
 		for _, started := range r.processes {
 			t.Logf("the `dispatch delivery:` lines of %s:\n%s", started.name,
-				strings.Join(started.process.logLines("dispatch delivery:"), "\n"))
+				rawLines(started.process.logLines(logLineStarting("dispatch delivery:"))))
 		}
 	})
 }
@@ -580,7 +574,11 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 	handled, _ := r.fake.handledCount(numbers)
 	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handled, len(numbers))
 	r.waitForBinds(t, standby, over.taking, standbyBound)
-	over.handedBack = handedBackNumbers(holder)
+	handedBack, err := handedBackNumbers(holder.serverLines())
+	if err != nil {
+		t.Fatalf("the %s's hand-back lines: %v", over.stopping, err)
+	}
+	over.handedBack = handedBack
 	t.Logf("the %s took the durables over; the %s had logged handing back %v",
 		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
 	testwait.UntilChanged(t, "each published pull request to be handled after the hand-over", func() (withOutput[int], bool, <-chan struct{}) {
@@ -588,36 +586,6 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 		return readWith(count, standby.Output), count == len(numbers), changed
 	})
 	return over
-}
-
-const acknowledgeCall = "acknowledge message"
-
-var handBackMessages = []string{
-	"dispatch delivery: the intake stopped before the event's handling finished; handing it back",
-	"dispatch delivery: a pull request's head row was not stored; handing the envelope back",
-	"dispatch delivery: " + acknowledgeCall,
-	"dispatch delivery: " + acknowledgeCall + ": the connection had closed",
-	"dispatch delivery: " + acknowledgeCall + ": the connection is reconnecting, so the message is left with the durable for its ack wait",
-}
-
-func handedBackNumbers(p *dispatchProcess) map[int]bool {
-	numbers := map[int]bool{}
-	for _, message := range handBackMessages {
-		for _, line := range p.logLines(`msg="` + message + `"`) {
-			_, after, found := strings.Cut(line, "subject=notifications.github.acme.deploy.pr.")
-			if !found {
-				continue
-			}
-			digits := after
-			if end := strings.IndexAny(digits, " \t\""); end >= 0 {
-				digits = digits[:end]
-			}
-			if number, err := strconv.Atoi(digits); err == nil {
-				numbers[number] = true
-			}
-		}
-	}
-	return numbers
 }
 
 func pullRequestNumbers(first, count int) []int {

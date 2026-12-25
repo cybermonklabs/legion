@@ -14,7 +14,7 @@ import {
   installEditorHandles,
 } from "./editor";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
-import { processLogLines } from "./process-control";
+import { processLogFields, processLogLines } from "./process-control";
 import { processRequest } from "./process-hooks";
 import { expect } from "./test";
 import { signIn } from "./users";
@@ -200,9 +200,10 @@ export function lastFrameIndexThrough(transport: DocumentTransport, socket: numb
 }
 
 export function refusalLogLines(target: DispatchProcess, room: string): string[] {
-  return processLogLines(target).filter(
-    (line) => line.includes(`msg="${REFUSAL_MESSAGE}"`) && line.includes(`room=${room}`)
-  );
+  return processLogLines(target).filter((line) => {
+    const fields = processLogFields(line);
+    return fields?.message === REFUSAL_MESSAGE && fields.room === room;
+  });
 }
 
 export async function servingCommits(): Promise<Record<DispatchProcess, string>> {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -75,25 +75,11 @@ func clientOf(application, pid string) string {
 }
 
 func Field(line, key string) (string, bool) {
-	for rest := line; rest != ""; {
-		name, after, found := strings.Cut(rest, "=")
-		if !found {
-			return "", false
-		}
-		var value string
-		value, rest, _ = strings.Cut(after, " ")
-		if strings.HasPrefix(after, `"`) {
-			if literal, err := strconv.QuotedPrefix(after); err == nil {
-				if unquoted, err := strconv.Unquote(literal); err == nil {
-					value, rest = unquoted, strings.TrimPrefix(after[len(literal):], " ")
-				}
-			}
-		}
-		if name == key {
-			return value, true
-		}
+	read := logtest.ServerLinesEitherForm(line + "\n")
+	if len(read) != 1 {
+		return "", false
 	}
-	return "", false
+	return read[0].Field(key)
 }
 
 func Lines(lines func() []string) func() []Warning {

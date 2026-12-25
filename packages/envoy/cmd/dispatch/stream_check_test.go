@@ -76,7 +76,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged("level=ERROR", "dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream="+bus.Stream) {
+			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged(logLine("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", bus.Stream).at("ERROR")) {
 				t.Errorf("exit code %d, want exit 1 naming the missing stream:\n%s", p.Cmd.ProcessState.ExitCode(), out)
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
@@ -146,7 +146,7 @@ func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
-	if !p.logged("level=INFO", "dispatch: NATS did not answer at start; serving, and the stream is read once it answers") {
+	if !p.logged(logLine("dispatch: NATS did not answer at start; serving, and the stream is read once it answers").at("INFO")) {
 		t.Fatalf("boot did not log the unanswered start check:\n%s", p.Output)
 	}
 	return p

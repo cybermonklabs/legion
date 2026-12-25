@@ -293,8 +293,9 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 		"dispatch-broker-caller-token-stale", "dispatch-broker-caller-token-written-filter",
 		"dispatch-execution-policy", "dispatch-execution-secrets-read", "dispatch-listener-rule",
 		"dispatch-log-group", "dispatch-nested-pool-acquire", "dispatch-nested-pool-acquire-filter",
-		"dispatch-no-healthy-targets", "dispatch-roll-on-new-login", "dispatch-service", "dispatch-start-if-stopped",
-		"dispatch-stream-subject-dropped", "dispatch-stream-subject-dropped-filter",
+		"dispatch-nested-pool-acquire-json-filter", "dispatch-no-healthy-targets", "dispatch-roll-on-new-login",
+		"dispatch-service", "dispatch-start-if-stopped", "dispatch-stream-subject-dropped",
+		"dispatch-stream-subject-dropped-filter", "dispatch-stream-subject-dropped-json-filter",
 		"dispatch-target-group", "dispatch-task", "dispatch-task-asset-read", "dispatch-task-bedrock-embed-access",
 		"dispatch-task-ecs-exec-session", "dispatch-task-files-access", "dispatch-task-role", "dispatch-unhealthy-targets",
 	}, missing)

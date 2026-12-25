@@ -28,11 +28,18 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
+	for _, name := range blankFileSettings(env) {
+		problems.add(name, "empty", blankFileSetting(name))
+	}
+	if problems.stop() {
+		return bootConfig{}
+	}
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -99,11 +106,17 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
-	boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
+	maxLiveRooms, _, err := integerSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
+	boot.MaxLiveRooms = int(maxLiveRooms)
 	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
-	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
+	maxDocConnections, _, err := integerSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
+	boot.MaxDocConnections = int(maxDocConnections)
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
-	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	if !boot.NATSDisabled {
+		boot.NATSCredential, err = resolveNATSCredential(env)
+		problems.file(err)
+	}
+	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
 	if problems.stop() {
 		return boot
@@ -226,26 +239,6 @@ func adminsSetting(env settingValues) ([]string, error) {
 	return admins, nil
 }
 
-func parsePort(name, raw string) (int, error) {
-	port, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || port < 1 || port > 65535 {
-		return 0, fmt.Errorf("invalid %s %q: want a port number 1-65535", name, raw)
-	}
-	return port, nil
-}
-
-func positiveSetting(env settingValues, name string) (int, error) {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || value < 1 {
-		return 0, fmt.Errorf("%s=%q (expected a positive integer)", name, raw)
-	}
-	return value, nil
-}
-
 func apiV1End(env settingValues) (time.Time, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_API_V1_END"))
 	if raw == "" {
@@ -298,25 +291,73 @@ func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windo
 	return roles.Windows{Live: live, Horizon: horizon}
 }
 
-func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
-	descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
-	if !set {
-		address, err := listenAddress(env)
-		problems.invalid("DISPATCH_PORT", err)
-		return address, nil
+var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}
+
+func natsReplicas(env settingValues) (int, error) {
+	replicas, set, err := integerSetting(env, bus.ReplicasEnvVar)
+	switch {
+	case err != nil:
+		return 0, err
+	case !set:
+		return 1, nil
 	}
-	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+	return int(replicas), nil
+}
+
+func resolveNATSCredential(env settingValues) (natscred.Credential, error) {
+	for _, name := range []string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar} {
+		if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
+			return natscred.Credential{}, blankFileSetting(name)
+		}
+	}
+	var cred natscred.Credential
+	cred.ServiceTokenFile = strings.TrimSpace(env.get(natscred.ServiceTokenFileEnvVar))
+	cred.ServiceTokenFileSet = cred.ServiceTokenFile != ""
+	cred.ServiceGoogleAudience, cred.ServiceGoogleAudienceSet = env.lookup(natscred.ServiceGoogleAudienceEnvVar)
+	if cred.ServiceTokenFileSet || cred.ServiceGoogleAudienceSet {
+		for _, name := range []string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar} {
+			if _, set := env.lookup(name); set {
+				cred.SeedSet, cred.SeedVariable = true, name
+				break
+			}
+		}
+		return cred, nil
+	}
+	var err error
+	if cred.Seed, cred.SeedVariable, err = fileSetting(env, natscred.NkeySeedEnvVar); err != nil {
+		return natscred.Credential{}, err
+	}
+	cred.SeedSet = cred.SeedVariable != ""
+	return cred, nil
+}
+
+func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
+	descriptor, set, err := integerSetting(env, "DISPATCH_LISTEN_FD")
 	if err != nil {
 		problems.invalid("DISPATCH_LISTEN_FD", err)
 		_, err = listenAddress(env)
 		problems.invalid("DISPATCH_PORT", err)
 		return "", nil
 	}
-	setting := func(name string) listenfd.Setting {
-		value := strings.TrimSpace(env.get(name))
-		return listenfd.Setting{Name: name, Value: value, Set: value != ""}
+	if !set {
+		address, err := listenAddress(env)
+		problems.invalid("DISPATCH_PORT", err)
+		return address, nil
 	}
-	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
+	socket, err := listenfd.InspectFD("DISPATCH_LISTEN_FD", int(descriptor))
+	if err != nil {
+		problems.invalid("DISPATCH_LISTEN_FD", err)
+		_, err = listenAddress(env)
+		problems.invalid("DISPATCH_PORT", err)
+		return "", nil
+	}
+	port, portSet, portErr := integerSetting(env, "DISPATCH_PORT")
+	problems.invalid("DISPATCH_PORT", portErr)
+	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
+	if err := socket.CheckAgainstNumber(
+		listenfd.Setting{Name: "DISPATCH_LISTEN_HOST", Value: host, Set: host != ""},
+		listenfd.PortNumber{Name: "DISPATCH_PORT", Number: int(port), Set: portSet},
+	); err != nil {
 		joined, ok := err.(interface{ Unwrap() []error })
 		if !ok {
 			problems.add("DISPATCH_LISTEN_FD", "conflict", err)
@@ -331,6 +372,9 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 		}
 		return "", nil
 	}
+	if portErr != nil {
+		return "", nil
+	}
 	return socket.Addr().String(), &socket
 }
 
@@ -338,8 +382,12 @@ func listenMayBeLoopback(env settingValues, listenAddr string) bool {
 	if listenAddr != "" {
 		return routes.LoopbackHostPort(listenAddr)
 	}
-	if descriptor, set := env.lookup("DISPATCH_LISTEN_FD"); set {
-		socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+	descriptor, set, err := integerSetting(env, "DISPATCH_LISTEN_FD")
+	if err != nil {
+		return true
+	}
+	if set {
+		socket, err := listenfd.InspectFD("DISPATCH_LISTEN_FD", int(descriptor))
 		return err != nil || routes.LoopbackHostPort(socket.Addr().String())
 	}
 	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
@@ -354,13 +402,14 @@ func listenAddress(env settingValues) (string, error) {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
-	port := strings.TrimSpace(env.get("DISPATCH_PORT"))
-	if port == "" {
-		port = defaultListenPort
-	} else if _, err := parsePort("DISPATCH_PORT", port); err != nil {
+	port, set, err := integerSetting(env, "DISPATCH_PORT")
+	if err != nil {
 		return "", err
 	}
-	return net.JoinHostPort(host, port), nil
+	if !set {
+		return net.JoinHostPort(host, defaultListenPort), nil
+	}
+	return net.JoinHostPort(host, strconv.FormatInt(port, 10)), nil
 }
 
 func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
@@ -373,13 +422,10 @@ func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.
 			pacing.Duty = duty
 		}
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
-		rate, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || rate <= 0 {
-			problems.invalid("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw))
-		} else {
-			pacing.WALBytesPerSecond = rate
-		}
+	rate, set, err := integerSetting(env, "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")
+	problems.invalid("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", err)
+	if set {
+		pacing.WALBytesPerSecond = rate
 	}
 	return pacing
 }

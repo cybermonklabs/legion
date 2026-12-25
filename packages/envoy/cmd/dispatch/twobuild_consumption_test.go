@@ -32,13 +32,14 @@ type twoBuildInput struct {
 }
 
 type twoBuildExecutable struct {
-	path  string
-	input twoBuildInput
-	stamp string
+	path    string
+	input   twoBuildInput
+	stamp   string
+	earlier bool
 }
 
 func (b previousBuild) executable() twoBuildExecutable {
-	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, input: twoBuildInput{
+	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: true, input: twoBuildInput{
 		Variable: b.variable, Directory: b.dir, DirectoryCommit: b.commit,
 	}}
 }
@@ -193,7 +194,7 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 	if err != nil {
 		t.Fatalf("measure launch executable: %v", err)
 	}
-	options.Binary = binary.path
+	options.Binary, options.EarlierBuild = binary.path, binary.earlier
 	if _, set := options.Env["GOMAXPROCS"]; !set {
 		env := make(map[string]string, len(options.Env)+1)
 		maps.Copy(env, options.Env)

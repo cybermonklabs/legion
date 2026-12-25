@@ -605,8 +605,11 @@ bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
 For a historical `--log-file` read, use a regular file and leave it unchanged until the report
 finishes. The reader scans it twice in file order: first for delivery joins and to check whether
 ask lists are needed, then to collect the evidence needed to rank requests. It refuses the report
-if the file changes across those reads. Go `slog` and JSON objects on separate lines stream during
-each scan. A Cloud Logging JSON array loads in full for each scan for compatibility.
+if the file changes across those reads.
+It reads a Dispatch line in either form: slog's text line, as the server writes it, or a JSON object whose `message` holds the line's message; the request line's message is `dispatch: request` in both.
+Each form can stand alone on its line or be a Cloud Logging entry's `textPayload` or `jsonPayload`, and the reader takes the same fields from both.
+Records of either form, one to a line, stream during each scan.
+A Cloud Logging JSON array loads in full for each scan for compatibility.
 Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
 The reader uses the same metadata and exact joins without a Cloud Logging read.
 It uses only supported request routes, successful statuses and the recorded caller kind.
@@ -678,7 +681,7 @@ Replace each placeholder with the pod names, proof links and evidence links of t
 ```
 
 A deployment that still serves gives no `until`, and only the latest-starting deployment may omit it.
-`podBuilds` maps each serving Dispatch pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names (`msg="envoy nats connected"` with `name="dispatch legion@<commit>"`).
+`podBuilds` maps each serving Dispatch pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names: the line whose message is `envoy nats connected` and whose attribute `name` is `dispatch legion@<commit>`, in slog's text line, as the server writes it, or in a JSON line.
 Each deployment must give `rumEvidence`, an HTTPS link to the evidence of whether its serving intervals had RUM's settings, from the merge's first serving process through the first day read; it names each setting's presence and never its value.
 The file may also give `listenerImages`, a list of objects with `image`, `commit` and `proof`.
 Each `image` is a registry reference pinned by `@sha256:<64 hex digits>`, such as `ghcr.io/example/envoy@sha256:<digest>`, `commit` is its 40-digit commit, and `proof` an HTTPS link.

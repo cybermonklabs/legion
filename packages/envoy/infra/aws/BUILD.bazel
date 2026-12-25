@@ -87,6 +87,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "defaults_wired_test.go",
+        "dispatch_alarms_test.go",
         "dispatch_defaults_test.go",
         "dispatch_eventstore_test.go",
         "dispatch_log_filters_test.go",
@@ -134,6 +135,7 @@ go_test(
         "//packages/envoy/infra/render",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

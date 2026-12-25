@@ -427,6 +427,7 @@ change_base(
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
         "packages/envoy/dispatchbody/lineending/",
+        "packages/envoy/dispatchlog/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
         "packages/envoy/httpoutage/",

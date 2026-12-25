@@ -9,25 +9,17 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 func pprofAddress(env settingValues) (string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_PPROF_PORT"))
-	if raw == "" {
-		return "", nil
-	}
-	if raw == "0" {
-		return net.JoinHostPort("127.0.0.1", "0"), nil
-	}
-	port, err := parsePort("DISPATCH_PPROF_PORT", raw)
-	if err != nil {
+	port, set, err := integerSetting(env, "DISPATCH_PPROF_PORT")
+	if err != nil || !set {
 		return "", err
 	}
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
+	return net.JoinHostPort("127.0.0.1", strconv.FormatInt(port, 10)), nil
 }
 
 func pprofHandler() http.Handler {

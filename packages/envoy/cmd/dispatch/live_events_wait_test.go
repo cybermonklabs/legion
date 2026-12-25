@@ -22,5 +22,11 @@ func (p *dispatchProcess) waitEventsStart(t *testing.T, conn *gws.Conn, sub stri
 }
 
 func (p *dispatchProcess) stallWarnings() func() []horizontest.Warning {
-	return horizontest.Lines(func() []string { return p.logLines(events.StallWarning) })
+	return horizontest.Lines(func() []string {
+		var warnings []string
+		for _, line := range p.logLines(logLine(events.StallWarning)) {
+			warnings = append(warnings, line.Raw)
+		}
+		return warnings
+	})
 }

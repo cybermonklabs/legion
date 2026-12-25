@@ -76,7 +76,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			defer func() {
 				if t.Failed() {
 					for name, p := range processes {
-						t.Logf("%s errors: %q", name, p.logLines("level=ERROR"))
+						t.Logf("%s errors: %q", name, rawLines(p.logLines(logLineStarting("").at("ERROR"))))
 					}
 				}
 			}()

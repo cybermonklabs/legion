@@ -463,10 +463,11 @@ a run against servers you started (`DISPATCH_E2E_REUSE_SERVERS=1`) and
 `e2e/run-server.sh` on its own is the server for a shell caller: with
 `DATABASE_URL`, `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT` and the broker switch's
 input (`FAKE_BROKER_PORT`, or an empty `DISPATCH_E2E_AGENT_SECRETS_URL`) set and
-`DISPATCH_E2E_PORT` unset, it writes
-`msg="dispatch: listening" addr=127.0.0.1:<port>` to stderr once the server
-serves; read the port from that line. `$!` of a backgrounded run is the server's
-pid. A caller that needs the port before the server starts (the broker docs rig
+`DISPATCH_E2E_PORT` unset, it writes the server's listening line to stderr once the server serves:
+slog's text line, or one JSON object from a build that `DISPATCH_E2E_SERVER_BIN` names and that writes its lines in that form, each with the message `dispatch: listening` and the attribute `addr`, `127.0.0.1:<port>`.
+Read the port from that line, in either form.
+`$!` of a backgrounded run is the server's pid.
+A caller that needs the port before the server starts (the broker docs rig
 names it in the broker's settings) starts `scripts/e2e/lib/held-port.py keep`
 first and sets `DISPATCH_E2E_LISTEN_FROM` to the keeper's unix socket: the
 server serves on the keeper's port.
@@ -1235,6 +1236,7 @@ For a current commit, run the Bazel targets that own the browser tests on a Linu
 `bun e2e/tools/lane-cost.ts --records <dir>` counts fresh browser rows from the saved target outputs and Bazel `TestResult` events. Add `--population <json>` with the index from the same run to check completeness or group by stack. A merged `--report` without records cannot satisfy either row-seconds budget. See [What a spec costs the browser lane](../../../docs/testing/what-a-spec-costs-the-browser-lane.md).
 With `--requests`, the tool joins each fresh row to its worker's request log. The legacy seed figures use navigation start, not first page load. They are diagnostic and do not satisfy the first-hook-to-first-load seed check; a browser archive without a page-load receipt leaves that interval unknown.
 Those figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
+The reference scripts read the request line in slog's text form alone, as run 50040966273's build wrote it, while `lane-cost.ts` reads both forms.
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json --driver <historical checkout>/packages/dispatch/e2e/tools/browser-job.sh` replays recorded changes against the old browser lane.
 Keep the historical driver in a separate checkout so the replay cannot change that driver.
 BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be measured again as it was measured.

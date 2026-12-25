@@ -65,8 +65,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	if natsClient != nil {
 		connectIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+			options, err := dispatchIntakeOptions(boot, env, name)
+			if err != nil {
+				return nil, err
+			}
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
 		}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
@@ -89,7 +92,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			state.exitBoot()
 		}
 		connectCIIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
+			credential, err := busCredential(boot.NATSCredential)
+			if err != nil {
+				return nil, err
+			}
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name))...)
 		}
 		window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
 		stopCIIntake, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met, window)
@@ -113,6 +120,15 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	state.waitIntakes = waitIntakes
 	returned = true
 	return waitIntakes
+}
+
+func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) ([]bus.ConnectOption, error) {
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name),
+		bus.WithWriteDeadline(delivery.IntakeWriteDeadline)), nil
 }
 
 func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {

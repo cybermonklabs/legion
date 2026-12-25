@@ -110,6 +110,7 @@ filegroup(
         "lib/pg-url.sh",
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -507,6 +508,7 @@ harness_test(
         ":callout_stack",
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     env = {

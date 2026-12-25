@@ -6,13 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubreceipts"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
@@ -25,9 +26,9 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	}
 	database := storetest.Open(t)
 	stepDone("database clone")
-	fixture := filepath.Join("..", "..", "githubrate", "testdata", "native")
-	var manifest githubrate.NativeManifest
-	var membership githubrate.NativeMembership
+	fixture := filepath.Join("..", "..", "githubreceipts", "testdata", "native")
+	var manifest githubreceipts.NativeManifest
+	var membership githubreceipts.NativeMembership
 	read := func(name string, into any) {
 		t.Helper()
 		body, err := os.ReadFile(filepath.Join(fixture, name))
@@ -55,16 +56,19 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	stepDone("boot to healthy")
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 	stepDone("API request")
-	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(map[string]any) bool { return true })
+	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(logtest.Line) bool { return true })
 	stepDone("sampled pass")
 	process.Terminate(t)
 	process.WaitExit(t, "draining native receipts")
 	stepDone("terminate and drain")
 	raw := process.Output.String()
 	var opened, closed githubrate.Receipt
-	for _, line := range strings.Split(raw, "\n") {
+	for _, line := range logtest.ServerLines(raw) {
+		if line.Message != githubrate.ReceiptMsg {
+			continue
+		}
 		var receipt githubrate.Receipt
-		if json.Unmarshal([]byte(line), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
+		if json.Unmarshal([]byte(line.Raw), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
 			continue
 		}
 		if receipt.Kind == "open" {
@@ -81,7 +85,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	manifest.Start, manifest.End, manifest.ApprovedAt, manifest.Caller = opened.At, closed.At, opened.At.Add(-time.Minute), "proxy"
 	manifest.Revision = natsDownCommit
 	membership.Start, membership.End = opened.At, closed.At
-	membership.Participants = []githubrate.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
+	membership.Participants = []githubreceipts.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
 	dir := t.TempDir()
 	write := func(name string, value any) {
 		t.Helper()
@@ -107,7 +111,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reader on real production receipts: %v\n%s", err, body)
 	}
-	var got githubrate.NativeCostResult
+	var got githubreceipts.NativeCostResult
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}

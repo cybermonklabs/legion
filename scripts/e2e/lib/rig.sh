@@ -164,6 +164,41 @@ start_kept() {
 # shellcheck source-path=SCRIPTDIR source=report-port.sh
 . "$root/scripts/e2e/lib/report-port.sh"
 
+read_entry_fields() {
+  [ -z "${entry_fields:-}" ] || return 0
+  [ -r "$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq" ] ||
+    fail "a read of Dispatch's log needs $root/packages/dispatch/e2e/acceptance/dispatch-lines.jq, which this tree does not hold"
+  entry_fields=$(<"$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
+}
+
+dispatch_listening_port() {
+  local _port
+  read_entry_fields
+  _port=$(jq -Rrn "$entry_fields"'first(inputs | line_fields | select(.message == "dispatch: listening")
+    | .addr | strings | capture("^127\\.0\\.0\\.1:(?<port>[0-9]+)$").port) // empty' "$1") || return 1
+  [ -n "$_port" ] || return 1
+  printf '%s\n' "$_port"
+}
+
+dispatch_log_lines() {
+  _dispatch_log_fields "$1" "message=$2" "${@:3}"
+}
+
+dispatch_log_level_lines() {
+  _dispatch_log_fields "$1" "severity=$2" "${@:3}"
+}
+
+_dispatch_log_fields() {
+  local _log=$1
+  shift
+  read_entry_fields
+  # shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+  jq -Rr "$entry_fields"'[$ARGS.positional[] | capture("^(?<key>[^=]+)=(?<value>.*)$")] as $want
+    | . as $line
+    | json_line_fields as $fields
+    | select(all($want[]; ($fields[.key] | if type == "string" then . else tojson end) == .value))
+    | $line' "$_log" --args "$@"
+}
 report_address() {
   local _match
   _match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1

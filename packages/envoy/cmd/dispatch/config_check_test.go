@@ -15,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -105,6 +107,15 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 type configCheckCase struct {
 	value string
 	also  map[string]string
+}
+
+func withCase(env map[string]string, name, value string) map[string]string {
+	if value == "" {
+		delete(env, name)
+	} else {
+		env[name] = value
+	}
+	return env
 }
 
 const configCheckAt = "@"
@@ -274,7 +285,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_POOL_IDLE":                    {"invalid-secret", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":         {"1h1ns", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":        {"invalid-secret", nil},
-	"DISPATCH_TEST_GOING_FROZEN_SEARCH":          {"invalid-secret", nil},
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE":     {"invalid-secret", nil},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 
@@ -331,7 +342,7 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	t.Parallel()
 	for name, tc := range configCheckCases {
 		t.Run(name, func(t *testing.T) {
-			env := map[string]string{"DISPATCH_TEST_HOOKS": "1", name: tc.value}
+			env := withCase(map[string]string{"DISPATCH_TEST_HOOKS": "1"}, name, tc.value)
 			maps.Copy(env, tc.also)
 			out, errOut := requireConfigCheck(t, env, 1, name+":")
 			if tc.value != "" && strings.Contains(out+errOut, tc.value) {
@@ -440,7 +451,7 @@ func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 					t.Errorf("%s's fix sets %s, which is none of its governing settings", name, setting)
 				}
 			}
-			own := map[string]string{"DISPATCH_TEST_HOOKS": "1", name: tc.value}
+			own := withCase(map[string]string{"DISPATCH_TEST_HOOKS": "1"}, name, tc.value)
 			maps.Copy(own, tc.also)
 			named := configCheckNames(t, own)
 			if !named[name] {
@@ -465,11 +476,13 @@ func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 			t.Parallel()
 			env := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
 			companions := map[string]string{}
+			var included []string
 			for name, tc := range configCheckCases {
 				if _, hookSwitch := tc.also["DISPATCH_TEST_HOOKS"]; hookSwitch && run.hooks == "1" {
 					continue
 				}
-				env[name] = tc.value
+				included = append(included, name)
+				withCase(env, name, tc.value)
 				for companion, value := range tc.also {
 					if _, isCase := configCheckCases[companion]; isCase {
 						continue
@@ -491,11 +504,8 @@ func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 					named[name] = true
 				}
 			}
-			for name := range env {
-				tc, isCase := configCheckCases[name]
-				if !isCase {
-					continue
-				}
+			for _, name := range included {
+				tc := configCheckCases[name]
 				switch exception, excepted := run.unnamed[name]; {
 				case excepted && named[name]:
 					t.Errorf("%s is named beside every other case, so it is no exception (%s)", name, exception.why)
@@ -1254,6 +1264,45 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 		if strings.Contains(out, forbidden) || strings.Contains(errOut, forbidden) {
 			t.Errorf("config check printed a forbidden value on stdout or stderr: %q", forbidden)
 		}
+	}
+}
+
+// Config check and migrate judge NATS_NKEY_SEED_FILE by the one read the boot makes of it, as the
+// server does: given a FIFO written once with a seed, each names only the unset DATABASE_URL, which
+// stops migrate before it connects, and returns. A command that opened the file a second time
+// would wait on the FIFO for a writer that never comes.
+func TestConfigCheckAndMigrateReadTheSeedFileOnce(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			fifo := filepath.Join(t.TempDir(), "seed.fifo")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatalf("mkfifo: %v", err)
+			}
+			written := make(chan error, 1)
+			go func() {
+				f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+				if err != nil {
+					written <- err
+					return
+				}
+				_, err = f.WriteString(seed + "\n")
+				written <- errors.Join(err, f.Close())
+			}()
+			t.Cleanup(func() {
+				if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+					_ = r.Close()
+				}
+			})
+			code, out, errOut := runReleaseCommand(t, map[string]string{"DATABASE_URL": "", "NATS_NKEY_SEED_FILE": fifo}, args...)
+			if err := testwait.Receive(t, "the FIFO's one write", written); err != nil {
+				t.Fatalf("write the seed to the FIFO: %v", err)
+			}
+			if want := "DATABASE_URL: required\n"; code != 1 || out != "" || errOut != want {
+				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
+			}
+		})
 	}
 }
 

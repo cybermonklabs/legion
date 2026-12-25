@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The daemon's live test of role holders over real sessions reads Dispatch's request lines through
+  the public `dispatchlog` reader, which takes every form of a Dispatch server's line: slog's text,
+  slog's JSON and the Cloud form.
+time: 2026-12-20T00:10:00Z
+custom:
+  Issue: pr10477

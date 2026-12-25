@@ -569,6 +569,189 @@ func TestLoadRejectsInvalidServerURL(t *testing.T) {
 	}
 }
 
+// A file with several faults is refused with every one of them, so that one edit can fix them all.
+func TestLoadNamesEveryFaultOfAFile(t *testing.T) {
+	home := t.TempDir()
+	path := userFile(home)
+	mustWrite(t, path, `{"dispatch": {"serverUrl": "https://user.dispatch.example", "nope": 1}, "envoy": {"enabled": "yes"}}`)
+	_, err := Load(environment(nil), LoadOptions{CWD: t.TempDir(), HomeDir: home})
+	var invalid *InvalidConfigError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want an *InvalidConfigError", err)
+	}
+	want := []string{"dispatch.nope: Unrecognized key", "envoy.enabled: Expected boolean"}
+	if got := slices.Sorted(slices.Values(invalid.Issues)); invalid.Path != path || !slices.Equal(got, want) {
+		t.Errorf("err = %+v, want %s refused with %q, in any order", invalid, path, want)
+	}
+}
+
+// The clients' JSON.parse keeps each key in its own letters, so the server matches it so: a key in
+// other letters is unrecognized in a section, and skipped unread at the top, where any key may be.
+func TestLoadMatchesKeysInTheirOwnLetters(t *testing.T) {
+	for _, tc := range []struct {
+		contents string
+		issue    string
+	}{
+		{`{"dispatch": {"ServerUrl": "https://user.dispatch.example"}}`, "dispatch.ServerUrl: Unrecognized key"},
+		{`{"envoy": {"NatsUrls": ["nats://user:4222"]}}`, "envoy.NatsUrls: Unrecognized key"},
+	} {
+		t.Run(tc.contents, func(t *testing.T) {
+			home := t.TempDir()
+			path := userFile(home)
+			mustWrite(t, path, tc.contents)
+			_, err := Load(environment(nil), LoadOptions{CWD: t.TempDir(), HomeDir: home})
+			var invalid *InvalidConfigError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("err = %v, want an *InvalidConfigError", err)
+			}
+			if invalid.Path != path || len(invalid.Issues) != 1 || invalid.Issues[0] != tc.issue {
+				t.Errorf("err = %+v, want %s refused with %q", invalid, path, tc.issue)
+			}
+		})
+	}
+	t.Run("a top-level Dispatch", func(t *testing.T) {
+		home := t.TempDir()
+		mustWrite(t, userFile(home), `{"Dispatch": {"serverUrl": "not a url", "nope": null}}`)
+		cfg, err := Load(environment(nil), LoadOptions{CWD: t.TempDir(), HomeDir: home})
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if cfg.Dispatch != nil {
+			t.Errorf("dispatch: got %+v, want none from a top-level Dispatch", cfg.Dispatch)
+		}
+	})
+}
+
+// The clients' JSON.parse keeps the last value of a key an object gives two times, so the server
+// reads that one: a member's earlier value is not read, and a section's earlier object is not
+// either, nor are its faults reported.
+func TestLoadTakesTheLastOfARepeatedKey(t *testing.T) {
+	for _, tc := range []struct {
+		contents  string
+		serverURL string
+		natsURLs  string
+		issues    []string
+	}{
+		{contents: `{"dispatch": {"serverUrl": "not a url", "serverUrl": "https://last.dispatch.example"}}`,
+			serverURL: "https://last.dispatch.example"},
+		{contents: `{"dispatch": {"serverUrl": "https://first.dispatch.example", "serverUrl": "not a url"}}`,
+			issues: []string{"dispatch.serverUrl: must be an http or https URL"}},
+		{contents: `{"dispatch": {"nope": 1, "nope": 2}}`,
+			issues: []string{"dispatch.nope: Unrecognized key"}},
+		{contents: `{"envoy": {"natsUrls": ["nats://first:4222"], "natsUrls": ["nats://last:4222"]}}`,
+			natsURLs: "nats://last:4222"},
+		{contents: `{"dispatch": {"nope": 1}, "dispatch": {"serverUrl": "https://last.dispatch.example"}}`,
+			serverURL: "https://last.dispatch.example"},
+		{contents: `{"dispatch": {"serverUrl": "https://first.dispatch.example"}, "dispatch": {"enabled": true}}`},
+		{contents: `{"dispatch": {"serverUrl": "https://first.dispatch.example"}, "dispatch": {"nope": 1}}`,
+			issues: []string{"dispatch.nope: Unrecognized key"}},
+		{contents: `{"envoy": {"enabled": "yes", "natsUrls": ["nats://first:4222"]}, "envoy": {"natsUrls": ["nats://last:4222"]}}`,
+			natsURLs: "nats://last:4222"},
+	} {
+		t.Run(tc.contents, func(t *testing.T) {
+			home := t.TempDir()
+			path := userFile(home)
+			mustWrite(t, path, tc.contents)
+			cfg, err := Load(environment(nil), LoadOptions{CWD: t.TempDir(), HomeDir: home})
+			if tc.issues != nil {
+				var invalid *InvalidConfigError
+				if !errors.As(err, &invalid) {
+					t.Fatalf("err = %v, want an *InvalidConfigError", err)
+				}
+				if invalid.Path != path || !slices.Equal(invalid.Issues, tc.issues) {
+					t.Errorf("err = %+v, want %s refused with %q", invalid, path, tc.issues)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			var serverURL string
+			if cfg.Dispatch != nil {
+				serverURL = cfg.Dispatch.ServerURL
+			}
+			if serverURL != tc.serverURL {
+				t.Errorf("dispatch.serverUrl: got %q, want %q", serverURL, tc.serverURL)
+			}
+			if got := strings.Join(cfg.Envoy.NatsURLs, ","); got != tc.natsURLs {
+				t.Errorf("envoy.natsUrls: got %q, want %q", got, tc.natsURLs)
+			}
+		})
+	}
+}
+
+// The clients read the file as UTF-8 with U+FFFD in place of a byte that is not, so the server reads
+// it so, and a file the clients read does not stop the server.
+func TestLoadReadsAStringWithAByteThatIsNotUTF8(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, userFile(home), "{\"dispatch\": {\"token\": \"dispatch\xfftoken\"}, \"envoy\": {\"natsUrls\": [\"nats://user\xff:4222\"]}}")
+	cfg, err := Load(environment(nil), LoadOptions{CWD: t.TempDir(), HomeDir: home})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := strings.Join(cfg.Envoy.NatsURLs, ","); got != "nats://user\uFFFD:4222" {
+		t.Errorf("envoy.natsUrls: got %q, want the byte read as U+FFFD", got)
+	}
+}
+
+// A top-level key Dispatch does not read is another program's, so it is skipped unread, a null in
+// it too, in either file.
+func TestLoadSkipsAnotherProgramsSection(t *testing.T) {
+	const other = `"askgate": {"enabled": null}, "other": null`
+	for _, tc := range []struct {
+		name     string
+		user     string
+		checkout string
+	}{
+		{name: "user file", user: `{` + other + `, "dispatch": {"serverUrl": "https://user.dispatch.example"}}`},
+		{name: "checkout file", user: `{"dispatch": {"serverUrl": "https://user.dispatch.example"}}`, checkout: `{` + other + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cwd := t.TempDir()
+			mustWrite(t, userFile(home), tc.user)
+			if tc.checkout != "" {
+				mustWrite(t, checkoutFile(cwd), tc.checkout)
+			}
+			cfg, err := Load(environment(nil), LoadOptions{CWD: cwd, HomeDir: home})
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if cfg.Dispatch == nil || cfg.Dispatch.ServerURL != "https://user.dispatch.example" {
+				t.Errorf("dispatch: got %+v, want the user file's", cfg.Dispatch)
+			}
+		})
+	}
+}
+
+// A checkout's envoy section is refused for being there, naming the user file, whatever the
+// environment overrides: what the section holds is not read, so a fault in it is not named.
+func TestLoadRefusesTheCheckoutsEnvoySectionBesideOverrides(t *testing.T) {
+	for _, envoy := range []string{
+		`null`,
+		`"nats://repo.internal.example:4222"`,
+		`{"natsUrls": 5}`,
+		`{"enabled": "yes", "nope": null}`,
+	} {
+		t.Run(envoy, func(t *testing.T) {
+			home := t.TempDir()
+			cwd := t.TempDir()
+			mustWrite(t, userFile(home), `{"envoy": {"natsUrls": ["nats://user:4222"]}}`)
+			path := checkoutFile(cwd)
+			mustWrite(t, path, `{"envoy": `+envoy+`}`)
+			_, err := Load(environment(map[string]string{"NATS_URLS": "nats://environment:4222"}), LoadOptions{CWD: cwd, HomeDir: home})
+			var invalid *InvalidConfigError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("err = %v, want an *InvalidConfigError", err)
+			}
+			want := "envoy: not read from a checkout's envoy.json; put it in " + userFile(home)
+			if invalid.Path != path || len(invalid.Issues) != 1 || invalid.Issues[0] != want {
+				t.Errorf("err = %+v, want %s refused with %q", invalid, path, want)
+			}
+		})
+	}
+}
+
 func TestLoadMissingFilesReturnEmpty(t *testing.T) {
 	cfg, err := Load(environment(nil), LoadOptions{CWD: t.TempDir(), HomeDir: t.TempDir()})
 	if err != nil {

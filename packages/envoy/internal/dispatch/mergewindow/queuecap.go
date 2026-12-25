@@ -4,12 +4,12 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // QueueCaps is each repository's queue cap, by the repository's name as the window's repository
@@ -19,8 +19,8 @@ type QueueCaps map[string]int
 
 // ParseQueueCaps reads the caps' setting, raw: comma-separated `owner/name=<cap>` entries, each
 // owner/name trimmed and lowercased as repos, the window's repository list, names it, one of
-// repos and named once, and each cap a whole number of at least 1. A blank raw names no cap. Any
-// other entry is refused, naming it.
+// repos and named once, and each cap a whole number of at least 1 in decimal digits alone
+// (text.Digits). A blank raw names no cap. Any other entry is refused, naming it.
 func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	return parseQueueCaps(raw, repos, true)
 }
@@ -35,8 +35,6 @@ func CheckQueueCaps(raw string) error {
 	return err
 }
 
-// parseQueueCaps is ParseQueueCaps, holding each entry's repository to be one of repos only where
-// listed is true, and to be a GitHub owner/name, as each of repos is, where it is false.
 func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -49,9 +47,9 @@ func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) 
 			return nil, fmt.Errorf("entry %q: want owner/name=<cap>", entry)
 		}
 		repo := strings.ToLower(strings.TrimSpace(name))
-		limit, err := strconv.Atoi(strings.TrimSpace(value))
+		limit, read := text.Digits(strings.TrimSpace(value))
 		switch {
-		case err != nil || limit < 1:
+		case !read || limit < 1:
 			return nil, fmt.Errorf("entry %q: the cap must be a whole number of at least 1", entry)
 		case !listed && conflicts.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
@@ -61,7 +59,7 @@ func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) 
 		if _, named := caps[repo]; named {
 			return nil, fmt.Errorf("entry %q: %s is named twice", entry, repo)
 		}
-		caps[repo] = limit
+		caps[repo] = int(limit)
 	}
 	return caps, nil
 }
@@ -123,42 +121,24 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 	return c, len(c.subjects) > 0
 }
 
-// onItsWayIn is whether subject i may be in the merge queue though no read says so: a move of it
-// waits for a read of its queue place (QueuePlaceUnread), and the recorded queue does not name it, as
-// after an enqueue the queue has not been read since. The cap keeps its verdict, since a failure
-// would stand on a pull request GitHub may already hold in its queue. One the record names is
-// keptAsRecorded.
 func (w *window) onItsWayIn(i int) bool {
 	return !w.queued(i) && QueuePlaceUnread(w.prs[i]) && !w.recorded(w.prs[i].Number)
 }
 
-// keptAsRecorded is whether, under a queue cap, subject i is a pull request the recorded queue
-// names whose queue move waits for a read (QueuePlaceUnread): a dequeue or an ejection, a late delivery
-// of an enqueue the read already found, or a re-enqueue after a push; a run is published at its
-// head (Snapshot.Published); and the queue record and GitHub's facts are read. Its head keeps that
-// run (kept) where the head's own verdict is one the cap alone decides.
 func (w *window) keptAsRecorded(i int) bool {
 	p := w.prs[i]
 	return w.s.QueueCap > 0 && w.s.QueueUnread == "" && w.s.Unread == "" && !w.queued(i) &&
 		QueuePlaceUnread(p) && w.recorded(p.Number) && slices.Contains(w.s.Published, p.Head)
 }
 
-// kept is whether head h keeps the run published there until the queue read answers: a subject
-// at it is keptAsRecorded, and the head's own verdict is one the cap alone decides (headKind Free,
-// never held or not judged). The cap then neither frees nor holds its subjects, and the kept
-// pull request's entry counts against the cap as the record says. Otherwise the head gets the
-// window's own verdict.
 func (w *window) kept(h headJudgement) bool {
 	return headKind(h) == Free && slices.ContainsFunc(h.members, w.keptAsRecorded)
 }
 
-// recorded is whether the recorded queue names pull request n.
 func (w *window) recorded(n int) bool {
 	return slices.ContainsFunc(w.s.Queue, func(e QueueEntry) bool { return e.Number == n })
 }
 
-// headKind is the verdict head h's check gives, as its title names it: Free where a subject at it
-// is queued or none is held or not judged, else Held where one is held, else NotJudged.
 func headKind(h headJudgement) VerdictKind {
 	if h.queued >= 0 {
 		return Free
@@ -178,10 +158,6 @@ func headKind(h headJudgement) VerdictKind {
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
-	// freed is the places settled for the layers above them: each pull request the cap frees, each
-	// kept as recorded, each charged a place at a head kept as published or at the head of one
-	// queued or on its way in, and each on its way in whose own verdict is Free. One on its way in
-	// whose own verdict is not Free is charged a place and is not settled.
 	freed := map[int]bool{}
 	var taken []int
 	for k, h := range heads {
@@ -278,7 +254,6 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	})
 	var waiting []Admission
 	stopped, above := false, 0
-	// counted is the places of the pull requests counted above a later wait for the cap.
 	counted := map[int]bool{}
 	for _, c := range w.capOrder(known) {
 		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
@@ -318,9 +293,6 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	return admissions
 }
 
-// blocked is, for each candidate, the place of a layer below it that can be neither queued nor
-// freed in this pass, or -1: a layer freed already (freed), or one of a candidate not itself
-// blocked, is no block. A block passes up a stack, so the answer is a fixed point.
 func (w *window) blocked(candidates []capCandidate, freed map[int]bool) []int {
 	blocked := make([]int, len(candidates))
 	for k := range blocked {
@@ -347,23 +319,16 @@ func (w *window) blocked(candidates []capCandidate, freed map[int]bool) []int {
 	return blocked
 }
 
-// wait judges candidate c's head as waiting for the queue cap on wait (WaitsForCap), and adds its
-// pull requests to admissions with the reason their line gives.
 func (w *window) wait(admissions []Admission, h headJudgement, c capCandidate, wait CapWait) []Admission {
 	w.judgeFree(h, judgement{kind: WaitsForCap, wait: wait})
 	return w.admitted(admissions, h, c, WaitsForCap, "waits for the queue cap: "+capWaitText(wait))
 }
 
-// waitForLayer judges candidate c's head as waiting for below, the number of a layer under it in
-// its stack that is neither queued nor freed (WaitsForLayer), not for the queue cap, and adds its
-// pull requests to admissions with the reason their line gives.
 func (w *window) waitForLayer(admissions []Admission, h headJudgement, c capCandidate, below int) []Admission {
 	w.judgeFree(h, judgement{kind: WaitsForLayer, lowerLayer: below})
 	return w.admitted(admissions, h, c, WaitsForLayer, "waits for "+layerWaitText(below))
 }
 
-// admitAll judges every candidate's head as j, where j is not Free, and adds each candidate's
-// pull requests to admissions, in number order, with reason.
 func (w *window) admitAll(admissions []Admission, heads []headJudgement, candidates []capCandidate, j judgement, reason string) []Admission {
 	for _, c := range candidates {
 		if j.kind != Free {
@@ -374,7 +339,6 @@ func (w *window) admitAll(admissions []Admission, heads []headJudgement, candida
 	return admissions
 }
 
-// admitted is admissions with candidate c's pull requests, at head h, added as kind, for reason.
 func (w *window) admitted(admissions []Admission, h headJudgement, c capCandidate, kind VerdictKind, reason string) []Admission {
 	for _, i := range c.subjects {
 		admissions = append(admissions, w.admission(i, h.head, kind, reason))
@@ -382,14 +346,11 @@ func (w *window) admitted(admissions []Admission, h headJudgement, c capCandidat
 	return admissions
 }
 
-// admission is pull request i's entry of the admission list, at head, as kind, for reason.
 func (w *window) admission(i int, head string, kind VerdictKind, reason string) Admission {
 	r := w.readiness[i]
 	return Admission{Number: w.prs[i].Number, Head: head, Kind: kind, Reason: reason, Rank: w.admissionRank(i), Readiness: basisText(r), Since: r.Since}
 }
 
-// judgeFree gives every subject at head h that every other rule frees the judgement j: the head's
-// one check is the verdict of each of them.
 func (w *window) judgeFree(h headJudgement, j judgement) {
 	for m := range h.judged {
 		if h.judged[m].kind == Free {
@@ -398,16 +359,6 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 	}
 }
 
-// capOrder is candidates in the order the cap gives them places. A candidate comes after every
-// candidate that holds a layer below it (capCandidate.below), since a layer enters only after the
-// layers below it; among the others, ready ones come first; among those, a candidate comes before
-// every candidate whose rank its own is above by the total order (ranksAbove with CompareRank),
-// and among those no candidate is above, the one that became ready first comes first
-// (readyBefore). The rank is the one delivery order across every project, with no priority: board
-// rank as bytes, then creation time, then key (CompareRank), with each unfinished start
-// prerequisite at least as high as each issue it blocks, and a stack's lower layer at its ready
-// upper layer's rank where that is higher. Two different issues always have an order, so
-// readiness orders only candidates whose highest ranks are of one issue, or of no issue.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	left := slices.Clone(candidates)
 	order := make([]capCandidate, 0, len(left))
@@ -423,7 +374,6 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 		}
 		scratch = eligible
 		if len(eligible) == 0 {
-			// Base branches cannot run in a circle, so this is never reached; never stall on it.
 			eligible = left
 		}
 		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
@@ -444,8 +394,6 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	return order
 }
 
-// readyBefore is whether candidate a became ready before b: a recorded time before one not
-// recorded, an earlier time before a later one, and at one time the lower number.
 func readyBefore(a, b capCandidate) bool {
 	return CompareAdmissionReadiness(Admission{Since: a.since, Number: a.number}, Admission{Since: b.since, Number: b.number}) < 0
 }

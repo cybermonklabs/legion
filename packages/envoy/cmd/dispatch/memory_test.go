@@ -175,22 +175,23 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
 	reader := memory.start(t)
 	memory.env = nil
-	var listening []string
+	var address string
+	var listening bool
 	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
-		listening = pprofListening.FindStringSubmatch(reader.output.String())
+		address, listening = pprofListeningAddress(reader.output.String())
 		select {
 		case <-reader.exited:
 			return true
 		default:
-			return listening != nil
+			return listening
 		}
 	})
-	if listening == nil {
+	if !listening {
 		t.Fatalf("the reader logged no line naming its profiler's address:\n%s", reader.outputTail())
 	}
 	cache := func() docs.ReadCacheFigures {
 		t.Helper()
-		response, err := http.Get("http://" + listening[1] + "/debug/vars")
+		response, err := http.Get("http://" + address + "/debug/vars")
 		if err != nil {
 			t.Fatalf("GET /debug/vars on the reader's profiler: %v", err)
 		}

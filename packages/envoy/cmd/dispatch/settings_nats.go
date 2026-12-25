@@ -21,10 +21,12 @@ var _ = declareSettingGroup(settingGroup{
 				" The seed file takes precedence. Dispatch trims its contents. If NATS does not answer at startup or " +
 				"rejects the credential, Dispatch still serves. Its NATS clients connect in the background and keep " +
 				"retrying. " + fmt.Sprintf("Each client logs a rejected credential at ERROR at most once per %g-minute interval. ", natsconn.ReconnectErrorInterval.Minutes()) +
-				"Dispatch refuses an empty " +
-				"path, a file it cannot read, and a file that contains no valid user seed. For a read error it " +
-				"reports the variable and the reason, not the path. For an invalid file it has read, it also gives " +
-				"the path. Dispatch reads the variable itself only when the seed file variable is unset."},
+				"Dispatch refuses either variable set to nothing but whitespace, a file it cannot read or that " +
+				"holds nothing but whitespace, and a seed that is no valid user seed, naming the variable and the " +
+				"reason, never the path. It reads the seed once at start and hands it to the publisher, the agent " +
+				"conversation relay, each intake and `redeliver-webhooks`, so a file rewritten after start changes " +
+				"nothing for the running process. Dispatch reads the variable itself only when the seed file " +
+				"variable is unset."},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
 			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
@@ -38,6 +40,7 @@ var _ = declareSettingGroup(settingGroup{
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
 		{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
+			Integer:     natsReplicasRule,
 			Description: "The replica count of the webhook redelivery bucket and of the private-projects bucket, a whole number from 1 to 5. A redelivery sweep, and the writer of the private-projects bucket, creates its bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +

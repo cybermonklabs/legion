@@ -1,0 +1,132 @@
+# The cases both halves of the rule judge alike, so the two cannot part: "read" or "none", a tab,
+# and a value, which the analyzer (textreaders_test.go) judges as a Go string's value in a test
+# file and scripts/text-readers.test.ts as a line of a test's script. What one half alone can
+# judge, from the code around a value (a shell's bare assignment at a line's start, a stamp that is
+# a verb or a placeholder, a captured line outside a test), is a row of that half's own test.
+#
+# The server's messages after msg=, in each spelling a read writes them.
+read	msg="dispatch: request"
+read	msg=\"dispatch: request\"
+read	msg=dispatch:
+read	msg=\\?"dispatch: listening
+read	grep -E '\bmsg="dispatch: listening"' "$log"
+read	grep -cP '\smsg="dispatch: listening"' "$1"
+read	grep -E 'msg="(dispatch: listening|dispatch: request)"' "$log"
+read	grep -E 'msg="(?:outbox|dispatch: listening)"' "$log"
+read	level=INFO msg="envoy nats connected"
+read	textPayload:"msg=\"webhook redelivered\""
+read	[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second]
+# A level alone, a message the server does not write, and a member named msg.
+none	level=WARN
+none	level=ERROR msg="outbox row failed"
+none	jsonPayload.msg="checks settlement published"
+# The access line by its attributes, after any of a pattern's escapes or quantifiers too: route=
+# or path= under each of the server's own roots, at a probe's or the metrics' path, or of / alone, a
+# slash escaped too, route= of the router's own values, route= or path= whose value is a pattern
+# beside the message, and method= or status= beside the message, inside a quoted pattern too.
+read	grep ' route=/api/v1/issues ' "$log"
+read	grep -F 'path=/ws/doc/' "$log"
+read	grep 'route=/auth/start' "$log"
+read	grep -F 'path=/auth/github/callback' "$log"
+read	grep -c 'path=/healthz' "$log"
+read	grep -c 'path=/readyz status=503' "$log"
+read	grep -c 'route=/livez ' "$log"
+read	grep -F 'path=/metrics' "$log"
+read	grep 'route=/debug/pprof/' "$log"
+read	grep -c ' path=/ ' "$log"
+read	grep -c 'path=/$' "$log"
+read	grep -c 'route=\/api\/v1\/issues' "$1"
+read	grep -c 'path=\\/ws\\/doc\\/' "$1"
+read	grep -c 'route=unmatched' "$1"
+read	grep 'route=refused status=403' "$log"
+read	dispatch: request status=500
+read	msg="dispatch: request" method=POST
+read	grep -E '\broute=unmatched\b' "$log"
+read	grep -E '\Bpath=/api/' "$log"
+read	grep -E '\Aroute=refused' "$log"
+read	grep -E 'dispatch: request.*\bmethod=GET' "$log"
+read	grep -E 'dispatch: request.*\Bstatus=500' "$log"
+read	grep -E 'dispatch: request.*\Astatus=[45]' "$log"
+read	grep -E 'dispatch: request.*status=[45][0-9]{2}' "$log"
+read	grep -E 'dispatch: request.*\bmethod=(GET|POST)' "$log"
+read	grep -E 'dispatch: request.*\bstatus=\b[45][0-9]{2}' "$log"
+read	grep -cE 'dispatch: request.+status=[0-9]{3}' "$1"
+read	grep -cP 'dispatch: request.+status=\d{3}' "$1"
+read	grep -cE 'method=GET.+route=/api/v1/issues' "$1"
+read	grep -cP '\sroute=/api/v1/issues' "$1"
+read	grep -cP '\x20route=/api/v1/issues' "$1"
+read	grep -E 'dispatch: request.*(method=GET|status=500)' "$log"
+read	grep -cE 'dispatch: request.* +route=/api/v1/issues' "$1"
+read	grep -cP '\s+route=/api/v1/issues' "$1"
+read	grep -cP 'dispatch: request.*\s+status=5' "$1"
+read	grep -cP 'method=GET\s+route=/api/v1/whoami' "$1"
+read	grep -cP 'dispatch: request.*?status=5' "$1"
+read	grep -cP 'dispatch: request.*\s?status=5' "$1"
+read	grep -cE 'dispatch: request.*route=/(api|ws)/' "$1"
+read	grep -cP 'dispatch: request.*route=/\S+/v1/issues' "$1"
+read	grep -cE 'dispatch: request.*path=[^ ]*/issues' "$1"
+read	grep -E 'dispatch: request.*( elapsed_ms=[0-9]{4,}| status=5[0-9]{2})' "$log"
+read	dispatch: request.*( elapsed_ms=[0-9]{4,}| status=5[0-9]{2})
+read	grep -E 'dispatch: request.*route=.*/whoami' "$log"
+read	grep -cE 'dispatch: request.*route=/.*/issues' "$1"
+read	grep -cE 'dispatch: request.*route=\/(api|ws)\/' "$1"
+read	grep -cE 'dispatch: request.*route=/api[^ ]*issues' "$1"
+read	grep -cE 'dispatch: request.*route=/api.*' "$1"
+read	grep -cE 'dispatch: request.*path=' "$1"
+# The daemon's and the listener's paths under /v1/, a flag, a metric's labels, a JSON member, a
+# shell's status=$?, a route that names no path, a query's status, path or route after its ? or & or
+# after a word's +, a format of a status, a shell statement's own assignment of a key outside a
+# quoted pattern, and a value that only starts like a probe's path or a route of the router's are
+# none.
+none	method=GET status=500 path=/v1/legion/agents
+none	grep -c 'path=/v1/legion/agents status=200' "$log"
+none	gh api --method=GET repos/acme/widgets/pulls
+none	_count{method="GET",route="/api/v1/issues",code="2xx"} 1
+none	_count{method="GET",route="unmatched",code="4xx"} 1
+none	jsonPayload.route="/api/v1/issues"
+none	run || echo "status=$?"
+none	ci_route route="group"
+none	curl 'https://dispatch.example/api/v1/issues?status=open'
+none	t.Fatalf("status=%d", got)
+none	grep -c 'path=/metricsd' "$log"
+none	grep -c 'route=unmatchedness' "$log"
+none	*/*) path=/${path#*/} ;;
+none	dispatch: request status=$?
+none	dispatch: request status=%d
+none	dispatch: request status=%[1]03d
+none	dispatch: request status=%+5.2f
+none	dispatch: request jsonPayload.status=500
+none	dispatch: request --status=500
+none	grep -F 'dispatch: request' "$log" | wc -l; status=("${PIPESTATUS[@]}")
+none	grep -q 'dispatch: request' "$log" && status=done
+none	grep "dispatch: request ?status=open" "$log"
+none	dispatch: request — https://dispatch.example/api/v1/issues?status=open
+none	dispatch: request https://dispatch.example/api/v1/issues?q=x&status=500
+none	dispatch: request https://dispatch.example/search?q=a+status=open
+none	dispatch: request https://dispatch.example/x?path=/api/v1/issues
+none	dispatch: request route=$route path=%s
+none	cd "$dir" && path=/api/v1/issues
+none	grep -F 'dispatch: request"' "$log" && status=found
+none	grep -q "dispatch: request's line" "$log" && status=done
+none	grep -q 'dispatch: request' "$log" || status=missing
+# A shell's declaration of a request path, quoted or after its keyword, names no line.
+none	path="/api/v1/issues"
+none	readonly route="/api/v1/issues"
+none	readonly route=/api/v1/issues
+none	local path=/ws/doc/x
+# A captured line is a string that starts with a whole stamp (at a line's start, after the quote
+# that opens a string or after a string's escaped newline) and holds no pattern; a pattern that
+# starts with a stamp, and a stamp within a line, are reads.
+none	time=2026-12-20T19:41:43.223Z level=INFO msg="dispatch: request" status=200
+none	time=2026-12-20T19:41:43Z level=INFO msg="dispatch: listening" addr=127.0.0.1:8080
+none	{"textPayload":"time=2026-12-20T19:41:43Z level=INFO msg=\"dispatch: listening\""}
+none	printf 'started\ntime=2026-12-20T19:41:43Z level=INFO msg="dispatch: listening"\n'
+read	grep -c -E 'time=2[^ ]* level=INFO msg="dispatch: listening"' "$1"
+read	time=2\S* level=INFO msg="dispatch: listening"
+read	time=2026-12-20T19:41:43.223Z level=INFO msg="dispatch: listening".*
+read	level=INFO time=2026-12-20T19:41:43Z msg="dispatch: request"
+read	'time=2026-12-20T19:41:43Z level=INFO' && grep 'msg="dispatch: request"' "$log"
+# A read of the text form beside a read of the Cloud form reads the text form all the same.
+read	textPayload:"msg=\"dispatch: listening\"" OR jsonPayload.message="dispatch: listening"
+read	grep -E 'msg="dispatch: listening"|"message":"dispatch: listening"' "$log"
+read	grep -F 'msg="dispatch: listening"' "$1" # jsonPayload.message

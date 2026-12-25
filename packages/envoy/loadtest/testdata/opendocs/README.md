@@ -1,7 +1,9 @@
 # Fixtures of the open-documents commands
 
-Each file here was captured on 2026-12-02 from the system it stands for, then scrubbed.
-The credential and private-name protection tests in `opendocs_*_test.go` read them.
+Each file here but `logging-forms-ws-doc.json` was captured on 2026-12-02 from the system it stands for, then scrubbed.
+The credential and private-name protection tests in `opendocs_*_test.go`, and its tests of the open-documents readers' two forms, read them.
+The Dispatch lines the captured files hold are in the slog text form Dispatch writes, `textPayload` in Cloud Logging, so the commands below name `textPayload`, as they ran.
+The open-documents readers also take a line written as one JSON object, `jsonPayload` in Cloud Logging, with the filter term `(textPayload:"route=/ws/doc/{room}" OR jsonPayload.route="/ws/doc/{room}")`.
 
 ## How each file was captured
 
@@ -28,6 +30,12 @@ CAPTURE
   ```
 
   The same body was sent with `pageToken` set to each page's `nextPageToken` until a page had none. The file is the JSON array of the four pages, in order. The four pages hold 71 entries, 68 of them distinct: Cloud Logging gave three entries on two pages.
+
+- `logging-forms-ws-doc.json`: made from one `entries:list` page of production's document-socket lines in the two minutes of the peak of 2026-11-30 (the filter of `logging-prod-ws-doc-paged.json`, with `pageSize: 100`), not captured as a whole: that page's first entry as captured, then its second entry with `textPayload` replaced by a `jsonPayload` that holds the line's fields in the JSON form's types and with `severity` `INFO`, the line's own, as Cloud Logging stores a line of `logging.NewCloudHandler`:
+
+  ```sh
+  jq '{entries: [.entries[0], (.entries[1] | del(.textPayload) | .severity = "INFO" | .jsonPayload = {<the line'"'"'s fields>})]}' <that page>
+  ```
 
 - `monitoring-used-bytes.json`, `monitoring-limit-bytes.json` and `monitoring-restart-count.json`: one `timeSeries.list` page each over the rollout of 2026-11-30T15:38Z to 15:48Z, in which two pods end and two start:
 

@@ -332,7 +332,7 @@ function accessFilter(
   issues: ReadOptions["issues"],
   group: RequestLogGroup
 ): string {
-  const prefix = `${logNamespace(log)} AND ${logWindow(window)} AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request")`;
+  const prefix = `${logNamespace(log)} AND ${logWindow(window)} AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.message="dispatch: request")`;
   if (group === "first-screen") {
     const reads = [ROUTES.inbox, ROUTES.replies, ROUTES.live].map(logRoute);
     for (const key of issues) reads.push(logField("path", `/api/v1/issues/${key}`, true));
@@ -513,7 +513,7 @@ async function cloudListeners(
 }
 
 async function historicalFleet(log: Logging, { from, to }: Window, queries: string[]) {
-  const filter = `${logNamespace(log)} AND ${logWindow({ from: from - 7 * DAY, to })} AND (textPayload:"every live server process serves one build" OR jsonPayload.msg:"every live server process serves one build")`;
+  const filter = `${logNamespace(log)} AND ${logWindow({ from: from - 7 * DAY, to })} AND (textPayload:"every live server process serves one build" OR jsonPayload.message:"every live server process serves one build")`;
   const flags = [...logScope(log, false), "--limit=20", "--order=desc", "--format=json"];
   const { out } = await readCommand(
     ["gcloud", "logging", "read", filter, ...flags],

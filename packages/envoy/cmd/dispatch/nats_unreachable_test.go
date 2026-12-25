@@ -13,7 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -65,7 +66,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	if frame := process.openAgentView(t); frame.Type != "ended" || frame.Reason != "dropped" {
 		t.Fatalf("an agent view while NATS is down first sent %+v, want it ended as dropped", frame)
 	}
-	process.waitForLog(t, 30*time.Second, `msg="webhook redelivery sweep failed"`, "NATS is not connected")
+	process.waitForLog(t, 30*time.Second, logLine("webhook redelivery sweep failed").holding("error", "NATS is not connected"))
 
 	srv.Start(t)
 	process.waitForHealth(t, 30*time.Second, "nats true and missing_streams []", func(health healthBody) bool {
@@ -91,7 +92,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 		return issued && announced
 	})
 	for _, durable := range deliveryDurables {
-		process.waitForLog(t, 30*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		process.waitForLog(t, 30*time.Second, logLine("dispatch delivery: NATS consumer bound", "name", durable))
 	}
 	process.requireAgentViewRelays(t, testnats.Connect(t, natsURL))
 }
@@ -270,76 +271,147 @@ func (p *dispatchProcess) requireAgentViewRelays(t *testing.T, conn *natsgo.Conn
 	}
 }
 
-func (p *dispatchProcess) logLines(parts ...string) []string {
-	var matched []string
-	for line := range strings.Lines(p.Output.String()) {
-		if holdsAll(line, parts...) {
-			matched = append(matched, strings.TrimRight(line, "\n"))
+type lineWant struct {
+	what  string
+	holds func(logtest.Line) bool
+}
+
+func (w lineWant) in(output string) bool {
+	return slices.ContainsFunc(logtest.ServerLines(output), w.holds)
+}
+
+func logLine(message string, attrs ...string) lineWant {
+	return lineWant{what: strconv.Quote(message), holds: func(line logtest.Line) bool {
+		return line.Message == message
+	}}.with(attrs...)
+}
+
+func logLineStarting(prefix string, attrs ...string) lineWant {
+	return lineWant{what: "a message beginning " + strconv.Quote(prefix), holds: func(line logtest.Line) bool {
+		return strings.HasPrefix(line.Message, prefix)
+	}}.with(attrs...)
+}
+
+func (w lineWant) with(attrs ...string) lineWant {
+	if len(attrs)%2 != 0 {
+		panic(fmt.Sprintf("the attributes %q are no pairs of a name and a value", attrs))
+	}
+	for i := 0; i < len(attrs); i += 2 {
+		name, value := attrs[i], attrs[i+1]
+		w = w.where(name+"="+strconv.Quote(value), func(line logtest.Line) bool {
+			got, found := line.Field(name)
+			return found && got == value
+		})
+	}
+	return w
+}
+
+func (w lineWant) holding(name, part string) lineWant {
+	return w.where(name+" holding "+strconv.Quote(part), func(line logtest.Line) bool {
+		got, _ := line.Field(name)
+		return strings.Contains(got, part)
+	})
+}
+
+func (w lineWant) at(severity string) lineWant {
+	return w.where("severity "+severity, func(line logtest.Line) bool { return line.Level == severity })
+}
+
+func (w lineWant) where(what string, holds func(logtest.Line) bool) lineWant {
+	return lineWant{what: w.what + ", " + what, holds: func(line logtest.Line) bool {
+		return w.holds(line) && holds(line)
+	}}
+}
+
+func (w lineWant) String() string { return w.what }
+
+func (p *dispatchProcess) serverLines() []logtest.Line {
+	return p.linesOf(p.Output.String())
+}
+
+func (p *dispatchProcess) linesOf(output string) []logtest.Line {
+	if p.earlierBuild {
+		return logtest.ServerLinesEitherForm(output)
+	}
+	return logtest.ServerLines(output)
+}
+
+func (p *dispatchProcess) logLines(want lineWant) []logtest.Line {
+	var matched []logtest.Line
+	for _, line := range p.serverLines() {
+		if want.holds(line) {
+			matched = append(matched, line)
 		}
 	}
 	return matched
 }
 
-func holdsAll(line string, parts ...string) bool {
-	for _, part := range parts {
-		if !strings.Contains(line, part) {
-			return false
-		}
+func rawLines(lines []logtest.Line) string {
+	raw := make([]string, len(lines))
+	for i, line := range lines {
+		raw[i] = line.Raw
 	}
-	return true
+	return strings.Join(raw, "\n")
 }
 
-var logAttribute = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
-
-func (p *dispatchProcess) logged(parts ...string) bool {
-	return len(p.logLines(parts...)) > 0
+func (p *dispatchProcess) logged(want lineWant) bool {
+	return slices.ContainsFunc(p.serverLines(), want.holds)
 }
 
-func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
+func (p *dispatchProcess) logIndex(want lineWant) int {
+	return slices.IndexFunc(p.serverLines(), want.holds)
+}
+
+func (p *dispatchProcess) loggedAt(t *testing.T, want lineWant) time.Time {
 	t.Helper()
-	lines := p.logLines(parts...)
+	lines := p.logLines(want)
 	if len(lines) == 0 {
-		t.Fatalf("the process logged no line holding %v:\n%s", parts, p.Output.String())
+		t.Fatalf("the process logged no line of %s:\n%s", want, p.Output.String())
 	}
-	stamp, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "time="), " ")
+	return lineTime(t, lines[0])
+}
+
+func lineTime(t *testing.T, line logtest.Line) time.Time {
+	t.Helper()
+	stamp, _ := line.Field("time")
 	at, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {
-		t.Fatalf("read the time of %q: %v", lines[0], err)
+		t.Fatalf("read the time of %q: %v", line.Raw, err)
 	}
 	return at
 }
 
-func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts ...string) {
+func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, want lineWant) {
 	t.Helper()
 	deadline := time.Now().Add(within)
-	for !p.logged(parts...) {
+	for !p.logged(want) {
 		select {
 		case <-p.Exited:
-			if p.logged(parts...) {
+			if p.logged(want) {
 				return
 			}
-			t.Fatalf("the process exited without a line holding %v:\n%s", parts, p.Output.String())
+			t.Fatalf("the process exited without a line of %s:\n%s", want, p.Output.String())
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no line holding %v within %v:\n%s", parts, within, p.Output.String())
+			t.Fatalf("no line of %s within %v:\n%s", want, within, p.Output.String())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
+func (p *dispatchProcess) awaitLog(t *testing.T, want lineWant) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
-		if p.logged(parts...) {
+	testwait.Until(t, "Dispatch to log a line of "+want.String(), func() (*cmdtest.LockedBuffer, bool) {
+		if p.logged(want) {
 			return nil, true
 		}
 		select {
 		case <-p.Exited:
-			if p.logged(parts...) {
+			if p.logged(want) {
 				return nil, true
 			}
-			t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
+			t.Fatalf("Dispatch exited (%s) before logging a line of %s:\n%s", p.Cmd.ProcessState, want, p.Output.String())
 		default:
 		}
 		return p.Output, false

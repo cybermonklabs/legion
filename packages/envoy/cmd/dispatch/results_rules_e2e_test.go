@@ -559,8 +559,8 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
 		server.github.setMain(mapped, fmt.Sprintf("app_id: 15368\nchecks:\n  %s:\n    - %s\n    - %s\n", oldJob, unitJob, raceJob))
 		server.sync(t, "RRM", mapped)
-		imported := server.process.logLines(`msg="dispatch: imported the CI checks map"`, "repo="+rulesRepo, "commit="+mapped)
-		t.Logf("the process's lines of the import: %q", imported)
+		imported := server.process.logLines(logLine("dispatch: imported the CI checks map", "repo", rulesRepo, "commit", mapped))
+		t.Logf("the process's lines of the import:\n%s", rawLines(imported))
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepo, mapped)
 		}

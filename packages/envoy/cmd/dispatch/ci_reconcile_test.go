@@ -14,7 +14,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -59,7 +61,13 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 		},
 	})
 	process.waitHealthy(t)
-	process.WaitForOutput(t, `msg="dispatch duty: leased pass ran" lease=ci-reconcile`)
+	const userAgent = "ci-reconcile-test"
+	request := asUser(dispatchTestLogin)
+	request.Set("User-Agent", userAgent)
+	if answer := process.send(t, http.MethodGet, "/api/v1/whoami", "", request); answer.status != http.StatusOK {
+		t.Fatalf("GET /api/v1/whoami while the process serves = %s, want 200", answer)
+	}
+	process.awaitLog(t, logLine("dispatch duty: leased pass ran", "lease", "ci-reconcile"))
 	waitForCIReconcilePasses(t, process, "a pass that took the one unread head up and read it whole", func(passes []map[string]string) bool {
 		for _, pass := range passes {
 			if pass["heads_unread"] == "1" && pass["heads_recorded"] == "0" && pass["heads"] == "1" && pass["requests"] == "2" &&
@@ -70,6 +78,8 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 		return false
 	})
 	awaitCIReconcileHeadRecord(t, bucket, key)
+	process.awaitLog(t, logLine(githubrate.Msg))
+	process.awaitLog(t, logLine(accesslog.Message, "method", http.MethodGet, "path", "/api/v1/whoami", "user_agent", userAgent, "status", "200"))
 }
 
 func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
@@ -130,19 +140,12 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	}
 }
 
-func ciReconcilePasses(output string) []map[string]string {
+func ciReconcilePasses(process *dispatchProcess) []map[string]string {
 	var passes []map[string]string
-	for line := range strings.Lines(output) {
-		if !strings.Contains(line, `msg="ci reconcile pass"`) {
-			continue
-		}
+	for _, line := range process.logLines(logLine("ci reconcile pass")) {
 		fields := map[string]string{}
-		for _, word := range strings.Fields(line) {
-			key, value, ok := strings.Cut(word, "=")
-			if !ok {
-				continue
-			}
-			fields[key] = strings.Trim(value, `"`)
+		for name := range line.Attrs {
+			fields[name], _ = line.Field(name)
 		}
 		passes = append(passes, fields)
 	}
@@ -153,7 +156,7 @@ func waitForCIReconcilePasses(t *testing.T, process *dispatchProcess, what strin
 	t.Helper()
 	var passes []map[string]string
 	testwait.Until(t, what, func() (fmt.Stringer, bool) {
-		passes = ciReconcilePasses(process.Output.String())
+		passes = ciReconcilePasses(process)
 		return process.Output, enough(passes)
 	})
 	return passes

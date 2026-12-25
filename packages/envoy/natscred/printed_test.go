@@ -1,6 +1,7 @@
 package natscred_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"maps"
 	"math/big"
 	"net/http"
@@ -245,6 +248,73 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			if strings.Contains(printed, "could not be read") {
 				require.NotContains(t, printed, dir, "a file that could not be read is named by its setting, never its path")
 			}
+		})
+	}
+}
+
+// A Credential prints as the variables it was read from alone: a %v, %+v or %#v of it, or of a
+// value that holds it as envoy-dispatch's boot settings hold theirs, and slog.Any of either
+// through a JSON handler, the one logging.NewCloudHandler makes, write no run of leakRun
+// characters of its seed and neither its service token's path nor its seed file's, and name the
+// variables. Its rows: a handed seed beside a service token file and an audience, the credential
+// the environment names by a seed file, and none.
+func TestACredentialPrintsNeitherItsSeedNorItsFilesPath(t *testing.T) {
+	t.Parallel()
+	raw := sha256.Sum256([]byte("a made-up user seed"))
+	encoded, err := nkeys.EncodeSeed(nkeys.PrefixByteUser, raw[:])
+	require.NoError(t, err)
+	seed := string(encoded)
+	dir := t.TempDir()
+	tokenFile, seedFile := filepath.Join(dir, "made-up-service.token"), filepath.Join(dir, "made-up-nkey.seed")
+	require.NoError(t, os.WriteFile(seedFile, []byte(seed), 0o600))
+	environment := func(name string) (string, bool) {
+		if name == natscred.NkeySeedFileEnvVar {
+			return seedFile, true
+		}
+		return "", false
+	}
+	for _, row := range []struct {
+		name       string
+		credential natscred.Credential
+		names      []string
+	}{
+		{"a handed seed beside a service token file and an audience", natscred.Credential{
+			Seed: seed, SeedVariable: natscred.NkeySeedFileEnvVar, SeedSet: true,
+			ServiceTokenFile: tokenFile, ServiceTokenFileSet: true,
+			ServiceGoogleAudience: "envoy-nats", ServiceGoogleAudienceSet: true,
+		}, []string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedFileEnvVar}},
+		{"the environment's seed file", natscred.EnvironmentCredential(environment), []string{natscred.NkeySeedFileEnvVar}},
+		{"no credential", natscred.Credential{}, []string{"no NATS credential"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holder := struct{ NATSCredential natscred.Credential }{row.credential}
+			var logged bytes.Buffer
+			slog.New(slog.NewJSONHandler(&logged, nil)).Info("a credential", slog.Any("credential", row.credential), slog.Any("boot", holder))
+			for _, printed := range []struct{ how, text string }{
+				{"%v", fmt.Sprintf("%v", row.credential)},
+				{"%+v", fmt.Sprintf("%+v", row.credential)},
+				{"%#v", fmt.Sprintf("%#v", row.credential)},
+				{"%v of a value holding it", fmt.Sprintf("%v", holder)},
+				{"%+v of a value holding it", fmt.Sprintf("%+v", holder)},
+				{"%#v of a value holding it", fmt.Sprintf("%#v", holder)},
+				{"slog.Any through a JSON handler", logged.String()},
+			} {
+				requirePrintsNone(t, printed.how, printed.text, []credential{{"the made-up seed", seed}})
+				for _, path := range []string{dir, filepath.Base(tokenFile), filepath.Base(seedFile)} {
+					require.NotContains(t, printed.text, path, "%s prints a file's path", printed.how)
+				}
+				for _, name := range row.names {
+					require.Contains(t, printed.text, name, "%s does not name the variables", printed.how)
+				}
+			}
+			var line struct {
+				Credential string
+				Boot       struct{ NATSCredential string }
+			}
+			require.NoError(t, json.Unmarshal(logged.Bytes(), &line), "the JSON line: %s", logged.String())
+			require.Equal(t, row.credential.String(), line.Credential, "slog.Any of the credential")
+			require.Equal(t, row.credential.String(), line.Boot.NATSCredential, "slog.Any of a value holding it")
 		})
 	}
 }

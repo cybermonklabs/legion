@@ -404,38 +404,60 @@ container_log() {
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
 }
 
+entry_fields="$(<"$(dirname "${BASH_SOURCE[0]}")/dispatch-lines.jq")"
+
+access_term='(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")'
+
 access_log() {
-  container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
+  container_log --format=json "$access_term" "$@"
+  jq -r "$entry_fields"'.[] | fields as $f | select($f.message == "dispatch: request")
+    | [.timestamp, $f.method, $f.route, $f.path, $f.user_agent, $f.status, $f.elapsed_ms, $f.bytes]
+    | record' "$work/log" >"$work/requests" 2>"$work/jq" ||
+    cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
 }
 
 # shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
-request_fields() {
-  [[ "$1" =~ \ status=([0-9]+)\  ]] || cannot_measure "$2 holds no status:$1"
-  status=$((10#${BASH_REMATCH[1]}))
-  [[ "$1" =~ \ elapsed_ms=([0-9]+)\  ]] || cannot_measure "$2 holds no elapsed_ms:$1"
-  elapsed=$((10#${BASH_REMATCH[1]}))
+request_numbers() {
+  [[ "$1" =~ ^[0-9]+$ ]] || cannot_measure "$3 holds no status: status '$1', elapsed_ms '$2'"
+  status=$((10#$1))
+  [[ "$2" =~ ^[0-9]+$ ]] || cannot_measure "$3 holds no elapsed_ms: status '$1', elapsed_ms '$2'"
+  elapsed=$((10#$2))
 }
 
-announcement() {
-  local time='' line='' whole fraction
-  local msg='msg="dispatch: every live server process serves one build; announced it"'
-  local commit_field=' commit=([0-9a-f]{40}) '
-  local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
-  announced='' announced_s=0
-  container_log --freshness=7d --order=desc --limit=1 --format='value(timestamp,textPayload)' \
-    "textPayload:\"${msg//\"/\\\"}\""
-  IFS=$'\t' read -r time line <"$work/log" || true
-  line=" $line "
-  [[ "$line" == *" $msg "* && "$line" =~ $commit_field ]] || return 0
-  announced="${BASH_REMATCH[1]}"
-  [[ "$announced" == "$fleet" ]] || return 0
-  [[ "$time" =~ $entry_time ]] ||
-    cannot_measure "the log entry of the fleet's announcement of $announced holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
-  # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+announcements() {
+  local message='dispatch: every live server process serves one build; announced it'
+  local -a flags=()
+  while [[ "${1:-}" == --* ]]; do
+    flags+=("$1")
+    shift
+  done
+  container_log "${flags[@]}" --format=json \
+    "(textPayload:\"msg=\\\"$message\\\"\" OR jsonPayload.message=\"$message\")" "$@"
+  jq -r --arg message "$message" "$entry_fields"'.[] | fields as $f | select($f.message == $message)
+    | [.timestamp, $f.commit] | record' "$work/log" >"$work/announcements" 2>"$work/jq" ||
+    cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
+}
+
+# shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+announced_at() {
+  local whole fraction
+  [[ "$2" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$ ]] ||
+    cannot_measure "the announcement of $1 holds the time $2, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
   whole="${BASH_REMATCH[1]}Z" fraction="${BASH_REMATCH[2]}"
   epoch whole
   announced_s="$epoch_s"
   [[ "$fraction" != *[1-9]* ]] || announced_s=$((announced_s + 1))
+}
+
+announcement() {
+  local time='' commit=''
+  announced='' announced_s=0
+  announcements --freshness=7d --order=desc --limit=1
+  IFS=$'\x1f' read -r time commit <"$work/announcements" || true
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 0
+  announced="$commit"
+  [[ "$announced" == "$fleet" ]] || return 0
+  announced_at "$announced" "$time"
 }
 
 # shellcheck disable=SC2034 # $since_s, $since and $earlier_s are this function's answer, read by
@@ -615,22 +637,22 @@ probe_sent() {
 
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 read_probe_log() {
-  local line form status elapsed names agent_field
-  local -a lines
+  local entry_at entry_method entry_route entry_path entry_agent entry_status entry_elapsed entry_bytes
+  local form names probe_agent status elapsed
   printf -v names '%s|' "${forms[@]}"
-  agent_field=" user_agent=$agent_prefix/$probe_id/(${names%|}) "
+  probe_agent="^$agent_prefix/$probe_id/(${names%|})$"
   access_log "$@"
   declare -gA held=() over=() failed_status=() statuses=() values=()
   for form in "${forms[@]}"; do
     held[$form]=0 over[$form]=0 failed_status[$form]=0 statuses[$form]='' values[$form]=''
   done
-  mapfile -t lines <"$work/log"
-  for line in "${lines[@]}"; do
-    line=" $line "
-    [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
-      "$line" == *" route=$probe_route "* && "$line" =~ $agent_field ]] || continue
+  # shellcheck disable=SC2034 # the read names each value of a record, read or not
+  while IFS=$'\x1f' read -r entry_at entry_method entry_route entry_path entry_agent entry_status \
+    entry_elapsed entry_bytes; do
+    [[ "$entry_method" == GET && "$entry_route" == "$probe_route" && "$entry_agent" =~ $probe_agent ]] ||
+      continue
     form="${BASH_REMATCH[1]}"
-    request_fields "$line" "a line of probe $probe_id"
+    request_numbers "$entry_status" "$entry_elapsed" "the line of probe $probe_id at $entry_at"
     values[$form]+="$elapsed"$'\n'
     held[$form]=$((held[$form] + 1))
     ((elapsed <= bound_ms)) || over[$form]=$((over[$form] + 1))
@@ -638,7 +660,7 @@ read_probe_log() {
       failed_status[$form]=$((failed_status[$form] + 1))
       statuses[$form]="${statuses[$form]:+${statuses[$form]} }$status"
     fi
-  done
+  done <"$work/requests"
 }
 
 probe_complete() {
@@ -665,7 +687,8 @@ probe_lines() {
   local form total=0 counts='' log_until
   local -a terms
   printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
-  terms=("textPayload:\"user_agent=$agent_prefix/$probe_id/\"" "timestamp>=\"$probe_at\"" "$log_until")
+  terms=("(textPayload:\"user_agent=$agent_prefix/$probe_id/\" OR jsonPayload.user_agent:\"$agent_prefix/$probe_id/\")"
+    "timestamp>=\"$probe_at\"" "$log_until")
   probe_log_wait probe_complete read_probe_log "${terms[@]}"
   for form in "${forms[@]}"; do
     printf '%s' "${values[$form]}" >"$work/elapsed-$form"

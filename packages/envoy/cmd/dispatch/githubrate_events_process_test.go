@@ -154,7 +154,7 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	}()
 	testwait.Receive(t, "the App's installation lookup on acme/held to reach GitHub", heldArrived)
 	process.Terminate(t)
-	process.awaitLog(t, "dispatch: shutting down")
+	process.awaitLog(t, logLine("dispatch: shutting down"))
 	testwait.Span(t, 2*time.Second, "a publisher that stops at the signal leaves the server no state this test can wait on before it publishes: a leaving message stored within this span, with a request still draining, is that early stop")
 	for _, item := range storedGitHubRates(t, js) {
 		if string(item.payload.ScopeKind)+"/"+item.payload.ScopeID == "app/4242" && item.payload.Leaving {

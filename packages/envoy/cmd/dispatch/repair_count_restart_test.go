@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
@@ -91,14 +92,14 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 		process *dispatchProcess
 	}{{"first", first}, {"second", second}}
 	for _, kind := range []struct {
-		message, attribute string
-	}{{replacementLine, "kind=replacement"}, {repairLine, "kind=repair"}} {
-		var lines []string
+		message, name string
+	}{{replacementLine, "replacement"}, {repairLine, "repair"}} {
+		var lines []logtest.Line
 		for _, run := range runs {
-			lines = append(lines, run.process.logLines(kind.message)...)
+			lines = append(lines, run.process.logLines(logLine(kind.message))...)
 		}
-		if len(lines) != 1 || !holdsAll(lines[0], kind.attribute, "artifact="+notes, "document="+key+"/notes-md") {
-			t.Errorf("the two runs logged %q, want one line naming %s, artifact=%s and document=%s/notes-md", lines, kind.attribute, notes, key)
+		if len(lines) != 1 || !logLine(kind.message, "kind", kind.name, "artifact", notes, "document", key+"/notes-md").holds(lines[0]) {
+			t.Errorf("the two runs logged %q, want one line naming kind=%s, artifact=%s and document=%s/notes-md", rawLines(lines), kind.name, notes, key)
 		}
 	}
 }

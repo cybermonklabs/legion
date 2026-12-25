@@ -1,0 +1,71 @@
+kind: Changed
+body: |-
+  One blank rule holds for every file setting: each `File` row, in its `_FILE` form and its bare
+  form, and each setting whose name ends in `_FILE`. Any of them set to nothing but whitespace now
+  refuses startup, `<NAME> is set but empty`, whether or not the mode in use reads it:
+  `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE`, `ENVOY_ACCOUNT_TOKEN_FILE`,
+  `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, `DISPATCH_AZURE_EMBED_KEY_FILE`,
+  `DISPATCH_AZURE_EMBED_KEY`, `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`, `DISPATCH_BROKER_CA_FILE`,
+  `DISPATCH_COMMAND_BAR_MODEL_KEY_FILE`, `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE`,
+  `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`, `DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE`,
+  `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` and `DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE`. Leave a
+  setting out of the environment to leave it unset;
+  `deploy/compose/dispatch.compose.yml` no longer hands Dispatch an empty `ENVOY_ACCOUNT_TOKEN_FILE`.
+  Dispatch reads `NATS_NKEY_SEED_FILE` once, at start, and hands the seed to each of its NATS
+  connections, so a seed file rewritten after start changes nothing for the running process.
+
+  Every integer setting (the ports, `DISPATCH_LISTEN_FD`, the App ids, the tokens-per-minute quotas,
+  the room and connection caps, `ENVOY_NATS_REPLICAS` and the others `envoy-dispatch settings`
+  lists as numbers) is decimal digits alone within its bounds, with whitespace at either end
+  trimmed and an empty value unset. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any
+  other character that is not a digit refuses startup, `NAME="<value>" (expected …)`. The same rule
+  reads the numbers inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, `DISPATCH_MERGE_BOT_GROUP_SIZES` and
+  `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` is an integer setting
+  of its own, from 1 to 2147483647, and any other value refuses startup in that one form, where the
+  refusal named both approval check settings. `DISPATCH_APP_ID` is read, by the same rule, only
+  where `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
+  `DISPATCH_APP_ID` is not read and refuses no start.
+
+  A fault of `envoy.json` is still refused naming its key as the file writes it, and several
+  unrecognized keys of one section are now listed in the file's order. Its invalid-JSON error names
+  a bad escape in a string (`"\x"`, `"\u12"`) at its backslash, where it named the escape's last
+  byte, and a non-ASCII byte outside a string (a UTF-8 byte order mark, or `é` as a value) at
+  its first byte: a file that starts with a byte order mark reads `line 1, column 1`, where it read
+  `column 3`.
+
+  The repository's readers of Dispatch's log lines read a line in each form it takes: slog's text,
+  which the server writes; slog's JSON, which the `github_rate_reading`, `github_rate_conflict`
+  and `github_native_cost_receipt` lines take, and so do the lines that the CI reconcile's
+  `cistore` writer and watch log; and the JSON that Cloud Logging reads as `jsonPayload`, with
+  `time`, `severity` and `message`, as a line of stderr or as a Cloud Logging entry. Go tools and
+  tests share the public `dispatchlog` reader, and TypeScript harnesses, shell drivers and Python
+  scripts each share one reader instead of matching encoded attributes separately. The
+  excerpt-write check finds block-index deferral lines, and `card-questions.sh ask` the card's
+  frozen seed, steps line and run record, in each form. The receipt reader `ReadNativeCost`, with
+  its manifest and membership types, moves from `githubrate` to a public package of its own,
+  `githubreceipts`, so the Go `legion`, which writes receipts through `githubrate`, links no log
+  reader.
+
+  The shared text readers reject repeated field names and a quoted value followed immediately by
+  other characters, rather than reading an overwritten field or a valid prefix. CI checks raw
+  text-form reads through the `textreaders` analyzer in nogo and a repository-wide script rule,
+  counting each admitted match separately, including module-root packages, a key after any of a
+  pattern's escapes or quantifiers, every access key on the request message's line (in Go, in the
+  same statement) whatever follows it but a shell expansion or a format verb, and nested constant
+  formatting; a query's `?status=` and a key that a shell statement assigns outside quotes, after
+  `;`, `&&`, `||` or a declaring keyword or at a line's start in a shell script, stay unread. Stale
+  census entries and writer paths are reported only in the separate stale mode. A package that no
+  Linux tag set builds gets no nogo pass, so a test over the module's declared Go sources applies
+  the same rule to it. The load-test cluster scrapes `/metrics` through Dispatch's HTTP Service on
+  port 8766 instead of an unused metrics Service on port 6062.
+
+  `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
+  `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
+  `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
+  JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
+  (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
+
+  To go back, revert the merge of this change.
+time: 2026-12-18T18:01:38Z
+custom:
+    Issue: pr10477

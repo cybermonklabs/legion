@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const (
-	registeredLine           = `msg="dispatch: registered this server process"`
-	embeddingQueueLaunchLine = `msg="dispatch: starting embedding queue"`
-	coveragePassLine         = `level=INFO msg="dispatch embedqueue: coverage pass`
+var (
+	registeredLine           = logLine("dispatch: registered this server process")
+	embeddingQueueLaunchLine = logLine("dispatch: starting embedding queue")
+	coveragePassLine         = logLineStarting("dispatch embedqueue: coverage pass").at("INFO")
 )
 
 var seededEmbeddedAt = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -74,19 +73,21 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 		process.awaitLog(t, coveragePassLine)
 		process.awaitLog(t, embeddingQueueLaunchLine)
 		pass, registered := process.logLines(coveragePassLine)[0], process.logLines(registeredLine)[0]
-		output := process.Output.String()
-		if strings.Index(output, embeddingQueueLaunchLine) < strings.Index(output, registeredLine) {
+		if process.logIndex(embeddingQueueLaunchLine) < process.logIndex(registeredLine) {
 			t.Errorf("%s launched its embedding queue before it registered, while no live row carried its identity:\n%s",
-				name, output)
+				name, process.Output.String())
 		}
-		if strings.Index(output, coveragePassLine) < strings.Index(output, registeredLine) {
+		if process.logIndex(coveragePassLine) < process.logIndex(registeredLine) {
 			t.Errorf("%s ran its coverage pass before it registered, while no live row carried its identity:\n%s\n%s",
-				name, pass, registered)
+				name, pass.Raw, registered.Raw)
 		}
-		passes[name] = logAttributes(pass)
+		fields := map[string]string{}
+		for _, key := range []string{"identity", "activeIdentity", "foreignVectorsDropped", "identityStepsSkipped"} {
+			fields[key], _ = pass.Field(key)
+		}
+		passes[name] = fields
 		t.Logf("%s's coverage pass: identity=%s activeIdentity=%s foreignVectorsDropped=%s identityStepsSkipped=%s",
-			name, passes[name]["identity"], passes[name]["activeIdentity"], passes[name]["foreignVectorsDropped"],
-			passes[name]["identityStepsSkipped"])
+			name, fields["identity"], fields["activeIdentity"], fields["foreignVectorsDropped"], fields["identityStepsSkipped"])
 	}
 
 	for _, name := range names {
@@ -112,20 +113,6 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 		t.Errorf("A's coverage pass found %s active and B's %s, and embedder_active records %s; want one identity",
 			passes["A"]["activeIdentity"], passes["B"]["activeIdentity"], recorded)
 	}
-}
-
-func logAttributes(line string) map[string]string {
-	attributes := map[string]string{}
-	for _, match := range logAttribute.FindAllStringSubmatch(line, -1) {
-		value := match[2]
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			value = unquoted
-		}
-		if _, ok := attributes[match[1]]; !ok {
-			attributes[match[1]] = value
-		}
-	}
-	return attributes
 }
 
 func seedWindowVectors(t *testing.T, database *store.Store, identity string, count int) []string {

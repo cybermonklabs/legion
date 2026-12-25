@@ -15,6 +15,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { chromiumLaunch } from "./chromium-network";
 import { connectedDot, documentEditor } from "./editor";
+import { dispatchListening, printedPort } from "./harness-listeners";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
 import { Supervisor } from "./local-instance-support";
@@ -59,25 +60,25 @@ interface ServedAddressesRig {
   readonly clientSecret: string;
 }
 
-function reported(
+function reported<T>(
   supervisor: Supervisor,
   name: string,
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
-  report: RegExp,
+  report: (line: string) => T | undefined,
   log?: string
-): Promise<RegExpExecArray> {
+): Promise<T> {
   const running = supervisor.startPiped(name, argv, dispatchPackage, env);
   const file = log === undefined ? undefined : createWriteStream(log);
   const tail: string[] = [];
-  const found = Promise.withResolvers<RegExpExecArray>();
-  let match: RegExpExecArray | null = null;
+  const found = Promise.withResolvers<T>();
+  let value: T | undefined;
   const see = (line: string) => {
     tail.push(line);
     if (tail.length > tailLines) tail.shift();
-    if (match !== null) return;
-    match = report.exec(line);
-    if (match !== null) found.resolve(match);
+    if (value !== undefined) return;
+    value = report(line);
+    if (value !== undefined) found.resolve(value);
   };
   const read = async (stream: Readable) => {
     const decoder = new TextDecoder();
@@ -94,7 +95,7 @@ function reported(
   void Promise.allSettled([read(running.child.stdout), read(running.child.stderr)]).then(
     async () => {
       file?.end();
-      if (match !== null) return;
+      if (value !== undefined) return;
       const code = await running.exited.catch((error: unknown) => String(error));
       found.reject(
         new Error(
@@ -139,15 +140,15 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
         }
         const serverPort = Number(readFileSync(portFile, "utf8").trim());
         const hosts = [canonical, served, former, other].map((origin) => new URL(origin).hostname);
-        const [, proxyPort] = await reported(
+        const proxyPort = await reported(
           supervisor,
           "the served-hosts proxy",
           ["bun", script("served-hosts-proxy.ts"), String(serverPort), ...hosts],
           process.env,
-          /^served-hosts proxy listening port=(\d+) /
+          printedPort(/^served-hosts proxy listening port=(\d+) /)
         );
         const clientSecret = randomBytes(32).toString("base64url");
-        const [, issuer] = await reported(
+        const issuer = await reported(
           supervisor,
           "the dev OIDC issuer",
           ["bash", script("run-signin-issuer.sh")],
@@ -160,9 +161,9 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
             DISPATCH_E2E_SIGNIN_CLIENT_SECRET: clientSecret,
             DISPATCH_E2E_SIGNIN_GROUP: oidcSignIn.group,
           },
-          /issuer listening url=(http:\/\/127\.0\.0\.1:\d+)$/
+          (line) => /issuer listening url=(http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1]
         );
-        await use({ clientSecret, issuer, keeper, proxyPort: Number(proxyPort), serverPort });
+        await use({ clientSecret, issuer, keeper, proxyPort, serverPort });
       } finally {
         await supervisor.stop();
         rmSync(dir, { force: true, recursive: true });
@@ -227,7 +228,7 @@ async function startServer(
         DISPATCH_SERVED_ORIGINS: served,
         ...(formerOrigins === undefined ? {} : { DISPATCH_FORMER_ORIGINS: formerOrigins }),
       },
-      /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+      dispatchListening,
       log
     );
     await expect

@@ -88,6 +88,9 @@ func firstPackageClause(pass *analysis.Pass) token.Pos {
 
 func moduleDir(pass *analysis.Pass) (dir string, ok bool) {
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), ModulePath)
+	if within == "_test" {
+		within = ""
+	}
 	if !ok || (within != "" && within[0] != '/') {
 		return "", false
 	}

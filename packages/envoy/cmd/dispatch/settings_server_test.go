@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,7 +56,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%s=%s with the socket on %s: err = %v, want a refusal naming both", name, value, address, err)
 			}
 		}
-		refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, "DISPATCH_PORT=0")
+		problems := settingProblems{logger: slog.New(slog.DiscardHandler)}
+		collectBootConfig(bootEnvironment(map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "http", "DISPATCH_LISTEN_HOST": "127.0.0.2"}), &problems)
+		named := map[string]string{}
+		for _, problem := range problems.found {
+			named[problem.Name] = problem.Class
+		}
+		if named["DISPATCH_PORT"] != "invalid" || named["DISPATCH_LISTEN_HOST"] != "conflict" {
+			t.Errorf("DISPATCH_PORT=http beside DISPATCH_LISTEN_HOST=127.0.0.2 with the socket on %s: named %v, want DISPATCH_PORT invalid and DISPATCH_LISTEN_HOST conflict", address, named)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, `DISPATCH_PORT="0" (expected a port number 1-65535)`)
 		notASocket, err := os.Open(os.DevNull)
 		if err != nil {
 			t.Fatal(err)

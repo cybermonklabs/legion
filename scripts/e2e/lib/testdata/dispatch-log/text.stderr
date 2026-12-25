@@ -1,0 +1,24 @@
+time=2026-12-18T23:58:39.609Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17732 since_start_ms=9967
+time=2026-12-18T23:58:39.610Z level=INFO msg="dispatch embedqueue: coverage counts fill started" timeout=2m40s
+time=2026-12-18T23:58:39.610Z level=INFO msg="dispatch: the keyword fill took its hold; this process fills the keyword table" holder=48871b3b-314a-483f-be64-2d52e10fb26d
+time=2026-12-18T23:58:39.612Z level=INFO msg="dispatch: Legion facts pass" started=2026-12-18T23:58:39.600Z took=12.690225ms failed=false events=0 max_event_age=0s events_cursor=0
+time=2026-12-18T23:58:39.612Z level=INFO msg="dispatch duty: leased pass ran" lease=legion-facts
+time=2026-12-18T23:58:39.614Z level=INFO msg="dispatch: every live server process serves one build; announced it" commit=cce63f5f161438d541dcc055745477313dd96551 seq=1 processes=1
+time=2026-12-18T23:58:39.616Z level=INFO msg="dispatch: published the server fleet's build" commit=cce63f5f161438d541dcc055745477313dd96551 seq=1 event_id=dispatch-server-started-cce63f5f161438d541dcc055745477313dd96551-1 duplicate=false
+time=2026-12-18T23:58:39.617Z level=INFO msg="dispatch: display tree fill" version=10 rows=44 texts=66 batches=1 finished=true seconds=0.446038843 rested_seconds=0.222974914
+time=2026-12-18T23:58:39.626Z level=INFO msg="dispatch duty: leased pass ran" lease=text-tree-fill due=2026-12-18T23:58:38.872692741Z period=2026-12-18T23:00:00Z
+time=2026-12-18T23:58:39.641Z level=INFO msg="dispatch embedqueue: coverage counts filled" elapsed_ms=30
+time=2026-12-18T23:58:39.651Z level=INFO msg="dispatch: the keyword fill is caught up" cursor=0 newest_event=0 events_behind=0 reach=2026-12-18T23:58:38.641Z lag=1.009s
+time=2026-12-18T23:58:39.657Z level=INFO msg="dispatch: the keyword spec vectors swept" batches=1 examined=0 narrowed=0 kept_whole=0 left=0 bytes_before=0 bytes_after=0 changed=0 stale=0 sweep_ms=6
+time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/results path=/api/v1/issues/ACME-1/results caller_kind=shared-token caller="" host=127.0.0.1:17732 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.14.1 status=404 elapsed_ms=2 bytes=47 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0
+time=2026-12-18T23:58:39.866Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/checks path=/api/v2/issues/ACME-1/checks caller_kind=shared-token caller="" host=127.0.0.1:17732 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.14.1 status=404 elapsed_ms=0 bytes=53 db_ms=0 db_calls=1 db_wait_ms=0 roster_wait_ms=0
+time=2026-12-18T23:58:39.869Z level=INFO msg="dispatch: shutting down"
+time=2026-12-18T23:58:39.870Z level=INFO msg="dispatch outbox: released the publisher hold" instance=05a68ec5-8e8c-4a95-9aab-e9a1256f52a1 reason=stopping stopped=2026-12-18T23:58:39.870048349Z stopped_by=2026-12-18T23:58:39.870048519Z
+time=2026-12-18T23:58:39.873Z level=INFO msg="dispatch: the keyword fill released its hold" holder=48871b3b-314a-483f-be64-2d52e10fb26d
+time=2026-12-18T23:58:39.873Z level=INFO msg="envoy nats recovery cancelled" name=dispatch-ci-record-watch
+time=2026-12-18T23:58:39.873Z level=INFO msg="envoy nats recovery cancelled" name=dispatch-legion-intake
+time=2026-12-18T23:58:39.873Z level=INFO msg="envoy nats disconnected" name=dispatch-ci-record-watch
+time=2026-12-18T23:58:39.873Z level=INFO msg="envoy nats connection closed" name=dispatch-ci-record-watch
+time=2026-12-18T23:58:39.873Z level=INFO msg="envoy nats disconnected" name=dispatch-legion-intake
+time=2026-12-18T23:58:39.873Z level=INFO msg="envoy nats connection closed" name=dispatch-legion-intake
+time=2026-12-18T23:58:39.882Z level=INFO msg="dispatch: deregistered this server process" instance=30a4319c-f2d6-4ce0-81af-ce11a4274224

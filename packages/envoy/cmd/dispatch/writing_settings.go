@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -422,11 +423,9 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			problems.add(prefix+field, "conflict", fmt.Errorf("%s%s set, but %sKIND is %s: %s", prefix, field, prefix, group.Kind, kind.why))
 		}
 	}
-	if value("TOKENS_PER_MINUTE") != "" {
-		var err error
-		group.TokensPerMinute, err = positiveSetting(env, prefix+"TOKENS_PER_MINUTE")
-		problems.invalid(prefix+"TOKENS_PER_MINUTE", err)
-	}
+	tokens, _, err := integerSetting(env, prefix+"TOKENS_PER_MINUTE")
+	problems.invalid(prefix+"TOKENS_PER_MINUTE", err)
+	group.TokensPerMinute = int(tokens)
 	rules := kind
 	if !known {
 		rules = modelKinds[modelKindAnthropic]
@@ -645,14 +644,14 @@ func deploymentQuotas(env settingValues) (map[string]int, error) {
 		}
 		deployment, tokens, found := strings.Cut(entry, "=")
 		deployment, tokens = strings.TrimSpace(deployment), strings.TrimSpace(tokens)
-		quota, err := strconv.Atoi(tokens)
-		if !found || deployment == "" || err != nil || strings.TrimLeft(tokens, "0123456789") != "" || quota < 1 {
+		quota, read := text.Digits(tokens)
+		if !found || deployment == "" || !read || quota < 1 {
 			return nil, fmt.Errorf("%s names %q (expected a comma list of name=tokens_per_minute, each a deployment's name and its quota, a positive integer)", deploymentQuotasSetting, entry)
 		}
 		if _, twice := quotas[deployment]; twice {
 			return nil, fmt.Errorf("%s names %s twice", deploymentQuotasSetting, deployment)
 		}
-		quotas[deployment] = quota
+		quotas[deployment] = int(quota)
 	}
 	return quotas, nil
 }

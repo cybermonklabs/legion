@@ -153,6 +153,8 @@ root="$(cd ../.. && pwd)"
 readonly root
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
 . "$root/scripts/e2e/lib/port-file.sh"
+entry_fields=$(<"$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
+readonly entry_fields
 
 list_items=0
 if ((large)); then
@@ -487,7 +489,15 @@ mention_xmins() {
 }
 
 deferral_line() {
-  grep -m 1 -E "it holds more blocks than a write indexes in its own request\".* artifact=$document_id version=$1 blocks=[0-9]+" "$server_log"
+  local line
+  line="$(jq -Rrn --arg doc "$document_id" --arg version "$1" "$entry_fields"'first(inputs | . as $raw
+    | line_fields
+    | select((.message | strings | endswith("it holds more blocks than a write indexes in its own request"))
+        and (.artifact | tostring) == $doc and (.version | tostring) == $version
+        and (.blocks | tostring | test("^[0-9]+$")))
+    | $raw)' "$server_log")" || return 1
+  [[ -n "$line" ]] || return 1
+  printf '%s\n' "$line"
 }
 
 drain_state() {

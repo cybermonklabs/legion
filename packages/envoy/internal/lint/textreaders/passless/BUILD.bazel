@@ -1,0 +1,30 @@
+load("//bazel:tree_files.bzl", "tree_files")
+load("//bazel/go:defs.bzl", "go_analysis_test")
+
+# keep
+tree_files(
+    name = "sources",
+    srcs = [
+        "//bazel:all_files",
+        "//packages/envoy:tree",
+    ],
+    name_suffixes = [".go"],
+    names = ["go.mod"],
+    paths = [
+        "bazel/tree_files.bzl",
+        "packages/envoy/go.mod",
+    ],
+)
+
+go_analysis_test(
+    name = "passless_test",
+    size = "small",
+    srcs = ["passless_test.go"],
+    data = [":sources"],  # keep
+    env_inherit = ["TEXT_READERS_STALE"],  # keep
+    tools = ["source_tree"],  # keep
+    deps = [
+        "//packages/envoy/internal/lint/textreaders",
+        "//packages/envoy/testcheckout",
+    ],
+)

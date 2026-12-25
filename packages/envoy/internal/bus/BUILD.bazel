@@ -177,6 +177,7 @@ go_test(
         "forced_order_pull_test.go",
         "forced_order_test.go",
         "fresh_subjects_test.go",
+        "handed_credential_test.go",
         "handle_move_wait_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",

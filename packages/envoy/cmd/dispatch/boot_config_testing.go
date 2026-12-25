@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -74,13 +73,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")); raw != "" {
+	if strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")) != "" {
 		if !boot.TestHooksEnabled {
 			problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_HNSW_FREEZE_THRESHOLD"))
-		} else if value, err := strconv.ParseInt(raw, 10, 64); err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
-			problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw))
 		} else {
-			boot.HNSWFreezeThreshold = value
+			threshold, _, err := integerSetting(env, "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")
+			problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", err)
+			boot.HNSWFreezeThreshold = threshold
 		}
 	}
 	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.DeliveryReconcilePassDeadline))
@@ -164,11 +163,11 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.TestCutoverHoldDirectory = dir
 		}
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE")); raw != "" {
 		if !boot.TestHooksEnabled {
-			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH"))
+			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE"))
 		} else if search, err := api.LoadGoingFrozenSearch(raw); err != nil {
-			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH=%q: %w", raw, err))
+			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=%q: %w", raw, err))
 		} else {
 			boot.GoingFrozenSearch = search
 		}
@@ -248,26 +247,22 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	if !testHooksEnabled {
 		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
-	value, err := positiveSetting(env, name)
+	value, _, err := integerSetting(env, name)
 	if err != nil {
 		return err
 	}
-	*target = value
+	*target = int(value)
 	return nil
 }
 
 func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 	const name = "DISPATCH_TEST_POOL_BUDGET"
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
+	if strings.TrimSpace(env.get(name)) == "" {
 		return 0, nil
 	}
 	if !testHooksEnabled {
 		return 0, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
-	budget, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
-		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
-	}
-	return budget, nil
+	budget, _, err := integerSetting(env, name)
+	return int(budget), err
 }

@@ -284,7 +284,7 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
 	}})
 	process.waitHealthy(t)
-	process.awaitLog(t, "msg="+strconv.Quote(telemetry.SnapshotLine))
+	process.awaitLog(t, logLine(telemetry.SnapshotLine))
 	if snapshot := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+booted+"'"); snapshot == "0" {
 		t.Fatalf("the boot stored no snapshot row of %s, so the public views read no repository at all", booted)
 	}

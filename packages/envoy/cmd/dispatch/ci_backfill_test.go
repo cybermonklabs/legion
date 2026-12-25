@@ -824,3 +824,32 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 		t.Errorf("the status answer holds %+v, want %+v", answer.Statuses, want)
 	}
 }
+
+// ci-backfill reads its NATS credential through Dispatch's settings table: an empty seed file gets
+// the table's refusal, which names no path, and a token file setting of white space alone is set
+// but empty, each before the backfill asks GitHub anything.
+// Mutants: the connection reads the environment's credential (the refusal names the file's path;
+// fails); a blank token file setting read as unset (the backfill connects and reads; fails).
+func TestTheBackfillReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
+	empty := writeFile(t, "empty.seed", "")
+	for name, row := range map[string]struct{ variable, value, want string }{
+		"an empty seed file":                        {"NATS_NKEY_SEED_FILE", empty, "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"},
+		"a token file setting of white space alone": {"NATS_SERVICE_TOKEN_FILE", "   ", "NATS_SERVICE_TOKEN_FILE is set but empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.github.installation("acme", 7, 15000)
+			rig.env[row.variable] = row.value
+			code, out := rig.run("--steady-hour", "acme=10")
+			if code == 0 || !strings.Contains(out, row.want) {
+				t.Fatalf("the backfill with %s exited %d, want non-zero and %q:\n%s", name, code, row.want, out)
+			}
+			if strings.Contains(out, empty) {
+				t.Errorf("ci-backfill wrote the seed file's path %q:\n%s", empty, out)
+			}
+			if requests := rig.github.seen(); len(requests) != 0 {
+				t.Errorf("the refused backfill asked GitHub %v", requests)
+			}
+		})
+	}
+}

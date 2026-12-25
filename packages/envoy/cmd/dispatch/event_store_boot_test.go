@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -23,17 +25,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var eventStoreCases = filepath.Join("..", "..", "internal", "dispatch", "telemetry", "testdata", "one-record")
 
-const eventStoreAppliedLine = `msg="dispatch: the ClickHouse event store is at its newest migration"`
+const eventStoreAppliedLine = "dispatch: the ClickHouse event store is at its newest migration"
 
 const eventStoreCIReadDeadline = 3 * time.Minute
 
 const eventStoreQuietAfter = 10 * time.Second
+
+func noEventStoreMigrationApplied() lineWant {
+	return logLine(eventStoreAppliedLine).where(`applied="[]" or "null"`, func(line logtest.Line) bool {
+		got, found := line.Field("applied")
+		return found && (got == "[]" || got == "null")
+	})
+}
+
+func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"logging.NewCloudHandler's JSON", logging.NewCloudHandler},
+	} {
+		for _, applied := range []struct {
+			name     string
+			versions []int
+			want     bool
+		}{
+			{"no version applied", nil, true},
+			{"no version applied, as an empty list", []int{}, true},
+			{"two versions applied", []int{1, 2}, false},
+		} {
+			var written strings.Builder
+			slog.New(form.handler(&written)).Info(eventStoreAppliedLine, "applied", applied.versions)
+			lines := logtest.ServerLines(written.String())
+			if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
+				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written.String(), got, applied.want)
+			}
+		}
+	}
+}
 
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	options := telemetrytest.EnvOptions()
@@ -55,16 +95,13 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	prepared := recordedVersions(t, store)
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	first := boot(settings)
-	first.awaitLog(t, eventStoreAppliedLine)
+	first.awaitLog(t, logLine(eventStoreAppliedLine))
 	versions := recordedVersions(t, store)
 	pending := slices.DeleteFunc(slices.Clone(versions), func(version string) bool { return slices.Contains(prepared, version) })
-	applied := "[" + strings.Join(pending, " ") + "]"
-	if strings.Contains(applied, " ") {
-		applied = strconv.Quote(applied)
-	}
-	applied = "applied=" + applied
-	if len(pending) == 0 || !first.logged(eventStoreAppliedLine, applied) {
-		t.Fatalf("step 1: the store records versions %v, %v of them before the boot, and the first boot logged no line %s %s:\n%s", versions, prepared, eventStoreAppliedLine, applied, first.Output)
+	applied, appliedJSON := "["+strings.Join(pending, " ")+"]", "["+strings.Join(pending, ",")+"]"
+	if len(pending) == 0 || !first.logged(logLine(eventStoreAppliedLine, "applied", applied)) &&
+		!first.logged(logLine(eventStoreAppliedLine, "applied", appliedJSON)) {
+		t.Fatalf("step 1: the store records versions %v, %v of them before the boot, and the first boot logged no line %s applied=%s:\n%s", versions, prepared, eventStoreAppliedLine, applied, first.Output)
 	}
 	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != strconv.Itoa(len(prepared)) {
 		t.Errorf("step 1: %s of the versions record an applied_at before the boot began at %s, want the %d the store held before it", early, began, len(prepared))
@@ -166,14 +203,14 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 	second := boot(settings)
-	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
+	second.awaitLog(t, noEventStoreMigrationApplied())
 	if again := store.Query(t, telemetrytest.Admin, "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL ORDER BY version"); again != recorded {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
 	}
-	t.Logf("step 4: the second boot logged %s applied=[], and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
-	snapshotLine := "msg=" + strconv.Quote(telemetry.SnapshotLine)
+	t.Logf("step 4: the second boot logged %s with no version applied, and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
+	snapshotLine := logLine(telemetry.SnapshotLine)
 	second.awaitLog(t, snapshotLine)
-	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.logLines(snapshotLine)[0],
+	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.logLines(snapshotLine)[0].Raw,
 		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
 	staleAfter, unstatedAfter := publicRows(t, store, stale), publicRows(t, store, unstated)
 	t.Logf("step 4: after the snapshot legion_reader reads %d events of %s and %d of %s in the public views", staleAfter, stale, unstatedAfter, unstated)
@@ -194,10 +231,11 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	refused := maps.Clone(settings)
 	refused["DISPATCH_CLICKHOUSE_URL"] = "http://" + testport.Refused(t)
 	third := boot(refused)
-	third.awaitLog(t, "level=ERROR", telemetry.FailedLine)
+	failedLine := logLine(telemetry.FailedLine).at("ERROR")
+	third.awaitLog(t, failedLine)
 	requireAPIAnswers(t, third, "step 5")
-	if failed := third.logLines("level=ERROR", telemetry.FailedLine); len(failed) != 1 {
-		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, strings.Join(failed, "\n"))
+	if failed := third.logLines(failedLine); len(failed) != 1 {
+		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, rawLines(failed))
 	}
 	t.Logf("step 5: the boot with DISPATCH_CLICKHOUSE_URL on a refusing port wrote one ERROR line %q, and GET /api/v1 answers 200", telemetry.FailedLine)
 

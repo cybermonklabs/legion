@@ -24,8 +24,7 @@ func credential(lookup func(string) (string, bool)) (nats.Option, error) {
 }
 
 func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {
-	set := func(name string) bool { _, ok := lookup(name); return ok }
-	return (set(nkeySeedFileVariable) || set(NkeySeedEnvVar)) && !set(ServiceTokenFileEnvVar) && !set(ServiceGoogleAudienceEnvVar)
+	return natscred.EnvironmentCredential(lookup).StaticUser()
 }
 
 func keepAlongside(keeper natscred.Keeper) nats.Option {

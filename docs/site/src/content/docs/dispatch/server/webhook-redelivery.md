@@ -28,7 +28,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   For `pull_request` and `workflow_run`, the sweep makes the retry due no later than two minutes before expiry, or immediately if it is already inside those last two minutes.
 
 - The sweep stops asking 72 hours after the first failed attempt it saw for the delivery, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
-  It logs `level=ERROR msg="webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
+  It logs `webhook delivery expired undelivered` at ERROR once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
 
 - A rate-limited answer stops the sweep and does not count against the delivery (`githubrate.ClassifyLimit`).
   The sweep waits at least as long as GitHub asks, using `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when no requests remain, then a default of one minute.
@@ -39,11 +39,11 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   Each sweep reads both again right before every request it sends, so one limit stops every sweeper at its next request;
   a request already sent when another sweeper records a limit is not recalled.
   A sweep that finishes clear of a passed backoff deletes it, unless another sweep struck it meanwhile.
-  It logs `level=WARN msg="webhook redelivery rate-limited by GitHub"`.
+  It logs `webhook redelivery rate-limited by GitHub` at WARN.
   Redelivery requests go a second apart, as GitHub asks of a large number of POSTs.
 
 - Once the sweep has seen an `OK` attempt for a delivery, it does not ask for that delivery again, even when a request for it was recorded as refused (an accepted request whose answer was lost).
-  When the sweep had made at least one request for it, it logs `level=INFO msg="webhook delivery recovered"` once, with `requests`, the number of requests the delivery took.
+  When the sweep had made at least one request for it, it logs `webhook delivery recovered` at INFO once, with `requests`, the number of requests the delivery took.
 
 - A process killed between claiming a delivery and recording GitHub's answer (a SIGKILL, an OOM kill, a lost node) leaves a claim that stands for one minute, three GitHub request timeouts.
   Until then a sweep that reads the delivery counts it `claimed_elsewhere` (`claimed-elsewhere` in the command's table, `--dry-run` included):
@@ -51,9 +51,9 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   After the claim ends the delivery is asked for again (`--dry-run` reports `would-redeliver`), even once its failed attempt is older than the sweep's look-back.
   If GitHub had already taken the dead process's request, its log shows the redelivery by then:
   an `OK` attempt closes the delivery with no second request, and a failed one is redelivered like any other.
-  A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
+  A claim whose answer could not be written logs `webhook redelivery outcome not recorded; the delivery is decided again once its claim expires` at ERROR with `claim_expires_at`.
 
-- Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
+- Every sweep logs an INFO `webhook redelivery sweep` line:
   `failed_attempts` counts the failed attempts it listed, `deliveries` counts the delivery decisions it made, and `index_entries` counts the entries it read from the due index.
   The per-outcome counts add up to `deliveries`.
   `closed` means the record already shows an `OK` attempt or expiry.
@@ -64,7 +64,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
 - A delivery whose GUID the sweep's bucket cannot key is left out of the sweep:
   a GUID outside the characters a NATS key may hold (letters, digits, `-`, `/`, `_`, `=` and `.`), one holding a space or an empty token, or one so long that its index entry's key passes the bucket's bound for a write (`bus.KeyValue.RefusesWrite`).
   No sweep could read or write such a delivery's record or index entry, so it would otherwise fail every sweep, or leave every sweep incomplete with its cursor held, for as long as GitHub lists it.
-  Each sweep that lists it logs `level=WARN msg="webhook redelivery left out a delivery whose GUID the bucket cannot key"` with `guid` and `error` (the bucket's refusal), decides the rest, and stays complete.
+  Each sweep that lists it logs `webhook redelivery left out a delivery whose GUID the bucket cannot key` at WARN with `guid` and `error` (the bucket's refusal), decides the rest, and stays complete.
 
 - A delivery's GUID, event and action are GitHub's text, so every line and error of the sweep shows them, and an index entry's `key`, to a bound (`githubapp.ShownBody`):
   whole up to 512 characters, and past that the first 512 and `… (<n> bytes)`, where `<n>` is the size of the text.

@@ -70,7 +70,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			}
 			refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODELS")
 			for _, bad := range []string{"grok-4.7", "grok-4.7=openai", "=azure"} {
-				refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": bad})), "DISPATCH_TEST_MODELS names "+`"`+bad+`"`)
+				refusedWith(t, withoutAzureSignIn(testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": bad})), "DISPATCH_TEST_MODELS names "+`"`+bad+`"`)
 			}
 			refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure,grok-4.7=azure"}), "DISPATCH_TEST_MODELS names grok-4.7 twice")
 		},
@@ -90,7 +90,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_AZURE_SCOPE": " https://ai.azure.com/.default "})).Writing.TestModels["grok-4.7"].Scope; got != "https://ai.azure.com/.default" {
 				t.Errorf("Scope = %q", got)
 			}
-			refusedWith(t, testModelsEnv(noAzureSignIn), "needs the keyless Azure sign-in")
+			refusedWith(t, withoutAzureSignIn(testModelsEnv(nil)), "needs the keyless Azure sign-in")
 		},
 		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": func(t *testing.T) {
 			if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": " 90000 "})).Writing.TestModels["grok-4.7"].TokensPerMinute; got != 90000 {
@@ -109,7 +109,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": " /keys/gateway "})).Writing.TestModels["claude-haiku-5-5"].KeyFile; got != "/keys/gateway" {
 				t.Errorf("KeyFile = %q", got)
 			}
-			refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": ""}), "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE missing")
+			refusedWith(t, mapWithout(testModelsEnv(nil), "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE"), "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE missing")
 		},
 		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": func(t *testing.T) {
 			if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": " 90000 "})).Writing.TestModels["claude-haiku-5-5"].TokensPerMinute; got != 90000 {
@@ -166,7 +166,7 @@ func modelGroupCases(prefix string, groupOf func(writingSettings) modelGroup) ma
 			refusedWith(t, azureGroup(prefix, map[string]string{prefix + "KIND": "openai"}), prefix+`KIND="openai" (expected azure or anthropic)`)
 			refusedWith(t, anthropicGroup(prefix, azureFederated), "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure")
 			refusedWith(t, azureGroup(prefix, map[string]string{"DISPATCH_AZURE_CLIENT_ID": ""}), "DISPATCH_AZURE_CLIENT_ID missing")
-			refusedWith(t, azureGroup(prefix, noAzureSignIn), prefix+"KIND=azure needs the keyless Azure sign-in")
+			refusedWith(t, withoutAzureSignIn(azureGroup(prefix, nil)), prefix+"KIND=azure needs the keyless Azure sign-in")
 		},
 		prefix + "ENDPOINT": func(t *testing.T) {
 			if got := group(t, azureGroup(prefix, map[string]string{prefix + "ENDPOINT": " https://other.example/openai/v1 "})).Endpoint; got != "https://other.example/openai/v1" {
