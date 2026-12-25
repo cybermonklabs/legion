@@ -41,7 +41,7 @@
 ["TestAClaimsTurnTimesRoundTrip"]	300
 ["TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt"]	300
 ["TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending"]	300
-["TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing"]	300
+["TestACloseOfAGenerationTheRootNeverLeftAtReservesNothing"]	300
 ["TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen"]	300
 ["TestACommitCutAfterItLandedIsReadFromTheStore"]	300
 ["TestACommitWhoseReplyComesAfterTheCancelRunsItsHooks"]	300
@@ -373,7 +373,7 @@
 ["TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId"]	300
 ["TestRoleConversationsAreNewestFirstWithRegisteredBeforeScanned"]	300
 ["TestSchemaVersionIsZeroBeforeAnyMigration"]	300
-["TestShownClaimsKeepsOnlyOpenAndLingeringTrees"]	300
+["TestShownClaimsKeepsOnlyOpenTreesAndLeftTreesNotCleanedUp"]	300
 ["TestShownReadersDoNotRereadLiveClaimsAsRetired"]	300
 ["TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish"]	300
 ["TestSignOffWakeUpgradeAndWayBack"]	300

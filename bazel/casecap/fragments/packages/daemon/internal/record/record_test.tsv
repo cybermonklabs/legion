@@ -486,10 +486,10 @@
 ["TestStepWorkerOfRunningMatchesTheClaimOfItsPlace"]	300
 ["TestStepWorkerOfRunningRefusesAnIssueThatNamesNoClaim"]	300
 ["TestStepsWithNoKeyAreNamedForTheirRoles"]	300
+["TestStoreRoundTripsAHoldAndRefusesHeldFromHeld"]	300
 ["TestStoreRoundTripsAParentsChildrenWait"]	300
 ["TestStoreRoundTripsATreeTakenBack"]	300
 ["TestStoreRoundTripsEveryRecord"]	300
-["TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld"]	300
 ["TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree"]	300
 ["TestStoreRoundTripsTheAncestorAnIssueIsAViewOn"]	300
 ["TestStoreRoundTripsTheTreeARootLeft"]	300

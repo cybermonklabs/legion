@@ -149,6 +149,7 @@
 ["TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead"]	120
 ["TestADeclineInAReplacedPodEndsWithThePod"]	120
 ["TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead"]	120
+["TestADeclinedCloseNamesItsCommitsAndTheMergedHeadsItsReadWasSent"]	120
 ["TestADeliveredMergeDoesNotLeaveTheMergersCompletionOwed"]	120
 ["TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole"]	120
 ["TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart"]	120
@@ -307,7 +308,6 @@
 ["TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt"]	120
 ["TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce"]	120
 ["TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce"]	120
-["TestALingeringTreesSummaryIsLeftWithNothingToSay"]	120
 ["TestALinkElsewhereNamesNoMerge"]	120
 ["TestALinkEndsTheWaitOfAClearedMergedChild"]	120
 ["TestALinkReadCloseFollowedByItsWebhookQueuesOneBranchRead"]	120
@@ -419,6 +419,7 @@
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
 ["TestAPodBelowTheMergedHeadsEntryIsReplacedWhereItsRecordNamesAMergedHead"]	120
 ["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
+["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
 ["TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound"]	120
 ["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
 ["TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem"]	120
@@ -540,10 +541,10 @@
 ["TestARetriedAgentCarriesItsNews"]	120
 ["TestARetriedReviewerOfANextChangeFailsAsOnMain"]	120
 ["TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry"]	120
-["TestARetroAfterTheLingerReopensAndClosesTheTree"]	120
+["TestARetroAfterTheTreesCloseReopensAndClosesTheTree"]	120
 ["TestARetroStartReachesTheImplementerWhileTheIssueVerifies"]	120
 ["TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession"]	120
-["TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld"]	120
+["TestARetroWakeOfTheRootArchitectOfATreeThatLeftIsSentNotHeld"]	120
 ["TestARetryListingEditDoesNotReplayAPersonsAppliedMove"]	120
 ["TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart"]	120
 ["TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore"]	120
@@ -619,7 +620,7 @@
 ["TestASlowLogReadDoesNotStarveTheReconcile"]	120
 ["TestASpecDecisionNobodyInItsTreeHearsGoesToTheController"]	120
 ["TestASpecDecisionThatNamesNoPersonIsNotRelayed"]	120
-["TestAStaleHandOverRowLeavesANewerLingersFence"]	120
+["TestAStaleHandOverRowLeavesANewerGenerationsFence"]	120
 ["TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain"]	120
 ["TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing"]	120
 ["TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone"]	120
@@ -769,6 +770,7 @@
 ["TestAnIssueThatRanBeforePlanRolesGoesOn"]	120
 ["TestAnIssueTheListingLeftOutIsOwedAgain"]	120
 ["TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds"]	120
+["TestAnIssuesCloseCutsTheWorkersTurn"]	120
 ["TestAnOldPodWithDrainingDriftOpensNoRoundAfterARestart"]	120
 ["TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox"]	120
 ["TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder"]	120
@@ -948,13 +950,13 @@
 ["TestOutboxGateSeedRaisesTheGateToTheVersionDispatchHolds"]	120
 ["TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff"]	120
 ["TestOutboxLeaseLetsOnlyOneRunnerExecuteDueRow"]	120
-["TestOutboxLingerAppliesExpirationAndReturnsHandlerFailure"]	120
 ["TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch"]	120
 ["TestOutboxNoticeReturnsPublisherFailure"]	120
 ["TestOutboxRoleMessagesToOneRoleArriveOldestFirst"]	120
 ["TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDispatch"]	120
 ["TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure"]	120
 ["TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus"]	120
+["TestOutboxTreeCloseDueAppliesItsFactAndReturnsHandlerFailure"]	120
 ["TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure"]	120
 ["TestOwedStartFailureIsVisibleDuringItsRealRetry"]	120
 ["TestOwedStartRetryDoesNotAttributeWaitOrLaterFailure"]	120
@@ -1047,6 +1049,7 @@
 ["TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance"]	120
 ["TestProjectReleaseCancelsItsWaitForASweepInFlight"]	120
 ["TestProjectReleaseConfirmsSettlementOfAnEvictedClaim"]	120
+["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120
 ["TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired"]	120
 ["TestProjectReleaseDryRunNamesEachKeyedAgentAsked"]	120
 ["TestProjectReleaseHandsNoTaskWhenATurnEnds"]	120
@@ -1316,7 +1319,7 @@
 ["TestTheNextPodAfterARenameWorksTheNewName"]	120
 ["TestTheNoticeOfOneActTellsAnOlderReadThatFoundWorkOverANewerOneThatFailed"]	120
 ["TestTheObservedViewIsTheFullStatesObservedPart"]	120
-["TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed"]	120
+["TestTheOldTreesStopsReachACarriedRoleItsLeaveMissed"]	120
 ["TestTheOpenChecksRepairRunsOnlyAtABootAfterAReleaseChange"]	120
 ["TestTheOperatorsDaemonLaunchesNoController"]	120
 ["TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePhaseTask"]	120
@@ -1412,6 +1415,7 @@
 ["TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite"]	120
 ["TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses"]	120
 ["TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother"]	120
+["TestTheSummaryOfATreeThatLeftTheWorkflowHasNothingToSay"]	120
 ["TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren"]	120
 ["TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent"]	120
 ["TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis"]	120
@@ -1453,7 +1457,3 @@
 ["TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick"]	120
 ["TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft"]	120
 ["TestWorkspaceReaderLifecycleInventory"]	120
-["TestADeclinedCloseNamesItsCommitsAndTheMergedHeadsItsReadWasSent"]	120
-["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
-["TestAnIssuesCloseCutsTheWorkersTurn"]	120
-["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120

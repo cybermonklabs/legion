@@ -95,8 +95,7 @@
 ["TestHashExperimentValidatesOptionalEnd"]	300
 ["TestIndependentHashExperimentsCanOverlap"]	300
 ["TestKubernetesAudienceDefaultsToCipher"]	300
-["TestLingerHoursRefuses"]	300
-["TestLingerHoursTakesAPositiveDecimal"]	300
+["TestLingerHoursIsAWarnedKeyThatSetsNothing"]	300
 ["TestLoadAcceptsAWakeRateOfZero"]	300
 ["TestLoadAcceptsPrivateKeyCommandWithUnpaddedBase64Output"]	300
 ["TestLoadAllowsStage2ConfigWithoutWorkflowKeys"]	300

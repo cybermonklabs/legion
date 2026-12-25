@@ -476,7 +476,7 @@
 ["TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks"]	300
 ["TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding"]	300
 ["TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPhase"]	300
-["TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused"]	300
+["TestHandoffCompleteAppliesAfterReadmissionTheCompletionATreeThatLeftTheWorkflowRefused"]	300
 ["TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead"]	300
 ["TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied"]	300
 ["TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked"]	300
