@@ -26,6 +26,53 @@ const resultTotalsFailCommit = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed"}
 
+func TestADispatchTitleUpdateReadsNoAgentTotals(t *testing.T) {
+	t.Parallel()
+	held := &issueRowsHold{}
+	r := newResultTotalsRig(t, held)
+	since := r.newestSeq()
+	planner := r.worker(claim.RolePlanner)
+	planner.takeQuietly()
+	clock := r.holdTheIssue(held, since)
+	before := r.issueRow(r.key)
+
+	const title = "A new title for the same work"
+	var patched createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, &patched)
+	event, found, err := r.eventOf(r.key, func(event doneByChecksEvent) bool {
+		return event.Type == "issue.updated" && event.Seq == patched.LastSeq
+	})
+	if err != nil || !found {
+		t.Fatalf("find the title-only issue.updated for %s at sequence %d: found %t, error %v", r.key, patched.LastSeq, found, err)
+	}
+
+	eventID := event.factID()
+	ctx := testwait.Context(t)
+	var committed bool
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		applied, err := intake.Applied(ctx, r.st.Pool(), "dispatch", []string{eventID})
+		if err != nil {
+			t.Fatalf("read the processed mark for %s: %v", eventID, err)
+		}
+		committed = applied[eventID]
+		_, armed := clock.armed(streamDrainBound)
+		return committed || armed != 0
+	}) {
+		t.Fatalf("the title-only issue.updated %s neither committed nor armed a model totals read bound", eventID)
+	}
+	if !r.built.connected(planner.token) {
+		t.Fatalf("the planner %s lost its worker-stream connection while applying %s", planner.token, eventID)
+	}
+	if live, armed := clock.armed(streamDrainBound); armed != 0 {
+		t.Fatalf("title-only issue.updated %s attempted a model totals read with planner %s still connected (read bound armed: %t, fact committed: %t)", eventID, planner.token, live > 0, committed)
+	}
+	if got := r.issueRow(r.key); got.Title != title || got.LastDispatchSeq != event.Seq ||
+		got.Phase != before.Phase || got.Generation != before.Generation || got.Status != before.Status || got.DispatchStatus != before.DispatchStatus {
+		t.Fatalf("after %s, %s is titled %q at sequence %d, phase %s, generation %d, status %s, Dispatch status %s; want %q at sequence %d with phase %s, generation %d, status %s, Dispatch status %s",
+			eventID, r.key, got.Title, got.LastDispatchSeq, got.Phase, got.Generation, got.Status, got.DispatchStatus, title, event.Seq, before.Phase, before.Generation, before.Status, before.DispatchStatus)
+	}
+}
+
 func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
 	t.Parallel()
 	t.Run("an issue in verifying whose production check closed not run", func(t *testing.T) {
