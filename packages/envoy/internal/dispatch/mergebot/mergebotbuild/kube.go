@@ -129,7 +129,9 @@ func (j kubeJob) job() mergebot.BuildJob {
 	return out
 }
 
-func (k *Kube) jobsPath() string { return "/apis/batch/v1/namespaces/" + url.PathEscape(k.namespace) + "/jobs" }
+func (k *Kube) jobsPath() string {
+	return "/apis/batch/v1/namespaces/" + url.PathEscape(k.namespace) + "/jobs"
+}
 
 // CreateJob creates job. A call that sent the Job and got no answer, or an answer that cannot be
 // read, is ErrBuildNoAnswer: the Job may exist.
