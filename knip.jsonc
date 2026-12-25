@@ -105,7 +105,6 @@
         "tools/shard-weights.ts",
         "tools/lane-cost.ts",
         "tools/selection-replay.ts",
-        "witness/report.ts",
         "tools/measure-summary.ts",
         "tools/planted-fault.ts",
         "tools/row-diff.ts",

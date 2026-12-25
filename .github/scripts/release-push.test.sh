@@ -612,6 +612,10 @@ git -C "$pp/a" add -A
 git -C "$pp/a" commit -q -m "the release"
 release=$(git -C "$pp/a" rev-parse HEAD)
 git -C "$pp/a" tag legion-envoy-v9.9.9
+git -C "$pp/a" tag unrelated-release
+git -C "$pp/a" remote add origin "$pp/origin.git"
+git -C "$pp/a" push -q origin refs/tags/legion-envoy-v9.9.9 refs/tags/unrelated-release
+git -C "$pp/a" tag -d legion-envoy-v9.9.9 unrelated-release >/dev/null
 record_hook "$pp/origin.git"
 push_pin() {
   local tag=$1
@@ -636,10 +640,14 @@ check "the origin's hook: a push with no key file is refused" \
   "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
 hook_push key
 check "the origin's hook: the same push with the key file is taken" "$(is "$rc|$probe" "0|$release")"
+check "the release tag exists only at origin before the pin push" \
+  "$(! git -C "$pp/a" show-ref --verify --quiet refs/tags/legion-envoy-v9.9.9 && echo true || echo false)"
 push_pin legion-envoy-v9.9.9
 pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) || pinned=
 [ "$rc" = 0 ] || printf '%s\n' "$out" | sed 's/^/    push-pin: /'
 check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
+check "pushes: fetches only the newly published tag" \
+  "$(is "$(git -C "$pp/a" tag --list)" legion-envoy-v9.9.9)"
 check "pushes: the branch's commit is on the release commit" \
   "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
 check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
@@ -675,13 +683,18 @@ pin_commit legion-envoy-v9.9.9 extra
 check "pin-commit: a second argument: exits non-zero with its usage" \
   "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag>$' || echo false)"
 push_pin legion-envoy-v0.0.0
-check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing and writing no key" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
+check "an unpublished tag is refused before pushing or writing a key" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: fetching release tag legion-envoy-v0.0.0 from origin failed')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
+push_pin 'legion-envoy-v9.9.9:refs/heads/unexpected'
+check "a refspec is not a release tag and does not write a key or ref" \
+  "$([ "$rc" != 0 ] && [ "$(contains "$out" '^::error::release-push.sh push-pin: invalid release tag')|$seen|$left" = 'true||0' ] && ! git -C "$pp/a" show-ref --verify --quiet refs/heads/unexpected && echo true || echo false)"
 git -C "$pp/a" commit -q --allow-empty -m "after the release"
 git -C "$pp/a" tag legion-envoy-v9.9.10
+PUSH_SEEN="$pp/seed-seen" TMPDIR="$pp/tmp" git -C "$pp/a" push -q origin refs/tags/legion-envoy-v9.9.10
+git -C "$pp/a" tag -d legion-envoy-v9.9.10 >/dev/null
 push_pin legion-envoy-v9.9.10
-check "a tag on another commit than the run's: exits non-zero with an ::error::, pushing nothing" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: the tag legion-envoy-v9.9.10 names ")|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+check "a fetched tag on another commit than the run's is refused before pushing or writing a key" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: the tag legion-envoy-v9.9.10 names ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
 printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" commit -q -am "two pins"
 twice=$(git -C "$pp/a" rev-parse HEAD)

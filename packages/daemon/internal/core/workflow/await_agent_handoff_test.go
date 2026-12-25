@@ -158,8 +158,7 @@ func reviewerWaiter(since core.Time, episode core.EffectID) AgentWaiter {
 
 func awaitsReviewer(id core.EffectID, since core.Time) []Effect {
 	return []Effect{{ID: id, Kind: EffectAwaitAgent, Owe: reviewerStart(), AgentWait: AgentWaitIdentity{Generation: 3, Since: since, ClaimAgent: cReviewer}},
-		{ID: id + 1, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: int64(id), Owner: owner,
-			WorkLimit: core.StartBound}}}
+		{ID: id + 1, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: int64(id), Owner: owner}}}
 }
 
 func awaitAgentSequences() []sequence {
