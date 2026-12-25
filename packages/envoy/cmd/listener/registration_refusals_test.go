@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
-	"go/constant"
-	"go/token"
-	"go/types"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,13 +54,13 @@ func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
 	return listed
 }
 
-// The list docs/architecture.md's "Registration refusals" holds between its markers is the
-// causes the code can return: each constant of type registrationRefusal the listener's sources
-// declare or write, read from those sources, each marked fault-only exactly where the code marks
-// it (faultOnlyRefusals). registrationRefusalCauses, the counter's cause labels, holds each of
-// them. A cause on one side alone, or one whose marks differ, fails, naming it. Control: a
-// constant of the type that neither the docs list nor registrationRefusalCauses names fails on
-// both.
+// The list docs/architecture.md's "Registration refusals" holds between its markers is
+// registrationRefusalCauses, the cause labels of envoy_registrations_refused_total, which the
+// code rule registrationrefusals (internal/lint) holds to every refusal cause the listener's code
+// declares or writes; each is marked fault-only exactly where the code marks it
+// (faultOnlyRefusals). A cause on one side alone, or one whose marks differ, fails, naming it.
+// Control: the docs list with a cause of registrationRefusalCauses left out fails, naming that
+// cause.
 func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(architectureDoc)
@@ -69,53 +68,38 @@ func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 		t.Fatalf("read %s: %v", architectureDoc, err)
 	}
 	listed := docsRefusalCauses(t, string(raw))
-	causes := refusalCausesOfTheCode(t, checkListenerCode(t, readListenerTexts(t, ".")))
-	for cause, at := range causes {
+	for _, differs := range refusalCausesDiffer(listed, registrationRefusalCauses) {
+		t.Error(differs)
+	}
+	t.Run("control", func(t *testing.T) {
+		t.Parallel()
+		left := registrationRefusalCauses[len(registrationRefusalCauses)-1]
+		without := maps.Clone(listed)
+		delete(without, left)
+		differs := refusalCausesDiffer(without, registrationRefusalCauses)
+		if !slices.ContainsFunc(differs, func(line string) bool { return strings.Contains(line, "cause "+string(left)+",") }) {
+			t.Errorf("the docs list with %s left out failed nothing that names it: %q", left, differs)
+		}
+	})
+}
+
+func refusalCausesDiffer(listed map[registrationRefusal]bool, causes []registrationRefusal) []string {
+	var differs []string
+	for _, cause := range causes {
 		faultOnly, documented := listed[cause]
 		switch {
 		case !documented:
-			t.Errorf("cause %s, a refusal of the code (%s), is not in the docs list of %s", cause, at, architectureDoc)
+			differs = append(differs, fmt.Sprintf("cause %s, a label of %s, is not in the docs list of %s", cause, registrationsRefusedMetric, architectureDoc))
 		case faultOnly != cause.faultOnly():
-			t.Errorf("cause %s is marked fault-only %t in the docs list and %t in the code", cause, faultOnly, cause.faultOnly())
-		}
-		if !slices.Contains(registrationRefusalCauses, cause) {
-			t.Errorf("cause %s, a refusal of the code (%s), is not in registrationRefusalCauses, so %s has no label for it", cause, at, registrationsRefusedMetric)
+			differs = append(differs, fmt.Sprintf("cause %s is marked fault-only %t in the docs list and %t in the code", cause, faultOnly, cause.faultOnly()))
 		}
 	}
 	for cause := range listed {
-		if _, made := causes[cause]; !made {
-			t.Errorf("cause %s is in the docs list of %s and is no refusal of the code", cause, architectureDoc)
+		if !slices.Contains(causes, cause) {
+			differs = append(differs, fmt.Sprintf("cause %s is in the docs list of %s and is no label of %s in registrationRefusalCauses", cause, architectureDoc, registrationsRefusedMetric))
 		}
 	}
-}
-
-func refusalCausesOfTheCode(t *testing.T, code *listenerCode) map[registrationRefusal]string {
-	t.Helper()
-	refusal := code.typeName(t, "registrationRefusal").Type()
-	causes := map[registrationRefusal]string{}
-	add := func(value constant.Value, at token.Pos, what string) {
-		if value == nil || value.Kind() != constant.String {
-			t.Errorf("UNKNOWN: the value of %s at %s, a refusal cause, cannot be read from the listener's sources", what, code.position(at))
-			return
-		}
-		if cause := registrationRefusal(constant.StringVal(value)); causes[cause] == "" {
-			causes[cause] = code.position(at)
-		}
-	}
-	for id, obj := range code.info.Defs {
-		if declared, ok := obj.(*types.Const); ok && types.Identical(declared.Type(), refusal) {
-			add(declared.Val(), id.Pos(), id.Name)
-		}
-	}
-	for expr, typed := range code.info.Types {
-		if typed.Value != nil && types.Identical(typed.Type, refusal) {
-			add(typed.Value, expr.Pos(), types.ExprString(expr))
-		}
-	}
-	if len(causes) == 0 {
-		t.Fatal("UNKNOWN: the listener's sources hold no constant of type registrationRefusal, so the check compares nothing")
-	}
-	return causes
+	return differs
 }
 
 // A refusal of another route, by the startup gate or the auth middleware that serve every /v1

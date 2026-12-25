@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
+	"github.com/sjawhar/envoy/internal/lint/registrationrefusals"
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
 	"github.com/sjawhar/envoy/internal/lint/revisionfence"
@@ -100,6 +101,7 @@ var Analyzers = []*analysis.Analyzer{
 	projectionwrites.Analyzer,
 	querykeys.Analyzer,
 	regexguard.Analyzer,
+	registrationrefusals.Analyzer,
 	revieworder.Analyzer,
 	reviewwrite.Analyzer,
 	revisionfence.Analyzer,
