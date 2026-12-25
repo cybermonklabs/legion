@@ -129,7 +129,7 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
     ],
-    "telemetry_containers_linear_views_parity_test": [
+    "telemetry_containers_linear_views_test": [
         "TestTheLinearViewsGiveTheQuadraticViewsRows",
     ],
     "telemetry_containers_linear_views_claims_test": [
@@ -314,7 +314,6 @@ _PART_BUDGETS = {
     "telemetry_containers_issue_lives_starting_state_test": ("small", 60),
     "telemetry_containers_issue_prs_test": ("medium", 120),
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
-    "telemetry_containers_linear_views_parity_test": ("small", 60),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_project_deploys_test": ("medium", 120),
     "telemetry_containers_timeline_volume_test": ("large", 840),
@@ -375,7 +374,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_issue_lives_starting_state_migration_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
-    "telemetry_containers_linear_views_parity_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),

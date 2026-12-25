@@ -998,6 +998,7 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_handoff_waits_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_issue_prs_test	medium	moderate	120
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_linear_views_claims_test	medium	moderate	120
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_linear_views_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	large	long	480
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	large	long	840
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test	medium	moderate	300
