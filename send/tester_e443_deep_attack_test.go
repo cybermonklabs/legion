@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -372,6 +374,93 @@ func TestTesterObserveAForgedHeadAtAPrincipalClear(t *testing.T) {
 				tc.name, got.Code, strings.TrimSpace(got.Body.String()), took.Round(time.Millisecond), deletes.Load()-before, victimErr, record.Principal, record.PrincipalRecorded, record.Topics, found, readErr)
 			if tc.victim && victimErr != nil {
 				t.Errorf("the registration over the forged head deleted %s, a chunk of another record (%v)", victimKey, victimErr)
+			}
+		})
+	}
+}
+
+// Deep review (E) with a live victim: session V's record is stored chunked under the generation the
+// forged head names (one chunk holding V's record, its head naming that chunk with the right hash),
+// and the listener's copy holds it; then session S's head is forged to name the same generation
+// with principal mallory and S registers again, clearing the principal. V's chunk must survive and
+// V's record must still read whole. Control: S's head forged with a generation no record names.
+func TestTesterAttackAForgedHeadNamingALiveRecordsGenerationLeavesItsChunks(t *testing.T) {
+	t.Parallel()
+	const kept = "notifications.team.tester-live-kept"
+	const generation = "LIVEVICTIMLIVEVICTIMLIVEVI"
+	for _, tc := range []struct {
+		name, forged string
+	}{
+		{"forged_head_names_the_live_records_generation", generation},
+		{"control_forged_head_names_another_generation", "UNNAMEDGENERATIONUNNAMEDGE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var deletes atomic.Int64
+			known := &bucketWriteProbe{}
+			known.after = func(w observedBucketWrite) {
+				if w.kind == "Delete" && kvchunk.IsChunkKey(w.key) {
+					deletes.Add(1)
+				}
+			}
+			r := newTesterFenceRigWith(t, nil, known)
+			v, s := newCauseSession(t, "live_victim"), newCauseSession(t, "live_forger")
+			for _, who := range []*causeSession{v, s} {
+				if got := testwait.Receive(t, "a registration's answer", r.register(t, who, kept)); got.Code != http.StatusOK {
+					t.Fatalf("setup: the registration of %s answered %d %s", who.id, got.Code, got.Body.String())
+				}
+			}
+			kv := testerKnownBucket(t, r.c.url)
+			whole, err := kv.Get(v.id)
+			if err != nil {
+				t.Fatalf("setup: read V's record: %v", err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(whole.Value(), &fields); err != nil {
+				t.Fatalf("setup: decode V's record: %v", err)
+			}
+			fields["title"] = "tester live victim, chunked"
+			record, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(record)
+			chunkKey := kvchunk.Prefix + generation + ".0"
+			if _, err := kv.Put(chunkKey, record); err != nil {
+				t.Fatalf("setup: store V's chunk: %v", err)
+			}
+			if _, err := kv.Put(v.id, []byte(fmt.Sprintf(`{"chunked":{"generation":%q,"chunks":1,"bytes":%d,"sha256":%q}}`, generation, len(record), hex.EncodeToString(sum[:])))); err != nil {
+				t.Fatalf("setup: store V's chunked head: %v", err)
+			}
+			testwait.Eventually(t, "the listener's copy to hold V's chunked record", func() bool {
+				held, ok := r.c.a.known.Get(v.id)
+				return ok && held.Title == "tester live victim, chunked"
+			})
+			sWhole, err := kv.Get(s.id)
+			if err != nil {
+				t.Fatalf("setup: read S's record: %v", err)
+			}
+			var sFields map[string]any
+			if err := json.Unmarshal(sWhole.Value(), &sFields); err != nil {
+				t.Fatalf("setup: decode S's record: %v", err)
+			}
+			sFields["principal"], sFields["principal_recorded"] = "person:mallory@example.com", true
+			rest, err := json.Marshal(sFields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head := fmt.Sprintf(`{"chunked":{"generation":%q,"chunks":1,"bytes":%d,"sha256":%q},%s`, tc.forged, len(rest), strings.Repeat("0", 64), rest[1:])
+			if _, err := kv.Put(s.id, []byte(head)); err != nil {
+				t.Fatalf("setup: store S's forged head: %v", err)
+			}
+			before := deletes.Load()
+			got := testwait.Receive(t, "S's second registration's answer", r.register(t, s, kept))
+			_, chunkErr := kv.Get(chunkKey)
+			victim, found, readErr := r.c.a.known.Read(testwait.Context(t), v.id)
+			t.Logf("OBSERVE %s: S's registration answered %d %s; it sent %d chunk deletes; V's chunk reads %v; V's record reads found %t title %q (%v)",
+				tc.name, got.Code, strings.TrimSpace(firstLine(got.Body.String())), deletes.Load()-before, chunkErr, found, victim.Title, readErr)
+			if chunkErr != nil || readErr != nil || !found || victim.Title != "tester live victim, chunked" {
+				t.Errorf("after S's registration over a head naming %s, V's chunk reads %v and V's record found %t title %q (%v); want both whole", tc.forged, chunkErr, found, victim.Title, readErr)
 			}
 		})
 	}

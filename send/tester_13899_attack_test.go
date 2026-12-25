@@ -176,7 +176,9 @@ func (rig *testerDeregRig) cachedTopics(sessionID string) []string {
 // subscribed after its first read, with the copy lagging; X in the row and Y subscribed after the first
 // read, the copy lagging (the copy holds [X, lane], so the write swaps at its revision, fails, and the
 // retry reads the leader); the same two after-the-read rows with Y written straight into the bucket
-// rather than through the other listener. Y subscribed before the deregistration with X in the row is the same as
+// rather than through the other listener; and Y in the row, removed through this registry after the
+// first read and then stored again elsewhere (through the other listener, or straight into the
+// bucket), so this listener's copy holds the lane alone at the newer revision. Y subscribed before the deregistration with X in the row is the same as
 // the first row (the bucket read refreshes the copy). Control: the copy current. Each row: after the
 // deregistration the leader's row holds only the lane, and the role stays holder's.
 func TestTesterAttack13899ALaggingCopyLeavesNoTopicTheLeaderHolds(t *testing.T) {
@@ -193,14 +195,17 @@ func TestTesterAttack13899ALaggingCopyLeavesNoTopicTheLeaderHolds(t *testing.T) 
 		first         []string
 		lag, afterRow bool
 		direct        bool
+		restore       bool
 	}{
-		{"y_before_the_deregistration_copy_lagging", nil, true, false, false},
-		{"y_after_the_first_read_copy_lagging", nil, true, true, false},
-		{"copy_holds_x_not_y", []string{topicX}, true, false, false},
-		{"x_in_the_row_y_after_the_first_read_copy_lagging", []string{topicX}, true, true, false},
-		{"y_written_straight_to_the_bucket_after_the_first_read_copy_lagging", nil, true, true, true},
-		{"x_in_the_row_y_written_straight_to_the_bucket_after_the_first_read", []string{topicX}, true, true, true},
-		{"control_y_before_the_deregistration_copy_current", nil, false, false, false},
+		{"y_before_the_deregistration_copy_lagging", nil, true, false, false, false},
+		{"y_after_the_first_read_copy_lagging", nil, true, true, false, false},
+		{"copy_holds_x_not_y", []string{topicX}, true, false, false, false},
+		{"x_in_the_row_y_after_the_first_read_copy_lagging", []string{topicX}, true, true, false, false},
+		{"y_written_straight_to_the_bucket_after_the_first_read_copy_lagging", nil, true, true, true, false},
+		{"x_in_the_row_y_written_straight_to_the_bucket_after_the_first_read", []string{topicX}, true, true, true, false},
+		{"y_removed_here_then_subscribed_elsewhere_after_the_first_read", []string{topicY}, true, true, false, true},
+		{"y_removed_here_then_written_straight_to_the_bucket_after_the_first_read", []string{topicY}, true, true, true, true},
+		{"control_y_before_the_deregistration_copy_current", nil, false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -212,9 +217,18 @@ func TestTesterAttack13899ALaggingCopyLeavesNoTopicTheLeaderHolds(t *testing.T) 
 			}
 			if tc.afterRow {
 				rig.kv.mu.Lock()
-				rig.kv.afterRead = func() { rig.subscribeElsewhere(t, holder, topicY) }
+				store := func() { rig.subscribeElsewhere(t, holder, topicY) }
 				if tc.direct {
-					rig.kv.afterRead = func() { rig.writeDirect(t, holder, topicY) }
+					store = func() { rig.writeDirect(t, holder, topicY) }
+				}
+				rig.kv.afterRead = store
+				if tc.restore {
+					rig.kv.afterRead = func() {
+						if _, err := rig.reg.Remove(testwait.Context(t), holder, []string{topicY}, RoleReleaseAuthority{}, nil); err != nil {
+							t.Errorf("unsubscribe %s from %s through this registry: %v", holder, topicY, err)
+						}
+						store()
+					}
 				}
 				rig.kv.mu.Unlock()
 			} else {
