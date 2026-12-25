@@ -619,8 +619,8 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 			c.cfg.Project, at(22, 8, 1, 30), at(22, 8, 40, 12)); err != nil {
 			return err
 		}
-		_, err := record.WriteFlowEntry(ctx, tx, c.cfg.Project, record.FlowEntry{
-			At: at(22, 8, 1, 30), Kind: "start", Issue: "LEGION-212", RunID: &run, Repo: "acme/widgets",
+		_, err := record.WriteFlowEntry(ctx, tx, c.cfg.Project, record.FlowStart, record.FlowEntry{
+			At: at(22, 8, 1, 30), Issue: "LEGION-212", RunID: &run, Repo: "acme/widgets",
 			TargetHours: new("85.5"), Limit: new("1"), HoldsOn: true, Known: false, Reasons: []string{"merges-before-record"},
 		})
 		return err

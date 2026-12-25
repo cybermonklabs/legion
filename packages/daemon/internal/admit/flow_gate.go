@@ -160,7 +160,7 @@ func (a *Admission) openAdmissionFlowRun(ctx context.Context, tx pgx.Tx, gate *f
 	if err != nil || id == 0 || issue.Repo == "" {
 		return err
 	}
-	return a.recordFlowStart(ctx, tx, gate, issue, id, now, false)
+	return a.recordFlowStart(ctx, tx, gate, issue, id, now, record.FlowStart)
 }
 
 // RecordResumedFlowRun records the verification resume's direct start. The new run is already
@@ -169,10 +169,10 @@ func (a *Admission) RecordResumedFlowRun(ctx context.Context, tx pgx.Tx, issue r
 	if issue.Repo == "" {
 		return nil
 	}
-	return a.recordFlowStart(ctx, tx, nil, issue, id, at, true)
+	return a.recordFlowStart(ctx, tx, nil, issue, id, at, record.FlowResumeStart)
 }
 
-func (a *Admission) recordFlowStart(ctx context.Context, tx pgx.Tx, gate *flowPassGate, issue record.Issue, id int64, at time.Time, resume bool) error {
+func (a *Admission) recordFlowStart(ctx context.Context, tx pgx.Tx, gate *flowPassGate, issue record.Issue, id int64, at time.Time, decision record.FlowDecision) error {
 	if gate == nil {
 		gate = new(flowPassGate)
 	}
@@ -192,7 +192,7 @@ func (a *Admission) recordFlowStart(ctx context.Context, tx pgx.Tx, gate *flowPa
 	if reading.Repo == "" {
 		reading.Repo = gate.names.Repository(issue.Repo)
 	}
-	if err := a.writeFlowDecision(ctx, tx, gate.holds, reading, issue.Key, "start", &id, at, resume); err != nil {
+	if err := a.writeFlowDecision(ctx, tx, gate.holds, reading, issue.Key, decision, &id, at); err != nil {
 		return err
 	}
 	delete(gate.openings, issue.Key)
@@ -215,18 +215,18 @@ func (a *Admission) recordFlowHold(ctx context.Context, tx pgx.Tx, gate *flowPas
 	if err != nil || !first {
 		return err
 	}
-	return a.writeFlowDecision(ctx, tx, gate.holds, reading, issue.Key, "hold", nil, at, false)
+	return a.writeFlowDecision(ctx, tx, gate.holds, reading, issue.Key, record.FlowHold, nil, at)
 }
 
-func (a *Admission) writeFlowDecision(ctx context.Context, tx pgx.Tx, holds bool, r record.FlowReading, issue, kind string, run *int64, at time.Time, resume bool) error {
-	entry, err := record.WriteFlowEntry(ctx, tx, a.project, record.FlowEntry{
-		At: at, Kind: kind, Issue: issue, RunID: run, Repo: r.Repo, InFlight: r.InFlight, Delivered: r.Delivered,
-		TargetHours: r.TargetHours, Limit: r.Limit, HoldsOn: holds, Known: len(r.Reasons) == 0, Reasons: r.Reasons, Resume: resume,
+func (a *Admission) writeFlowDecision(ctx context.Context, tx pgx.Tx, holds bool, r record.FlowReading, issue string, decision record.FlowDecision, run *int64, at time.Time) error {
+	entry, err := record.WriteFlowEntry(ctx, tx, a.project, decision, record.FlowEntry{
+		At: at, Issue: issue, RunID: run, Repo: r.Repo, InFlight: r.InFlight, Delivered: r.Delivered,
+		TargetHours: r.TargetHours, Limit: r.Limit, HoldsOn: holds, Known: len(r.Reasons) == 0, Reasons: r.Reasons,
 	})
 	if err != nil {
 		return err
 	}
-	a.logOnCommit(ctx, "admit: flow "+kind, "entry_id", entry.ID, "issue", entry.Issue, "run_id", flowLogValue(entry.RunID),
+	a.logOnCommit(ctx, "admit: flow "+entry.Kind, "entry_id", entry.ID, "issue", entry.Issue, "run_id", flowLogValue(entry.RunID),
 		"repo", entry.Repo, "at", entry.At, "in_flight", entry.InFlight, "delivered", entry.Delivered,
 		"target_hours", flowLogValue(entry.TargetHours), "flow_limit", flowLogValue(entry.Limit), "holds_on", entry.HoldsOn,
 		"known", entry.Known, "reasons", entry.Reasons, "force", entry.Force, "resume", entry.Resume)

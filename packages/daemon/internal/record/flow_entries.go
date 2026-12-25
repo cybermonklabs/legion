@@ -29,11 +29,37 @@ type FlowEntry struct {
 	Resume      bool      `json:"resume"`
 }
 
-func WriteFlowEntry(ctx context.Context, tx pgx.Tx, project string, decision FlowEntry) (FlowEntry, error) {
+type FlowDecision int
+
+const (
+	FlowStart FlowDecision = iota + 1
+	FlowResumeStart
+	FlowHold
+)
+
+func (d FlowDecision) entry(decision FlowEntry) (FlowEntry, error) {
+	switch d {
+	case FlowStart:
+		decision.Kind, decision.Force, decision.Resume = "start", false, false
+	case FlowResumeStart:
+		decision.Kind, decision.Force, decision.Resume = "start", false, true
+	case FlowHold:
+		decision.Kind, decision.Force, decision.Resume = "hold", false, false
+	default:
+		return FlowEntry{}, fmt.Errorf("record the flow decision of %s: no flow decision %d", decision.Issue, d)
+	}
+	return decision, nil
+}
+
+func WriteFlowEntry(ctx context.Context, tx pgx.Tx, project string, kind FlowDecision, decision FlowEntry) (FlowEntry, error) {
+	decision, err := kind.entry(decision)
+	if err != nil {
+		return FlowEntry{}, err
+	}
 	if decision.Reasons == nil {
 		decision.Reasons = []string{}
 	}
-	err := tx.QueryRow(ctx, `insert into admission_flow_entries
+	err = tx.QueryRow(ctx, `insert into admission_flow_entries
 		(project,at,kind,issue,run_id,repo,in_flight,delivered,target_hours,flow_limit,holds_on,known,reasons,force,resume)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning id`,
 		project, decision.At, decision.Kind, decision.Issue, decision.RunID, decision.Repo, decision.InFlight,
