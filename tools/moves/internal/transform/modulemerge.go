@@ -236,7 +236,7 @@ func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Man
 		args = append(args, "-require="+p+"@"+requires[p])
 	}
 	for _, p := range slices.Sorted(maps.Keys(tools)) {
-		args = append(args, "-tool="+p)
+		_ = p // plant: omit tool directives
 	}
 	var replacements []string
 	for old, new := range replaces {
