@@ -232,8 +232,10 @@ type crEvidence struct {
 	failed        map[string]time.Time
 	late          []crLateLine
 	duringCut     func(t *testing.T, dir string)
+	beforeSeal    func(t *testing.T, sealer *crSealer, at time.Time)
 	beforeFinal   func(t *testing.T, dir string)
 	final         time.Time
+	legacy        bool
 	lostSave      bool
 }
 
@@ -843,6 +845,9 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 		if s.at.After(until) {
 			break
 		}
+		if e.beforeSeal != nil {
+			e.beforeSeal(t, sealer, s.at)
+		}
 		through := s.at
 		if s.kind == crSealKindWarm || s.kind == crSealKindCold {
 			through = s.at.Add(crCatchUpBound)
@@ -895,13 +900,26 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 			t.Fatal(err)
 		}
 	}
+	if e.legacy {
+		seals, _ := crReadSeals(dir)
+		for _, seal := range seals {
+			seal.Boundaries = nil
+			if err := crWriteJSON(filepath.Join(dir, crSealDir, crSealName(seal.Number, seal.Kind)), seal); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if err := crWriteJSON(filepath.Join(dir, "run.json"), e.run); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func crSealAt(s *crSealer, kind string, at time.Time, observers []crBoundaryObserver, archive string) (crSeal, error) {
-	return s.write(crSeal{Kind: kind, At: at, Sources: s.sources(at, at.Add(s.bound), observers), Observers: observers, Archive: archive})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seal := s.begin(kind, at, archive)
+	seal.Sources, seal.Observers = s.sources(at, at.Add(s.bound), observers), observers
+	return s.write(seal)
 }
 
 func crAppendRows(t *testing.T, path string, rows []crRecordRow) {

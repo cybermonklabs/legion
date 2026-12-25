@@ -872,6 +872,7 @@ func TestCIRequestedAFailureStandsWhenLoadgenIsKilledDuringABoundarysCatchUp(t *
 			e.ticks = append(e.ticks, w.Add(-20*time.Minute))
 			e.until, e.final, e.lostSave = w.Add(-time.Second), w.Add(10*time.Second), row.lost
 			e.run.Completed, e.run.ObservationEnd, e.run.Ended = false, time.Time{}, e.final
+			e.legacy = row.lost
 			dir := e.sealed(t)
 			if final, _ := crSealOf(t, dir, crSealKindFinal); row.lost && !crReadSealed(dir, &final, nil, nil).run.WarmEnd.IsZero() {
 				t.Fatal("the final seal's record holds W; with W's marker row lost it must hold only the record before W")
@@ -896,6 +897,7 @@ func TestCIRequestedAFailureStandsWhenLoadgenIsKilledDuringABoundarysCatchUp(t *
 			e.ticks = append(e.ticks, o.Add(-20*time.Minute))
 			e.until, e.final, e.lostSave = o.Add(-time.Second), o.Add(10*time.Second), row.lost
 			e.run.Ended = e.final
+			e.legacy = row.lost
 			dir := e.sealed(t)
 			if final, _ := crSealOf(t, dir, crSealKindFinal); row.lost && !crReadSealed(dir, &final, nil, nil).run.ObservationEnd.IsZero() {
 				t.Fatal("the final seal's record holds O; with O's marker row lost it must hold only the record before O")
@@ -920,6 +922,7 @@ func TestCIRequestedADamagedRecordAfterKWithItsORowLostIsCutAtTheOThatKImplies(t
 	e.calls = append(e.calls, crGitHubRequest{T: o.Add(4 * time.Second), Done: o.Add(5 * time.Second), Method: "GET", Route: crRouteCheckRuns, Status: 500, SHA: crHeadSHA(stood), Number: stood, Page: 1, PerPage: 100})
 	e.ticks = append(e.ticks, intact, k.Add(15*time.Minute))
 	e.until, e.final, e.lostSave = o.Add(-time.Second), o.Add(10*time.Second), true
+	e.legacy = true
 	e.run.Ended = e.final
 	dir := e.sealed(t)
 	seals, _ := crReadSeals(dir)
@@ -978,13 +981,42 @@ func TestCIRequestedATickAfterALostBoundaryMarkersFailedWriteDoesNotRaiseTheCut(
 	e := crSmallEvidence("fixed")
 	implied := e.run.WarmEnd
 	early, late := implied.Add(4*time.Millisecond), implied.Add(9*time.Millisecond)
-	e.request(head, late.Add(-crAnswerBound-30*time.Second-2*time.Millisecond))
+	e.request(head, late.Add(-crAnswerBound-crCatchUpBound-time.Millisecond))
 	e.record(head+1, late.Add(-time.Millisecond))
 	e.run.WarmEnd = time.Time{}
 	e.failed[crFileRecord] = implied.Add(7 * time.Millisecond)
 	e.ticks = append(e.ticks, early, late)
 	e.until, e.final, e.lostSave = late, implied.Add(10*time.Second), true
 	e.run.Ended = e.final
+	e.beforeSeal = func(t *testing.T, sealer *crSealer, at time.Time) {
+		if !at.Equal(late) {
+			return
+		}
+		blocked := filepath.Join(sealer.dir, crSealDir, crSealName(sealer.next, crSealKindWarm))
+		if err := os.Mkdir(blocked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := sealer.writers[crFileRecord].f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		now := sealer.now
+		sealer.now = func() time.Time { return implied.Add(7 * time.Millisecond) }
+		record := e.run
+		marked := make(chan struct{})
+		_, err := sealer.boundary(crSealKindWarm, nil, func(at time.Time) {
+			defer close(marked)
+			record.WarmEnd = at
+			sealer.writers[crFileRecord].writeAt(at, func(time.Time) any { return crRecordRow{T: at, Record: &record} })
+		}, "")
+		sealer.now = now
+		testwait.Receive(t, "the W marker's failed record write", marked)
+		if err == nil {
+			t.Fatal("the failed W marker fixture unexpectedly wrote its blocked seal")
+		}
+		if err := os.Remove(blocked); err != nil {
+			t.Fatal(err)
+		}
+	}
 	dir := e.sealed(t)
 	if tick, _ := crSealOf(t, dir, crSealKindTick); !tick.At.Equal(late) || tick.source(crFileRecord).Error == "" || !tick.source(crFileRecord).Failed.Equal(e.failed[crFileRecord]) {
 		t.Fatalf("the newest tick %s holds record.jsonl %+v; want the tick at %s holding the W marker row's failed write at its stamp", tick.describe(), tick.source(crFileRecord), late)
@@ -992,7 +1024,7 @@ func TestCIRequestedATickAfterALostBoundaryMarkersFailedWriteDoesNotRaiseTheCut(
 	j := crJudged(t, dir)
 	crRequireVerdict(t, j, "INVALID", "no W seal")
 	if entry := crEntryOf(t, j.Warm, crKeyVerify, head); entry.Stands || entry.Final {
-		t.Errorf("warm entry %+v; the tick after the W marker row's failed write may follow W, so the cut stays at the tick before that failure, where its deadline is 3 ms too late to stand", entry)
+		t.Errorf("warm entry %+v; the later tick carries the actual failed W attempt at U+7ms, where its deadline has only 29.999s of finality margin, although the late tick would give 30.001s", entry)
 	}
 }
 
@@ -1331,7 +1363,7 @@ func (e *crEvidence) sealedWith(t *testing.T, kind string, at time.Time, observe
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := sealer.write(crSeal{Kind: kind, At: at, Sources: sealer.sources(at, at.Add(crCatchUpBound), nil), Observers: e.catchUp(dir, observers, at)}); err != nil {
+		if _, err := crSealAt(sealer, kind, at, e.catchUp(dir, observers, at), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2355,5 +2387,599 @@ func TestCIRequestedTheLastWrittenNotificationCoversWOnlyWhenStoredStrictlyAfter
 				t.Errorf("frozen warm entry %+v; open at W, its failure is final only in a warm phase whose observers cover W: %t", entry, row.covered)
 			}
 		})
+	}
+}
+
+func crStallRecordSave(t *testing.T, dir string, at time.Time) (*crJSONL, func()) {
+	t.Helper()
+	path := filepath.Join(dir, crFileRecord)
+	saved := crRowsIn[crRecordRow](t, path)
+	rows, entered, release := crStalledWriter(t, path, "pending_save")
+	clock := &crTestClock{at: at.Add(-time.Millisecond)}
+	rows.now = clock.now
+	for _, row := range saved {
+		rows.write(func(time.Time) any { return row })
+	}
+	clock.set(at)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rows.write(func(stamp time.Time) any {
+			return crRecordRow{T: stamp, Record: &crRunRecord{Mode: "pending_save"}}
+		})
+	}()
+	t.Cleanup(func() {
+		release()
+		testwait.Receive(t, "the stalled record save to finish", done)
+		_ = rows.close()
+	})
+	testwait.Receive(t, "the record save to stall", entered)
+	return rows, release
+}
+
+func TestCIRequestedActualKSurvivesALaterArrivalSuffixMismatch(t *testing.T) {
+	t.Parallel()
+	crActualKExitControl(t, false, false)
+}
+
+func TestCIRequestedActualKUsesAnyZeroOffsetColdCohort(t *testing.T) {
+	t.Parallel()
+	crActualKExitControl(t, true, false)
+}
+
+func TestCIRequestedActualKUsesAZeroOffsetArrivalCapturedAfterItsSealsStamp(t *testing.T) {
+	t.Parallel()
+	crActualKExitControl(t, false, true)
+}
+
+func crActualKExitControl(t *testing.T, second, catchup bool) {
+	t.Helper()
+	const head = 1_000_001
+	e := crSmallEvidence("fixed")
+	w := e.run.WarmEnd
+	f, k := w.Add(time.Minute), w.Add(10*time.Minute)
+	e.run.Retained, e.run.ColdPreparationStart = f, f
+	e.run.WarmCensus.Retain.Started, e.run.WarmCensus.Retain.Ended = w.Add(30*time.Second), f
+	e.run.Cold.Scheduled, e.run.Cold.SignalAt = k, k
+	e.run.ColdTrafficEnd = k.Add(e.run.Timing.ColdTraffic)
+	e.lateColdExit(t)
+	e.coldArrivals = nil
+	number, kind := crColdArrivalBase, crKindSettled
+	if second {
+		number, kind = crColdArrivalBase+1, crKindEmpty
+	}
+	e.sent(number, kind, k, &e.coldArrivals)
+	e.rewrite(head, 2, w.Add(11*time.Second))
+	e.record(crColdArrivalBase+90, k.Add(40*time.Second))
+	e.endBefore(k.Add(-30 * time.Second))
+	e.final, e.lostSave = k.Add(42*time.Second), true
+	var earlier crSeal
+	e.beforeFinal = func(t *testing.T, dir string) {
+		sealer, err := newCrSealer(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := k.Add(time.Second)
+		if catchup {
+			at = k.Add(-time.Second)
+		}
+		earlier, err = crSealAt(sealer, crSealKindTick, at, e.tick(dir, at), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !second {
+			crAppendLine(t, filepath.Join(dir, crFileColdArrivals), crJSONLine(crArrival{
+				Number: crColdArrivalBase + 20, SHA: crHeadSHA(crColdArrivalBase + 20), Kind: string(crKindSettled),
+				Scheduled: k.Add(5 * time.Second), Started: k.Add(5*time.Second + time.Millisecond), Finished: k.Add(5*time.Second + 30*time.Millisecond),
+			}))
+		}
+		rows, _ := crStallRecordSave(t, dir, k.Add(12*time.Second+50*time.Millisecond))
+		sealer, err = newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second {
+			path := filepath.Join(dir, crFileColdArrivals)
+			saved := crRowsIn[crArrival](t, path)
+			arrivals, entered, release := crStalledWriter(t, path, crHeadSHA(crColdArrivalBase))
+			arrivals.now = func() time.Time { return k.Add(2 * time.Second) }
+			for _, row := range saved {
+				arrivals.write(func(time.Time) any { return row })
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				arrivals.write(func(time.Time) any {
+					return crArrival{Number: crColdArrivalBase, Kind: string(crKindSettled), SHA: crHeadSHA(crColdArrivalBase),
+						Scheduled: k, Started: k.Add(time.Millisecond), Finished: k.Add(30 * time.Millisecond)}
+				})
+			}()
+			t.Cleanup(func() {
+				release()
+				testwait.Receive(t, "the first zero-offset arrival to finish", done)
+				_ = arrivals.close()
+			})
+			testwait.Receive(t, "the first zero-offset arrival to stall after the second cohort flushed", entered)
+			sealer.writers[crFileColdArrivals] = arrivals
+		}
+		at = k.Add(41 * time.Second)
+		sealer.now = func() time.Time { return at.Add(crCatchUpBound + time.Millisecond) }
+		if _, err := crSealAt(sealer, crSealKindTick, at, e.tick(dir, at), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := e.sealed(t)
+	if !second {
+		crFlipAt(t, filepath.Join(dir, crFileColdArrivals), earlier.source(crFileColdArrivals).Bytes+2)
+	}
+	final, _ := crSealOf(t, dir, crSealKindFinal)
+	ev := crReadSealed(dir, &final, nil, nil)
+	if !ev.run.Cold.SignalAt.IsZero() || !final.source(crFileRecord).Stalled {
+		t.Fatalf("the final record holds cold %+v and source %+v; want the pre-K record and a save stalled after the process rows", ev.run.Cold, final.source(crFileRecord))
+	}
+	if !second && ev.holds(crOfFiles(crFileColdArrivals)) {
+		t.Fatal("the later cold-arrival suffix still matches its seal")
+	}
+	if !crReadSealed(dir, &earlier, nil, nil).holds(crOfFiles(crFileColdArrivals)) {
+		t.Fatal("the earlier cold-arrival prefix no longer matches its seal")
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "INVALID", "no O seal")
+	if entry := crEntryOf(t, j.Cold, crKeyVerify, head); entry.Final || !crExcludedBy(entry, "the cold exit was confirmed 12s after its signal, past 10s") {
+		t.Errorf("cold entry %+v; its deadline K+11s overlaps the missed exit bound [K+10s, K+12s], witnessed by the verified zero-offset arrival", entry)
+	}
+}
+
+func TestCIRequestedAFailedAtomicWarmSealCannotGiveALaterTickItsFinalityMargin(t *testing.T) {
+	t.Parallel()
+	const head, afterW = 1_000_096, 1_000_097
+	e := crSmallEvidence("fixed")
+	implied := e.run.WarmEnd
+	w := implied.Add(time.Millisecond)
+	e.run.WarmEnd = w
+	e.request(head, implied.Add(-crAnswerBound-20*time.Second))
+	e.rewrite(afterW, 1, w.Add(time.Millisecond))
+	e.record(head+2, implied.Add(29*time.Second))
+	dir := e.write(t)
+	crAppendRows(t, filepath.Join(dir, crFileRecord), e.recordRows())
+	before := crRunAt(e.run, implied.Add(-2*time.Second))
+	crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{{T: implied.Add(-2 * time.Second), Record: &before}})
+	rows, release := crStallRecordSave(t, dir, implied.Add(-time.Second))
+	sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seals := filepath.Join(dir, crSealDir)
+	held := filepath.Join(dir, "held-seals")
+	if err := os.Rename(seals, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/proc", seals); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	sealer.now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return w
+		}
+		return w.Add(crCatchUpBound + time.Millisecond)
+	}
+	marked := make(chan time.Time, 1)
+	markDone := make(chan struct{})
+	failed, err := sealer.boundary(crSealKindWarm, nil, func(at time.Time) {
+		defer close(markDone)
+		marked <- at
+		rows.writeAt(at, func(time.Time) any {
+			record := before
+			record.WarmEnd = at
+			return crRecordRow{T: at, Record: &record}
+		})
+	}, "")
+	if err == nil {
+		t.Fatal("the W seal was written through a read-only /proc directory")
+	}
+	if at := testwait.Receive(t, "the W marker to receive its stamp", marked); !at.Equal(w) {
+		t.Fatalf("W marker at %s, want %s", at, w)
+	}
+	t.Cleanup(func() {
+		release()
+		testwait.Receive(t, "the W marker to finish after the record save", markDone)
+	})
+	if src := failed.source(crFileRecord); !src.Stalled || !src.Failed.Equal(implied.Add(-time.Second)) {
+		t.Fatalf("failed W record source %+v; want the pre-W row's real stall", src)
+	}
+	if err := os.Remove(seals); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(held, seals); err != nil {
+		t.Fatal(err)
+	}
+	tickAt := implied.Add(30*time.Second + 2*time.Millisecond)
+	calls = 0
+	sealer.now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return tickAt
+		}
+		return tickAt.Add(crCatchUpBound + time.Millisecond)
+	}
+	_, _ = sealer.boundary(crSealKindTick, nil, nil, "")
+	crSealOf(t, dir, crSealKindTick)
+	final, err := crSealFinal(dir, tickAt.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Boundaries *struct {
+			Warm time.Time `json:"warm"`
+			Cold time.Time `json:"cold"`
+		} `json:"boundaries"`
+	}
+	if err := json.Unmarshal(crMarshal(t, final), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Boundaries == nil || !wire.Boundaries.Warm.Equal(w) || !wire.Boundaries.Cold.IsZero() {
+		t.Errorf("final boundary witness %+v; want attempted W at %s and O positively not attempted", wire.Boundaries, w)
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "INVALID", "no W seal")
+	if !j.Warm.End.Equal(w) {
+		t.Errorf("warm end %s, want actual W %s rather than the post-W tick", j.Warm.End, w)
+	}
+	if entry := crEntryOf(t, j.Warm, crKeyVerify, head); entry.Stands || entry.Final {
+		t.Errorf("warm entry %+v; its deadline is only 20.001s before actual W, short of the unsealed phase's 30s finality margin", entry)
+	}
+	if slices.ContainsFunc(j.Warm.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(afterW) }) {
+		t.Error("the warm census includes a request written after actual W")
+	}
+}
+
+func TestCIRequestedALegacyTickCannotExtendAnUnrecordedWarmBoundary(t *testing.T) {
+	t.Parallel()
+	const head = 1_000_098
+	e := crSmallEvidence("fixed")
+	implied := e.run.WarmEnd
+	tick := implied.Add(4 * time.Millisecond)
+	e.run.WarmEnd = implied.Add(7 * time.Millisecond)
+	e.request(head, tick.Add(-crAnswerBound-crCatchUpBound-2*time.Millisecond))
+	e.record(head+1, tick.Add(-time.Millisecond))
+	e.ticks = append(e.ticks, tick)
+	e.until, e.final, e.lostSave = tick, implied.Add(10*time.Second), true
+	e.run.Ended = e.final
+	dir := e.sealed(t)
+	seals, problems := crReadSeals(dir)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	for _, seal := range seals {
+		path := filepath.Join(dir, crSealDir, crSealName(seal.Number, seal.Kind))
+		var legacy map[string]json.RawMessage
+		if err := json.Unmarshal(crMarshal(t, seal), &legacy); err != nil {
+			t.Fatal(err)
+		}
+		delete(legacy, "boundaries")
+		if err := crWriteJSON(path, legacy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "INVALID", "no W seal")
+	if entry := crEntryOf(t, j.Warm, crKeyVerify, head); entry.Stands || entry.Final {
+		t.Errorf("legacy warm entry %+v; no recorded or explicit boundary orders the tick before W, so its deadline 29.998s before implied U cannot acquire the tick's extra 4ms", entry)
+	}
+}
+
+func TestCIRequestedANonzeroOffsetColdArrivalIsNotAWitnessForK(t *testing.T) {
+	t.Parallel()
+	const head = 1_000_001
+	e := crSmallEvidence("fixed")
+	w, k := e.run.WarmEnd, e.run.Cold.SignalAt
+	e.lateColdExit(t)
+	e.coldArrivals = nil
+	e.sent(crColdArrivalBase+3, crKindSettled, k.Add(time.Second), &e.coldArrivals)
+	e.rewrite(head, 2, k.Add(11*time.Second-crAnswerBound))
+	e.record(crColdArrivalBase+91, k.Add(40*time.Second))
+	e.endBefore(k.Add(-30 * time.Second))
+	e.final, e.lostSave = k.Add(42*time.Second), true
+	j := e.judge(t)
+	if !j.Warm.End.Equal(w) {
+		t.Errorf("warm phase ends at %s, want W %s", j.Warm.End, w)
+	}
+	if entry := crEntryOf(t, j.Cold, crKeyVerify, head); crExcludedBy(entry, "the cold exit was confirmed") {
+		t.Errorf("cold entry %+v; the only arrival belongs to a later plan slot, so its schedule cannot supply actual K", entry)
+	}
+}
+
+func TestCIRequestedEveryLoadgenSealCarriesItsBoundaryAttempts(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sealer, err := newCrSealer(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC()
+	var warm, cold time.Time
+	check := func(seal crSeal) {
+		t.Helper()
+		var wire struct {
+			Boundaries *struct {
+				Warm time.Time `json:"warm"`
+				Cold time.Time `json:"cold"`
+			} `json:"boundaries"`
+		}
+		if err := json.Unmarshal(crMarshal(t, seal), &wire); err != nil {
+			t.Fatal(err)
+		}
+		if wire.Boundaries == nil || !wire.Boundaries.Warm.Equal(warm) || !wire.Boundaries.Cold.Equal(cold) {
+			t.Errorf("%s holds boundary attempts %+v; want warm %s cold %s", seal.describe(), wire.Boundaries, warm, cold)
+		}
+	}
+	for i, kind := range []string{crSealKindTick, crSealKindWarm, crSealKindRetain, crSealKindCold, crSealKindExit} {
+		at := base.Add(time.Duration(i) * time.Minute)
+		sealer.now = func() time.Time { return at }
+		switch kind {
+		case crSealKindWarm:
+			warm = at
+		case crSealKindCold:
+			cold = at
+		}
+		seal, err := sealer.boundary(kind, nil, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(seal)
+	}
+	final, err := crSealFinal(dir, base.Add(5*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(final)
+}
+
+func TestCIRequestedTheWrapperDoesNotInventBoundaryStateForLegacySeals(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sealer, err := newCrSealer(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, time.December, 6, 12, 0, 0, 0, time.UTC)
+	seal, err := crSealAt(sealer, crSealKindTick, at, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy map[string]json.RawMessage
+	if err := json.Unmarshal(crMarshal(t, seal), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	delete(legacy, "boundaries")
+	if err := crWriteJSON(filepath.Join(dir, crSealDir, crSealName(seal.Number, seal.Kind)), legacy); err != nil {
+		t.Fatal(err)
+	}
+	final, err := crSealFinal(dir, at.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(crMarshal(t, final), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if raw, exists := wire["boundaries"]; exists && !bytes.Equal(raw, []byte("null")) {
+		t.Errorf("legacy-only final seal invents explicit boundary state %s", raw)
+	}
+}
+
+func TestCIRequestedConflictingBoundaryWitnessesInvalidateWithoutWidening(t *testing.T) {
+	t.Parallel()
+	const earlier, late = 1_000_099, 1_000_100
+	e := crSmallEvidence("fixed")
+	implied := e.run.WarmEnd
+	w := implied.Add(5 * time.Millisecond)
+	e.run.WarmEnd = w
+	e.request(earlier, implied.Add(-15*time.Minute))
+	e.request(late, implied.Add(-crAnswerBound-crCatchUpBound+2*time.Millisecond))
+	e.record(late+1, implied.Add(time.Second))
+	e.ticks = append(e.ticks, implied.Add(4*time.Millisecond))
+	e.until, e.final, e.lostSave = implied.Add(4*time.Millisecond), implied.Add(10*time.Second), true
+	e.run.Ended = e.final
+	e.beforeFinal = func(t *testing.T, dir string) {
+		sealer, err := newCrSealer(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocked := filepath.Join(dir, crSealDir, crSealName(sealer.next, crSealKindWarm))
+		if err := os.Mkdir(blocked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := crSealAt(sealer, crSealKindWarm, w, nil, ""); err == nil {
+			t.Fatal("the conflict fixture unexpectedly wrote its blocked W seal")
+		}
+		if err := os.Remove(blocked); err != nil {
+			t.Fatal(err)
+		}
+		at := implied.Add(6 * time.Millisecond)
+		if _, err := crSealAt(sealer, crSealKindTick, at, e.tick(dir, at), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := e.sealed(t)
+	seals, _ := crReadSeals(dir)
+	tick := seals[slices.IndexFunc(seals, func(s crSeal) bool { return s.Kind == crSealKindTick })]
+	tick.Boundaries = &crBoundaries{Warm: implied.Add(3 * time.Millisecond)}
+	if err := crWriteJSON(filepath.Join(dir, crSealDir, crSealName(tick.Number, tick.Kind)), tick); err != nil {
+		t.Fatal(err)
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "FIXED_FAIL", "conflicting boundary-attempt witnesses for W")
+	if !j.Warm.End.Equal(implied) {
+		t.Errorf("warm end %s; conflicting witnesses must stay at implied U %s rather than widen", j.Warm.End, implied)
+	}
+	if entry := crEntryOf(t, j.Warm, crKeyVerify, earlier); !entry.Stands || !entry.Final {
+		t.Errorf("warm entry %+v; an earlier verified failure must stay final despite a boundary conflict", entry)
+	}
+	if entry := crEntryOf(t, j.Warm, crKeyVerify, late); entry.Stands || entry.Final {
+		t.Errorf("warm entry %+v; conflicting boundary witnesses cannot extend U to give it 30s margin", entry)
+	}
+}
+
+func TestCIRequestedLegacyAbsenceNeverQualifiesAPassOrNegativeControl(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"fixed", "baseline"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			e := crValidEvidence(mode)
+			dir := e.sealed(t)
+			seals, _ := crReadSeals(dir)
+			for _, seal := range seals {
+				var raw map[string]json.RawMessage
+				if err := json.Unmarshal(crMarshal(t, seal), &raw); err != nil {
+					t.Fatal(err)
+				}
+				delete(raw, "boundaries")
+				if err := crWriteJSON(filepath.Join(dir, crSealDir, crSealName(seal.Number, seal.Kind)), raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			j := crJudged(t, dir)
+			crRequireVerdict(t, j, "INVALID", "legacy absence is unknown")
+		})
+	}
+}
+
+func TestCIRequestedActualKDoesNotLeakIntoWarmExclusions(t *testing.T) {
+	t.Parallel()
+	const warmHead = 1_000_101
+	e := crSmallEvidence("fixed")
+	w := e.run.WarmEnd
+	f, k := w.Add(time.Minute), w.Add(10*time.Minute)
+	e.run.Retained, e.run.ColdPreparationStart = f, f
+	e.run.WarmCensus.Retain.Started, e.run.WarmCensus.Retain.Ended = w.Add(30*time.Second), f
+	e.run.Cold.Scheduled, e.run.Cold.SignalAt = k, k
+	e.run.ColdTrafficEnd = k.Add(e.run.Timing.ColdTraffic)
+	e.run.ObservationEnd = e.run.ColdTrafficEnd.Add(e.run.Timing.Drain)
+	e.lateColdExit(t)
+	e.request(warmHead, w.Add(-16*time.Minute))
+	e.record(warmHead+1, w.Add(-time.Second))
+	e.coldArrivals = nil
+	e.sent(crColdArrivalBase, crKindSettled, k, &e.coldArrivals)
+	e.record(crColdArrivalBase+92, e.run.ObservationEnd.Add(-time.Second))
+	e.ticks = append(e.ticks, w.Add(-5*time.Minute), k.Add(15*time.Minute))
+	e.lateRecord(warmHead+2, w.Add(-time.Minute), w.Add(-5*time.Minute))
+	dir := e.sealed(t)
+	if err := os.Remove(filepath.Join(dir, crWarmArchive)); err != nil {
+		t.Fatal(err)
+	}
+	seals, _ := crReadSeals(dir)
+	warmTick := seals[slices.IndexFunc(seals, func(s crSeal) bool { return s.At.Equal(w.Add(-5 * time.Minute)) })]
+	crFlipAt(t, filepath.Join(dir, crFileKV), warmTick.source(crFileKV).Bytes+2)
+	j := crJudged(t, dir)
+	if entry := crEntryOf(t, j.Warm, crKeyVerify, warmHead); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+		t.Errorf("warm entry %+v; post-W cold exit bounds must never enter warm exclusions", entry)
+	}
+}
+
+func TestCIRequestedActualKIsSharedWithLaterExclusions(t *testing.T) {
+	t.Parallel()
+	const head = 1_000_001
+	e := crSmallEvidence("fixed")
+	w := e.run.WarmEnd
+	f, k := w.Add(time.Minute), w.Add(10*time.Minute)
+	e.run.Retained, e.run.ColdPreparationStart = f, f
+	e.run.WarmCensus.Retain.Started, e.run.WarmCensus.Retain.Ended = w.Add(30*time.Second), f
+	e.run.Cold.Scheduled, e.run.Cold.SignalAt = k, k
+	e.lateColdExit(t)
+	e.coldArrivals = nil
+	e.sent(crColdArrivalBase, crKindSettled, k, &e.coldArrivals)
+	e.rewrite(head, 2, w.Add(11*time.Second))
+	e.record(crColdArrivalBase+93, k.Add(40*time.Second))
+	e.ticks = append(e.ticks, k.Add(41*time.Second))
+	e.endBefore(k.Add(-30 * time.Second))
+	e.final, e.lostSave = k.Add(42*time.Second), true
+	e.beforeFinal = func(t *testing.T, dir string) {
+		rows, _ := crStallRecordSave(t, dir, k.Add(12*time.Second+50*time.Millisecond))
+		sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := k.Add(41 * time.Second)
+		sealer.now = func() time.Time { return at.Add(crCatchUpBound + time.Millisecond) }
+		if _, err := crSealAt(sealer, crSealKindTick, at, e.tick(dir, at), ""); err != nil {
+			t.Fatal(err)
+		}
+		crAppendLine(t, filepath.Join(dir, crLogFile("listener")), "time="+at.Add(time.Millisecond).Format(time.RFC3339Nano)+" level=INFO msg=after-prefix")
+	}
+	dir := e.sealed(t)
+	crFlipByte(t, filepath.Join(dir, crLogFile("listener")), crInLastLine)
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "INVALID", "the verify requests are judged from")
+	if entry := crEntryOf(t, j.Cold, crKeyVerify, head); entry.Final || !crExcludedBy(entry, "the cold exit was confirmed 12s after its signal, past 10s") {
+		t.Errorf("cold entry %+v; the common K witness must apply to missed-bound exclusions when a mismatching later source selects an earlier census", entry)
+	}
+}
+
+func TestCIRequestedAColdArrivalWrittenOnlyAfterOCannotRecoverK(t *testing.T) {
+	t.Parallel()
+	e := crSmallEvidence("fixed")
+	k := e.run.Cold.SignalAt
+	o := e.run.ObservationEnd
+	e.coldArrivals = nil
+	e.endBefore(k.Add(-30 * time.Second))
+	e.final, e.lostSave = o.Add(10*time.Second), true
+	e.beforeFinal = func(t *testing.T, dir string) {
+		crAppendLine(t, filepath.Join(dir, crFileColdArrivals), crJSONLine(crArrival{
+			Number: crColdArrivalBase, Kind: string(crKindSettled), SHA: crHeadSHA(crColdArrivalBase),
+			Scheduled: k, Started: o.Add(time.Second), Finished: o.Add(2 * time.Second),
+		}))
+	}
+	dir := e.sealed(t)
+	seals, _ := crReadSeals(dir)
+	r := newCrSealReader(dir, seals)
+	if got := r.actualK(seals, o); !got.IsZero() {
+		t.Errorf("actual K %s; an arrival whose finished stamp is after O must not recover a phase-scoped K", got)
+	}
+}
+
+func TestCIRequestedAFailedAtomicColdSealKeepsItsAttemptInLaterSeals(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sealer, err := newCrSealer(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC()
+	sealer.now = func() time.Time { return base }
+	if _, err := sealer.boundary(crSealKindWarm, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	o := base.Add(time.Minute)
+	blocked := filepath.Join(dir, crSealDir, crSealName(sealer.next, crSealKindCold))
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sealer.now = func() time.Time { return o }
+	marker := make(chan time.Time, 1)
+	if _, err := sealer.boundary(crSealKindCold, nil, func(at time.Time) { marker <- at }, ""); err == nil {
+		t.Fatal("the O seal was written through a directory at its target path")
+	}
+	if at := testwait.Receive(t, "the O marker to receive its stamp before the failed seal write", marker); !at.Equal(o) {
+		t.Fatalf("O marker at %s, want %s", at, o)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	sealer.now = func() time.Time { return o.Add(time.Second) }
+	tick, err := sealer.boundary(crSealKindTick, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, err := crSealFinal(dir, o.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seal := range []crSeal{tick, final} {
+		if seal.Boundaries == nil || !seal.Boundaries.Warm.Equal(base) || !seal.Boundaries.Cold.Equal(o) {
+			t.Errorf("%s boundary attempts %+v; want W %s and failed O %s", seal.describe(), seal.Boundaries, base, o)
+		}
 	}
 }

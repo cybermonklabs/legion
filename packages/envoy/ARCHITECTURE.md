@@ -76,7 +76,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch keeps separate process-lifetime watches of the listener's verify and read requests, shared by every CI writer that process binds.
   The process-owned verify watch owns the read watch's lifetime, not its copy or repair state, so pass-bound writers share both without changing startup's ownership contract.
-  Read listings wait for the watch to apply the newest acknowledged revision before answering, rather than walking the bucket again at every verify pass.
+  Read listings fence their newest-acknowledged-revision barrier with the storage incarnation, so a replaced stream's repeated revisions cannot certify an old copy.
+  Callers share one bounded process-owned repair across listing deadlines; shutdown cancels and joins it.
+  Same-stream listings follow writes without walking the bucket again.
   A restart rebuilds these copies from NATS; they own no request or lease.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.

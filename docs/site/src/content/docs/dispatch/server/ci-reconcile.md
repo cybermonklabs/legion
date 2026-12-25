@@ -284,10 +284,14 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   After a NATS reconnect, and at each check of the consumer's idle heartbeats, every 10 seconds, that heard nothing since the check before, nats.go makes the watch's consumer again from the record after the last verify record it delivered, and the server walks every block written since that record, the bucket whole for a watch that has delivered no record yet; a read whose scan delivers nothing for 8 seconds is stopped then, before nats.go's first check, 10 seconds after the consumer's create, and the shutdown deletes the consumer.
   A listing waits up to 4 seconds until the watch follows the bucket, its first read or the read a repair or a re-read began, and answers an error if it does not by then; it forgets a request the bucket stored longer ago than the bucket's MaxAge, which the bucket expires with no delete marker.
   The watch follows the bucket a moment behind its writes, so a request written as a pass lists may be listed only by the next pass.
-  Each Dispatch process keeps a second watch, of the `read.*.*.*.*` keys (`cistore.ReadWatch`), for its life.
+
+- Each Dispatch process keeps a second watch, of the `read.*.*.*.*` keys (`cistore.ReadWatch`), for its life.
   The process's `VerifyWatch` creates this separate watch and ends both under the caller's shutdown deadline; pass-bound writers share it through that owner, while each watch keeps its own copy, repair and revision barrier.
   Its first listing, or a listing after the watch broke, reads the bucket's read requests once; between them it follows each put and delete.
   A listing reads the newest revision of those keys from the stream's leader and waits, within the same 4 seconds, until the watch has delivered it, so it includes acknowledged writes and excludes acknowledged deletes without walking the bucket (`cistore.Writer.ReadRequests`).
+  It checks the storage incarnation before and after that barrier, and returns no copy whose watch or applied position belongs to a replaced stream.
+  Listings share one process-owned repair, bounded separately from their 4-second waits, so one caller's deadline does not abandon setup that a later caller needs.
+  The repair's bound is five request allowances plus the 8-second scan-idle allowance, 58 seconds with the default request waits; shutdown cancels it and joins it within the caller's deadline.
   The loop lists them at every pass, so a read request written while the loop answers a backlog waits for no listing behind the work it already holds.
   The listing is made under the lease, as the pass that holds it begins (`cireconcile.Reconciler.listReads`): a listing holds only the requests the bucket still holds, so a pass does not read a request the other process answered before it took the lease.
 
@@ -308,9 +312,10 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Each free place takes the first request in that order that is due and whose head has no answer running (`cireconcile.Reconciler.answer`), whether its head is open, merged, closed or moved on, except as the limit below orders it.
   A request is due unless this process's own memory of its head has it wait: a failed answer's backoff, or this process's retry of a request it held (below); a failed attempt that held its place 5 seconds or less moves no request back, and its backoff decides only when the request is due again.
 
-- A request whose last attempt in this process failed after holding its place more than 5 seconds (`verifyLimitedAfter`) is limited until an answer or a held answer of it, whatever the error: a read that hangs until its budget ends, or one GitHub ends with a 502 after some 10 seconds.
-  A read's failure state belongs to its head and request revision, so a later read request of the same head inherits no limit or backoff.
+- A request is limited when its last attempt in this process failed after holding its place more than 5 seconds (`verifyLimitedAfter`), whatever the error: a read that hangs until its budget ends, or one GitHub ends with a 502 after some 10 seconds.
+  A read's failure state belongs to its head, request revision and storage write timestamp, so a later read request of the same head inherits no limit or backoff even when replaced storage repeats the revision.
   A pending request's state does not expire while the process lacks the lease; an absent request's state is forgotten an hour after its last failure, and a replacement read request drops its predecessor's state.
+  A verify failure belongs to the head, episode, claim ID and stream; rewriting the same surviving claim at another revision keeps its failure state, while a new claim or stream starts afresh.
   While any other request is due, at most two places run limited requests (`verifyLimitedPlaces`), and while a limited request may still start in the pass those two are filled first, with the limited request this process tried longest ago; where no other is due, limited requests may take every free place.
   A limited request starts only where its whole 25-second budget ends inside the pass, so in its first 5 seconds, judged at its first REST request, where that budget starts: one whose turn at the pace comes later sends nothing and waits for a later pass, with no backoff, rather than hold this one open.
   A refusal also stops a shared installation lookup before its HTTP transport; another caller sharing that lookup retries under its own permit instead of inheriting the refusal.
@@ -333,7 +338,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   It writes what it read by the pass's own rules, the runs in one compare-and-swap, and then writes the request's revision and the stream identity as the record's `verified_rev` and `verified_stream` (`cistore.Writer.MarkVerified`): the revision it looked up before the GitHub read, kept through every retry of that write and never read again after the GitHub read.
   `MarkVerified` refuses an answer read in a stream the bucket is no longer held in, since a bucket deleted and created again numbers its revisions from 1 again.
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
-  The loop reads a head it failed on again 1 minute later, and after each further failure of the episode waits twice as long, up to 8 minutes (`verifyRetryAfter`); a new episode is read at once.
+  The loop reads a head it failed on again 1 minute later, and after each further failure of the same claim and episode in the same stream waits twice as long, up to 8 minutes (`verifyRetryAfter`); a new episode, claim or stream is read at once.
   A status listing GitHub refuses costs the answer the head's statuses alone;
   a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
 
@@ -350,7 +355,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   After a restart, after answering the head or retiring its episode, or before that process has read the head, it has no prior set.
   A set older than another process's holds the answer at least as often, since the run listing keeps every attempt (`filter=all`), and the times still hold the head whatever the set holds.
   For a failed whole read, the loop gives an episode up only for a failure no later read mends, at once: the App not installed on the repository, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages, or the answer's own write past the record's bound.
-  It logs one ERROR, `ci verify gave up an episode: no later read of the head mends its failure`, marks the issues that hold the head's pull request where the head is still that pull request's open head (`check_states_owe_pull_request`), so the check states settler publishes the state the record holds, which the listener will not settle, then deletes the request at its revision, and deletes every later request of that episode unread.
+  It logs one ERROR, `ci verify gave up an episode: no later read of the head mends its failure`, marks the issues that hold the head's pull request where the head is still that pull request's open head (`check_states_owe_pull_request`), so the check states settler publishes the state the record holds, which the listener will not settle, then deletes the request at its revision, and deletes later rewrites of that same claim and episode in that stream unread.
   A mark that fails is logged, and the request stays for the next pass.
   A write of what GitHub answered past the record's bound is no failure: the store writes the record marked Overflowed, which never settles, and the listener lets its claim go when it sees that.
   The loop deletes an answered request only where the key still holds it at that revision (`cistore.Writer.DoneVerifying`), so a request written during the read stays for its next read; a request it deleted, or found gone, leaves the watch at once, so one removed with no delete marker, by a purge of its key, is not listed again.

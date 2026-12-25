@@ -1029,7 +1029,7 @@ func (s *verifySim) limitedAfterLongFailures(faulty []simFaulty) {
 			var failed verifyFailure
 			var held bool
 			if f.request.kind == readKind {
-				failed, held = r.heldReadFailure(contracts.CIReadRequest{Head: f.request.head, Revision: f.request.revision})
+				failed, held = r.heldReadFailure(contracts.CIReadRequest{Head: f.request.head, Revision: f.request.revision, Created: f.request.written})
 			} else {
 				failed, held = r.heldFailure(&r.verifyFailed, verifyHeadKey(f.request.head))
 			}

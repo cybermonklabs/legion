@@ -113,14 +113,20 @@ type crSealedSource struct {
 	Stalled bool      `json:"stalled,omitempty"`
 }
 
+type crBoundaries struct {
+	Warm time.Time `json:"warm"`
+	Cold time.Time `json:"cold"`
+}
+
 type crSeal struct {
-	Number    int                  `json:"number"`
-	Kind      string               `json:"kind"`
-	At        time.Time            `json:"at"`
-	Sources   []crSealedSource     `json:"sources"`
-	Observers []crBoundaryObserver `json:"observers"`
-	Archive   string               `json:"archive_sha256,omitempty"`
-	cutFrom   time.Time
+	Number     int                  `json:"number"`
+	Kind       string               `json:"kind"`
+	At         time.Time            `json:"at"`
+	Sources    []crSealedSource     `json:"sources"`
+	Observers  []crBoundaryObserver `json:"observers"`
+	Archive    string               `json:"archive_sha256,omitempty"`
+	Boundaries *crBoundaries        `json:"boundaries,omitempty"`
+	cutFrom    time.Time
 }
 
 func (s *crSeal) source(file string) crSealedSource {
@@ -273,13 +279,14 @@ func (f *crFileHash) extend(path string) error {
 }
 
 type crSealer struct {
-	mu      sync.Mutex
-	dir     string
-	next    int
-	writers map[string]*crJSONL
-	logs    map[string]*crFileHash
-	bound   time.Duration
-	now     func() time.Time
+	mu         sync.Mutex
+	dir        string
+	next       int
+	writers    map[string]*crJSONL
+	logs       map[string]*crFileHash
+	bound      time.Duration
+	now        func() time.Time
+	boundaries crBoundaries
 }
 
 func newCrSealer(dir string, writers map[string]*crJSONL) (*crSealer, error) {
@@ -292,10 +299,15 @@ func newCrSealer(dir string, writers map[string]*crJSONL) (*crSealer, error) {
 		return nil, err
 	}
 	s := &crSealer{dir: dir, next: 1, writers: writers, logs: map[string]*crFileHash{}, bound: crCatchUpBound, now: func() time.Time { return time.Now().UTC() }}
+	latest := 0
 	for _, e := range entries {
 		number, _, _ := strings.Cut(e.Name(), "-")
 		if n, err := strconv.Atoi(number); err == nil && n >= s.next {
 			s.next = n + 1
+		}
+		var prior crSeal
+		if readJSONFile(filepath.Join(seals, e.Name()), &prior) == nil && prior.Boundaries != nil && prior.Number > latest {
+			s.boundaries, latest = *prior.Boundaries, prior.Number
 		}
 	}
 	for _, src := range crSources {
@@ -311,7 +323,7 @@ func (s *crSealer) boundary(kind string, observers []*crStreamObserver, mark fun
 	defer s.mu.Unlock()
 	at, release := s.stamp()
 	defer release()
-	seal := crSeal{Kind: kind, At: at, Archive: archive}
+	seal := s.begin(kind, at, archive)
 	deadline := at.Add(s.bound)
 	marked := make(chan struct{})
 	go func() {
@@ -336,6 +348,17 @@ func (s *crSealer) boundary(kind string, observers []*crStreamObserver, mark fun
 	seal.Sources = s.sources(at, deadline, seal.Observers)
 	written, err := s.write(seal)
 	return written, errors.Join(err, late)
+}
+
+func (s *crSealer) begin(kind string, at time.Time, archive string) crSeal {
+	switch kind {
+	case crSealKindWarm:
+		s.boundaries.Warm = at
+	case crSealKindCold:
+		s.boundaries.Cold = at
+	}
+	boundaries := s.boundaries
+	return crSeal{Kind: kind, At: at, Archive: archive, Boundaries: &boundaries}
 }
 
 func (s *crSealer) stamp() (time.Time, func()) {
@@ -395,13 +418,22 @@ func crSealFinal(dir string, at time.Time) (crSeal, error) {
 	if err != nil {
 		return crSeal{}, err
 	}
-	if seals, _ := crReadSeals(dir); len(seals) > 0 {
+	seals, _ := crReadSeals(dir)
+	if len(seals) > 0 {
 		earlier := &seals[len(seals)-1]
 		for _, src := range crSources {
 			sealer.logs[src.file].resume(filepath.Join(dir, src.file), earlier.source(src.file), src.rows(&crEvidenceSet{}, crWholeCut))
 		}
 	}
-	seal := crSeal{Kind: crSealKindFinal, At: at, Observers: []crBoundaryObserver{
+	var boundaries *crBoundaries
+	for i := len(seals) - 1; i >= 0; i-- {
+		if seals[i].Boundaries != nil {
+			state := *seals[i].Boundaries
+			boundaries = &state
+			break
+		}
+	}
+	seal := crSeal{Kind: crSealKindFinal, At: at, Boundaries: boundaries, Observers: []crBoundaryObserver{
 		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", Error: crNoTarget},
 		{Stream: bus.Stream, Filter: crSettlementSubjects(), Error: crNoTarget},
 	}}

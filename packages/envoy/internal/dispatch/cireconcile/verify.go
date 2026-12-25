@@ -101,6 +101,8 @@ var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 type verifyFailure struct {
 	episode   uint64
 	revision  uint64
+	stream    int64
+	claimID   string
 	failures  int
 	retryAt   time.Time
 	gaveUp    bool
@@ -113,6 +115,15 @@ type verifyFailure struct {
 type readFailureKey struct {
 	head     contracts.CIHead
 	revision uint64
+	created  int64
+}
+
+func readFailureIdentity(request contracts.CIReadRequest) readFailureKey {
+	return readFailureKey{head: request.Head, revision: request.Revision, created: request.Created.UnixNano()}
+}
+
+func (f verifyFailure) matches(request contracts.CIVerifyRequest) bool {
+	return f.episode == request.Episode && f.stream == request.Stream && f.claimID == request.ClaimID
 }
 
 func (f verifyFailure) due(revision uint64) time.Time {
@@ -215,12 +226,12 @@ func (r *Reconciler) forgetVerifyFailures(requests []contracts.CIVerifyRequest) 
 		return
 	}
 	cutoff := r.clock().Add(-verifyForget)
-	episodes := make(map[string]uint64, len(requests))
+	pending := make(map[string]contracts.CIVerifyRequest, len(requests))
 	for _, request := range requests {
-		episodes[verifyHeadKey(request.Head)] = request.Episode
+		pending[verifyHeadKey(request.Head)] = request
 	}
 	for key, failed := range r.verifyFailed {
-		if episode, waiting := episodes[key]; (!waiting || episode != failed.episode) && failed.at.Before(cutoff) {
+		if request, waiting := pending[key]; (!waiting || !failed.matches(request)) && failed.at.Before(cutoff) {
 			delete(r.verifyFailed, key)
 		}
 	}
@@ -233,12 +244,12 @@ func (r *Reconciler) forgetReadFailures(reads []contracts.CIReadRequest) {
 		return
 	}
 	cutoff := r.clock().Add(-verifyForget)
-	revisions := make(map[contracts.CIHead]uint64, len(reads))
+	pending := make(map[contracts.CIHead]readFailureKey, len(reads))
 	for _, request := range reads {
-		revisions[request.Head] = request.Revision
+		pending[request.Head] = readFailureIdentity(request)
 	}
 	for key, failed := range r.readFailed {
-		if revision, waiting := revisions[key.head]; waiting && revision != key.revision || !waiting && failed.at.Before(cutoff) {
+		if current, waiting := pending[key.head]; waiting && current != key || !waiting && failed.at.Before(cutoff) {
 			delete(r.readFailed, key)
 		}
 	}
@@ -288,7 +299,7 @@ func (r *Reconciler) queueRequests(ctx context.Context, writer Writer, requests 
 
 func (r *Reconciler) waitingVerify(request contracts.CIVerifyRequest, at time.Time) waitingRequest {
 	waiting := waitingRequest{at: at, head: request.Head, revision: request.Revision, verify: request}
-	if failed, held := r.heldFailure(&r.verifyFailed, verifyHeadKey(request.Head)); held && failed.episode == request.Episode {
+	if failed, held := r.heldVerifyFailure(request); held {
 		waiting.due, waiting.limited, waiting.tried = failed.due(request.Revision), failed.limited(), failed.at
 	}
 	return waiting
@@ -604,17 +615,27 @@ func (r *Reconciler) heldFailure(failures *map[string]verifyFailure, key string)
 	return failed, held
 }
 
+func (r *Reconciler) heldVerifyFailure(request contracts.CIVerifyRequest) (verifyFailure, bool) {
+	failed, held := r.heldFailure(&r.verifyFailed, verifyHeadKey(request.Head))
+	if !held || !failed.matches(request) {
+		return verifyFailure{suiteRuns: failed.suiteRuns}, false
+	}
+	return failed, true
+}
+
 func (r *Reconciler) heldReadFailure(request contracts.CIReadRequest) (verifyFailure, bool) {
 	r.verifyMu.Lock()
 	defer r.verifyMu.Unlock()
-	failed, held := r.readFailed[readFailureKey{head: request.Head, revision: request.Revision}]
+	failed, held := r.readFailed[readFailureIdentity(request)]
 	return failed, held
 }
 
-func (r *Reconciler) rememberFailure(key string, failed verifyFailure) {
+func (r *Reconciler) rememberFailure(request contracts.CIVerifyRequest, failed verifyFailure) {
 	r.verifyMu.Lock()
 	defer r.verifyMu.Unlock()
-	remember(&r.verifyFailed, key, failed)
+	failed.episode, failed.revision = request.Episode, request.Revision
+	failed.stream, failed.claimID = request.Stream, request.ClaimID
+	remember(&r.verifyFailed, verifyHeadKey(request.Head), failed)
 }
 
 func (r *Reconciler) forgetFailure(failures *map[string]verifyFailure, key string) {
@@ -623,18 +644,19 @@ func (r *Reconciler) forgetFailure(failures *map[string]verifyFailure, key strin
 	delete(*failures, key)
 }
 
-func (r *Reconciler) failAnswer(ctx context.Context, failures *map[string]verifyFailure, key string, failed verifyFailure, episode, revision uint64, now time.Time, err error) (verifyFailure, time.Duration) {
+func (r *Reconciler) failAnswer(ctx context.Context, request contracts.CIVerifyRequest, failed verifyFailure, now time.Time, err error) (verifyFailure, time.Duration) {
 	held := r.placeHeld(ctx)
 	r.verifyMu.Lock()
 	defer r.verifyMu.Unlock()
-	return failure(failures, key, failed, episode, revision, now, held, err)
+	failed.stream, failed.claimID = request.Stream, request.ClaimID
+	return failure(&r.verifyFailed, verifyHeadKey(request.Head), failed, request.Episode, request.Revision, now, held, err)
 }
 
 func (r *Reconciler) failReadAnswer(ctx context.Context, request contracts.CIReadRequest, failed verifyFailure, now time.Time, err error) (verifyFailure, time.Duration) {
 	held := r.placeHeld(ctx)
 	r.verifyMu.Lock()
 	defer r.verifyMu.Unlock()
-	key := readFailureKey{head: request.Head, revision: request.Revision}
+	key := readFailureIdentity(request)
 	return failure(&r.readFailed, key, failed, 0, request.Revision, now, held, err)
 }
 
@@ -659,15 +681,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	}
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
-	failed, held := r.heldFailure(&r.verifyFailed, key)
-	if held && failed.episode != request.Episode {
-		// A new settlement episode of the head is asked afresh, whatever the last one met. The run
-		// ids of its suites the last read found stay (suiteRuns): they are a fact of the head, not
-		// of the episode, and the read's own write of a run new to the record moves the listener
-		// to a new episode, so forgetting them would lose the comparison just where GitHub is
-		// adding runs.
-		held, failed = false, verifyFailure{suiteRuns: failed.suiteRuns}
-	}
+	failed, held := r.heldVerifyFailure(request)
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
 	if held && failed.gaveUp {
 		// An episode given up whose mark did not land is marked before its request goes.
@@ -676,7 +690,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 				return true
 			}
 			failed.unmarked = false
-			r.rememberFailure(key, failed)
+			r.rememberFailure(request, failed)
 		}
 		r.doneVerifying(ctx, writer, request)
 		return true
@@ -695,21 +709,21 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		if !r.verifyFormer(ctx, writer, request, fields) {
 			return
 		}
-		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
+		failed.at = now
 		failed.failures = 0
 		failed.retryAt = now.Add(verifyCurrentnessInterval)
-		r.rememberFailure(key, failed)
+		r.rememberFailure(request, failed)
 		decided = true
 	}
 	fail := func(what string, err error) {
 		decided = true
-		failed, retry := r.failAnswer(ctx, &r.verifyFailed, key, failed, request.Episode, request.Revision, now, err)
+		failed, retry := r.failAnswer(ctx, request, failed, now, err)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up an episode: no later read of the head mends its failure",
 				append(fields, "reason", what, "failures", failed.failures, "error", err)...)
 			if !r.markGivenUp(ctx, request, fields) {
 				failed.unmarked = true
-				r.rememberFailure(key, failed)
+				r.rememberFailure(request, failed)
 				return
 			}
 			r.doneVerifying(ctx, writer, request)
@@ -761,9 +775,9 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	if ctx.Err() != nil {
 		// Keep the suites we judged even if writing the answer was interrupted.
 		if !decided && judged.runs != nil && context.Cause(ctx) != errVerifyRequestTimeout {
-			previous, _ := r.heldFailure(&r.verifyFailed, key)
+			previous, _ := r.heldVerifyFailure(request)
 			previous.suiteRuns, previous.at = judged.runs, r.clock()
-			r.rememberFailure(key, previous)
+			r.rememberFailure(request, previous)
 		}
 		return false
 	}
@@ -791,10 +805,10 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// the listener waiting on the request logs no ERROR of a head GitHub still runs; where the
 		// hold fails or changes no record, the listener counts that look as one with no answer,
 		// and a WARN says so.
-		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
+		failed.at = now
 		failed.failures = 0
 		failed.retryAt = judged.readAgain
-		r.rememberFailure(key, failed)
+		r.rememberFailure(request, failed)
 		decided = true
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head",
 			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
@@ -1134,7 +1148,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	if !read.stopped && read.err == nil {
 		decided = true
 		r.verifyMu.Lock()
-		delete(r.readFailed, readFailureKey{head: request.Head, revision: request.Revision})
+		delete(r.readFailed, readFailureIdentity(request))
 		r.verifyMu.Unlock()
 	}
 	if ctx.Err() != nil {

@@ -9,7 +9,10 @@ body: |-
   warm verdict, judges the appended census separately, and passes a run only when both phases pass.
   The run seals every boundary when it happens (each minute, W, O and every exit), and the judge
   reads only what a seal holds; `loadgen ci-requested-seal` seals a run whose loadgen exited without
-  one.
+  one. Boundary-attempt stamps survive stalled record writes and failed atomic seals in later
+  evidence. The judge recovers the actual cold signal from verified prefixes and applies one phase
+  cutoff to outcomes and exclusions. Legacy seals retain established failures but cannot qualify
+  a pass or negative control.
 time: 2026-12-23T22:29:00Z
 custom:
     Issue: INFRA-7885

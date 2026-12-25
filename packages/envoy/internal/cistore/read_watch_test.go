@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -11,8 +12,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,6 +40,27 @@ func (k *countedReadWatches) watches() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.opened
+}
+
+type countedReadStreamStates struct {
+	jetstream.JetStream
+	reads atomic.Int32
+}
+
+func (s *countedReadStreamStates) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	s.reads.Add(1)
+	return s.JetStream.Stream(ctx, name)
+}
+
+type countedNewestRead struct {
+	natsgo.KeyValue
+	kv    bus.KeyValue
+	reads atomic.Int32
+}
+
+func (k *countedNewestRead) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
+	k.reads.Add(1)
+	return k.kv.LastRevisionFromLeader(ctx, keys)
 }
 
 type heldLiveReads struct {
@@ -125,10 +149,18 @@ func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.
 	defer cleanup()
 	s := openStore(t, conn)
 	counted := &countedReadWatches{}
+	states := &countedReadStreamStates{}
+	newest := &countedNewestRead{}
 	writer := dispatchWriter(t, conn, WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
 		counted.KeyValue = kv.WatchHandle()
-		return bus.NewKeyValue(kv.Legacy(), counted, kv.Streams())
+		states.JetStream = kv.Streams()
+		newest.KeyValue, newest.kv = kv.Legacy(), kv
+		return bus.NewKeyValue(newest, counted, states)
 	}))
+	reads := writer.requests.reads
+	reads.watcher = kvwatch.New("ci read requests", writer.store.kv(), readCache{reads},
+		kvwatch.WithKeys(readRequestKeys), kvwatch.WithStreamProbeInterval(0))
+	reads.watcher.Start()
 	list := func() []contracts.CIReadRequest {
 		t.Helper()
 		listed, err := writer.ReadRequests(testwait.Context(t))
@@ -143,6 +175,8 @@ func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.
 		t.Fatalf("the first listing answered %+v, want the one request the bucket holds, %+v", listed, first)
 	}
 
+	states.reads.Store(0)
+	newest.reads.Store(0)
 	second := askRead(t, s, head{"example-org", "example-repo", "62", "5e1d000000000000000000000000000000000062"})
 	if err := writer.DoneReading(t.Context(), first.Head, first.Revision); err != nil {
 		t.Fatalf("delete the first request: %v", err)
@@ -155,6 +189,12 @@ func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.
 	}
 	if opened := counted.watches(); opened != 1 {
 		t.Fatalf("three listings opened %d watches of the read requests, want the first listing's one", opened)
+	}
+	if got := newest.reads.Load(); got != 2 {
+		t.Fatalf("two same-stream listings read the leader barrier %d times, want one per listing", got)
+	}
+	if got := states.reads.Load(); got != 4 {
+		t.Fatalf("two same-stream listings read stream metadata %d times, want only the two storage-identity checks per listing", got)
 	}
 }
 
@@ -313,5 +353,274 @@ func TestAReadListingAfterItsWatchEndedSaysSo(t *testing.T) {
 	}
 	if listed, err := writer.VerifyRequests(testwait.Context(t)); !errors.Is(err, errVerifyWatchEnded) {
 		t.Fatalf("the verify listing after the watch ended answered %+v (%v), want %v", listed, err, errVerifyWatchEnded)
+	}
+}
+
+type failedFirstReadWatch struct {
+	jetstream.KeyValue
+	failed atomic.Bool
+	err    error
+}
+
+func (k *failedFirstReadWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if keys == readRequestKeys && k.failed.CompareAndSwap(false, true) {
+		return nil, k.err
+	}
+	return k.KeyValue.Watch(ctx, keys, opts...)
+}
+
+func TestAReadWatchRepairSurvivesItsListingDeadline(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	want := askRead(t, s, head{"example-org", "example-repo", "71", "5e1d000000000000000000000000000000000071"})
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	relayed := testnats.Connect(t, proxy.URL())
+	t.Cleanup(relayed.Close)
+	fake := clocktest.New(time.Now())
+	firstFailure := errors.New("first read consumer creation failed")
+	writer := dispatchWriter(t, relayed, WithWriterClock(fake), WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(kv.Legacy(), &failedFirstReadWatch{KeyValue: kv.WatchHandle(), err: firstFailure}, kv.Streams())
+	}))
+	writer.requests.reads.now = fake.Now
+	if _, err := writer.VerifyRequests(testwait.Context(t)); err != nil {
+		t.Fatalf("make the independent verify watch healthy: %v", err)
+	}
+	watcher, err := writer.requests.reads.watcherOn(writer.store.kv())
+	if err != nil {
+		t.Fatalf("start the child read watch: %v", err)
+	}
+	if err := watcher.WaitReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the actual first background start: %v", err)
+	}
+	if err := watcher.Err(); !errors.Is(err, firstFailure) {
+		t.Fatalf("the actual first background start = %v, want its consumer creation failure", err)
+	}
+	if !writer.requests.watcher.Following() || writer.requests.reads.watcher.Following() {
+		t.Fatal("the schedule needs a healthy verify watch and a failed read watch before repair")
+	}
+	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
+	metadata := proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket, "")
+	t.Cleanup(metadata.Release)
+	creation := proxy.Withhold("", readRequestKeys)
+	t.Cleanup(creation.Release)
+	type answer struct {
+		listed []contracts.CIReadRequest
+		err    error
+	}
+	listing := make(chan answer, 1)
+	go func() {
+		listed, err := writer.ReadRequests(testwait.Context(t))
+		listing <- answer{listed, err}
+	}()
+	testwait.Receive(t, "the repair's metadata request", metadata.Held())
+	fake.Advance(200 * time.Millisecond)
+	metadata.Release()
+	testwait.Receive(t, "the repair's consumer creation", creation.Held())
+	fake.Advance(RecordWait - 200*time.Millisecond)
+	if got := testwait.Receive(t, "the listing to finish at its own four-second deadline", listing); !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("the listing over a held repair answered %+v (%v), want its deadline", got.listed, got.err)
+	}
+	fake.Advance(100 * time.Millisecond)
+	second := make(chan answer, 1)
+	go func() {
+		listed, err := writer.ReadRequests(testwait.Context(t))
+		second <- answer{listed, err}
+	}()
+	creation.Release()
+	got := testwait.Receive(t, "a later caller to share the repair that outlived the first caller", second)
+	if got.err != nil || !sameReads(got.listed, []contracts.CIReadRequest{want}) {
+		t.Fatalf("the later caller answered %+v (%v), want the repaired listing %+v without restarting its setup", got.listed, got.err, want)
+	}
+	var readCreates int
+	for _, create := range creates.Take(t) {
+		if create.FilterSubject == "$KV."+bus.CIStateBucket+"."+readRequestKeys {
+			readCreates++
+		}
+	}
+	if readCreates != 1 {
+		t.Fatalf("recovery across two callers created %d read consumers, want one shared repair", readCreates)
+	}
+	if !writer.requests.watcher.Following() {
+		t.Fatal("repairing the read watch disturbed the healthy verify watch")
+	}
+}
+
+func replaceReadWatchRequests(t *testing.T, conn *natsgo.Conn, heads ...head) []contracts.CIReadRequest {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for replacement: %v", err)
+	}
+	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the old read-request stream: %v", err)
+	}
+	kv := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
+		Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour,
+	})
+	requests := make([]contracts.CIReadRequest, 0, len(heads))
+	for _, h := range heads {
+		body, err := json.Marshal(readRequest{Kind: readKeyPrefix, Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha})
+		if err != nil {
+			t.Fatalf("encode a replacement request: %v", err)
+		}
+		key := readKey(h.owner, h.repo, h.number, h.sha)
+		if _, err := kv.Create(key, body); err != nil {
+			t.Fatalf("create a replacement request: %v", err)
+		}
+		entry, err := kv.Get(key)
+		if err != nil {
+			t.Fatalf("read a replacement request: %v", err)
+		}
+		requests = append(requests, contracts.CIReadRequest{
+			Head:     contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+			Revision: entry.Revision(),
+			Created:  entry.Created(),
+		})
+	}
+	return requests
+}
+
+type replacingNewestRead struct {
+	natsgo.KeyValue
+	kv    bus.KeyValue
+	after func()
+}
+
+func (k *replacingNewestRead) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
+	revision, err := k.kv.LastRevisionFromLeader(ctx, keys)
+	if k.after != nil {
+		after := k.after
+		k.after = nil
+		after()
+	}
+	return revision, err
+}
+
+func TestAReadListingDoesNotUseAnotherStorageIncarnationsAppliedRevision(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		name := "before the leader barrier"
+		if during {
+			name = "after the leader barrier"
+		}
+		t.Run(name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			h := head{"example-org", "example-repo", "72", "5e1d000000000000000000000000000000000072"}
+			old := askRead(t, s, h)
+			for range 20 {
+				if _, err := s.kv().Put("padding", []byte("{}")); err != nil {
+					t.Fatalf("advance the old stream beyond the replacement's revision: %v", err)
+				}
+			}
+			writer := dispatchWriter(t, conn)
+			reads := writer.requests.reads
+			base := writer.store.kv()
+			reads.watcher = kvwatch.New("ci read requests", base, readCache{reads},
+				kvwatch.WithKeys(readRequestKeys), kvwatch.WithStreamProbeInterval(0))
+			reads.watcher.Start()
+			if listed, err := writer.ReadRequests(testwait.Context(t)); err != nil || !sameReads(listed, []contracts.CIReadRequest{old}) {
+				t.Fatalf("read the old stream before replacement: %+v (%v), want %+v", listed, err, old)
+			}
+			oldStream := streamOf(t, writer)
+			var want []contracts.CIReadRequest
+			replace := func() {
+				want = replaceReadWatchRequests(t, conn, h,
+					head{"example-org", "example-repo", "73", "5e1d000000000000000000000000000000000073"})
+			}
+			if during {
+				newest := &replacingNewestRead{KeyValue: base.Legacy(), kv: base, after: replace}
+				writer.store.kv = func() bus.KeyValue {
+					return bus.NewKeyValue(newest, base.WatchHandle(), base.Streams())
+				}
+			} else {
+				replace()
+			}
+			if !reads.watcher.Following() {
+				t.Fatal("the replacement control ran after the old watcher stopped following; it must run before its probe")
+			}
+			listed, err := writer.ReadRequests(testwait.Context(t))
+			if len(want) != 2 || want[0].Revision != old.Revision || !want[0].Created.After(old.Created) {
+				t.Fatalf("replacement did not reuse the old head and revision with a new Created: old %+v, new %+v", old, want)
+			}
+			if streamOf(t, writer) == oldStream {
+				t.Fatal("the replacement kept the old storage incarnation")
+			}
+			if err == nil && !sameReads(listed, want) {
+				t.Fatalf("a successful listing mixed the old storage's applied revision with the new storage's barrier: got %+v, want %+v, including the new Created and new request", listed, want)
+			}
+			if err != nil {
+				listed, err = writer.ReadRequests(testwait.Context(t))
+			}
+			if err != nil || !sameReads(listed, want) {
+				t.Fatalf("the listing after storage replacement answered %+v (%v), want the replacement's requests %+v", listed, err, want)
+			}
+		})
+	}
+}
+
+func TestEndingTheVerifyWatchCancelsItsChildReadRepair(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	openStore(t, conn)
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	relayed := testnats.Connect(t, proxy.URL())
+	t.Cleanup(relayed.Close)
+	firstFailure := errors.New("first read consumer creation failed")
+	writer := dispatchWriter(t, relayed, WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(kv.Legacy(), &failedFirstReadWatch{KeyValue: kv.WatchHandle(), err: firstFailure}, kv.Streams())
+	}))
+	if _, err := writer.VerifyRequests(testwait.Context(t)); err != nil {
+		t.Fatalf("start the parent verify watch: %v", err)
+	}
+	watcher, err := writer.requests.reads.watcherOn(writer.store.kv())
+	if err != nil {
+		t.Fatalf("start the child read watch: %v", err)
+	}
+	if err := watcher.WaitReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the actual first background start: %v", err)
+	}
+	if err := watcher.Err(); !errors.Is(err, firstFailure) {
+		t.Fatalf("the actual first background start = %v, want its consumer creation failure", err)
+	}
+	metadata := proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket, "")
+	defer metadata.Release()
+	listing := make(chan error, 1)
+	listCtx, cancelList := context.WithCancel(testwait.Context(t))
+	defer cancelList()
+	go func() {
+		_, err := writer.ReadRequests(listCtx)
+		listing <- err
+	}()
+	testwait.Receive(t, "the child repair's metadata request", metadata.Held())
+	reads := writer.requests.reads
+	reads.mu.Lock()
+	repair := reads.repairing
+	reads.mu.Unlock()
+	if repair == nil {
+		t.Fatal("the child metadata request has no process-owned repair")
+	}
+	ended := make(chan struct{}, 2)
+	for range 2 {
+		go func() {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 200*time.Millisecond)
+			defer cancel()
+			writer.requests.End(ctx)
+			ended <- struct{}{}
+		}()
+	}
+	for range 2 {
+		testwait.Receive(t, "concurrent End of both request watches", ended)
+	}
+	testwait.Receive(t, "the canceled child repair to finish", repair.done)
+	cancelList()
+	if err := testwait.Receive(t, "the listing whose process-owned repair ended", listing); !errors.Is(err, errReadWatchEnded) {
+		t.Fatalf("the listing across its owner's End = %v, want the ended read-watch error rather than a repair left to its caller", err)
+	}
+	if _, err := writer.ReadRequests(testwait.Context(t)); !errors.Is(err, errReadWatchEnded) {
+		t.Fatalf("the listing after End = %v, want the ended read-watch error", err)
 	}
 }

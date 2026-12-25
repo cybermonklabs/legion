@@ -295,9 +295,9 @@ func TestARequestWrittenAgainAfterTheListingIsAnsweredAtItsOwnWrite(t *testing.T
 			revisions := h.askVerify(h.ciBucket(), pulls...)
 			if c.limited {
 				failedAt := h.reconciler.clock()
-				h.reconciler.rememberFailure(verifyHeadKey(ciHeadOf(again)), verifyFailure{
-					episode: 1, revision: revisions[verifyAnswerConcurrency-1], failures: 1,
-					retryAt: failedAt, at: failedAt, placeHeld: verifyRequestTimeout,
+				request := h.waitListed(ciHeadOf(again), revisions[verifyAnswerConcurrency-1])
+				h.reconciler.rememberFailure(request, verifyFailure{
+					failures: 1, retryAt: failedAt, at: failedAt, placeHeld: verifyRequestTimeout,
 				})
 			}
 			held := h.holdRuns(pulls...)
@@ -897,6 +897,289 @@ func TestALimitedRequestStillWaitingAfterAnHourStaysLimited(t *testing.T) {
 			if want := []contracts.CIHead{ciHeadOf(hung), ciHeadOf(older)}; !slices.Equal(*order, want) {
 				t.Fatalf("the pass took up %v; want %v: #%d, whose read hung past its budget, still waits untried %v later and is limited, ahead of the older #%d, whose read failed at once",
 					*order, want, hung.number, verifyForget+verifyRetry, older.number)
+			}
+		})
+	}
+}
+
+func (h *harness) recreateReadAtRevision(pull fakePull, revision uint64, older ...fakePull) contracts.CIReadRequest {
+	h.t.Helper()
+	h.recreateProofBucket()
+	if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
+		h.t.Fatalf("move the listener to the recreated bucket: %v", err)
+	}
+	h.reconciler.Open = h.openWriter(h.ciClock.Now)
+	h.askRead(older...)
+	for next := h.ciStreamInfo().State.LastSeq + 1; next < revision; next++ {
+		if _, err := h.ci.Put("pad."+strconv.FormatUint(next, 10), []byte("{}")); err != nil {
+			h.t.Fatalf("pad the recreated bucket before revision %d: %v", revision, err)
+		}
+	}
+	h.writeReadRequest(pull)
+	reads := h.readRequests()
+	for _, request := range reads {
+		if request.Head == ciHeadOf(pull) {
+			if request.Revision != revision {
+				h.t.Fatalf("the recreated read revision = %d, want %d", request.Revision, revision)
+			}
+			return request
+		}
+	}
+	h.t.Fatalf("the fresh listing holds no recreated read of #%d: %+v", pull.number, reads)
+	return contracts.CIReadRequest{}
+}
+
+func TestARecreatedBucketsReadAtTheSameRevisionIsReadBeforeDeletion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		status int
+		wait   time.Duration
+	}{
+		{"permanent failure after an hour without a listing", http.StatusNotFound, verifyForget + verifyRetry},
+		{"retry still due in the future", http.StatusBadGateway, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newVerifyHarness(t, verdictAppID)
+			advance := h.clockAt(harnessStart)
+			pull := head(741)
+			h.askRead(pull)
+			old := h.readRequests()[0]
+			h.github.answerStatus(runsOf(pull), row.status)
+			h.verifyPass()
+			if got := h.github.countPath(runsOf(pull)); got != 1 {
+				t.Fatalf("the original read attempts = %d, want 1", got)
+			}
+			advance(row.wait)
+			fresh := h.recreateReadAtRevision(pull, old.Revision)
+			if fresh.Created.Equal(old.Created) {
+				t.Fatalf("the recreated read kept the earlier write time: old %+v, fresh %+v", old, fresh)
+			}
+			h.github.answerStatus(runsOf(pull), 0)
+			before := h.github.countPath(runsOf(pull))
+
+			h.verifyPass()
+
+			if got := h.github.countPath(runsOf(pull)) - before; got != 1 {
+				t.Fatalf("the fresh read at repeated revision %d read GitHub %d times; want 1, never an unread delete or inherited backoff", fresh.Revision, got)
+			}
+			if left := h.readRequests(); len(left) != 0 {
+				t.Fatalf("the answered fresh read remains queued: %+v", left)
+			}
+			if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.Checks["ci-ok"].Conclusion != "success" {
+				t.Fatalf("the fresh read did not record GitHub's answer: %+v", state)
+			}
+		})
+	}
+}
+
+func TestARecreatedBucketsReadAtTheSameRevisionIsNotLimited(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	advance := h.clockAt(harnessStart)
+	older, hung := head(751), head(752)
+	h.askRead(older, hung)
+	old := h.readRequests()[1]
+	h.hangPastItsBudget(hung)
+	advance(verifyRetry)
+	fresh := h.recreateReadAtRevision(hung, old.Revision, older)
+	if fresh.Created.Equal(old.Created) {
+		t.Fatalf("the recreated read kept the earlier write time: old %+v, fresh %+v", old, fresh)
+	}
+	reads := h.readRequests()
+	queue := h.reconciler.queueRequests(h.ctx, nil, nil, reads)
+	heads := &headAnswers{running: map[contracts.CIHead]bool{}}
+	if at := heads.next(&queue, h.reconciler.clock(), false); at < 0 || queue.waiting[at].head != ciHeadOf(older) {
+		t.Fatalf("the fresh reads cannot start outside limited admission: next %d in %+v", at, queue.waiting)
+	}
+	order := h.takeUpOrder()
+
+	h.verifyPass()
+
+	if want := []contracts.CIHead{ciHeadOf(older), ciHeadOf(hung)}; !slices.Equal(*order, want) {
+		t.Fatalf("the recreated read inherited limited priority: got %v, want %v", *order, want)
+	}
+	if got := h.github.countPath(runsOf(hung)); got != 2 {
+		t.Fatalf("the hung head's original and fresh read attempts = %d, want 2", got)
+	}
+	if left := h.readRequests(); len(left) != 0 {
+		t.Fatalf("the answered fresh reads remain queued: %+v", left)
+	}
+}
+
+func TestARecreatedRecordsVerifyClaimDoesNotInheritFailure(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"permanent", "retry", "limited"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := runningSuiteHarness(t)
+			advance := h.clockAt(h.ciClock.Now())
+			old := h.waitForRequest(0)
+			before, _, _ := h.record()
+			h.github.setCheckSuites(gitHubRepository, headSHA)
+			switch kind {
+			case "permanent":
+				h.github.answerStatus(checkRunsPath, http.StatusNotFound)
+				h.verifyPass()
+				advance(verifyForget + verifyRetry)
+			case "retry":
+				h.github.answerStatus(checkRunsPath, http.StatusBadGateway)
+				h.verifyPass()
+			case "limited":
+				h.hangPastItsBudget(fakePull{number: 7, sha: headSHA})
+				advance(verifyRetry)
+			}
+			if err := h.ci.Delete(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA)); err != nil {
+				t.Fatalf("delete the earlier record: %v", err)
+			}
+			before.Claim = nil
+			h.putProofRecord(before)
+			fresh := h.waitForRequest(old.Revision)
+			if fresh.Episode != old.Episode || fresh.Stream != old.Stream || fresh.ClaimID == old.ClaimID || fresh.ClaimID == "" {
+				t.Fatalf("the recreated record did not repeat its generation with a fresh claim: old %+v, fresh %+v", old, fresh)
+			}
+			waiting := h.reconciler.waitingVerify(fresh, h.ciClock.Now())
+			queue := answerQueue{waiting: []waitingRequest{waiting}}
+			heads := &headAnswers{running: map[contracts.CIHead]bool{}}
+			if at := heads.next(&queue, h.reconciler.clock(), false); at != 0 {
+				t.Errorf("the fresh claim inherited due or limited admission: next %d in %+v", at, queue.waiting)
+			}
+			h.github.answerStatus(checkRunsPath, 0)
+			reads := h.github.countPath(checkRunsPath)
+
+			h.verifyPass()
+
+			if got := h.github.countPath(checkRunsPath) - reads; got != 1 {
+				t.Fatalf("the fresh claim at repeated generation %d read GitHub %d times; want 1", fresh.Episode, got)
+			}
+			if state, _, _ := h.record(); state.VerifiedRev != fresh.Revision || state.VerifiedStream != fresh.Stream {
+				t.Fatalf("the fresh claim received no answer: %+v", state)
+			}
+			if h.listing().holds(fresh.Head, fresh.Revision) {
+				t.Fatal("the answered fresh claim remains queued")
+			}
+		})
+	}
+}
+
+func TestARecreatedStreamsVerifyClaimDoesNotInheritFailure(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"permanent", "retry", "limited"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := runningSuiteHarness(t)
+			advance := h.clockAt(h.ciClock.Now())
+			old := h.waitForRequest(0)
+			before, _, _ := h.record()
+			asked, err := h.ci.Get(verifyRequestKey(old.Head))
+			if err != nil {
+				t.Fatalf("read the listener's request: %v", err)
+			}
+			h.github.setCheckSuites(gitHubRepository, headSHA)
+			switch kind {
+			case "permanent":
+				h.github.answerStatus(checkRunsPath, http.StatusNotFound)
+				h.verifyPass()
+				advance(verifyForget + verifyRetry)
+			case "retry":
+				h.github.answerStatus(checkRunsPath, http.StatusBadGateway)
+				h.verifyPass()
+			case "limited":
+				h.hangPastItsBudget(fakePull{number: 7, sha: headSHA})
+				advance(verifyRetry)
+			}
+			h.recreateProofBucket()
+			if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
+				t.Fatalf("move the listener to the recreated bucket: %v", err)
+			}
+			h.reconciler.Open = h.openWriter(h.ciClock.Now)
+			h.putProofRecord(before)
+			for next := h.ciStreamInfo().State.LastSeq + 1; next < old.Revision; next++ {
+				if _, err := h.ci.Put("pad."+strconv.FormatUint(next, 10), []byte("{}")); err != nil {
+					t.Fatalf("pad the recreated stream before revision %d: %v", old.Revision, err)
+				}
+			}
+			revision, err := h.ci.Put(verifyRequestKey(old.Head), asked.Value())
+			if err != nil {
+				t.Fatalf("restore the surviving claim's request on the new stream: %v", err)
+			}
+			fresh := h.waitListed(old.Head, revision)
+			if fresh.Revision != old.Revision || fresh.Episode != old.Episode || fresh.ClaimID != old.ClaimID || fresh.Stream == old.Stream {
+				t.Fatalf("the fresh stream did not repeat the earlier request identity: old %+v, fresh %+v", old, fresh)
+			}
+			waiting := h.reconciler.waitingVerify(fresh, h.ciClock.Now())
+			queue := answerQueue{waiting: []waitingRequest{waiting}}
+			heads := &headAnswers{running: map[contracts.CIHead]bool{}}
+			if at := heads.next(&queue, h.reconciler.clock(), false); at != 0 {
+				t.Errorf("the new stream inherited due or limited admission: next %d in %+v", at, queue.waiting)
+			}
+			h.github.answerStatus(checkRunsPath, 0)
+			reads := h.github.countPath(checkRunsPath)
+
+			h.verifyPass()
+
+			if got := h.github.countPath(checkRunsPath) - reads; got != 1 {
+				t.Fatalf("the new stream's claim read GitHub %d times; want 1", got)
+			}
+			if state, _, _ := h.record(); state.VerifiedRev != fresh.Revision || state.VerifiedStream != fresh.Stream {
+				t.Fatalf("the new stream's claim received no answer: %+v", state)
+			}
+			if h.listing().holds(fresh.Head, fresh.Revision) {
+				t.Fatal("the new stream's answered claim remains queued")
+			}
+		})
+	}
+}
+
+func TestALegacyRewriteOfTheSameVerifyClaimKeepsItsFailure(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"permanent", "retry", "limited"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := runningSuiteHarness(t)
+			advance := h.clockAt(h.ciClock.Now())
+			old := h.waitForRequest(0)
+			asked, err := h.ci.Get(verifyRequestKey(old.Head))
+			if err != nil {
+				t.Fatalf("read the listener's request: %v", err)
+			}
+			h.github.setCheckSuites(gitHubRepository, headSHA)
+			if kind == "limited" {
+				h.hangPastItsBudget(fakePull{number: 7, sha: headSHA})
+				advance(verifyRetry)
+			} else {
+				status := http.StatusBadGateway
+				if kind == "permanent" {
+					status = http.StatusNotFound
+				}
+				h.github.answerStatus(checkRunsPath, status)
+				h.verifyPass()
+			}
+			revision, err := h.ci.Put(verifyRequestKey(old.Head), asked.Value())
+			if err != nil {
+				t.Fatalf("rewrite the same claim's request: %v", err)
+			}
+			fresh := h.waitListed(old.Head, revision)
+			if fresh.Revision == old.Revision || fresh.ClaimID != old.ClaimID || fresh.Episode != old.Episode || fresh.Stream != old.Stream {
+				t.Fatalf("the rewrite did not retain the surviving claim: old %+v, fresh %+v", old, fresh)
+			}
+			reads := h.github.countPath(checkRunsPath)
+			if kind == "limited" {
+				queue := answerQueue{waiting: []waitingRequest{h.reconciler.waitingVerify(fresh, h.ciClock.Now())}}
+				heads := &headAnswers{running: map[contracts.CIHead]bool{}}
+				if at := heads.next(&queue, h.reconciler.clock(), false); at != -1 {
+					t.Fatalf("the rewritten surviving claim escaped limited admission: next %d in %+v", at, queue.waiting)
+				}
+			} else {
+				h.github.answerStatus(checkRunsPath, 0)
+				h.verifyPass()
+				if got := h.github.countPath(checkRunsPath) - reads; got != 0 {
+					t.Fatalf("the rewritten surviving claim bypassed its %s failure with %d GitHub reads", kind, got)
+				}
+				if held := h.listing().holds(fresh.Head, fresh.Revision); held != (kind == "retry") {
+					t.Fatalf("the rewritten %s request held = %v", kind, held)
+				}
 			}
 		})
 	}
