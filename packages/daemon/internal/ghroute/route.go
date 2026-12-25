@@ -26,7 +26,7 @@ type Target struct {
 	WritesNothing       bool
 	PrivateNames        bool
 	PrivateNamesGraphQL bool
-	FileArguments       []FileArgument
+	FileArguments       []leakguard.GhFileArgument
 	RewrittenArgs       []string
 	PrintsOnly          bool
 	Watches             bool
@@ -35,11 +35,6 @@ type Target struct {
 type TargetOptions struct {
 	PrivateNames bool
 	ReadBranch   func() (string, error)
-}
-
-type FileArgument struct {
-	Index int
-	Path  string
 }
 
 func printsOnly(command []string) Target {
@@ -52,6 +47,18 @@ var sentFileOptions = map[string]leakguard.StdinUse{
 	"input":      leakguard.StdinRequestBody,
 	"from-file":  leakguard.StdinText,
 	"field":      leakguard.StdinField,
+}
+
+var readFileOptions = map[string]bool{"env-file": true, "recover": true}
+
+var releaseAssetCommands = map[string]bool{"release create": true, "release new": true, "release upload": true}
+
+func releaseAsset(word string, index int) leakguard.GhFileArgument {
+	path, _, _ := strings.Cut(word, "#")
+	if path == "" {
+		path = word
+	}
+	return leakguard.GhFileArgument{Index: index, Path: path, Asset: true}
 }
 
 func sentFiles(command []string, parsed ghArgs, privateNames bool) *leakguard.GhSent {
@@ -234,11 +241,20 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	}
 	if privateNames || graphQL {
 		sent.AttachedText = parsed.attachedText
-		for i := range parsed.files {
-			parsed.files[i].Index += len(argv) - len(rest)
+	}
+	if releaseAssetCommands[strings.Join(cmd.path, " ")] {
+		for k := 1; k < len(parsed.positionals); k++ {
+			parsed.files = append(parsed.files, releaseAsset(parsed.positionals[k], parsed.positionalAt[k]))
 		}
-	} else {
-		parsed.files = nil
+	} else if placed, ok := cmd.slotsFor(len(parsed.positionals)); ok && !cmd.isAPI() {
+		for k, slot := range placed {
+			if at := slices.IndexFunc(slot.args, func(arg ghArg) bool { return arg.kind.kind == "file" }); at >= 0 && parsed.positionals[k] != "" && parsed.positionals[k] != "-" {
+				parsed.files = append(parsed.files, leakguard.GhFileArgument{Index: parsed.positionalAt[k], Path: parsed.positionals[k], Option: "<" + slot.args[at].name + ">"})
+			}
+		}
+	}
+	for i := range parsed.files {
+		parsed.files[i].Index += len(argv) - len(rest)
 	}
 	var rewritten []string
 	if expandedEndpoint != "" {
@@ -305,9 +321,10 @@ func (c *ghCommand) findsSubcommand(args []string) bool {
 
 type ghArgs struct {
 	positionals     []string
+	positionalAt    []int
 	firstPositional int
 	values          map[string][]string
-	files           []FileArgument
+	files           []leakguard.GhFileArgument
 	attachedText    []string
 	booleans        map[string]bool
 	help            bool
@@ -334,6 +351,9 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 			}
 			if len(parsed.positionals) == 0 && len(rest) > 0 {
 				parsed.firstPositional = i + 1
+			}
+			for k := range rest {
+				parsed.positionalAt = append(parsed.positionalAt, i+1+k)
 			}
 			parsed.positionals = append(parsed.positionals, rest...)
 			return parsed, nil
@@ -407,6 +427,7 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 			if len(parsed.positionals) == 0 {
 				parsed.firstPositional = i
 			}
+			parsed.positionalAt = append(parsed.positionalAt, i)
 			parsed.positionals = append(parsed.positionals, arg)
 		}
 	}
@@ -556,6 +577,7 @@ var refusedCommands = map[string]string{
 	"auth switch":    "makes another account's token the one the gh directory sends, which the daemon alone decides",
 	"auth setup-git": "writes git's global configuration, which the git `legion gh` runs never reads; a pane's git authenticates through `legion git-credential`, which the runtime sets",
 	"config set":     "writes the gh directory's configuration, where api_host or http_unix_socket would send the token's requests somewhere other than github.com and any other key is written all the same; the daemon writes that directory, and no Legion role runs this command",
+	"gist create":    "posts files to a gist, and nothing of ours goes in a gist; the shared public leak check refuses it too",
 	"gist edit":      "opens an editor program and posts the text it wrote, which the leak guard never read",
 }
 
