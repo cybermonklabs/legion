@@ -735,12 +735,12 @@ grant select (id, created_at, route, method, actor_kind, actor_id, act_session, 
 do $$
 begin
   if exists (select from pg_catalog.pg_attribute
-              where attrelid = 'projects'::regclass and attname = 'rank_order'
+              where attrelid = to_regclass('projects') and attname = 'rank_order'
                 and not attisdropped) then
     grant select (rank_order) on projects to dispatch_reader;
   end if;
   if exists (select from pg_catalog.pg_attribute
-              where attrelid = 'messages'::regclass and attname = 'send_request_key'
+              where attrelid = to_regclass('messages') and attname = 'send_request_key'
                 and not attisdropped) then
     grant select (send_request_key) on messages to dispatch_reader;
   end if;
@@ -748,35 +748,37 @@ end
 $$;
 
 do $$
+declare
+  wanted record;
 begin
-  if to_regclass('merge_window_readiness_check_runs') is not null then
-    grant select (repo, sha, name, app, recorded_at, witness) on merge_window_readiness_check_runs
-      to dispatch_reader;
-  end if;
-  if to_regclass('merge_window_readiness_policy_fences') is not null then
-    grant select (repo, ruleset_id, recorded_at, witness) on merge_window_readiness_policy_fences
-      to dispatch_reader;
-  end if;
-  if exists (select from pg_catalog.pg_attribute
-              where attrelid = 'merge_window_repositories'::regclass
-                and attname = 'github_readiness_complete_at' and not attisdropped) then
-    grant select (github_readiness_complete_at) on merge_window_repositories to dispatch_reader;
-  end if;
-  if exists (select from pg_catalog.pg_attribute
-              where attrelid = 'pull_request_window_facts'::regclass
-                and attname = 'github_readiness' and not attisdropped) then
-    grant select (github_readiness, github_readiness_fence, github_readiness_invalidated_at) on
-      pull_request_window_facts to dispatch_reader;
-  end if;
-  if exists (select from pg_catalog.pg_attribute
-              where attrelid = 'merge_bot_stagings'::regclass and attname = 'first_failure'
-                and not attisdropped) then
-    grant select (first_failure) on merge_bot_stagings to dispatch_reader;
-  end if;
-  if exists (select from pg_catalog.pg_attribute
-              where attrelid = 'check_results'::regclass and attname = 'request_id'
-                and not attisdropped) then
-    grant select (request_id, attempt_id, ran) on check_results to dispatch_reader;
-  end if;
+  for wanted in
+    select table_name, column_name from (values
+      ('merge_window_readiness_check_runs', 'repo'),
+      ('merge_window_readiness_check_runs', 'sha'),
+      ('merge_window_readiness_check_runs', 'name'),
+      ('merge_window_readiness_check_runs', 'app'),
+      ('merge_window_readiness_check_runs', 'recorded_at'),
+      ('merge_window_readiness_check_runs', 'witness'),
+      ('merge_window_readiness_policy_fences', 'repo'),
+      ('merge_window_readiness_policy_fences', 'ruleset_id'),
+      ('merge_window_readiness_policy_fences', 'recorded_at'),
+      ('merge_window_readiness_policy_fences', 'witness'),
+      ('merge_window_repositories', 'github_readiness_complete_at'),
+      ('pull_request_window_facts', 'github_readiness'),
+      ('pull_request_window_facts', 'github_readiness_fence'),
+      ('pull_request_window_facts', 'github_readiness_invalidated_at'),
+      ('merge_bot_stagings', 'first_failure'),
+      ('check_results', 'request_id'),
+      ('check_results', 'attempt_id'),
+      ('check_results', 'ran')
+    ) as granted (table_name, column_name)
+  loop
+    if exists (select from pg_catalog.pg_attribute
+                where attrelid = to_regclass(quote_ident(wanted.table_name))
+                  and attname = wanted.column_name and not attisdropped) then
+      execute format('grant select (%I) on %I to dispatch_reader', wanted.column_name,
+        wanted.table_name);
+    end if;
+  end loop;
 end
 $$;
