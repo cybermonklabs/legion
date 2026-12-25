@@ -205,8 +205,9 @@ func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
 	records := NewStore()
 	registerIntakeController(t, st, "LEGION")
 
+	const noticeDelay = time.Minute
 	first := giveUpAt(t, st, failingMessage("LEGION", 41), now)
-	leasedAt := now.Add(giveUpNoticeDelay)
+	leasedAt := now.Add(noticeDelay)
 	token := leaseNotice(t, st, first.NoticeID, leasedAt)
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.RetryOutbox(ctx, tx, first.NoticeID, token, OutboxRetry{NextAt: leasedAt.Add(time.Second), LastError: "the controller's topic timed out"}))
@@ -227,14 +228,14 @@ func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
 		t.Fatalf("the outbox holds %d intake-gave-up notices, want the retried one and the next: %#v", len(notices), notices)
 	}
 	retried, next := notices[0], notices[1]
-	if want := (ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{named(first)}}); retried.row.ID != first.NoticeID ||
+	if want := (ControllerNotice{Kind: "intake-gave-up", Count: 1, GiveUps: []NoticeGiveUp{named(first)}}); retried.row.ID != first.NoticeID ||
 		!reflect.DeepEqual(retried.notice, want) {
 		t.Errorf("the retried notice is row %d reading %#v, want row %d as its attempt read it, %#v", retried.row.ID, retried.notice, first.NoticeID, want)
 	}
-	if !next.row.NextAt.Equal(secondAt.Add(giveUpNoticeDelay)) {
-		t.Errorf("the next notice is due at %s, want %s", next.row.NextAt.UTC(), secondAt.Add(giveUpNoticeDelay))
+	if !next.row.NextAt.Equal(secondAt.Add(noticeDelay)) {
+		t.Errorf("the next notice is due at %s, want %s", next.row.NextAt.UTC(), secondAt.Add(noticeDelay))
 	}
-	if want := (ControllerNotice{Kind: IntakeGaveUpNotice, Count: 2, GiveUps: []NoticeGiveUp{named(second), named(third)}}); !reflect.DeepEqual(next.notice, want) {
+	if want := (ControllerNotice{Kind: "intake-gave-up", Count: 2, GiveUps: []NoticeGiveUp{named(second), named(third)}}); !reflect.DeepEqual(next.notice, want) {
 		t.Errorf("the next notice reads %#v, want %#v", next.notice, want)
 	}
 	namedIn := map[int64][]int64{}

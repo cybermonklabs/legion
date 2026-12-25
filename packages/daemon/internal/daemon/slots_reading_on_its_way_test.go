@@ -321,7 +321,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			r.wantSlot("paced after idle death", "working", raised)
 			h.runWake()
 			c := h.m.Claim()
-			if c.State != supervise.StateLaunching || c.Locator == nil || !h.clock.Now().After(raised) {
+			if c.State != "launching" || c.Locator == nil || !h.clock.Now().After(raised) {
 				r.t.Fatalf("the paced restart left %+v at %s, want launching after %s", c, h.clock.Now(), raised)
 			}
 			r.wantSlot("launching after the pacing", "working", raised)

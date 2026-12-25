@@ -235,8 +235,10 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var heldID int64
 	inTx(t, st, func(tx pgx.Tx) error {
-		if err := records.Enqueue(ctx, tx, held); err != nil {
+		var err error
+		if heldID, err = records.EnqueueID(ctx, tx, held); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, tick)
@@ -294,13 +296,18 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'supervise' and issue = $1`, implementer.Issue); got != 0 {
 		t.Fatalf("the implementer's unrun stop row: %d left, want it deleted", got)
 	}
-	if len(resumed.Cancelled) != 2 || resumed.Cancelled[0].End != PauseStopCancelled || !resumed.Cancelled[0].EndedAt.Equal(resumedAt) {
+	if len(resumed.Cancelled) != 2 {
 		t.Fatalf("cancelled stops = %+v, want both open stops cancelled at %s", resumed.Cancelled, resumedAt)
+	}
+	for _, c := range resumed.Cancelled {
+		if string(c.End) != "cancelled" || !c.EndedAt.Equal(resumedAt) {
+			t.Fatalf("cancelled stops = %+v, want both open stops cancelled at %s", resumed.Cancelled, resumedAt)
+		}
 	}
 	if open := openPauseStops(t, st, pause.ID); len(open) != 0 {
 		t.Fatalf("open stops after the resume = %+v; want none", open)
 	}
-	if len(heldRows) != 1 || heldRows[0].ID == 0 || heldRows[0].Kind != record.OutboxKindNotice || heldRows[0].Issue != "LEGION-208" ||
+	if len(heldRows) != 1 || heldRows[0].ID != heldID || heldRows[0].Issue != "LEGION-208" ||
 		heldRows[0].WaitedSeconds != int64(resumedAt.Sub(pausedAt).Seconds()) || heldRows[0].HeldByPause != pause.ID {
 		t.Fatalf("held rows marked in the resume = %+v, want the architect's notice alone, held 1800s and marked with pause %d", heldRows, pause.ID)
 	}
@@ -357,7 +364,7 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 		pause.ID, string(tester.Claim)).Scan(&end, &owed); err != nil {
 		t.Fatalf("read the tester's stop: %v", err)
 	}
-	if end != string(PauseStopStopped) || !owed {
+	if end != "stopped" || !owed {
 		t.Fatalf("the tester's stop ended %s, owed %t; want stopped with its launch owed", end, owed)
 	}
 }

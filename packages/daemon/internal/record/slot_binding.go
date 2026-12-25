@@ -45,6 +45,8 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 // clearSlotBindings ends the bindings selected by key or tree. Only issues whose binding ends
 // lose the slot mark on their queued past-review starts, in the same statement. The overdue
 // gauge keeps the existing grant time, or the unmark time if the start was still in line.
+// The unmark time is the database's clock and the gauge reads the daemon's, so that age is off by
+// their skew, and never below zero.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
 	var cleared bool
 	err := tx.QueryRow(ctx, `with cleared as (

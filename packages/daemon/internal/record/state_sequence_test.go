@@ -347,9 +347,10 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 			rows, err := records.DueRows(ctx, tx, project, "", nil, at)
 			must(t, err)
 			for _, row := range rows {
-				if LaneOf(row.Kind) == LaneState {
+				switch row.Kind {
+				case "state_change", "state_admission", "state_boot":
 					state = append(state, row)
-				} else {
+				default:
 					other = append(other, row.Kind)
 				}
 			}
@@ -357,7 +358,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		return state, other
 	}
 	state, other := due(project, now)
-	if seqs := stateSeqs(state); !slices.Equal(seqs, []int64{1}) || !slices.Equal(other, []OutboxKind{OutboxKindGatedStepsPublish}) {
+	if seqs := stateSeqs(state); !slices.Equal(seqs, []int64{1}) || !slices.Equal(other, []OutboxKind{"gated_steps_publish"}) {
 		t.Fatalf("LEGION's due rows = state rows at %v and %v, want the state row at 1 alone and the gated-steps publish its project key also carries", seqs, other)
 	}
 	if infra, _ := due("INFRA", now); len(infra) != 1 || infra[0].StateSeq != 1 || stateSeq("INFRA") != 1 {

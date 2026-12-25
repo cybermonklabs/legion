@@ -237,6 +237,42 @@ func TestAFailedAgeReadLeavesBothGaugesUnchanged(t *testing.T) {
 	}
 }
 
+func TestAStoppedSweepLeavesTheAgeReadFailureCounterUnchanged(t *testing.T) {
+	t.Parallel()
+	r, now, _ := outboxGaugeFixture(t)
+	const stamp = "owner_loop_last_run_timestamp_seconds"
+	const age = "owner_outbox_oldest_overdue_seconds"
+	const failures = "legion_outbox_overdue_age_read_failures_total"
+	*now = now.Add(time.Minute)
+	assertOutboxAge(t, r, 60)
+	lastRun := outboxSample(t, r, stamp)
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	stoppedAt := now.Add(time.Minute)
+	clockReads := 0
+	r.now = func() time.Time {
+		clockReads++
+		stop()
+		return stoppedAt
+	}
+	if r.sweep(ctx) {
+		t.Fatal("the stopped sweep reported success")
+	}
+	if clockReads != 1 {
+		t.Fatalf("the stopped sweep read the clock %d times, want once, for the age read after the lane read answered", clockReads)
+	}
+	if got := outboxSample(t, r, failures); got != 0 {
+		t.Errorf("the stopped sweep moved the age read failures counter from 0 to %g", got)
+	}
+	if got := outboxSample(t, r, stamp); got != lastRun {
+		t.Errorf("the stopped sweep moved the last-run timestamp from %g to %g", lastRun, got)
+	}
+	if got := outboxSample(t, r, age); got != 60 {
+		t.Errorf("the stopped sweep changed the overdue age from 60 to %g", got)
+	}
+}
+
 func gaugePauseService(t *testing.T, r *outbox, clock func() time.Time) *pause.Service {
 	t.Helper()
 	service, err := pause.New(pause.Options{Store: outboxTreeStore(t, r.pool), Records: record.NewStore(), Project: r.dispatchProject,
@@ -684,6 +720,10 @@ func TestAStartUnmaskedWhileLeasedKeepsItsAgeAfterExpiry(t *testing.T) {
 		t.Fatal("expected a live start lease")
 	}
 	assertOutboxAge(t, r, 10)
+	if _, err := r.pool.Exec(t.Context(), `update slots set admitted_at = $1 where issue = 'LEGION-208'`, grant.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	assertOutboxAge(t, r, 10)
 	clearBoundStartAt(t, r)
 	var unmarked, sameLease bool
 	if err := r.pool.QueryRow(t.Context(), `select not (payload ? 'needsSlot'),
@@ -699,6 +739,53 @@ func TestAStartUnmaskedWhileLeasedKeepsItsAgeAfterExpiry(t *testing.T) {
 	assertOutboxAge(t, r, now.Sub(grant).Seconds())
 }
 
+func TestAGrantedStartUnmaskedWithoutALiveLeaseCountsFromItsGrant(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		leased bool
+	}{{"no lease", false}, {"expired lease", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, now, id := boundStartGaugeFixture(t)
+			if _, err := r.pool.Exec(t.Context(), `insert into slots (issue, index, admitted_at) values ('LEGION-208', 0, $1)`, *now); err != nil {
+				t.Fatal(err)
+			}
+			if tc.leased {
+				claimGaugeRow(t, r, id, *now)
+			}
+			var clearedAt time.Time
+			if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `update slots set admitted_at = now() - interval '30 seconds' where issue = 'LEGION-208'`); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `update outbox set lease_until = now() - interval '1 second',
+					lease_slot_admitted_at = now() - interval '30 seconds' where id = $1 and lease_until is not null`, id); err != nil {
+					return err
+				}
+				if err := r.records.ClearSlotBinding(ctx, tx, "LEGION-208"); err != nil {
+					return err
+				}
+				return tx.QueryRow(ctx, `select now()`).Scan(&clearedAt)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var unmarked, leased, leaseLive bool
+			if err := r.pool.QueryRow(t.Context(), `select not (payload ? 'needsSlot'), lease_until is not null, coalesce(lease_until > $2, false)
+				from outbox where id = $1`, id, clearedAt).Scan(&unmarked, &leased, &leaseLive); err != nil {
+				t.Fatal(err)
+			}
+			if !unmarked || leased != tc.leased || leaseLive {
+				t.Fatalf("start after clear: unmarked=%t leased=%t lease live=%t, want unmarked, leased=%t, no live lease", unmarked, leased, leaseLive, tc.leased)
+			}
+			for _, elapsed := range []time.Duration{0, 20 * time.Second} {
+				*now = clearedAt.Add(elapsed)
+				assertOutboxAge(t, r, 30+elapsed.Seconds())
+			}
+		})
+	}
+}
+
 func TestTheHoldReleaseTimeDoesNotChangePickOrder(t *testing.T) {
 	t.Parallel()
 	r, now, first := boundStartGaugeFixture(t)
@@ -708,8 +795,21 @@ func TestTheHoldReleaseTimeDoesNotChangePickOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	*now = clearBoundStartAt(t, r)
-	assertOrder := func() {
-		t.Helper()
+	later, earlier := *now, now.Add(-time.Minute)
+	for _, stamps := range []struct {
+		name          string
+		first, second *time.Time
+	}{
+		{"neither stamped", nil, nil},
+		{"the first stamped after the second", &later, &earlier},
+		{"the first stamped before the second", &earlier, &later},
+		{"only the first stamped", &later, nil},
+		{"only the second stamped", nil, &later},
+	} {
+		if _, err := r.pool.Exec(t.Context(), `update outbox set hold_released_at = case id when $1 then $3::timestamptz else $4::timestamptz end
+			where id in ($1, $2)`, first, second, stamps.first, stamps.second); err != nil {
+			t.Fatal(err)
+		}
 		var rows []record.OutboxRow
 		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -719,18 +819,9 @@ func TestTheHoldReleaseTimeDoesNotChangePickOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(rows) != 2 || rows[0].ID != first || rows[1].ID != second {
-			t.Fatalf("due rows = %v; want slot-released row %d before row %d", rows, first, second)
+			t.Errorf("%s: due rows = %v; want row %d, due first, before row %d", stamps.name, rows, first, second)
 		}
 	}
-	if _, err := r.pool.Exec(t.Context(), `update outbox set hold_released_at = null where id = $1`, first); err != nil {
-		t.Fatal(err)
-	}
-	assertOrder()
-	if _, err := r.pool.Exec(t.Context(), `update outbox set hold_released_at = case id when $1 then $3::timestamptz else $4 end
-		where id in ($1, $2)`, first, second, *now, now.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	assertOrder()
 }
 
 func slotStartGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
@@ -810,6 +901,14 @@ func TestAStartWaitingForItsSlotIsNotOverdue(t *testing.T) {
 		}
 		assertOutboxAge(t, r, 10)
 		*now = *row.LeaseUntil
+		assertOutboxAge(t, r, 0)
+	})
+	t.Run("leased start from before the grant record, its slot gone", func(t *testing.T) {
+		r, now, id := slotStartGaugeFixture(t)
+		if _, err := r.pool.Exec(t.Context(), `update outbox set next_at = $2, lease_token = 'pre-migration', lease_until = $3,
+			lease_slot_admitted_at = null where id = $1`, id, now.Add(-time.Hour), now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
 		assertOutboxAge(t, r, 0)
 	})
 }

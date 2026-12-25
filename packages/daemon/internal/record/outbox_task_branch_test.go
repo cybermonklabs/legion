@@ -48,6 +48,7 @@ func TestAStartWaitsForAnAncestryReadOnlyWhileItRuns(t *testing.T) {
 		enqueue(tx, "LEGION-209", start("LEGION-209"))
 	})
 	var read OutboxRow
+	var startID int64
 	inTx(t, st, func(tx pgx.Tx) {
 		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, now.Add(time.Hour))
 		must(t, err)
@@ -59,12 +60,12 @@ func TestAStartWaitsForAnAncestryReadOnlyWhileItRuns(t *testing.T) {
 		if !ok {
 			t.Fatal("the ancestry read was not claimed")
 		}
-		read = leased
+		read, startID = leased, due[1].ID
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		held, err := records.HeldRows(ctx, tx, "LEGION", "LEGION-208", now)
 		must(t, err)
-		if len(held) != 1 || held[0].Kind != OutboxKindSupervise || held[0].WaitsOn != read.ID {
+		if len(held) != 1 || held[0].ID != startID || held[0].WaitsOn != read.ID {
 			t.Fatalf("held rows of LEGION-208 = %#v, want its start, waiting on the running ancestry read %d", held, read.ID)
 		}
 		must(t, records.RetryOutbox(ctx, tx, read.ID, read.LeaseToken, OutboxRetry{NextAt: now.Add(time.Minute), LastError: "GitHub answered 500"}))

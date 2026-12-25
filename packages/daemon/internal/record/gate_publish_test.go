@@ -103,7 +103,7 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 		t.Fatalf("the leased row of %s after a gate change = %d rows (id %d) carrying %+v, want the one row %d carrying %+v",
 			issue, rows, marked.ID, carried.Gates, id, spec)
 	}
-	if marked.LeaseToken != leased.LeaseToken+queuedAgainMark {
+	if marked.LeaseToken != leased.LeaseToken+"+queued-again" {
 		t.Fatalf("the lease of %s's publication = %q, want the running attempt's %q marked queued again", issue, marked.LeaseToken, leased.LeaseToken)
 	}
 	var freed error

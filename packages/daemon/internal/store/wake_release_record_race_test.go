@@ -478,19 +478,20 @@ func TestARecordedReleaseAndAResumeOfThePauseAtOnceBothCommit(t *testing.T) {
 	markRelease(t, store, last, last, last, 0, claim.RoleImplementer)
 	pause, _ := pauseLegion(t, store, at.Add(-time.Minute))
 	records := podRecords(t, store)
+	const wakeKind = "checks"
 	inTx(t, store, func(tx pgx.Tx) error {
 		held, _, err := records.PauseOfWake(ctx, tx, rootIssue, releasedToken, 0)
 		if err != nil || held != pause.ID {
 			t.Fatalf("the pause of the implementer's wake = %d, %v; want pause %d", held, err, pause.ID)
 		}
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, at.Add(-30*time.Second), held); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, wakeKind, at.Add(-30*time.Second), held); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v; want it taken", taken, err)
 		}
 		return nil
 	})
 	const paused = "the pause's words for the settlement"
 	start := queueSupervise(t, store, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleImplementer,
-		Claim: releasedToken, Generation: 1, Task: paused, WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build", Pause: pause.ID})
+		Claim: releasedToken, Generation: 1, Task: paused, WakeKind: wakeKind, WakeDetail: "head1 failed build", Pause: pause.ID})
 
 	recordIn, resumeIn, resumeMarked := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var recordOnce, resumeOnce, markedOnce sync.Once
@@ -547,7 +548,7 @@ func TestARecordedReleaseAndAResumeOfThePauseAtOnceBothCommit(t *testing.T) {
 		start, rootIssue).Scan(&task, &releases); err != nil {
 		t.Fatalf("read the held wake's start: %v", err)
 	}
-	if want := "the release's " + pods.WakeChecks + " wake: " + paused; task != want || releases != 1 {
+	if want := "the release's checks wake: the pause's words for the settlement"; task != want || releases != 1 {
 		t.Errorf("the held wake's start says %q, and %d releases are recorded; want %q and the one release: the release took the pod",
 			task, releases, want)
 	}

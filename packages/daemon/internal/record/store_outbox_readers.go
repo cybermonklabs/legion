@@ -255,11 +255,12 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 var lifecycleSlotStartSQL = builtSQL(`outbox.kind = ` + sqlText(string(OutboxKindSupervise)) + ` and ` + startNeedsSlot)
 
 // Hold time never contributes to the overdue age. A live lease still counts after admission
-// releases its slot. Use the grant recorded by the claim; a lease from before this migration
-// has no recorded grant and can use a current slot if it still exists.
+// releases its slot, from the grant recorded by the claim. A lease from before this migration
+// has no recorded grant: it counts from a current slot, and not at all once that slot is gone,
+// since its grant cannot be known.
 var lifecycleOverdueSinceSQL = builtSQL(`case
 	when ` + lifecycleSlotStartSQL + ` and current_slot.issue is null
-		and (outbox.lease_until is null or outbox.lease_until <= $2) then null
+		and (outbox.lease_until is null or outbox.lease_until <= $2 or outbox.lease_slot_admitted_at is null) then null
 	else greatest(coalesce(outbox.failing_since, outbox.next_at), outbox.hold_released_at, held_pause.ended_at,
 		case when outbox.lease_until > $2
 			then coalesce(outbox.lease_slot_admitted_at, current_slot.admitted_at)
