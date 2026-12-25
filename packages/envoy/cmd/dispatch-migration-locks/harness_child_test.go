@@ -219,6 +219,11 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 		}
 		ch.run.Output = output.String()
 		ch.run.Attempts, ch.run.Error = readChildLog(ch.run.Output)
+		for line := range strings.SplitSeq(ch.run.Output, "\n") {
+			if strings.Contains(line, `"msg":"childphase"`) {
+				fmt.Printf("CHILDPHASE application=%s label=%q %s\n", application, label, line)
+			}
+		}
 		if ch.run.Exit != 0 && ch.run.Error == "" {
 			ch.run.Error = fmt.Sprintf("the child exited %d (%v) and logged no error", ch.run.Exit, err)
 		}

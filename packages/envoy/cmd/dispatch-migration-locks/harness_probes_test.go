@@ -179,11 +179,13 @@ func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 		p.all.Add(1)
 		go func() {
 			defer p.all.Done()
+			connectAt := time.Now()
 			conn, err := p.connect()
 			if err != nil {
 				p.record(probeRun{result: p.failed(kind, "granted", tx, err)})
 				return
 			}
+			fmt.Printf("PROBEPHASE run=%q transaction=%s kind=%s connected_from=%s connected_to=%s\n", p.run, tx.transaction, kind, connectAt.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
 			defer func() { _ = conn.Close(context.Background()) }()
 			p.loop(conn, kind, tx, ended)
 		}()
@@ -193,6 +195,7 @@ func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-chan struct{}) {
 	command := p.command(conn, kind)
 	lastTimedOut := false
+	first := true
 	for {
 		if p.ctx.Err() != nil {
 			return
@@ -207,6 +210,11 @@ func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-ch
 		default:
 		}
 		timedOut, err := p.probe(conn, command, "granted", tx, terminal)
+		if first {
+			fmt.Printf("PROBEPHASE run=%q transaction=%s kind=%s first_statement_return=%s\n", p.run, tx.transaction, kind, time.Now().UTC().Format(time.RFC3339Nano))
+			first = false
+			command.trace = false
+		}
 		if err != nil || terminal {
 			return
 		}
@@ -233,6 +241,7 @@ type probeCommand struct {
 	kind, begin, statement string
 	timeout                time.Duration
 	pid                    int32
+	trace                  bool
 }
 
 func (p *probes) command(conn *pgx.Conn, kind string) probeCommand {
@@ -241,15 +250,27 @@ func (p *probes) command(conn *pgx.Conn, kind string) probeCommand {
 	return probeCommand{
 		kind: kind, statement: statement, timeout: timeout, pid: int32(conn.PgConn().PID()),
 		begin: fmt.Sprintf("begin isolation level read committed; set local lock_timeout = %d", timeout.Milliseconds()),
+		trace: true,
 	}
 }
 
 func (p *probes) probe(conn *pgx.Conn, command probeCommand, trigger string, tx transactionKey, terminal bool) (bool, error) {
 	kind, timeout, pid := command.kind, command.timeout, command.pid
+	var began, beginEnded, sent, returned time.Time
+	if command.trace {
+		began = time.Now()
+		defer func() {
+			fmt.Printf("PROBEPHASE run=%q transaction=%s kind=%s begin=%s begin_end=%s sent=%s returned=%s\n", p.run, tx.transaction, kind,
+				began.UTC().Format(time.RFC3339Nano), beginEnded.UTC().Format(time.RFC3339Nano), sent.UTC().Format(time.RFC3339Nano), returned.UTC().Format(time.RFC3339Nano))
+		}()
+	}
 	if _, err := conn.Exec(p.ctx, command.begin); err != nil {
 		result := p.failed(kind, trigger, tx, err)
 		p.record(probeRun{result: result, terminal: terminal})
 		return false, err
+	}
+	if command.trace {
+		beginEnded = time.Now()
 	}
 	p.mu.Lock()
 	p.running[pid] = true
@@ -257,6 +278,9 @@ func (p *probes) probe(conn *pgx.Conn, command probeCommand, trigger string, tx 
 	start := time.Now()
 	_, err := conn.Exec(p.ctx, command.statement)
 	took := time.Since(start)
+	if command.trace {
+		sent, returned = start, start.Add(took)
+	}
 	p.mu.Lock()
 	delete(p.running, pid)
 	p.mu.Unlock()
