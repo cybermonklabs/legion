@@ -3,7 +3,6 @@ package main
 import (
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -163,10 +162,9 @@ func (o *deliveryOutcomes) presenceBacklog(n int) {
 }
 
 type listenerDeliverySeries struct {
-	refusals        *registrationRefusals
-	consumers       *sessionConsumerCounts
-	outcomes        *deliveryOutcomes
-	ownFormsLeftOut *metrics.FixedCounter
+	refusals  *registrationRefusals
+	consumers *sessionConsumerCounts
+	outcomes  *deliveryOutcomes
 }
 
 func newListenerDeliverySeries(met *metrics.Registry) listenerDeliverySeries {
@@ -174,8 +172,5 @@ func newListenerDeliverySeries(met *metrics.Registry) listenerDeliverySeries {
 		refusals:  newRegistrationRefusals(met),
 		consumers: newSessionConsumerCounts(met),
 		outcomes:  newDeliveryOutcomes(met),
-		ownFormsLeftOut: met.NewFixedCounter("envoy_session_own_form_left_out_total",
-			"Creates and updates of a session's consumer this listener sent whose filters leave out one of the session's own forms, by the form's lane: a follow kept unsplit, since its split would pass the server's max payload, overlaps it",
-			metrics.Label{Name: "lane", Values: []string{bus.OwnFormLaneDispatch}}),
 	}
 }

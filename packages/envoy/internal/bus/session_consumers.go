@@ -125,7 +125,6 @@ type SessionConsumers struct {
 	infoFault                  func(consumer string) error
 	recordFault                func(sessionID string) error
 	flushEnded                 func(SessionPullFlushEnd)
-	ownFormLeftOut             func(sessionID string, leftOut []OwnFormLeftOut)
 	drainBegun                 func()
 	pullObserver               PullObserver
 	beforeNextPull             func(sessionID string)
@@ -146,7 +145,7 @@ func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, log
 	if err != nil {
 		return nil, err
 	}
-	if err := natsversion.ConnectedRefusal(context.Background(), client.Connection()); err != nil {
+	if err := natsversion.ConnectedListenerRefusal(context.Background(), client.Connection()); err != nil {
 		client.Close()
 		return nil, fmt.Errorf("bus: session consumers: %w", err)
 	}
@@ -211,28 +210,6 @@ func (s *SessionConsumers) SetFlushObserver(observe func(SessionPullFlushEnd)) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.flushEnded = observe
-}
-
-// SetOwnFormLeftOutObserver has observe called with the own forms a consumer's filters leave out
-// (OwnFormLeftOut) each time this process sends a create or an update of that consumer, once per
-// sent write. A create planned by Prepare is the caller's to observe when it sends it
-// (SessionConsumerCreate.OwnFormsLeftOut).
-func (s *SessionConsumers) SetOwnFormLeftOutObserver(observe func(sessionID string, leftOut []OwnFormLeftOut)) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.ownFormLeftOut = observe
-}
-
-func (s *SessionConsumers) observeOwnFormsLeftOut(sessionID string, leftOut []OwnFormLeftOut) {
-	if len(leftOut) == 0 {
-		return
-	}
-	s.pendingMu.Lock()
-	observe := s.ownFormLeftOut
-	s.pendingMu.Unlock()
-	if observe != nil {
-		observe(sessionID, leftOut)
-	}
 }
 
 func (s *SessionConsumers) SetDrainObserver(observe func()) {
@@ -316,15 +293,14 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	if s.fresh != nil {
 		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
 	}
-	target, err := s.sessionConsumerTarget(sessionID, subjects)
+	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
-	name := target.name
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			created, err := s.create(ctx, sessionID, name, target, s.startFor(name, startSeq, 0, wasStopped))
+			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
 			}
@@ -336,7 +312,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
-		return s.updateFound(ctx, sessionID, name, info, target)
+		return s.updateFound(ctx, sessionID, name, info, filters)
 	}
 }
 
@@ -351,9 +327,9 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 	return start
 }
 
-func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, target consumerTarget) (SessionConsumerStart, error) {
+func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	s.setPendingStart(name, 0)
-	changed, err := s.update(ctx, sessionID, name, info, target)
+	changed, err := s.update(ctx, sessionID, name, info, filters)
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
 }
 
@@ -362,20 +338,19 @@ func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjec
 		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
 		return start, nil, err
 	}
-	target, err := s.sessionConsumerTarget(sessionID, subjects)
+	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, nil, err
 	}
-	name := target.name
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
-		create, err := s.planCreate(ctx, sessionID, name, target, s.startFor(name, startSeq, kept, wasStopped))
+		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
 		return SessionConsumerStart{}, create, err
 	}
 	if err != nil {
 		return SessionConsumerStart{}, nil, err
 	}
-	start, err := s.updateFound(ctx, sessionID, name, info, target)
+	start, err := s.updateFound(ctx, sessionID, name, info, filters)
 	return start, nil, err
 }
 
@@ -383,15 +358,15 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	if s.fresh != nil {
 		return s.freshUpdateFilter(ctx, sessionID, subjects)
 	}
-	target, err := s.sessionConsumerTarget(sessionID, subjects)
+	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return err
 	}
-	info, err := s.info(ctx, target.name)
+	info, err := s.info(ctx, name)
 	if err != nil {
 		return err
 	}
-	_, err = s.update(ctx, sessionID, target.name, info, target)
+	_, err = s.update(ctx, sessionID, name, info, filters)
 	return err
 }
 
@@ -411,16 +386,15 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, dropRequests)
 	}
-	target, err := s.sessionConsumerTarget(sessionID, subjects)
+	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
-	name, filters := target.name, target.filters
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
 	if err == nil && mayKeepAtFloor(info, dropRequests) {
-		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, target, stream)
+		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 		if keepErr != nil || kept {
 			return start, keepErr
 		}
@@ -456,7 +430,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, target, consumerStart{seq: startSeq, judged: judged})
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -468,7 +442,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	return start, nil
 }
 
-func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, target consumerTarget, stream *streamRead) (SessionConsumerStart, bool, *judgedEnd, error) {
+func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, bool, *judgedEnd, error) {
 	state, err := stream.wait(ctx)
 	if err != nil {
 		return SessionConsumerStart{}, false, nil, err
@@ -481,7 +455,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	if past {
 		return SessionConsumerStart{}, false, &judgedEnd{seq: startSeq, read: state}, nil
 	}
-	if _, err := s.update(ctx, sessionID, name, info, target); err != nil {
+	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
 		return SessionConsumerStart{}, false, nil, err
 	}
 	s.setPendingStart(name, 0)
@@ -795,11 +769,10 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if err := s.client.MarkerUnread(); err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	target, err := s.sessionConsumerTarget(sessionID, subjects)
+	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	name, filters := target.name, target.filters
 	if info == nil || info.Name != name || info.NumAckPending != 0 {
 		return SessionConsumerStart{}, false, nil
 	}
@@ -882,27 +855,54 @@ func (s *SessionConsumers) StreamPresence(ctx context.Context) (StreamPresence, 
 	return StreamPresence{StreamID: id, FirstSeq: state.firstSeq, NumDeleted: state.numDeleted}, err
 }
 
+func sessionConsumerTarget(sessionID string, subjects []string) (string, []string, error) {
+	name, err := sessionConsumerNameOf(sessionID)
+	if err != nil {
+		return "", nil, err
+	}
+	filters := SessionConsumerFilters(SessionOwnSubjects(sessionID), subjects)
+	if len(filters) == 0 {
+		return "", nil, fmt.Errorf("bus: no filter subject for the consumer of session %q", sessionID)
+	}
+	return name, filters, nil
+}
+
 // SessionConsumerFilters is the filter subjects of the consumer of a session whose own subjects are
-// own (SessionOwnSubjects) and that follows follows, with no bound on their size. The follows, with
-// each own subject that lies in no per-session form's lane, which is the session's agent subject,
-// are each taken in every form (contracts.TopicForms) and reduced to filters that do not overlap
-// (ReduceFilterSubjects). The own subjects in a form's lane join only after that reduction, and only
-// inside their lanes: one that a filter contains is dropped, the filters inside a lane merge with
-// the lane's own subjects there alone, and a filter that lies partly in a lane is split first, so
-// that every filter lies wholly inside or wholly outside each lane. The split is over the subjects
-// the stream captures (StreamSubjects); at a wildcard Dispatch family token, over the Dispatch
-// families the contracts rows declare; and for a filter still partly in the merge-state lane that
-// partly overlaps a filter of that lane, over the GitHub kinds the contracts declare
-// (contracts.GithubTopicKinds) and the lane's own kind, whose part is cut to the lane's owner and
-// repository. Each split set is read from where it is declared, so a capture, a family or a kind
-// added later splits a filter too. So outside the four lanes the filters match what the reduction of
-// the follows matches, but for three kinds of subject that no consumer is given or no publisher
-// writes: one the stream does not capture; one of a Dispatch family or a GitHub kind no contracts row
-// declares; and one of the merge-state kind under an owner and repository other than the lane's.
-// Inside a lane they may match more, since the relay withholds another session's form there.
+// own (SessionOwnSubjects) and that follows follows. The follows and the session's agent subject,
+// each in every form (contracts.TopicForms), are reduced to filters that do not overlap
+// (ReduceFilterSubjects), and the per-session forms join them as they are, less any filter that
+// another contains. A follow may overlap a form in part, which the server takes: it refuses only a
+// filter that another contains, and delivers a message two filters match once.
 func SessionConsumerFilters(own, follows []string) []string {
-	joined, _, _, _ := sessionConsumerFilterSubjects(own, follows, false, nil)
-	return filterSubjectsOf(joined)
+	joined := joinedSessionFilters(own, follows, false)
+	filters := make([]string, len(joined))
+	for index, filter := range joined {
+		filters[index] = filter.subject
+	}
+	return filters
+}
+
+func joinedSessionFilters(own, follows []string, track bool) []filterSubject {
+	var perSessionForms []string
+	listed := slices.Clone(follows)
+	for _, subject := range own {
+		if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+			listed = append(listed, subject)
+		} else {
+			perSessionForms = append(perSessionForms, subject)
+		}
+	}
+	forms, fedBy := sessionConsumerForms(listed, track)
+	joined := reduceFilters(forms, fedBy)
+	for _, subject := range perSessionForms {
+		form := filterSubject{subject: subject, tokens: strings.Split(subject, ".")}
+		if slices.ContainsFunc(joined, func(filter filterSubject) bool { return tokensContain(filter.tokens, form.tokens) }) {
+			continue
+		}
+		joined = append(slices.DeleteFunc(joined, func(filter filterSubject) bool { return tokensContain(form.tokens, filter.tokens) }), form)
+	}
+	slices.SortFunc(joined, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
+	return joined
 }
 
 type ReducedSessionFilter struct {
@@ -913,18 +913,17 @@ type ReducedSessionFilter struct {
 // SessionConsumerReduction is SessionConsumerFilters, each filter with the follows whose forms it
 // holds, or holds merged.
 func SessionConsumerReduction(own, follows []string) []ReducedSessionFilter {
-	reduced, _, listed, owned := sessionConsumerFilterSubjects(own, follows, true, nil)
-	if len(reduced) == 0 {
+	joined := joinedSessionFilters(own, follows, true)
+	if len(joined) == 0 {
 		return nil
 	}
-	filters := make([]ReducedSessionFilter, len(reduced))
-	for index, filter := range reduced {
+	filters := make([]ReducedSessionFilter, len(joined))
+	for index, filter := range joined {
 		slices.Sort(filter.fed)
-		fed := slices.Compact(filter.fed)
-		names := make([]string, 0, len(fed))
-		for _, subject := range fed {
-			if subject >= owned {
-				names = append(names, listed[subject])
+		names := make([]string, 0, len(filter.fed))
+		for _, subject := range slices.Compact(filter.fed) {
+			if subject < len(follows) {
+				names = append(names, follows[subject])
 			}
 		}
 		filters[index] = ReducedSessionFilter{Subject: filter.subject, Fed: names}
@@ -965,312 +964,6 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 	return forms, fedBy
 }
 
-// OwnFormLeftOut names the lane of a session's own form that its consumer's filters leave out, and
-// the follows that overlap it. A consumer keeps a follow whose Dispatch family token is a wildcard
-// unsplit where splitting it over the Dispatch families would push the consumer's create request
-// past the server's max payload. That follow is wider than its split only inside Dispatch's form
-// lane, where the relay withholds every other session's form, so outside the lanes the consumer
-// still takes what the reduction of its follows takes. The server refuses overlapping filters,
-// and merging the follow with the session's own Dispatch form would widen outside the lane, so the
-// consumer leaves out its own Dispatch form wherever the follow overlaps it; the follow still
-// carries the own-form copies it covers. The bound is weighed with the longest name and the largest
-// start sequence a create can carry, so an update, which sends the same config, fits too.
-type OwnFormLeftOut struct {
-	Lane    string
-	Follows []string
-}
-
-// OwnFormLaneDispatch is the lane OwnFormLeftOut names for Dispatch's form,
-// notifications.dispatch.agent.<project>.<session id>.
-const OwnFormLaneDispatch = "dispatch"
-
-type consumerTarget struct {
-	name    string
-	filters []string
-	leftOut []OwnFormLeftOut
-}
-
-func (s *SessionConsumers) sessionConsumerTarget(sessionID string, subjects []string) (consumerTarget, error) {
-	name, err := sessionConsumerNameOf(sessionID)
-	if err != nil {
-		return consumerTarget{}, err
-	}
-	return s.boundedTarget(name, sessionID, subjects)
-}
-
-func (s *SessionConsumers) boundedTarget(name, sessionID string, subjects []string) (consumerTarget, error) {
-	joined, leftOut, _, _ := sessionConsumerFilterSubjects(SessionOwnSubjects(sessionID), subjects, false, s.createFits(sessionID))
-	if len(joined) == 0 {
-		return consumerTarget{}, fmt.Errorf("bus: no filter subject for the consumer of session %q", sessionID)
-	}
-	return consumerTarget{name: name, filters: filterSubjectsOf(joined), leftOut: leftOut}, nil
-}
-
-func (s *SessionConsumers) createFits(sessionID string) func([]string) bool {
-	limit := s.client.payloadLimit()
-	if limit <= 0 {
-		return nil
-	}
-	name, _ := sessionConsumerNameOf(sessionID)
-	name += "~" + strings.Repeat("0", consumernames.FreshSuffixLength)
-	return func(filters []string) bool {
-		return consumerCreateBytes(name, s.freshConfig(name, sessionID, math.MaxUint64, filters)) <= limit
-	}
-}
-
-type consumerCreateRequest struct {
-	Stream string                    `json:"stream_name"`
-	Config *jetstream.ConsumerConfig `json:"config"`
-	Action string                    `json:"action"`
-}
-
-func consumerCreateBytes(name string, config jetstream.ConsumerConfig) int64 {
-	data, err := json.Marshal(consumerCreateRequest{Stream: Stream, Config: &config, Action: "create"})
-	if err != nil {
-		return math.MaxInt64
-	}
-	return int64(MessageBytes(&nats.Msg{Subject: consumerAPI("CREATE", name), Data: data}))
-}
-
-func sessionConsumerFilterSubjects(own, follows []string, track bool, fits func([]string) bool) ([]filterSubject, []OwnFormLeftOut, []string, int) {
-	listed := make([]string, 0, len(own)+len(follows))
-	var laned [len(sessionFormLanes)][]filterSubject
-	for _, subject := range own {
-		tokens := strings.Split(subject, ".")
-		if lane, _ := formLaneOf(tokens); lane >= 0 {
-			laned[lane] = append(laned[lane], filterSubject{subject: subject, tokens: tokens})
-			continue
-		}
-		listed = append(listed, subject)
-	}
-	owned := len(listed)
-	listed = append(listed, follows...)
-	forms, fedBy := sessionConsumerForms(listed, track)
-	reduced := reduceFilters(forms, fedBy)
-	joined, _ := joinOwnForms(reduced, laned, true)
-	if fits == nil || fits(filterSubjectsOf(joined)) {
-		return joined, nil, listed, owned
-	}
-	unsplit, leftOut := joinOwnForms(reduced, laned, false)
-	return unsplit, leftOut, listed, owned
-}
-
-func filterSubjectsOf(filters []filterSubject) []string {
-	subjects := make([]string, len(filters))
-	for index, filter := range filters {
-		subjects[index] = filter.subject
-	}
-	return subjects
-}
-
-const (
-	dispatchFormLane = iota
-	mergeStateLane
-)
-
-var sessionFormLanes = [...][]string{
-	dispatchFormLane: strings.Split(native.DispatchAgentPrefix+">", "."),
-	mergeStateLane:   strings.Split(native.GithubMergeStatePrefix+">", "."),
-	2:                strings.Split(native.BrokerWakePrefix+">", "."),
-	3:                strings.Split(native.NoticePrefix+">", "."),
-}
-
-func formLaneOf(tokens []string) (int, bool) {
-	for lane, laneTokens := range sessionFormLanes {
-		switch {
-		case !tokensOverlap(tokens, laneTokens) || tokensContain(tokens, laneTokens):
-		case tokensContain(laneTokens, tokens):
-			return lane, false
-		default:
-			return lane, true
-		}
-	}
-	return -1, false
-}
-
-func partlyOverlap(a, b []string) bool {
-	return tokensOverlap(a, b) && !tokensContain(a, b) && !tokensContain(b, a)
-}
-
-func joinOwnForms(reduced []filterSubject, laned [len(sessionFormLanes)][]filterSubject, splitFamilies bool) ([]filterSubject, []OwnFormLeftOut) {
-	for lane := range laned {
-		laned[lane] = slices.Clone(laned[lane])
-	}
-	joined := make([]filterSubject, 0, len(reduced))
-	var contained [len(sessionFormLanes)]bool
-	var residual [len(sessionFormLanes)][]filterSubject
-	var unsplit []filterSubject
-	place := func(filter filterSubject) {
-		lane, partly := formLaneOf(filter.tokens)
-		switch {
-		case lane < 0:
-			for at, laneTokens := range sessionFormLanes {
-				contained[at] = contained[at] || tokensContain(filter.tokens, laneTokens)
-			}
-			joined = append(joined, filter)
-		case !partly:
-			laned[lane] = append(laned[lane], filter)
-		case lane == dispatchFormLane && !splitFamilies:
-			unsplit = append(unsplit, filter)
-		default:
-			residual[lane] = append(residual[lane], filter)
-		}
-	}
-	for _, filter := range reduced {
-		if _, partly := formLaneOf(filter.tokens); !partly {
-			place(filter)
-			continue
-		}
-		for _, part := range splitAroundFormLanes(filter, splitFamilies) {
-			place(part)
-		}
-	}
-	for lane, filters := range residual {
-		for _, filter := range filters {
-			if !slices.ContainsFunc(laned[lane], func(member filterSubject) bool { return partlyOverlap(filter.tokens, member.tokens) }) {
-				laned[lane] = append(laned[lane], filter)
-				continue
-			}
-			for _, part := range splitAtGithubKind(filter) {
-				if within, _ := formLaneOf(part.tokens); within < 0 {
-					joined = append(joined, part)
-					continue
-				}
-				tokens, _ := intersectTokens(part.tokens, sessionFormLanes[lane])
-				laned[lane] = append(laned[lane], splitPart(tokens, part.fed))
-			}
-		}
-	}
-	var leftOut []OwnFormLeftOut
-	if len(unsplit) > 0 {
-		left := OwnFormLeftOut{Lane: OwnFormLaneDispatch}
-		members := slices.Clone(laned[dispatchFormLane])
-		for _, follow := range unsplit {
-			overlaps := func(member filterSubject) bool { return tokensOverlap(member.tokens, follow.tokens) }
-			if slices.ContainsFunc(members, overlaps) {
-				left.Follows = append(left.Follows, follow.subject)
-			}
-			laned[dispatchFormLane] = slices.DeleteFunc(laned[dispatchFormLane], overlaps)
-			joined = append(joined, follow)
-		}
-		if len(left.Follows) > 0 {
-			leftOut = []OwnFormLeftOut{left}
-		}
-	}
-	for lane, filters := range laned {
-		if !contained[lane] {
-			joined = append(joined, reduceFilterSet(filters)...)
-		}
-	}
-	slices.SortFunc(joined, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
-	return joined, leftOut
-}
-
-func reduceFilterSet(filters []filterSubject) []filterSubject {
-	for merged := true; merged; {
-		slices.SortFunc(filters, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
-		filters = compactFilters(filters)
-		filters, merged, _ = reduceFilterPairs(filters)
-	}
-	return filters
-}
-
-var streamSubjectTokens = func() [][]string {
-	subjects := StreamSubjects()
-	tokens := make([][]string, len(subjects))
-	for index, subject := range subjects {
-		tokens[index] = strings.Split(subject, ".")
-	}
-	return tokens
-}()
-
-var dispatchPrefixTokens = strings.Split(strings.TrimSuffix(DispatchTopicPrefix, "."), ".")
-
-var dispatchFamilies = func() []string {
-	var families []string
-	for _, family := range contracts.SubjectProjectFamilies() {
-		token, under := strings.CutPrefix(family, DispatchTopicPrefix)
-		token, wildcard := strings.CutSuffix(token, ".>")
-		if under && wildcard && !strings.Contains(token, ".") {
-			families = append(families, token)
-		}
-	}
-	return families
-}()
-
-var githubPrefixTokens = strings.Split(strings.TrimSuffix(contracts.GithubTopicPrefix, "."), ".")
-
-var githubKindToken = len(githubPrefixTokens) + 2
-
-var githubKinds = slices.Concat(contracts.GithubTopicKinds, []string{sessionFormLanes[mergeStateLane][githubKindToken]})
-
-func splitAroundFormLanes(filter filterSubject, splitFamilies bool) []filterSubject {
-	var parts []filterSubject
-	family := len(dispatchPrefixTokens)
-	for _, captured := range streamSubjectTokens {
-		tokens, overlap := intersectTokens(filter.tokens, captured)
-		switch {
-		case !overlap:
-		case splitFamilies && len(tokens) > family && tokens[family] == "*" && slices.Equal(tokens[:family], dispatchPrefixTokens):
-			parts = appendAtToken(parts, tokens, family, dispatchFamilies, filter.fed)
-		default:
-			parts = append(parts, splitPart(tokens, filter.fed))
-		}
-	}
-	return parts
-}
-
-func splitAtGithubKind(filter filterSubject) []filterSubject {
-	if len(filter.tokens) <= githubKindToken || !slices.Equal(filter.tokens[:len(githubPrefixTokens)], githubPrefixTokens) {
-		return []filterSubject{filter}
-	}
-	switch filter.tokens[githubKindToken] {
-	case "*":
-		return appendAtToken(nil, filter.tokens, githubKindToken, githubKinds, filter.fed)
-	case ">":
-		parts := make([]filterSubject, 0, 2*len(githubKinds))
-		for _, kind := range githubKinds {
-			subject := append(slices.Clone(filter.tokens[:githubKindToken]), kind)
-			parts = append(parts, splitPart(subject, filter.fed), splitPart(append(slices.Clone(subject), ">"), filter.fed))
-		}
-		return parts
-	}
-	return []filterSubject{filter}
-}
-
-func appendAtToken(parts []filterSubject, tokens []string, at int, values []string, fed []int) []filterSubject {
-	for _, value := range values {
-		split := slices.Clone(tokens)
-		split[at] = value
-		parts = append(parts, splitPart(split, fed))
-	}
-	return parts
-}
-
-func splitPart(tokens []string, fed []int) filterSubject {
-	return filterSubject{subject: strings.Join(tokens, "."), tokens: tokens, fed: slices.Clone(fed)}
-}
-
-func intersectTokens(a, b []string) ([]string, bool) {
-	tokens := make([]string, 0, max(len(a), len(b)))
-	for index := 0; ; index++ {
-		switch {
-		case index < len(a) && a[index] == ">":
-			return append(tokens, b[index:]...), index < len(b)
-		case index < len(b) && b[index] == ">":
-			return append(tokens, a[index:]...), index < len(a)
-		case index == len(a) || index == len(b):
-			return tokens, len(a) == len(b)
-		case a[index] == "*":
-			tokens = append(tokens, b[index])
-		case b[index] == "*" || a[index] == b[index]:
-			tokens = append(tokens, a[index])
-		default:
-			return nil, false
-		}
-	}
-}
-
 func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filters []string) {
 	config.AckPolicy = jetstream.AckExplicitPolicy
 	config.AckWait = s.ackWait
@@ -1281,8 +974,7 @@ func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filte
 	config.FilterSubjects = filters
 }
 
-func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, target consumerTarget) (bool, error) {
-	filters := target.filters
+func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (bool, error) {
 	next, changed := s.updated(info.Config, filters)
 	if !changed {
 		return false, nil
@@ -1303,7 +995,6 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 		return false, err
 	}
 	s.reportNarrowed(sessionID, passedOver)
-	s.observeOwnFormsLeftOut(sessionID, target.leftOut)
 	return true, nil
 }
 
@@ -1380,18 +1071,28 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 }
 
 func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
-	pending, err := s.pendingOn(ctx, name, subject, from)
+	pending, err := s.pendingOn(ctx, name, []string{subject}, from)
+	if err != nil || pending == 0 {
+		return pending, err
+	}
+	var shared []string
 	for _, filter := range filters {
-		if err != nil || pending == 0 {
-			break
-		}
 		if overlap := filterIntersection(subject, filter); overlap != "" {
-			var retained uint64
-			retained, err = s.pendingOn(ctx, name, overlap, from)
-			pending -= min(pending, retained)
+			shared = append(shared, overlap)
 		}
 	}
-	return pending, err
+	if len(shared) == 0 {
+		return pending, nil
+	}
+	retained, err := s.pendingOn(ctx, name, withoutContained(shared), from)
+	return pending - min(pending, retained), err
+}
+
+func withoutContained(subjects []string) []string {
+	distinct := slices.Compact(slices.Sorted(slices.Values(subjects)))
+	return slices.DeleteFunc(slices.Clone(distinct), func(subject string) bool {
+		return slices.ContainsFunc(distinct, func(other string) bool { return other != subject && SubjectContains(other, subject) })
+	})
 }
 
 func filterIntersection(a, b string) string {
@@ -1414,11 +1115,11 @@ func filterIntersection(a, b string) string {
 
 const passedOverConsumerPrefix = "p-"
 
-func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) (uint64, error) {
+func (s *SessionConsumers) pendingOn(ctx context.Context, name string, subjects []string, from uint64) (uint64, error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
 	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
-		FilterSubject:     subject,
+		FilterSubjects:    subjects,
 		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:       max(from, 1),
 		AckPolicy:         jetstream.AckNonePolicy,
@@ -1430,7 +1131,7 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 			return 0, err
 		}
 		s.logger.Warn("bus: the messages a session consumer's filter change passes over on a subject could not be counted",
-			slog.String("consumer", name), slog.String("subject", subject), slog.String("error", err.Error()))
+			slog.String("consumer", name), slog.String("subject", strings.Join(subjects, " ")), slog.String("error", err.Error()))
 		return 0, nil
 	}
 	if _, err := s.delete(ctx, counter); err != nil {
@@ -1537,23 +1238,16 @@ type consumerStart struct {
 // one that raced its first registration, or a copy on one of its per-session forms stored before
 // anything reached its agent subject. A session whose consumer was deleted and whose resume record
 // still matches the stream starts at that floor plus one and is handed nothing it had acked.
-func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, target consumerTarget, start consumerStart) (SessionConsumerStart, error) {
-	planned, err := s.planCreate(ctx, sessionID, name, target, start)
+func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (SessionConsumerStart, error) {
+	planned, err := s.planCreate(ctx, sessionID, name, filters, start)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
-	created, err := planned.send(ctx)
-	if err == nil {
-		s.observeOwnFormsLeftOut(sessionID, planned.OwnFormsLeftOut)
-	}
-	return created, err
+	return planned.send(ctx)
 }
 
 type SessionConsumerCreate struct {
 	Start SessionConsumerStart
-	// OwnFormsLeftOut is the own forms the planned consumer's filters leave out (OwnFormLeftOut),
-	// for the caller that sends the create to observe.
-	OwnFormsLeftOut []OwnFormLeftOut
 
 	s            *SessionConsumers
 	sessionID    string
@@ -1566,7 +1260,7 @@ type SessionConsumerCreate struct {
 	bound        sessionStreamState
 }
 
-func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name string, target consumerTarget, start consumerStart) (*SessionConsumerCreate, error) {
+func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
 	var state sessionStreamState
 	var err error
 	if start.judged != nil {
@@ -1612,9 +1306,9 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:   startSeq,
 	}
-	s.applySettings(&config, target.filters)
+	s.applySettings(&config, filters)
 	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq}
-	planned := &SessionConsumerCreate{Start: answer, OwnFormsLeftOut: target.leftOut, s: s, sessionID: sessionID, config: config}
+	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
 	return planned, nil

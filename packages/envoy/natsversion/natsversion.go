@@ -13,15 +13,40 @@ import (
 
 const FixedReleases = "v2.11.12, v2.12.4, or v2.14.0 and later"
 
+// ListenerReleases is the nats-server releases the session listener starts against
+// (ListenerRefusal).
+const ListenerReleases = "v2.12.5 or later in 2.12, or v2.14.0 and later"
+
+// Refusal is why a program does not start against serverVersion, and nil for a release it takes
+// (FixedReleases). It is the floor of a program each of whose consumers has filters that do not
+// overlap, as the Legion daemon's intake has; the session listener's is ListenerRefusal.
 func Refusal(serverVersion string) error {
+	return refusal(serverVersion, FixedReleases)
+}
+
+// ListenerRefusal is Refusal for the session listener, whose session consumers filter on a
+// session's follows and on its own subjects, which can overlap in part. A server before v2.12.5
+// refuses such a consumer, and with it the session's registration, so the listener takes none.
+func ListenerRefusal(serverVersion string) error {
+	if err := refusal(serverVersion, ListenerReleases); err != nil {
+		return err
+	}
+	major, minor, patch, prerelease, _ := Parse(serverVersion)
+	if major != 2 || minor > 12 || minor == 12 && (patch > 5 || patch == 5 && !prerelease) {
+		return nil
+	}
+	return fmt.Errorf("the NATS server is nats-server %s, which refuses a consumer two of whose filters overlap in part, as a session's do where it follows every kind of Dispatch event of a project; the listener needs nats-server %s", serverVersion, ListenerReleases)
+}
+
+func refusal(serverVersion, releases string) error {
 	major, minor, patch, prerelease, ok := Parse(serverVersion)
 	if !ok {
-		return fmt.Errorf("the NATS server reports version %q, which cannot be read; Envoy needs nats-server %s, whose scan of a consumer's stored messages reads every filter", serverVersion, FixedReleases)
+		return fmt.Errorf("the NATS server reports version %q, which cannot be read; Envoy needs nats-server %s, whose scan of a consumer's stored messages reads every filter", serverVersion, releases)
 	}
 	if fixed(major, minor, patch, prerelease) {
 		return nil
 	}
-	return fmt.Errorf("the NATS server is nats-server %s, which is not a release whose scan of a consumer's stored messages reads every filter: from v2.10.26, and in 2.11 before v2.11.12 and 2.12 before v2.12.4, a consumer filtering on a wildcard and a literal at the same token can skip a message; Envoy needs nats-server %s", serverVersion, FixedReleases)
+	return fmt.Errorf("the NATS server is nats-server %s, which is not a release whose scan of a consumer's stored messages reads every filter: from v2.10.26, and in 2.11 before v2.11.12 and 2.12 before v2.12.4, a consumer filtering on a wildcard and a literal at the same token can skip a message; Envoy needs nats-server %s", serverVersion, releases)
 }
 
 func fixed(major, minor, patch int, prerelease bool) bool {
@@ -99,7 +124,13 @@ func ConnectedVersion(ctx context.Context, conn *nats.Conn) (string, error) {
 }
 
 func ConnectedRefusal(ctx context.Context, conn *nats.Conn) error {
-	return connectedRefusal(ctx, conn)
+	return connectedRefusal(ctx, conn, FixedReleases, Refusal)
+}
+
+// ConnectedListenerRefusal is ListenerRefusal of the server conn is connected to, waiting for its
+// version as ConnectedRefusal does.
+func ConnectedListenerRefusal(ctx context.Context, conn *nats.Conn) error {
+	return connectedRefusal(ctx, conn, ListenerReleases, ListenerRefusal)
 }
 
 var ErrNotConnected = errors.New("the NATS connection is not connected")
@@ -109,12 +140,12 @@ type serverConn interface {
 	IsClosed() bool
 }
 
-func connectedRefusal(ctx context.Context, conn serverConn) error {
+func connectedRefusal(ctx context.Context, conn serverConn, releases string, refusal func(serverVersion string) error) error {
 	version, err := connectedVersion(ctx, conn)
 	if err != nil {
-		return fmt.Errorf("%w, so its server's version cannot be checked against nats-server %s", err, FixedReleases)
+		return fmt.Errorf("%w, so its server's version cannot be checked against nats-server %s", err, releases)
 	}
-	return Refusal(version)
+	return refusal(version)
 }
 
 func connectedVersion(ctx context.Context, conn serverConn) (string, error) {

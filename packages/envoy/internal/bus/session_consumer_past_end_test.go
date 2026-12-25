@@ -127,11 +127,10 @@ func requireNext(t *testing.T, pull *SessionPull, seq uint64, why string) Sessio
 func createAsAnEarlierBuild(t *testing.T, consumers *SessionConsumers, sessionID string, subjects []string, past uint64) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
-	target, err := consumers.sessionConsumerTarget(sessionID, subjects)
+	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		t.Fatalf("name the consumer of %s: %v", sessionID, err)
 	}
-	name, filters := target.name, target.filters
 	lastSeq := lastSeqOf(t, consumers)
 	config := jetstream.ConsumerConfig{
 		Durable:       name,

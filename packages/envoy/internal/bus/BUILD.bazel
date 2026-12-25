@@ -240,6 +240,7 @@ go_test(
         "no_stream_bucket_listed_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
+        "overlapping_filters_cluster_test.go",
         "owner_lookup_test.go",
         "prompt_redial_test.go",
         "proxy_test.go",

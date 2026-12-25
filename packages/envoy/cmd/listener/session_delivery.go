@@ -92,7 +92,6 @@ type sessionDelivery struct {
 	relay                  sessionRelay
 	admissions             edgeAdmissions
 	consumerCounts         *sessionConsumerCounts
-	ownFormsLeftOut        *metrics.FixedCounter
 	outcomes               *deliveryOutcomes
 	gaps                   *gapNotices
 	moves                  *relayMoveMarks
@@ -227,18 +226,7 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	})
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	delivery := &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}
-	consumers.SetOwnFormLeftOutObserver(delivery.leftOutOwnForms)
-	return delivery, nil
-}
-
-const ownFormLeftOutLine = "session consumer filters leave out the session's own form under a follow kept unsplit"
-
-func (m *sessionDelivery) leftOutOwnForms(sessionID string, leftOut []bus.OwnFormLeftOut) {
-	for _, left := range leftOut {
-		m.ownFormsLeftOut.Inc(left.Lane)
-		m.logger.Warn(ownFormLeftOutLine, slog.String("session_id", sessionID), slog.String("lane", left.Lane), slog.Any("follows", left.Follows))
-	}
+	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
 }
 
 func (m *sessionDelivery) close() {
@@ -1076,9 +1064,6 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			landed.Created = created
 		}
 	}
-	if err == nil && landed.Created {
-		m.leftOutOwnForms(sessionID, create.OwnFormsLeftOut)
-	}
 	m.createsMu.Lock()
 	creating.landed, creating.err, creating.unconfirmed = landed, err, unconfirmed
 	detached := creating.detached
@@ -1551,8 +1536,7 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 // A current daemon publishes controller notices to the controller's role topic instead, which
 // reaches the role's live holder as a forward on its agent subject. SessionConsumers filters on
 // every form of each subject the list names, reduced to filters that do not overlap, and on the
-// session's own subjects, which join only inside their per-session forms' lanes
-// (bus.SessionConsumerFilters).
+// session's own per-session forms beside them (bus.SessionConsumerFilters).
 //
 // These kinds of topic are left out, though the row may store them:
 //

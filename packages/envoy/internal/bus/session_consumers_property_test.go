@@ -11,13 +11,6 @@ import (
 
 const propertySession = "ses_property"
 
-var theFourFormLanes = []string{
-	"notifications.dispatch.agent.>",
-	"notifications.github._._.merge_state.>",
-	"notifications.envoy.brokerwake.>",
-	"notifications.envoy.notice.>",
-}
-
 const (
 	mergeStateOverEveryOwner = "notifications.github.*.*.merge_state." + propertySession + ".acme.widgets.7"
 	mergeStateOfOneOwner     = "notifications.github.acme.widgets.merge_state." + propertySession + ".acme.widgets.8"
@@ -37,6 +30,8 @@ var propertyFollows = []string{
 	"notifications.dispatch.issue.INFRA.INFRA-2.>",
 	"notifications.dispatch.document.INFRA.>",
 	"notifications.dispatch.agent.*.ses_other",
+	"notifications.dispatch.agent.INFRA." + propertySession,
+	"notifications.envoy.notice.INFRA." + propertySession,
 	"notifications.dispatch.>",
 	"notifications.*.agent.INFRA.>",
 	"notifications.*.*.INFRA.>",
@@ -54,34 +49,29 @@ var propertyFollows = []string{
 	"notifications.team.*",
 }
 
-type propertyFamily struct {
-	prefix string
-	named  string
-}
-
-var propertyFamilies = []propertyFamily{
-	{prefix: "notifications.agent."},
-	{prefix: "notifications.dispatch.document."},
-	{prefix: "notifications.dispatch.issue."},
-	{prefix: "notifications.dispatch.project."},
-	{prefix: "notifications.dispatch.record."},
-	{prefix: "notifications.dispatch.agent."},
-	{prefix: "notifications.dispatch.server."},
-	{prefix: "notifications.dispatch.ledger.", named: "a Dispatch family no row declares"},
-	{prefix: "notifications.github."},
-	{prefix: "notifications.github.acme.widgets.pr."},
-	{prefix: "notifications.github.acme.widgets.merge_state.", named: "the merge-state kind outside its lane"},
-	{prefix: "notifications.github.acme.widgets.zzz.", named: "a GitHub kind the contracts do not declare"},
-	{prefix: "notifications.github._._.merge_state."},
-	{prefix: "notifications.slack."},
-	{prefix: "notifications.legion."},
-	{prefix: "notifications.team."},
-	{prefix: "notifications.envoy.brokerwake."},
-	{prefix: "notifications.envoy.notice."},
-	{prefix: "notifications.envoy.exceptions.notifications.agent."},
-	{prefix: "notifications.foo.", named: "a subject the stream does not capture"},
-	{prefix: "notifications.envoy.agent.", named: "a subject the stream does not capture"},
-	{prefix: "foo.dispatch.issue.", named: "a subject the stream does not capture"},
+var propertyFamilies = []string{
+	"notifications.agent.",
+	"notifications.dispatch.document.",
+	"notifications.dispatch.issue.",
+	"notifications.dispatch.project.",
+	"notifications.dispatch.record.",
+	"notifications.dispatch.agent.",
+	"notifications.dispatch.server.",
+	"notifications.dispatch.ledger.",
+	"notifications.github.",
+	"notifications.github.acme.widgets.pr.",
+	"notifications.github.acme.widgets.merge_state.",
+	"notifications.github.acme.widgets.zzz.",
+	"notifications.github._._.merge_state.",
+	"notifications.slack.",
+	"notifications.legion.",
+	"notifications.team.",
+	"notifications.envoy.brokerwake.",
+	"notifications.envoy.notice.",
+	"notifications.envoy.exceptions.notifications.agent.",
+	"notifications.foo.",
+	"notifications.envoy.agent.",
+	"foo.dispatch.issue.",
 }
 
 var propertyTails = []string{
@@ -109,22 +99,11 @@ var propertyTails = []string{
 	"deploy",
 }
 
-type propertySubject struct {
-	subject string
-	tokens  []string
-	inLane  bool
-	named   string
-}
-
-func propertySubjects() []propertySubject {
-	lanes := splitAll(theFourFormLanes)
-	var subjects []propertySubject
+func propertySubjects() [][]string {
+	var subjects [][]string
 	for _, family := range propertyFamilies {
 		for _, tail := range propertyTails {
-			subject := family.prefix + tail
-			tokens := strings.Split(subject, ".")
-			inLane := slices.ContainsFunc(lanes, func(lane []string) bool { return matchesTokens(lane, tokens) })
-			subjects = append(subjects, propertySubject{subject: subject, tokens: tokens, inLane: inLane, named: family.named})
+			subjects = append(subjects, strings.Split(family+tail, "."))
 		}
 	}
 	return subjects
@@ -199,41 +178,33 @@ func drawnFollowSets(seed uint64, sets, size int) [][]string {
 	return drawn
 }
 
-func requireOwnFormsJoinOnlyInsideTheirLanes(t *testing.T, subjects []propertySubject, follows []string) {
+func requireOwnFormsBesideTheFollows(t *testing.T, subjects [][]string, follows []string) {
 	t.Helper()
-	want := splitAll(mainFilters(propertySession, follows))
-	own := SessionOwnSubjects(propertySession)
+	main := mainFilters(propertySession, follows)
+	wanted := splitAll(slices.Concat(main, SessionOwnSubjects(propertySession)))
 	for _, order := range permutations(follows) {
 		filters := headFilters(propertySession, order)
-		got := splitAll(filters)
+		tokens := splitAll(filters)
 		for _, subject := range subjects {
-			if subject.inLane {
-				continue
-			}
-			head, main := coveredBy(got, subject.tokens), coveredBy(want, subject.tokens)
-			switch {
-			case subject.named == "" && head != main:
-				t.Fatalf("following %q, the head's filters %q cover %s: %t; main's %q: %t", order, filters, subject.subject, head, mainFilters(propertySession, follows), main)
-			case subject.named != "" && head && !main:
-				t.Fatalf("following %q, the head's filters %q cover %s, %s, which main's %q do not", order, filters, subject.subject, subject.named, mainFilters(propertySession, follows))
+			if head, want := coveredBy(tokens, subject), coveredBy(wanted, subject); head != want {
+				t.Fatalf("following %q, the filters %q cover %s: %t; the follows' own reduction %q or an own subject: %t", order, filters, strings.Join(subject, "."), head, main, want)
 			}
 		}
 		for i, a := range filters {
-			for _, b := range filters[i+1:] {
-				if SubjectsOverlap(a, b) {
-					t.Fatalf("following %q, the head's filters %q hold %s and %s, which overlap", order, filters, a, b)
+			for j, b := range filters {
+				if i != j && SubjectContains(a, b) {
+					t.Fatalf("following %q, the filters %q hold %s and %s, which it contains: the server refuses them", order, filters, a, b)
 				}
-			}
-		}
-		for _, form := range own {
-			if !slices.ContainsFunc(filters, func(filter string) bool { return SubjectContains(filter, form) }) {
-				t.Fatalf("following %q, the head's filters %q leave out the own subject %s", order, filters, form)
 			}
 		}
 	}
 }
 
-func TestOwnFormsJoinTheFollowsOnlyInsideTheirLanes(t *testing.T) {
+// TestAConsumersFiltersCoverItsFollowsReductionAndItsOwnSubjectsAlone holds the filters of a
+// session's consumer, whatever the order of its follows: they cover a subject exactly when the
+// reduction of the follows or one of the session's own subjects does, and none contains another,
+// which is the one overlap the server refuses.
+func TestAConsumersFiltersCoverItsFollowsReductionAndItsOwnSubjectsAlone(t *testing.T) {
 	t.Parallel()
 	subjects := propertySubjects()
 	for _, row := range []struct {
@@ -249,51 +220,26 @@ func TestOwnFormsJoinTheFollowsOnlyInsideTheirLanes(t *testing.T) {
 			"notifications.dispatch.issue.INFRA.*.comment.*",
 		}},
 		{name: "a merge-state follow over every owner beside a merge-state follow of one owner", follows: []string{mergeStateOverEveryOwner, mergeStateOfOneOwner}},
+		{name: "a follow of the session's own form under one project", follows: []string{
+			"notifications.dispatch.agent.INFRA." + propertySession,
+			"notifications.dispatch.*.INFRA-1.*.>",
+		}},
+		{name: "three merge-state follows of another session, each wider at another token", follows: []string{
+			"notifications.github._._.merge_state.*.acme.widgets.7",
+			"notifications.github.*.*.merge_state.ses_other.acme.widgets.8",
+			"notifications.github.acme.widgets.merge_state.ses_other.acme.widgets.9",
+		}},
 		{name: "a follow of every kind over every owner beside a merge-state follow of one owner", follows: []string{everyKindOverEveryOwner, mergeStateOfOneOwner}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			requireOwnFormsJoinOnlyInsideTheirLanes(t, subjects, row.follows)
+			requireOwnFormsBesideTheFollows(t, subjects, row.follows)
 		})
 	}
 	t.Run("drawn follow sets", func(t *testing.T) {
 		t.Parallel()
 		for _, set := range slices.Concat(drawnFollowSets(1, 120, 3), drawnFollowSets(2, 30, 4)) {
-			requireOwnFormsJoinOnlyInsideTheirLanes(t, subjects, set)
-		}
-	})
-	t.Run("a merge-state follow of one owner keeps its pull request and no other", func(t *testing.T) {
-		t.Parallel()
-		filters := splitAll(headFilters(propertySession, []string{mergeStateOverEveryOwner, mergeStateOfOneOwner}))
-		for subject, want := range map[string]bool{
-			"notifications.github.acme.widgets.merge_state." + propertySession + ".acme.widgets.8": true,
-			"notifications.github.acme.widgets.merge_state." + propertySession + ".acme.widgets.9": false,
-			"notifications.github._._.merge_state." + propertySession + ".acme.widgets.9":          true,
-		} {
-			if got := coveredBy(filters, strings.Split(subject, ".")); got != want {
-				t.Errorf("the head's filters cover %s: %t, want %t", subject, got, want)
-			}
-		}
-	})
-	t.Run("the named cases", func(t *testing.T) {
-		t.Parallel()
-		for _, row := range []struct {
-			follow, subject string
-		}{
-			{follow: "notifications.dispatch.*.INFRA.>", subject: "notifications.dispatch.ledger.INFRA.guide.updated"},
-			{follow: "notifications.*.agent.INFRA.>", subject: "notifications.foo.agent.INFRA.x"},
-			{follow: "*.dispatch.*.INFRA.>", subject: "foo.dispatch.issue.INFRA.x"},
-			{follow: mergeStateOverEveryOwner, subject: "notifications.github.acme.widgets.merge_state." + propertySession + ".acme.widgets.7"},
-			{follow: everyKindOverEveryOwner, subject: "notifications.github.acme.widgets.zzz." + propertySession + ".acme.widgets.7"},
-		} {
-			tokens := strings.Split(row.subject, ".")
-			follows := []string{row.follow}
-			if !coveredBy(splitAll(mainFilters(propertySession, follows)), tokens) {
-				t.Fatalf("UNKNOWN: main's filters of %s do not cover %s, so this row weighs nothing", row.follow, row.subject)
-			}
-			if filters := headFilters(propertySession, follows); coveredBy(splitAll(filters), tokens) {
-				t.Errorf("the head's filters %q of %s cover %s: a split takes no subject of a Dispatch family or GitHub kind no row declares, of the merge-state kind outside its lane, nor one the stream does not capture", filters, row.follow, row.subject)
-			}
+			requireOwnFormsBesideTheFollows(t, subjects, set)
 		}
 	})
 }

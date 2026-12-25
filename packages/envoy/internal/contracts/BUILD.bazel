@@ -116,10 +116,3 @@ filegroup(
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
-
-# keep
-filegroup(
-    name = "testdata_github_events",
-    srcs = glob(["testdata/github-events/**"]),
-    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
-)

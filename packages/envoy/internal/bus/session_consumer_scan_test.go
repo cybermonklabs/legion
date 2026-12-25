@@ -85,13 +85,16 @@ func publishOtherSessions(t *testing.T, owner *Client, count int) {
 	}
 }
 
-func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
+func TestTheListenerRefusesAServerItsSessionConsumersCannotRunOn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		version string
 		refused bool
 	}{
 		{"2.10.29", true},
+		{"2.11.17", true},
+		{"2.12.4", true},
+		{"2.12.5", false},
 		{"2.15.4", false},
 	} {
 		t.Run(row.version, func(t *testing.T) {
@@ -115,8 +118,8 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 				if consumers != nil || errors.Unwrap(err) == nil || errors.Is(err, natsversion.ErrNotConnected) {
 					t.Fatalf("connect session consumers to %s: connected %t, error %v; want a version refusal", row.version, consumers != nil, err)
 				}
-				if !strings.Contains(err.Error(), row.version) || !strings.Contains(err.Error(), natsversion.FixedReleases) {
-					t.Fatalf("version refusal = %v, want the rejected version %s and fixed releases %s", err, row.version, natsversion.FixedReleases)
+				if !strings.Contains(err.Error(), row.version) || !strings.Contains(err.Error(), natsversion.ListenerReleases) {
+					t.Fatalf("version refusal = %v, want the rejected version %s and the releases the listener takes, %s", err, row.version, natsversion.ListenerReleases)
 				}
 			} else if err != nil || consumers == nil {
 				t.Fatalf("connect session consumers to %s: connected %t, error %v; want a connection", row.version, consumers != nil, err)

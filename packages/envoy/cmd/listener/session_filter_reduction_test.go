@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -12,9 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testing.T) {
@@ -180,159 +176,65 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 	}
 }
 
+// TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact holds each filter list a session's
+// follows give: the reduction of the follows as they are, and beside it each own subject that no
+// follow contains.
 func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testing.T) {
 	t.Parallel()
 	const session = "ses_own_forms"
 	const dispatchOwn = "notifications.dispatch.agent.*.ses_own_forms"
-	own := []string{
-		"notifications.agent.*.ses_own_forms",
-		"notifications.agent.ses_own_forms",
-		dispatchOwn,
-		"notifications.envoy.brokerwake.ses_own_forms",
-		"notifications.envoy.notice.*.ses_own_forms",
-		"notifications.github._._.merge_state.ses_own_forms.>",
-	}
+	own := bus.SessionOwnSubjects(session)
 	ownWith := func(filters ...string) []string { return append(slices.Clone(own), filters...) }
-	ownWithoutDispatchWith := func(filters ...string) []string {
-		return append(slices.DeleteFunc(slices.Clone(own), func(subject string) bool { return subject == dispatchOwn }), filters...)
-	}
-	lanes := []string{"notifications.dispatch.agent.>", "notifications.github._._.merge_state.>", "notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
 	const (
 		everyRepository = "notifications.github.>"
 		repository      = "notifications.github.acme.widgets.>"
 		pullRequest     = "notifications.github.acme.widgets.pr.7.>"
 		sessionKinds    = "notifications.github.*.*.*.ses_own_forms.>"
+		formLane        = "notifications.dispatch.agent.INFRA.>"
 		otherLiteral    = "notifications.dispatch.agent.INFRA.ses_other_forms"
 		otherWildcard   = "notifications.dispatch.agent.*.ses_other_forms"
+		everyFamily     = "notifications.dispatch.*.INFRA.>"
+		otherProject    = "notifications.dispatch.*.OTHER.*.>"
+		oneIssue        = "notifications.dispatch.*.INFRA-1.*.>"
+		issueComments   = "notifications.dispatch.issue.INFRA.*.comment.>"
+		everyComment    = "notifications.dispatch.*.INFRA.*.comment.>"
+
+		mergeOfEveryOwner = "notifications.github.*.*.merge_state.ses_own_forms.acme.widgets.7"
+		mergeOfOneOwner   = "notifications.github.acme.widgets.merge_state.ses_own_forms.acme.widgets.8"
 	)
 	for _, tc := range []struct {
-		name     string
-		topics   []string
-		followed []string
-		want     []string
+		name   string
+		topics []string
+		want   []string
 	}{
 		{name: "a session with no row", want: own},
 		{
-			name:     "a follow of all of Dispatch's lane",
-			topics:   []string{"notifications.dispatch.>"},
-			followed: []string{"notifications.dispatch.>"},
-			want:     ownWithoutDispatchWith("notifications.dispatch.>"),
+			name:   "a follow of all of Dispatch's lane, which contains the own form",
+			topics: []string{"notifications.dispatch.>"},
+			want:   slices.DeleteFunc(ownWith("notifications.dispatch.>"), func(subject string) bool { return subject == dispatchOwn }),
 		},
+		{name: "a follow of all of GitHub's lane", topics: []string{everyRepository}, want: ownWith(contracts.GithubSessionTopics(everyRepository)...)},
+		{name: "a repository's follow", topics: []string{repository}, want: ownWith(contracts.GithubSessionTopics(repository)...)},
+		{name: "a pull request's follow", topics: []string{pullRequest}, want: ownWith(pullRequest)},
+		{name: "a follow of every kind of every repository under the session's id", topics: []string{sessionKinds}, want: ownWith(contracts.GithubSessionTopics(sessionKinds)...)},
+		{name: "a Dispatch follow of every family of one project", topics: []string{everyFamily}, want: ownWith(everyFamily)},
+		{name: "another session's literal form and Dispatch's form lane of one project", topics: []string{otherLiteral, formLane}, want: ownWith(formLane)},
+		{name: "disjoint Dispatch follows beside the own form", topics: []string{formLane, otherProject}, want: ownWith(formLane, otherProject)},
+		{name: "one issue's every family beside its project's issue comments", topics: []string{oneIssue, issueComments}, want: ownWith(oneIssue, issueComments)},
+		{name: "one issue's every family alone", topics: []string{oneIssue}, want: ownWith(oneIssue)},
 		{
-			name:     "a follow of all of GitHub's lane",
-			topics:   []string{everyRepository},
-			followed: contracts.GithubSessionTopics(everyRepository),
-			want:     ownWith(contracts.GithubSessionTopics(everyRepository)...),
+			name:   "every family's comments of a project beside two narrower issue comment follows",
+			topics: []string{everyComment, "notifications.dispatch.issue.INFRA.!.comment.>", "notifications.dispatch.issue.INFRA.*.comment.*"},
+			want:   ownWith(everyComment),
 		},
-		{
-			name:     "a repository's follow",
-			topics:   []string{repository},
-			followed: contracts.GithubSessionTopics(repository),
-			want:     ownWith(contracts.GithubSessionTopics(repository)...),
-		},
-		{
-			name:     "a pull request's follow",
-			topics:   []string{pullRequest},
-			followed: []string{pullRequest},
-			want:     ownWith(pullRequest),
-		},
-		{
-			name:     "a follow of every kind of every repository under the session's id",
-			topics:   []string{sessionKinds},
-			followed: contracts.GithubSessionTopics(sessionKinds),
-			want:     ownWith(contracts.GithubSessionTopics(sessionKinds)...),
-		},
-		{
-			name:   "a Dispatch follow of every family of one project",
-			topics: []string{"notifications.dispatch.*.INFRA.>"},
-			followed: []string{
-				"notifications.dispatch.document.INFRA.>",
-				"notifications.dispatch.issue.INFRA.>",
-				"notifications.dispatch.project.INFRA.>",
-				"notifications.dispatch.record.INFRA.>",
-				"notifications.dispatch.server.INFRA.>",
-			},
-			want: ownWithoutDispatchWith(
-				"notifications.dispatch.agent.>",
-				"notifications.dispatch.document.INFRA.>",
-				"notifications.dispatch.issue.INFRA.>",
-				"notifications.dispatch.project.INFRA.>",
-				"notifications.dispatch.record.INFRA.>",
-				"notifications.dispatch.server.INFRA.>",
-			),
-		},
-		{
-			name:     "another session's literal form and Dispatch's form lane of one project",
-			topics:   []string{otherLiteral, "notifications.dispatch.agent.INFRA.>"},
-			followed: []string{otherLiteral, "notifications.dispatch.agent.INFRA.>"},
-			want:     ownWithoutDispatchWith("notifications.dispatch.agent.>"),
-		},
-		{
-			name:   "disjoint Dispatch follows beside the own form",
-			topics: []string{"notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.OTHER.*.>"},
-			followed: []string{
-				"notifications.dispatch.agent.INFRA.>",
-				"notifications.dispatch.*.OTHER.*.>",
-			},
-			want: ownWithoutDispatchWith(
-				"notifications.dispatch.agent.>",
-				"notifications.dispatch.document.OTHER.*.>",
-				"notifications.dispatch.issue.OTHER.*.>",
-				"notifications.dispatch.project.OTHER.*.>",
-				"notifications.dispatch.record.OTHER.*.>",
-				"notifications.dispatch.server.OTHER.*.>",
-			),
-		},
-		{
-			name:   "one issue's every family beside its project's issue comments",
-			topics: []string{"notifications.dispatch.*.INFRA-1.*.>", "notifications.dispatch.issue.INFRA.*.comment.>"},
-			followed: []string{
-				"notifications.dispatch.*.INFRA-1.*.>",
-				"notifications.dispatch.issue.INFRA.*.comment.>",
-			},
-			want: ownWith(
-				"notifications.dispatch.agent.INFRA-1.*.>",
-				"notifications.dispatch.document.INFRA-1.*.>",
-				"notifications.dispatch.issue.INFRA-1.*.>",
-				"notifications.dispatch.issue.INFRA.*.comment.>",
-				"notifications.dispatch.project.INFRA-1.*.>",
-				"notifications.dispatch.record.INFRA-1.*.>",
-				"notifications.dispatch.server.INFRA-1.*.>",
-			),
-		},
-		{
-			name:     "one issue's every family alone",
-			topics:   []string{"notifications.dispatch.*.INFRA-1.*.>"},
-			followed: []string{"notifications.dispatch.*.INFRA-1.*.>"},
-			want: ownWith(
-				"notifications.dispatch.agent.INFRA-1.*.>",
-				"notifications.dispatch.document.INFRA-1.*.>",
-				"notifications.dispatch.issue.INFRA-1.*.>",
-				"notifications.dispatch.project.INFRA-1.*.>",
-				"notifications.dispatch.record.INFRA-1.*.>",
-				"notifications.dispatch.server.INFRA-1.*.>",
-			),
-		},
-		{
-			name:     "another session's form under every project",
-			topics:   []string{otherWildcard},
-			followed: []string{otherWildcard},
-			want:     ownWith(otherWildcard),
-		},
+		{name: "two merge-state follows beside the session's own form", topics: []string{mergeOfEveryOwner, mergeOfOneOwner}, want: ownWith(mergeOfEveryOwner, mergeOfOneOwner)},
+		{name: "another session's form under every project", topics: []string{otherWildcard}, want: ownWith(otherWildcard)},
+		{name: "the session's own form under one project, which the own form contains", topics: []string{"notifications.dispatch.agent.INFRA." + session}, want: own},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := bus.SessionConsumerFilters(bus.SessionOwnSubjects(session), sessionConsumerFilter(session, tc.topics))
-			want := slices.Clone(tc.want)
-			slices.Sort(want)
-			if !slices.Equal(got, want) {
+			got := bus.SessionConsumerFilters(own, sessionConsumerFilter(session, tc.topics))
+			if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
 				t.Errorf("the consumer of %s following %v filters on\n%q\nwant\n%q", session, tc.topics, got, want)
-			}
-			bounds := append(slices.Clone(own), tc.followed...)
-			for _, filter := range got {
-				within := func(bound string) bool { return bus.SubjectContains(bound, filter) }
-				if !slices.ContainsFunc(bounds, within) && !slices.ContainsFunc(lanes, within) {
-					t.Errorf("the filter %s is wider than every follow %v and every own subject, and lies in no form's lane", filter, tc.followed)
-				}
 			}
 		})
 	}
@@ -430,10 +332,10 @@ func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
 			},
 			delivered: []string{
 				"notifications.github.acme.widgets.merge_state.ses_merge_state_pair.acme.widgets.8",
+				"notifications.github.acme.widgets.merge_state.ses_merge_state_pair.acme.widgets.7",
 			},
 			withheld: []string{
 				"notifications.github.acme.widgets.merge_state.ses_merge_state_pair.acme.widgets.9",
-				"notifications.github.acme.widgets.merge_state.ses_merge_state_pair.acme.widgets.7",
 			},
 		},
 	} {
@@ -496,27 +398,18 @@ func TestAPauseProbeOfAFrameOnTheSessionsOwnSubjectResendsIt(t *testing.T) {
 	}
 }
 
-func TestASessionWhoseSplitFiltersPassTheServersBoundGetsNoOtherSessionsForm(t *testing.T) {
+// TestAnOwnFormAFollowAlsoMatchesArrivesOnceAndAnotherSessionsDoesNot holds a session whose follow of
+// every Dispatch family of a project matches its own form there too: the consumer has both filters,
+// and the session gets its own copy once, while the relay withholds another session's.
+func TestAnOwnFormAFollowAlsoMatchesArrivesOnceAndAnotherSessionsDoesNot(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
-	rig := newRelayRigUnownedOn(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax)
-	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
-	const sessionID = "ses_split_past_bound"
-	project := "P000000000"
-	var follows []string
-	for i := range 300 {
-		follows = append(follows, fmt.Sprintf("notifications.dispatch.*.P%09d.>", i))
-	}
-	met := metrics.New()
-	rig.deps.consumers.ownFormsLeftOut = newListenerDeliverySeries(met).ownFormsLeftOut
+	rig := newRelayRigPatient(t)
+	const sessionID = "ses_own_form_followed"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", follows...))
-	followed, _ := rig.storeEvent(t, "notifications.dispatch.issue."+project+".comment.created")
-	requireFrames(t, standIn.receive(t, 1), followed)
-	rig.storeEvent(t, "notifications.dispatch.agent."+project+".ses_other_form")
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.*.INFRA.>"))
+	rig.storeEvent(t, formSubject(t, "INFRA", "ses_other_form"))
+	followed, _ := rig.storeEvent(t, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created")
+	own, _ := rig.storeEvent(t, formSubject(t, "INFRA", sessionID))
+	requireFrames(t, standIn.receive(t, 2), followed, own)
 	rig.noneThroughMarker(t, standIn, sessionID)
-	if counted := seriesOf(t, chainMetrics(met)(t), "envoy_session_own_form_left_out_total"); counted[`lane="dispatch"`] != 1 {
-		t.Fatalf("the registration's create counted %v own forms left out, want lane dispatch once", counted)
-	}
 }

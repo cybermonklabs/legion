@@ -383,7 +383,15 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	if config.Replicas != 0 {
 		t.Errorf("replicas = %d, want 0 (the stream's)", config.Replicas)
 	}
-	if want := []string{"notifications.agent.*.ses_settings", contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>"}; !slices.Equal(config.FilterSubjects, want) {
+	if want := []string{
+		"notifications.agent.*.ses_settings",
+		contracts.LegacyAgentSubject("ses_settings"),
+		"notifications.dispatch.agent.*.ses_settings",
+		"notifications.envoy.brokerwake.ses_settings",
+		"notifications.envoy.notice.*.ses_settings",
+		"notifications.github._._.merge_state.ses_settings.>",
+		"notifications.github.o.r.>",
+	}; !slices.Equal(config.FilterSubjects, want) {
 		t.Errorf("filters = %q, want %q", config.FilterSubjects, want)
 	}
 
@@ -617,11 +625,10 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if !after.Created.Equal(before.Created) {
 		t.Fatalf("the consumer was created again at %s, want the one created at %s kept", after.Created, before.Created)
 	}
-	target, err := consumers.sessionConsumerTarget(session, followed)
+	_, want, err := sessionConsumerTarget(session, followed)
 	if err != nil {
 		t.Fatalf("target: %v", err)
 	}
-	want := target.filters
 	if got := slices.Sorted(slices.Values(after.Config.FilterSubjects)); !slices.Equal(got, want) {
 		t.Fatalf("the kept consumer filters on %v, want %v", got, want)
 	}
@@ -1041,36 +1048,48 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	}
 }
 
-func TestAFilterTheSplitReplacesReportsNoMessageItsPartsStillDeliverAsPassedOver(t *testing.T) {
+// TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce holds the passed-over count of a filter
+// change whose kept filters overlap in part, where a message a follow and an own form both match is
+// kept once: it is taken off the count once, and an overlap that another contains is left out of
+// the counting consumer, whose create the server would refuse. A change that drops no filter
+// reports nothing.
+func TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
-	ctx := testwait.Context(t)
-	const session = "ses_split_passed_over"
-	follows := []string{"notifications.dispatch.*.INFRA.>"}
-	name, err := sessionConsumerNameOf(session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := consumers.create(ctx, session, name, consumerTarget{filters: mainFilters(session, follows)}, consumerStart{caller: true}); err != nil {
-		t.Fatalf("create the consumer as main filters it: %v", err)
-	}
-	publishStored(t, owner, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created", "pending under a split part")
-	var reports []map[string]uint64
-	consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
-		reports = append(reports, maps.Clone(passedOver))
-	})
-	if _, err := consumers.Ensure(ctx, session, follows, 0); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	info, err := consumers.Info(ctx, session)
-	if err != nil {
-		t.Fatalf("info: %v", err)
-	}
-	if want := headFilters(session, follows); !slices.Equal(info.Config.FilterSubjects, want) {
-		t.Fatalf("UNKNOWN: the consumer filters on %q after the update, want the split %q", info.Config.FilterSubjects, want)
-	}
-	if len(reports) != 0 {
-		t.Fatalf("the update reported %v passed over, want nothing: a split part still delivers the pending message", reports)
+	const session = "ses_passed_over_once"
+	const everyDispatch, infraForms, infra = "notifications.dispatch.>", "notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.INFRA.>"
+	const ownForm, otherIssue = "notifications.dispatch.agent.INFRA." + session, "notifications.dispatch.issue.OTHER.OTHER-1.comment.created"
+	for _, row := range []struct {
+		name            string
+		before, follows []string
+		stored          []string
+		want            map[string]uint64
+	}{
+		{"one message passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue}, map[string]uint64{everyDispatch: 1}},
+		{"two messages passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue, otherIssue}, map[string]uint64{everyDispatch: 2}},
+		{"two overlaps with the dropped filter that are one subject", []string{infraForms}, []string{"notifications.dispatch.*.INFRA." + session}, []string{ownForm, "notifications.dispatch.agent.INFRA.ses_b"}, map[string]uint64{infraForms: 1}},
+		{"the same follow, from its own filters to the session's", mainFilters(session, []string{infra}), []string{infra}, []string{ownForm, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			addSessionConsumer(t, owner.JS(), session, row.before, 1)
+			for _, subject := range row.stored {
+				publishStored(t, owner, subject, "pending at the change")
+			}
+			var reports []map[string]uint64
+			consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+				reports = append(reports, maps.Clone(passedOver))
+			})
+			if err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
+				t.Fatalf("change the filters: %v", err)
+			}
+			switch {
+			case row.want == nil && len(reports) != 0:
+				t.Fatalf("the change reported %v passed over, want nothing", reports)
+			case row.want != nil && (len(reports) != 1 || !maps.Equal(reports[0], row.want)):
+				t.Fatalf("the change reported %v passed over, want %v once", reports, row.want)
+			}
+		})
 	}
 }
 
@@ -1664,11 +1683,10 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	var wg sync.WaitGroup
 	turns := make(chan struct{}, 16)
 	for _, id := range ids[2:] {
-		target, err := consumers.sessionConsumerTarget(id, []string{contracts.LegacyAgentSubject(id)})
+		name, filters, err := sessionConsumerTarget(id, []string{contracts.LegacyAgentSubject(id)})
 		if err != nil {
 			t.Fatalf("the consumer of %s: %v", id, err)
 		}
-		name, filters := target.name, target.filters
 		config := jetstream.ConsumerConfig{Durable: name, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: 1}
 		consumers.applySettings(&config, filters)
 		config.MemoryStorage = true
@@ -3057,7 +3075,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, false)
 					return err
 				}
-				_, err := consumers.update(ctx, session, start.Name, info, consumerTarget{filters: filters})
+				_, err := consumers.update(ctx, session, start.Name, info, filters)
 				return err
 			}
 			if row.restart {

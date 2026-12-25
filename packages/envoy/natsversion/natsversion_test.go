@@ -6,55 +6,63 @@ import (
 	"testing"
 )
 
-func TestRefusalNamesEveryServerThatCanSkipAFilter(t *testing.T) {
+// TestEachProgramRefusesTheServersItsConsumersCannotRunOn holds both floors over one table: the
+// daemon's, a server whose scan can skip a filter, and the listener's, which also leaves out a
+// server that refuses filters overlapping in part.
+func TestEachProgramRefusesTheServersItsConsumersCannotRunOn(t *testing.T) {
 	t.Parallel()
-	for version, fixed := range map[string]bool{
-		"2.9.25":        false,
-		"2.10.0":        false,
-		"2.10.22":       false,
-		"2.10.29":       false,
-		"v2.10.29":      false,
-		"2.11.0":        false,
-		"2.11.11":       false,
-		"2.11.12":       true,
-		"2.11.17":       true,
-		"2.12.0":        false,
-		"2.12.3":        false,
-		"2.12.4":        true,
-		"2.12.15":       true,
-		"2.14.0":        true,
-		"2.15.1":        true,
-		"v2.15.3":       true,
-		"2.11.12-RC.1":  false,
-		"2.11.12-RC.3":  false,
-		"2.11.12-RC.4":  false,
-		"2.11.13-RC.1":  true,
-		"2.12.4-RC.1":   false,
-		"2.12.4-RC.2":   false,
-		"2.12.5-RC.1":   true,
-		"2.14.0-RC.1":   false,
-		"2.14.1-RC.1":   true,
-		"2.15.0-RC.1":   true,
-		"2.11.12+build": true,
-		"2.12.3-RC.9":   false,
-		"3.0.0":         true,
-		"":              false,
-		"2.15":          false,
-		"two.fifteen.1": false,
+	for version, taken := range map[string]struct{ daemon, listener bool }{
+		"2.9.25":        {false, false},
+		"2.10.0":        {false, false},
+		"2.10.22":       {false, false},
+		"2.10.29":       {false, false},
+		"v2.10.29":      {false, false},
+		"2.11.0":        {false, false},
+		"2.11.11":       {false, false},
+		"2.11.12":       {true, false},
+		"2.11.17":       {true, false},
+		"2.12.0":        {false, false},
+		"2.12.3":        {false, false},
+		"2.12.4":        {true, false},
+		"2.12.5":        {true, true},
+		"2.12.15":       {true, true},
+		"2.14.0":        {true, true},
+		"2.15.1":        {true, true},
+		"v2.15.3":       {true, true},
+		"2.11.12-RC.1":  {false, false},
+		"2.11.12-RC.3":  {false, false},
+		"2.11.12-RC.4":  {false, false},
+		"2.11.13-RC.1":  {true, false},
+		"2.12.4-RC.1":   {false, false},
+		"2.12.4-RC.2":   {false, false},
+		"2.12.5-RC.1":   {true, false},
+		"2.14.0-RC.1":   {false, false},
+		"2.14.1-RC.1":   {true, true},
+		"2.15.0-RC.1":   {true, true},
+		"2.11.12+build": {true, false},
+		"2.12.3-RC.9":   {false, false},
+		"3.0.0":         {true, true},
+		"":              {false, false},
+		"2.15":          {false, false},
+		"two.fifteen.1": {false, false},
 	} {
-		err := Refusal(version)
-		if fixed {
-			if err != nil {
-				t.Errorf("Refusal(%q) = %v, want nil", version, err)
+		for _, floor := range []struct {
+			name, releases string
+			taken          bool
+			refusal        func(string) error
+		}{
+			{"Refusal", FixedReleases, taken.daemon, Refusal},
+			{"ListenerRefusal", ListenerReleases, taken.listener, ListenerRefusal},
+		} {
+			err := floor.refusal(version)
+			switch {
+			case floor.taken && err != nil:
+				t.Errorf("%s(%q) = %v, want nil", floor.name, version, err)
+			case !floor.taken && err == nil:
+				t.Errorf("%s(%q) = nil, want a refusal", floor.name, version)
+			case !floor.taken && (!strings.Contains(err.Error(), floor.releases) || !strings.Contains(err.Error(), version)):
+				t.Errorf("%s(%q) = %q, want it to name the version and %q", floor.name, version, err, floor.releases)
 			}
-			continue
-		}
-		if err == nil {
-			t.Errorf("Refusal(%q) = nil, want a refusal", version)
-			continue
-		}
-		if !strings.Contains(err.Error(), FixedReleases) || !strings.Contains(err.Error(), version) {
-			t.Errorf("Refusal(%q) = %q, want it to name the version and %q", version, err, FixedReleases)
 		}
 	}
 }

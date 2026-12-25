@@ -85,7 +85,7 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 		t.Fatal(err)
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.update(ctx, forger, record.Current, info, consumerTarget{filters: SessionConsumerFilters(SessionOwnSubjects(forger), forgerSubjects)})
+		_, err := consumers.update(ctx, forger, record.Current, info, SessionConsumerFilters(SessionOwnSubjects(forger), forgerSubjects))
 		return err
 	}); err != nil {
 		t.Fatal(err)
