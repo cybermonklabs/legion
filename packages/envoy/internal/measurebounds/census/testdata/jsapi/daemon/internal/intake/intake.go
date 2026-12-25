@@ -205,6 +205,27 @@ func streamOrReturn(js nats.JetStreamContext, stream bool) error {
 	return err
 }
 
+// streamOrBreak holds a site in each branch of an if, the first's in a case of a switch, and
+// writes one line after the if, but the first branch returns its answer after the switch, which
+// another case breaks out of: the break leaves only the switch, so the line follows only the
+// second branch's site, and the first writes none.
+func streamOrBreak(js nats.JetStreamContext, stream bool, name string) error {
+	var err error
+	if stream {
+		switch name {
+		case "STREAM":
+			_, err = js.StreamInfo("STREAM")
+		default:
+			break
+		}
+		return err
+	} else {
+		_, err = js.ConsumerInfo("STREAM", "durable")
+	}
+	eventline.APIError("streamOrBreak", "CONSUMER.INFO", err)
+	return err
+}
+
 // contextStreams is a forwarder, as the bus's contextRequests is: its StreamInfo is a site the
 // exceptions name, which hands the answer back unread to its caller, a site of nats.go's
 // interface that writes the line.

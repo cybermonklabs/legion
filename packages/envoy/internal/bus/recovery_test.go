@@ -187,18 +187,19 @@ func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	}
 }
 
-func allNotificationsDurable(t *testing.T, client *bus.Client, durable string) {
+func allNotificationsDurable(t *testing.T, client *bus.Client, durable string, policy natsgo.DeliverPolicy) string {
 	t.Helper()
 	config := natsgo.ConsumerConfig{
 		Durable:        durable,
 		DeliverSubject: client.Connection().NewInbox(),
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
+		DeliverPolicy:  policy,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 		FilterSubjects: bus.StreamSubjects(),
 	}
 	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the durable %s: %v", durable, err)
 	}
+	return durable
 }
 
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
@@ -836,7 +837,7 @@ func TestSubOK_AfterSubscribe(t *testing.T) {
 		t.Fatal("SubOK should be false without a subscription")
 	}
 
-	allNotificationsDurable(t, client, "sub-ok")
+	allNotificationsDurable(t, client, "sub-ok", natsgo.DeliverNewPolicy)
 	_, err = client.Subscribe("", bus.Stream, "sub-ok", func(msg *natsgo.Msg) {
 		_ = msg.Ack()
 	}, natsgo.ManualAck())
@@ -861,7 +862,7 @@ func TestRecovery_AtMostOneSubscription(t *testing.T) {
 
 	const marker = "notifications.github.test.dedup-marker"
 	var received, markers atomic.Int32
-	allNotificationsDurable(t, client, "dedup-sub-test")
+	allNotificationsDurable(t, client, "dedup-sub-test", natsgo.DeliverNewPolicy)
 	_, err = client.Subscribe("", bus.Stream, "dedup-sub-test", func(msg *natsgo.Msg) {
 		if msg.Subject == marker {
 			markers.Add(1)

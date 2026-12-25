@@ -197,7 +197,9 @@ func TestAnAddConsumerWhoseSecondReadFindsNoStreamLeavesTheCreateLineToItsCaller
 // An AddConsumer whose read finds the consumer, where nats.go's read finds none, gets the answer of
 // nats.go's create: here the refusal of a consumer of two replicas, which a server outside a
 // cluster cannot place. AddConsumer writes no line of that answer, since its read did not answer
-// it, and the one line is the caller's, of family CONSUMER.CREATE.
+// it, and the one line is the caller's, of family CONSUMER.CREATE. nats.go puts a consumer's one
+// filter at the end of the create's subject, so a filter that ends in the read's subject ends the
+// create's subject in it too; the create still sends a body, which the read does not.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAnAddConsumerWhoseSecondReadFindsNoConsumerLeavesTheCreatesRefusalToItsCaller(t *testing.T) {
@@ -211,19 +213,99 @@ func TestAnAddConsumerWhoseSecondReadFindsNoConsumerLeavesTheCreatesRefusalToIts
 	testnats.RespondOn(t, testnats.Connect(t, testnats.URL(t)), found, `{"type":"io.nats.jetstream.api.v1.consumer_info_response","stream_name":"`+Stream+`","name":"`+durable+`","config":{"durable_name":"`+durable+`","ack_policy":"explicit","num_replicas":2}}`)
 
 	const caller = "bus_test.addConsumer"
-	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
-	relay.Misdirect(0, 1, found)
-	_, err = client.JS().AddConsumer(Stream, &nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy, Replicas: 2}, nats.Context(testwait.Context(t)))
-	eventline.APIError(caller, "CONSUMER.CREATE", err)
-	var refusal *nats.APIError
-	if !errors.As(err, &refusal) || refusal.ErrorCode != 10074 {
-		t.Fatalf("AddConsumer of %s with two replicas = %v, want the create's refusal, code 10074", durable, err)
+	for _, row := range []struct{ name, filter string }{
+		{name: "no filter"},
+		{name: "a filter that ends in the read's subject", filter: "notifications.github.CONSUMER.INFO." + Stream + "." + durable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+			relay.Misdirect(0, 1, found)
+			_, err := client.JS().AddConsumer(Stream, &nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy, Replicas: 2, FilterSubject: row.filter}, nats.Context(testwait.Context(t)))
+			eventline.APIError(caller, "CONSUMER.CREATE", err)
+			var refusal *nats.APIError
+			if !errors.As(err, &refusal) || refusal.ErrorCode != 10074 {
+				t.Fatalf("AddConsumer of %s with two replicas = %v, want the create's refusal, code 10074", durable, err)
+			}
+			if want, got := []eventlinetest.APIError{{Family: "CONSUMER.CREATE", Caller: caller, Code: 10074}}, lines.APIErrors(t); !slices.Equal(got, want) {
+				t.Errorf("AddConsumer and its caller wrote the API error lines %+v, want %+v", got, want)
+			}
+			if sends := relay.Sent(); sends != 2 {
+				t.Errorf("reads of %s sent = %d, want 2", durable, sends)
+			}
+		})
 	}
-	if want, got := []eventlinetest.APIError{{Family: "CONSUMER.CREATE", Caller: caller, Code: 10074}}, lines.APIErrors(t); !slices.Equal(got, want) {
-		t.Errorf("AddConsumer and its caller wrote the API error lines %+v, want %+v", got, want)
+}
+
+// An AddConsumer whose read finds the consumer makes the rest of its call on a copy of its
+// JetStream context, built again from the options the bus opened the context with and a trace that
+// tells the create's answer from the read's. On a context the bus holds no such options for, one
+// opened without them or one of nats.go's own, it cannot tell them apart, so the call ends with an
+// error.
+func TestAnAddConsumerOnAContextTheBusCannotCopyEndsWithAnError(t *testing.T) {
+	t.Parallel()
+	const durable = "uncopied"
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
 	}
-	if sends := relay.Sent(); sends != 2 {
-		t.Errorf("reads of %s sent = %d, want 2", durable, sends)
+	t.Cleanup(func() { closeClient(t, client) })
+	conn := client.Connection()
+	own, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open a JetStream context of nats.go's own: %v", err)
+	}
+	config := nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy}
+	if _, err := own.AddConsumer(Stream, &config); err != nil {
+		t.Fatalf("create the consumer %s: %v", durable, err)
+	}
+	t.Cleanup(func() { _ = own.DeleteConsumer(Stream, durable) })
+
+	for _, row := range []struct {
+		name string
+		js   nats.JetStreamContext
+	}{
+		{"a context opened without its options", namedJetStream(conn, own)},
+		{"a context of nats.go's own", own},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := readsRefusals(conn, row.js).AddConsumer(Stream, &config, nats.Context(testwait.Context(t)))
+			if !errors.Is(err, errNoTraceOptions) {
+				t.Fatalf("AddConsumer of the held %s = %v, want %v", durable, err, errNoTraceOptions)
+			}
+		})
+	}
+}
+
+// A context the bus opens keeps the options it was opened with, so a caller that changes the slice
+// it handed them in afterwards changes nothing AddConsumer's copy of the context sends. Here the
+// change would send that copy's requests under another API prefix, which no server answers.
+func TestAnAddConsumerCopiesItsContextWithTheOptionsItWasOpenedWith(t *testing.T) {
+	t.Parallel()
+	const durable = "reused-options"
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	conn := client.Connection()
+	own, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open a JetStream context of nats.go's own: %v", err)
+	}
+	config := nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy}
+	if _, err := own.AddConsumer(Stream, &config); err != nil {
+		t.Fatalf("create the consumer %s: %v", durable, err)
+	}
+	t.Cleanup(func() { _ = own.DeleteConsumer(Stream, durable) })
+
+	opts := []nats.JSOpt{testnats.MaxWait(t)}
+	js, err := JetStreamReadingRefusals(conn, opts...)
+	if err != nil {
+		t.Fatalf("open the context: %v", err)
+	}
+	opts[0] = nats.APIPrefix("elsewhere")
+	if _, err := js.AddConsumer(Stream, &config, nats.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("AddConsumer of the held %s after its caller changed its options slice = %v, want the consumer", durable, err)
 	}
 }
 
