@@ -154,6 +154,7 @@ func TestAnEdgeListenerOpensNoLeaseAndSendsNothingOnTheListenerStateBucket(t *te
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 	})
 	edge := startEdgeListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, edgeProject, broker.Server.URL, edgeAccountToken,
 		bus.NkeySeedEnvVar+"="+seed, EnvPublicURL+"="+listenerBrokerOrigin)
