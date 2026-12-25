@@ -332,7 +332,7 @@ func TestATaskAnEarlierReleaseJoinedAndOpenedThePullRequestOfStartsAsPrepared(t 
 		{name: "its saved start names another pull request", db: "saved", pull: pullRowAndSaved40},
 		{name: "a first start", db: "first", pull: pullRow, first: true},
 		{name: "a closed pull request in the store and an open one on GitHub", db: "closedlisted", pull: pullClosedListed},
-		{name: "a merged row hides the open one", db: "mergedopen", pull: pullMergedHidesOpen, reboot: true},
+		{name: "a merged row hides the open one", db: "mergedopen", pull: pullMergedHidesOpen},
 	} {
 		c.inputPassed, c.chain, c.holds, c.prepared = true, true, []string{"r", "work:r", "i"}, true
 		t.Run(c.name, func(t *testing.T) {
@@ -445,10 +445,10 @@ func (p joinedPull) listing() int {
 }
 
 type joinedCase struct {
-	name, db, missing                                                               string
-	inputPassed, chain, unreadable, first, prepared, noPassedHead, reboot, rollback bool
-	pull                                                                            joinedPull
-	holds                                                                           []string
+	name, db, missing                                                       string
+	inputPassed, chain, unreadable, first, prepared, noPassedHead, rollback bool
+	pull                                                                    joinedPull
+	holds                                                                   []string
 }
 
 func (c joinedCase) snapshot() map[string]string {
