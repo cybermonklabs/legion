@@ -1,0 +1,17 @@
+sequences: 400, events: 2121, run ms (sum of rows): 201180
+unexplained: 5, named-only: 1, with named: 1, refused answer events: 59
+answers drawn: 200 27, 503 37, lost 21, 403T 14, 403U 22, 403V 13
+UNEXPLAINED
+#5 start(removed,B records S) claimed(grant) child(W) switch(new,B) frame(T,between) reads(unknown,held) claim(R) unsubscribe switch(fork,C)
+  9:requests
+#77 start(clock,S names only V) claim(S) subscribe reads(known,known) reads(unknown,held) switch(fork,C) park subscribe(T) answer(403V) move(A)
+  10:follows
+#117 start(clock,B records S) subscribe(O) switch(resume,B) reads(unknown,unknown) claimed(409self) reads(held,held) reads(known,unknown) switch(resume,A) switch(resume,B) subscribe(T) claim(S)
+  7:requests 7:carried
+#261 start(own,B records S) claim(R) reads(unknown,unknown) childRemoval(T) reads(held,held) switch(fork,B) reads(held,known) frame(T,now) unsubscribe move(C)
+  8:requests
+#359 start(clock,B records S) claim(R) claim(S) switch(new,B) switch(new,C) child(W) switch(resume,A) claimed(409self) switch(resume,B) switch(resume,C) read(known)
+  6:follows 6:carried 7:follows 7:carried
+NAMED
+#123 start(opened,B records S) claim(S) switch(new,C) unsubscribe subscribe(O) switch(resume,A)
+  6:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)

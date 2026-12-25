@@ -747,6 +747,20 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
   const named: NamedOutcome[] = [];
   const refused: string[] = [];
 
+  const grantedTo = (session: string, subject: string, moment: Moment, facts: Facts): boolean =>
+    facts.granted.some((each) => {
+      const [role = "", holder = ""] = each.split(":");
+      const recorded = facts.recorded[session];
+      return (
+        (roleSubjects[role] ?? []).includes(subject) &&
+        (holder === session ||
+          (session === moment.active &&
+            moment.lineage.includes(holder) &&
+            (recorded === undefined || recorded === role) &&
+            !moment.late.has(each)))
+      );
+    });
+
   const entitled = (session: string, subject: string, moment: Moment): boolean =>
     moment.facts.some((facts) => {
       const grantedHere = facts.granted.some((each) => each.endsWith(`:${session}`));
@@ -773,20 +787,7 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         );
       });
       if (heldHere) return true;
-      for (const each of facts.granted) {
-        const [role = "", holder = ""] = each.split(":");
-        if (!(roleSubjects[role] ?? []).includes(subject)) continue;
-        if (holder === session) return true;
-        const recorded = facts.recorded[session];
-        if (
-          session === moment.active &&
-          moment.lineage.includes(holder) &&
-          (recorded === undefined || recorded === role) &&
-          !moment.late.has(each)
-        ) {
-          return true;
-        }
-      }
+      if (grantedTo(session, subject, moment, facts)) return true;
       const recorded = facts.recorded[session];
       const subjects = roleSubjects[recorded ?? ""] ?? [];
       if (
@@ -1132,8 +1133,27 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
   const takenAnswers: string[] = [];
   const caughtUpAnswers: string[] = [];
   const restoredAhead = new Map<string, number>();
-  const owed = new Map<string, number>();
-  const owe = (who: string, change: number) => owed.set(who, (owed.get(who) ?? 0) + change);
+  interface Unanswered {
+    readonly chain: string;
+    readonly line: string;
+  }
+  type TakeBackCredit =
+    | {
+        readonly kind: "unsubscribe";
+        readonly session: string;
+        readonly visitStart: number;
+        readonly blocking: readonly string[];
+      }
+    | {
+        readonly kind: "refusal";
+        readonly session: string;
+        readonly at: number;
+        readonly index: number;
+        readonly visitStart: number;
+        readonly remaining: readonly string[];
+      };
+  const unanswered = new Map<string, Unanswered[]>();
+  let credits: TakeBackCredit[] = [];
   for (let at = 0; at < Math.max(head.length, main.length); at += 1) {
     const ours = head[at];
     const theirs = main[at];
@@ -1177,6 +1197,8 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
               (subject) =>
                 !owns(moment.tool(who, subject)) &&
                 !(roleSubjects[ours.recorded[who] ?? ""] ?? []).includes(subject) &&
+                !moment.child(who).has(subject) &&
+                !moment.facts.some((facts) => grantedTo(who, subject, moment, facts)) &&
                 othersOf(who).some((another) => owns(moment.tool(another, subject)))
             ),
           ])
@@ -1250,8 +1272,15 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     const unpaired = new Map<string, number>();
     let takenUp = false;
     const takenBack = new Set<number>();
+    credits = credits.filter((credit) => credit.visitStart === moment.visitStart);
+    const answeredRequests = new Map<number, Unanswered>();
     theirAll.forEach((request, index) => {
       const line = `${request.session}: ${request.tokens.join(" ")}`;
+      const waiting = unanswered.get(request.session) ?? [];
+      unanswered.set(request.session, waiting);
+      credits = credits.filter(
+        (credit) => credit.kind !== "refusal" || (credit.at === at && credit.index + 1 === index)
+      );
       if (request.kind === "unsubscribe") {
         if (
           request.tokens.length > 0 &&
@@ -1264,9 +1293,19 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
           )
         ) {
           takenBack.add(index);
-          owe(request.session, 1);
+          credits.push({
+            session: request.session,
+            kind: "unsubscribe",
+            visitStart: moment.visitStart,
+            blocking: waiting.map((each) => each.chain),
+          });
         }
       } else if (request.kind === "answer") {
+        const answered = waiting.findIndex((each) => each.line === line);
+        if (answered !== -1) {
+          const [sent] = waiting.splice(answered, 1);
+          if (sent !== undefined) answeredRequests.set(index, sent);
+        }
         const taken = takenAnswers.indexOf(line);
         if (taken !== -1) {
           takenAnswers.splice(taken, 1);
@@ -1283,38 +1322,81 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
           foreignHere(request.session, refusedToken, index) &&
           !ours.listener.includes(request.entry)
         ) {
-          owe(request.session, 1);
+          credits.push({
+            session: request.session,
+            kind: "refusal",
+            at,
+            index,
+            visitStart: moment.visitStart,
+            remaining: request.tokens.filter((token) => token !== refusedToken),
+          });
         }
       } else if (request.kind === "register") {
+        const prior = theirAll[index - 1];
+        const retry = retryAt(theirAll, index);
+        const resend =
+          prior?.kind === "answer" &&
+          prior.session === request.session &&
+          prior.answer?.startsWith("403") === true;
+        const origin = `${at}:${index}`;
+        const continued = retry || resend ? answeredRequests.get(index - 1) : undefined;
+        const chain = continued?.chain ?? origin;
+        const blocking = [...waiting];
+        waiting.push({ chain, line });
+        if (retry) return;
+        const eligible = credits.filter(
+          (credit) =>
+            credit.session === request.session &&
+            (credit.kind === "refusal" || !credit.blocking.includes(chain))
+        );
+        if (eligible.length === 0) return;
+        const credit = eligible[0];
+        if (credit === undefined) return;
+        credits = credits.filter(
+          (each) =>
+            each !== credit &&
+            !(
+              credit.kind === "unsubscribe" &&
+              each.kind === "unsubscribe" &&
+              each.session === credit.session &&
+              each.blocking.length > 0 &&
+              each.blocking.join(" ") === credit.blocking.join(" ")
+            )
+        );
         const before = lastRegistered(request.session);
         const sameKept = kept(request.session, request.tokens, index);
-        if (
-          retryAt(theirAll, index) ||
-          (owed.get(request.session) ?? 0) <= 0 ||
-          before === undefined ||
-          sameKept !== kept(request.session, before, index)
-        ) {
-          return;
-        }
-        const key = `${request.session}:${sameKept}`;
-        const ours =
-          unpaired.get(key) ??
-          ourRequests.filter(
-            (each, at) =>
-              each.kind === "register" &&
-              each.session === request.session &&
-              kept(each.session, each.tokens, index) === sameKept &&
-              !retryAt(ourRequests, at)
-          ).length;
-        if (ours > 0) {
-          unpaired.set(key, ours - 1);
-          return;
+        if (before === undefined || sameKept !== kept(request.session, before, index)) return;
+        if (credit.kind === "refusal") {
+          if (request.tokens.join(" ") !== credit.remaining.join(" ")) return;
+        } else {
+          if (blocking.some((sent) => credit.blocking.includes(sent.chain))) return;
+          const key = `${request.session}:${sameKept}`;
+          const ours =
+            unpaired.get(key) ??
+            ourRequests.filter(
+              (each, at) =>
+                each.kind === "register" &&
+                each.session === request.session &&
+                kept(each.session, each.tokens, index) === sameKept &&
+                !retryAt(ourRequests, at)
+            ).length;
+          if (ours > 0) {
+            unpaired.set(key, ours - 1);
+            return;
+          }
         }
         takenBack.add(index);
-        owe(request.session, -1);
         takenAnswers.push(line);
       }
     });
+    credits = credits.filter(
+      (credit) =>
+        credit.kind === "unsubscribe" &&
+        theirs.held.includes("registration") &&
+        credit.blocking.some((chain) =>
+          unanswered.get(credit.session)?.some((sent) => sent.chain === chain)
+        )
+    );
     const theirRequests = theirAll.filter((_, index) => !takenBack.has(index));
 
     const caughtUpOrReleased = new Set<number>();
@@ -1566,7 +1648,10 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       const shownApart = (shown: Step, skipped: Step, carried: ReadonlySet<string>) =>
         shown.frame === SHOWN_FRAME && skipped.frame === SKIPPED_FRAME && carried.has(topic ?? "");
       const excused =
-        shownApart(theirs, ours, apart.foreign) || shownApart(ours, theirs, apart.restored);
+        (topic !== undefined &&
+          unowned(session, topic, moment) &&
+          shownApart(theirs, ours, apart.foreign)) ||
+        shownApart(ours, theirs, apart.restored);
       if (!excused) report("frame", outcome === undefined ? [] : [outcome], outcome === undefined);
     }
 

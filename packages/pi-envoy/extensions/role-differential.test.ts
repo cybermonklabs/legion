@@ -1619,6 +1619,112 @@ describe("the comparison judges a build that differs from main's as f09d4197's c
       });
     })());
 
+  test("another session's tool ownership cannot excuse a continuing grant's topic loss", () =>
+    inRow(async () => {
+      const scenario: Scenario = {
+        start: "plain",
+        bRole: false,
+        events: [
+          { kind: "subscribe", topic: "T" },
+          { kind: "claim", role: "R" },
+          { kind: "claimed", answer: "grant" },
+          { kind: "reads", interest: "held", holder: "known" },
+          { kind: "switch", reason: "fork", to: "B" },
+        ],
+      };
+      const main = await seen("main", scenario);
+      expect(main[5]?.bound).toBe("B");
+      expect(main[5]?.granted).toContain("R:A");
+      expect(main[5]?.recorded.B).toBeUndefined();
+      expect(main[5]?.follows).toContain("T");
+      const lost = changed(main, (steps) => dropFrom(steps, 5, "T", 5));
+      expect(
+        compare(scenario, lost, main).unexplained.some(
+          ({ at, field }) => at === 5 && field === "follows"
+        )
+      ).toBe(true);
+    })());
+
+  test("another session's tool ownership cannot excuse a child's registered topic loss", () =>
+    inRow(async () => {
+      const scenario: Scenario = {
+        start: "plain",
+        bRole: false,
+        events: [
+          { kind: "subscribe", topic: "T" },
+          { kind: "switch", reason: "new", to: "B" },
+          { kind: "child", topic: "T" },
+          { kind: "heartbeat" },
+        ],
+      };
+      const main = await seen("main", scenario);
+      expect(main[3]?.answered.find(({ tool }) => tool === "child")?.text).toBe("refused []");
+      expect(main[4]?.listener).toContain("register B: T agent(B)");
+      const lost = changed(main, (steps) => {
+        const step = steps[4];
+        if (step !== undefined) step.listener = step.listener.map(without("T"));
+      });
+      expect(
+        compare(scenario, lost, main).unexplained.some(
+          ({ at, field }) => at === 4 && field === "requests"
+        )
+      ).toBe(true);
+    })());
+
+  test("a formerly foreign topic's frame is compared after the session acquires it", () =>
+    inRow(async () => {
+      const scenario: Scenario = {
+        start: "own",
+        bRole: false,
+        events: [
+          { kind: "switch", reason: "new", to: "B" },
+          { kind: "subscribe" },
+          { kind: "frame", topic: "U", stored: "now" },
+        ],
+      };
+      const main = await seen("main", scenario);
+      expect(main[3]?.frame).toBe("shown, received");
+      const separated = changed(main, (steps) => dropFrom(steps, 1, "U", 1));
+      const lost = changed(separated, (steps) => {
+        const step = steps[3];
+        if (step !== undefined) step.frame = "not shown, received,done";
+      });
+      expect({
+        beforeLoss: compare(scenario, separated, main).unexplained,
+        reportsFrame: compare(scenario, lost, main).unexplained.some(
+          ({ at, field }) => at === 3 && field === "frame"
+        ),
+      }).toEqual({ beforeLoss: [], reportsFrame: true });
+    })());
+
+  test("a take-back credit cannot hide an unrelated later registration", () =>
+    inRow(async () => {
+      const scenario: Scenario = {
+        start: "own",
+        bRole: false,
+        events: [
+          { kind: "switch", reason: "new", to: "B" },
+          { kind: "heartbeat" },
+          { kind: "heartbeat" },
+        ],
+      };
+      const main = await seen("main", scenario);
+      const left = changed(main, (steps) => dropFrom(steps, 1, "U"));
+      expect(compare(scenario, left, main).unexplained).toEqual([]);
+      const takenBack = changed(main, (steps) => {
+        steps[2]?.listener.push("unsubscribe B: U");
+      });
+      expect(compare(scenario, left, takenBack).unexplained).toEqual([]);
+      const later = changed(takenBack, (steps) => {
+        steps[3]?.listener.push("register B: U agent(B)", "answer B: U agent(B) = 200");
+      });
+      expect(
+        compare(scenario, left, later).unexplained.some(
+          ({ at, field }) => at === 3 && field === "requests"
+        )
+      ).toBe(true);
+    })());
+
   test("the listener logs the answer it returned: a 403 label naming no token of the registration is a 200", () =>
     inRow(async () => {
       const steps = await seen("main", {
@@ -1655,4 +1761,157 @@ describe("the comparison judges a build that differs from main's as f09d4197's c
         "1: answer(200) answers nothing: no registration is held",
       ]);
     })());
+});
+
+const SEED_CAUSAL_WINDOWS: readonly (readonly [string, Scenario, Scenario["events"]])[] = [
+  [
+    "seed 2 #194, A returning behind a held interest read",
+    {
+      start: "opened",
+      bRole: true,
+      events: [
+        { kind: "read", answer: "known" },
+        { kind: "frame", topic: "T", stored: "before" },
+        { kind: "frame", topic: "T", stored: "between" },
+        { kind: "switch", reason: "none", to: "B" },
+        { kind: "reads", interest: "held", holder: "unknown" },
+        { kind: "move", to: "C" },
+        { kind: "claimed", answer: "409" },
+        { kind: "move", to: "B" },
+        { kind: "switch", reason: "resume", to: "A" },
+      ],
+    },
+    [{ kind: "reads", interest: "known", holder: "known" }, { kind: "heartbeat" }],
+  ],
+  [
+    "seed 3 #188, A returning behind two role calls",
+    {
+      start: "holds",
+      bRole: true,
+      events: [
+        { kind: "claim", role: "S" },
+        { kind: "unsubscribe" },
+        { kind: "childRemoval", topic: "T" },
+        { kind: "claim", role: "S" },
+        { kind: "switch", reason: "new", to: "B" },
+        { kind: "switch", reason: "resume", to: "A" },
+        { kind: "reads", interest: "known", holder: "held" },
+      ],
+    },
+    [
+      { kind: "claimed", answer: "grant" },
+      { kind: "claimed", answer: "grant" },
+      { kind: "reads", interest: "known", holder: "known" },
+      { kind: "heartbeat" },
+    ],
+  ],
+  [
+    "seed 3 #342, A returning while B's role call waits",
+    {
+      start: "clock",
+      bRole: true,
+      events: [
+        { kind: "frame", topic: "U", stored: "now" },
+        { kind: "switch", reason: "new", to: "B" },
+        { kind: "reads", interest: "unknown", holder: "held" },
+        { kind: "claim", role: "S" },
+        { kind: "switch", reason: "none", to: "C" },
+        { kind: "switch", reason: "resume", to: "A" },
+      ],
+    },
+    [
+      { kind: "claimed", answer: "grant" },
+      { kind: "reads", interest: "known", holder: "known" },
+      { kind: "heartbeat" },
+    ],
+  ],
+  [
+    "seed 5 #117, A's known interest row with an unknown holder",
+    {
+      start: "clock",
+      bRole: true,
+      events: [
+        { kind: "subscribe", topic: "O" },
+        { kind: "switch", reason: "resume", to: "B" },
+        { kind: "reads", interest: "unknown", holder: "unknown" },
+        { kind: "claimed", answer: "409self" },
+        { kind: "reads", interest: "held", holder: "held" },
+        { kind: "reads", interest: "known", holder: "unknown" },
+        { kind: "switch", reason: "resume", to: "A" },
+      ],
+    },
+    [{ kind: "reads", interest: "known", holder: "known" }, { kind: "heartbeat" }],
+  ],
+  [
+    "seed 5 #359, A returning while its second role call waits",
+    {
+      start: "clock",
+      bRole: true,
+      events: [
+        { kind: "claim", role: "R" },
+        { kind: "claim", role: "S" },
+        { kind: "switch", reason: "new", to: "B" },
+        { kind: "switch", reason: "new", to: "C" },
+        { kind: "child", topic: "W" },
+        { kind: "switch", reason: "resume", to: "A" },
+        { kind: "claimed", answer: "409self" },
+      ],
+    },
+    [
+      { kind: "claimed", answer: "grant" },
+      { kind: "reads", interest: "known", holder: "known" },
+      { kind: "heartbeat" },
+    ],
+  ],
+];
+
+describe("seed-causal return-window probes", () => {
+  test.each(SEED_CAUSAL_WINDOWS)(
+    "%s compares a driven T frame before and after release",
+    (name, prefix, release) =>
+      inRow(async () => {
+        const windowAt = prefix.events.length + 1;
+        const scenario: Scenario = {
+          ...prefix,
+          events: [
+            ...prefix.events,
+            { kind: "frame", topic: "T", stored: "now" },
+            ...release,
+            { kind: "frame", topic: "T", stored: "now" },
+          ],
+        };
+        const { head, main } = await both(scenario);
+        const verdict = compare(scenario, head, main);
+        const beforeDrain = scenario.events.length;
+        console.log(
+          "seed-causal",
+          JSON.stringify({ name, windowAt, beforeDrain, verdict, head, main })
+        );
+        expect({
+          head: head[windowAt]?.event,
+          main: main[windowAt]?.event,
+          headAfter: head[beforeDrain]?.event,
+          mainAfter: main[beforeDrain]?.event,
+        }).toEqual({
+          head: "frame(T,now)",
+          main: "frame(T,now)",
+          headAfter: "frame(T,now)",
+          mainAfter: "frame(T,now)",
+        });
+        expect({
+          window: head[windowAt]?.frame,
+          afterRelease: head[beforeDrain]?.frame,
+        }).toEqual({
+          window: main[windowAt]?.frame,
+          afterRelease: main[beforeDrain]?.frame,
+        });
+        expect({
+          head: { held: head.at(-1)?.held, settled: head.at(-1)?.settled },
+          main: { held: main.at(-1)?.held, settled: main.at(-1)?.settled },
+        }).toEqual({
+          head: { held: [], settled: true },
+          main: { held: [], settled: true },
+        });
+      })()
+  );
 });

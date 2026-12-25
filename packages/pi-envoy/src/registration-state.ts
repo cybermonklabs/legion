@@ -134,6 +134,11 @@ export interface RegistrationState {
     recordedRole: string | null | undefined,
     lineage: readonly string[]
   ) => void;
+  readonly holdContinues: (
+    host: string,
+    recordedRole: string | null | undefined,
+    lineage: readonly string[]
+  ) => boolean;
   readonly markRoleBoundSubjects: (subjects: readonly string[], role: string) => readonly string[];
   readonly unmarkRoleBoundSubjects: (subjects: readonly string[]) => void;
   readonly recordClaimAfterDeadline: (topic: string, sessionID: string) => void;
@@ -182,6 +187,18 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
   const isRoleBound = (subject: string): boolean =>
     roleNoticeSubjects.has(subject) || deps.roleTopics.roleOnly(subject);
+  const holdContinues = (
+    host: string,
+    recordedRole: string | null | undefined,
+    lineage: readonly string[]
+  ): boolean => {
+    const held = heldRole();
+    const holdID = claimedRoleSessionID;
+    if (held === undefined || holdID === undefined) return false;
+    return recordedRole === undefined
+      ? holdID === host || lineage.includes(holdID)
+      : recordedRole === held;
+  };
 
   const landHold = (topic: string, sessionID: string): void => {
     claimedRoleTopic = topic;
@@ -377,7 +394,13 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
       }
       if (!result.claimed) {
-        if (result.holder === id) return { claimed: false };
+        if (result.holder === id) {
+          if (previousTopic === topic && previousHoldID !== id) {
+            landHold(topic, id);
+            holdUnconfirmed = true;
+          }
+          return { claimed: false };
+        }
         endRole();
         const waitingOnReap = await holds.observeAbandonedHold(topic, role, result.holder, live);
         refuseOnceStopping(
@@ -589,16 +612,14 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       refusedRoles.delete(sessionID);
     },
     endUnwantedRole: (host, recordedRole, lineage) => {
-      const held = heldRole();
       const topic = claimedRoleTopic;
       const holdID = claimedRoleSessionID;
-      if (held === undefined || topic === undefined || holdID === undefined) return;
-      const carried = holdID === host || lineage.includes(holdID);
-      const wanted = recordedRole === undefined ? carried : recordedRole === held;
-      if (wanted) return;
+      if (topic === undefined || holdID === undefined || holdContinues(host, recordedRole, lineage))
+        return;
       endRole();
       if (holdID !== "") holds.recordEndedHold(topic, holdID);
     },
+    holdContinues,
     markRoleBoundSubjects: (subjects, role) => {
       const marked: string[] = [];
       for (const subject of subjects) {

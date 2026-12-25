@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `@legion/envoy-client/transport` exports `expandableSubscriptionTopic`, which says whether
+  `expandSubscriptionTopics` takes a topic: it refuses a topic ending in `.>` whose concrete base
+  has fewer than two segments or an empty one.
+time: 2026-12-25T05:08:01Z
+custom:
+    Issue: INFRA-9352

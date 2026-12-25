@@ -1,0 +1,15 @@
+sequences: 400, events: 2033, run ms (sum of rows): 153025
+unexplained: 0, named-only: 5, with named: 5, refused answer events: 51
+answers drawn: 200 20, 503 32, 403U 17, 403T 20, 403V 18, lost 16
+UNEXPLAINED
+NAMED
+#0 start(opened,B records S,S names only V) heartbeat claim(S) read(unknown) frame(T,before) park reads(unknown,known) switch(resume,B) claim(R) switch(none,A) answer(403U)
+  11:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)
+#41 start(clock) claim(S) switch(new,B) child(W) park childRemoval(T) subscribe(O) frame(T,between) answer(403U) switch(resume,A) claim(S)
+  11:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)
+#53 start(removed,B records S,S names only V) claim(R) subscribe(P) switch(new,B) switch(resume,A) subscribe child(W)
+  7:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)
+#63 start(holds,S names only V) hold claim(S) park reads(unknown,known) answer(403V) switch(resume,B) reads(held,unknown) answer(403U) switch(resume,A) claim(R)
+  11:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)
+#339 start(holds,B records S,S names only V) hold answer(lost) claim(S) subscribe switch(resume,C) switch(resume,A) unsubscribe park answer(lost)
+  10:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)

@@ -1,0 +1,11 @@
+sequences: 400, events: 2080, run ms (sum of rows): 162145
+unexplained: 1, named-only: 2, with named: 2, refused answer events: 56
+answers drawn: 200 29, 503 34, lost 19, 403V 13, 403U 15, 403T 17
+UNEXPLAINED
+#194 start(opened,B records S) read(known) frame(T,before) frame(T,between) switch(none,B) reads(held,unknown) move(C) claimed(409) move(B) switch(resume,A) switch(none,C)
+  9:follows 9:carried 10:follows
+NAMED
+#58 start(removed) switch(new,C) switch(new,B) claim(S) move(A) switch(resume,C) switch(resume,B) read(known) claimed(grant)
+  8:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)
+#108 start(own,B records S) frame(T,before) reads(known,unknown) reads(known,unknown) switch(none,C) claim(S) switch(none,B) switch(resume,C)
+  8:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)

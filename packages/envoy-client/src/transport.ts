@@ -396,6 +396,19 @@ export type UnsubscribeInput = {
   readonly clientInstanceID?: string;
 };
 
+function concreteWildcardBase(wireTopic: string): string | undefined {
+  if (!wireTopic.endsWith(".>")) return undefined;
+  const base = wireTopic.slice(0, -2);
+  return base.includes("*") || base.includes(">") ? undefined : base;
+}
+
+export function expandableSubscriptionTopic(topic: string): boolean {
+  const base = concreteWildcardBase(normalizeSubscriptionTopic(topic));
+  if (base === undefined) return true;
+  const segments = base.split(".");
+  return segments.length >= 2 && segments.every((segment) => segment.length > 0);
+}
+
 export function expandSubscriptionTopics(
   topics: readonly string[],
   options?: { readonly preserveSpelling?: boolean }
@@ -405,13 +418,12 @@ export function expandSubscriptionTopics(
   for (const supplied of topics) {
     const wireTopic = normalizeSubscriptionTopic(supplied);
     const topic = preserveSpelling ? supplied : wireTopic;
-    const base = wireTopic.endsWith(".>") ? wireTopic.slice(0, -2) : undefined;
-    if (base === undefined || base.includes("*") || base.includes(">")) {
+    const base = concreteWildcardBase(wireTopic);
+    if (base === undefined) {
       expanded.add(topic);
       continue;
     }
-    const segments = base.split(".");
-    if (segments.length < 2 || segments.some((segment) => segment.length === 0)) {
+    if (!expandableSubscriptionTopic(supplied)) {
       throw new TypeError(
         `cannot expand Envoy wildcard topic "${topic}": its concrete base must have at least two non-empty segments`
       );

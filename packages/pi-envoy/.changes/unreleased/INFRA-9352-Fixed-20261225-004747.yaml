@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  After a session switch, the session switched to follows only its own topics: the ones its
+  session file records, each one it subscribed whose record in that file is not yet written, the
+  ones the listener holds for it, and those of a role it holds that continues into it. It no longer
+  follows or registers the topics of the session it left; it still follows the agent subject of
+  each session this process knows, until a pass forgets that session, as before. A return to a
+  session in the same process follows the topics its session file records at once, also while its
+  first pass still waits on the listener or on a role claim, and even when its transcript is empty;
+  when its first read of its listener row fails, it reads the row again at each later pass. A
+  subscribe belongs to the session the host was on when it was called, also after a move that no
+  session event announced, and a role claim that lands after the host left its session takes
+  effect for that session, not for the one the host is on.
+  Topic removals, unsubscribes and forgotten agent subjects also cancel the addressed session's
+  pending follows, so a later registration cannot restore a cancelled follow. A role opening
+  changes ownership only for the session it names. A topic recovered from the listener stays
+  that session's own across another departure, even when its listener row cannot be read on
+  the next return.
+time: 2026-12-25T00:47:47Z
+custom:
+    Issue: INFRA-9352

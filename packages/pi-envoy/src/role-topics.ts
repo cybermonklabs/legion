@@ -119,9 +119,15 @@ export interface RoleTopicFollows {
   readonly registered: (topics: readonly string[]) => void;
 }
 
+export const FOLLOWED_FOR_OTHER_SESSION = Symbol("followed for another session");
+
 export interface RoleTopicFollowsDeps {
   readonly roleTopics: RoleTopics;
-  readonly follow: (topic: string) => readonly string[];
+  readonly follow: (
+    topic: string,
+    sessionID: string
+  ) => readonly string[] | typeof FOLLOWED_FOR_OTHER_SESSION;
+  readonly owns: (sessionID: string, subject: string) => boolean;
 }
 
 export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFollows {
@@ -146,9 +152,17 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
       for (const topic of deps.roleTopics.topicsFor(role)) {
         const subjects = expandSubscriptionTopics([topic]);
         if (subjects.some((subject) => refused.has(subject))) continue;
-        const added = new Set(deps.follow(topic));
+        const followedNow = deps.follow(topic, sessionID);
+        const elsewhere = followedNow === FOLLOWED_FOR_OTHER_SESSION;
+        const added = new Set(elsewhere ? [] : followedNow);
         for (const subject of subjects) {
-          if (added.has(subject) || dropped.includes(subject)) onlyRole.add(subject);
+          const unowned = !deps.owns(sessionID, subject);
+          const inherited = dropped.includes(subject) || onlyRole.has(subject);
+          if (unowned && (added.has(subject) || elsewhere || inherited)) {
+            onlyRole.add(subject);
+          } else {
+            onlyRole.delete(subject);
+          }
           if (added.has(subject)) owed = true;
           wanted.add(subject);
         }

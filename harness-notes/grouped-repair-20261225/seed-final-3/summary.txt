@@ -1,0 +1,15 @@
+sequences: 400, events: 2128, run ms (sum of rows): 211571
+unexplained: 2, named-only: 2, with named: 3, refused answer events: 61
+answers drawn: 200 26, 503 35, 403U 23, 403T 22, 403V 12, lost 23
+UNEXPLAINED
+#188 start(holds,B records S) claim(S) unsubscribe childRemoval(T) claim(S) switch(new,B) switch(resume,A) reads(known,held)
+  6:follows 6:carried 7:follows 7:carried
+#342 start(clock,B records S) frame(U,now) switch(new,B) reads(unknown,held) claim(S) switch(none,C) switch(resume,A)
+  6:follows 6:carried
+NAMED
+#159 start(clock,S names only V) frame(T,now) reads(known,unknown) switch(new,C) claimed(409self) claim(S) childRemoval(T) switch(none,A) childRemoval(W) switch(resume,C)
+  10:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)
+#188 start(holds,B records S) claim(S) unsubscribe childRemoval(T) claim(S) switch(new,B) switch(resume,A) reads(known,held)
+  8:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)
+#387 start(removed,S names only V) reads(held,known) reads(unknown,unknown) claim(S) heartbeat switch(fork,C) move(B) park switch(resume,A) answer(lost)
+  10:answered=the answer to a tool call the host left (tool-aba, tool-switch-403)
