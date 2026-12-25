@@ -622,3 +622,78 @@ test("a Load older pressed in the same task a background refetch starts reads no
     getIssueEvents.mockRestore();
   }
 });
+
+const pagesEndingAt = (oldest: number) => ({
+  pageParams: [null],
+  pages: [Array.from({ length: 200 }, (_, index) => message(oldest + 199 - index))],
+});
+
+test("a Load older pressed while the cache has run ahead of the drawn list is dropped, and reads nothing when the cache returns", async () => {
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.before === undefined ? firstPage : [message(0)]
+  );
+  const olderReads = () =>
+    getIssueEvents.mock.calls
+      .map(([, options]) => options?.before)
+      .filter((before) => before !== undefined);
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
+  let notifications: { readonly release: () => void } | undefined;
+
+  try {
+    const button = await screen.findByRole("button", { name: "Load older" });
+    notifications = holdNotifications();
+    act(() => {
+      queryClient.setQueryData(["events", "CORE-1"], pagesEndingAt(3));
+      fireEvent.click(button);
+      queryClient.setQueryData(["events", "CORE-1"], pagesEndingAt(1));
+    });
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(olderReads(), "a press made against a list behind its cache read a page later").toEqual(
+      []
+    );
+  } finally {
+    notifications?.release();
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("a Load older pressed when the drawn list and the cache are both back at its cursor reads that page at once", async () => {
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.before === undefined ? firstPage : [message(0)]
+  );
+  const olderReads = () =>
+    getIssueEvents.mock.calls
+      .map(([, options]) => options?.before)
+      .filter((before) => before !== undefined);
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
+  let notifications: { readonly release: () => void } | undefined;
+
+  try {
+    const button = await screen.findByRole("button", { name: "Load older" });
+    notifications = holdNotifications();
+    act(() => {
+      queryClient.setQueryData(["events", "CORE-1"], pagesEndingAt(3));
+    });
+    await afterFrameAndTasks();
+    act(() => {
+      queryClient.setQueryData(["events", "CORE-1"], pagesEndingAt(1));
+      fireEvent.click(button);
+    });
+    await waitFor(() =>
+      expect(olderReads(), "a press made when the list and the cache agree was dropped").toEqual([
+        1,
+      ])
+    );
+  } finally {
+    notifications?.release();
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
