@@ -383,16 +383,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 					t.Fatalf("pass %d ended without waiting for its paused conflict work", pass)
 				default:
 				}
+				t.Logf("pass %d: independent comparison installed base %d (%s) while the earlier request was paused", pass, pass+1, bases[k+1])
 			}()
 		}
-		timedOut := false
-		select {
-		case <-done:
-		case <-giveUp.Done():
-			timedOut = true
-			h.Clock.Advance(5 * time.Minute)
-			<-done
-		}
+		timedOut := waitForChurnPass(giveUp, done, func() { h.Clock.Advance(5 * time.Minute) })
 		held := origin.Held() - heldBefore
 		took := time.Since(started)
 		mu.Lock()
@@ -448,7 +442,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 				pass, answered, len(admitted), admitted, held, timedOut, took, top)
 		}
 		if timedOut {
-			t.Fatalf("pass %d did not end by itself before the test's deadline: it waited for its own deadline on the evaluator's clock", pass)
+			t.Fatalf("pass %d reached the test's watchdog deadline before its completion was checked", pass)
 		}
 		for _, want := range []struct {
 			subject, holder int
@@ -489,6 +483,17 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		if pass < len(bases) {
 			h.Clock.Advance(gaps[k])
 		}
+	}
+}
+
+func waitForChurnPass(watchdog context.Context, done <-chan struct{}, advanceClock func()) bool {
+	select {
+	case <-done:
+		return watchdog.Err() != nil
+	case <-watchdog.Done():
+		advanceClock()
+		<-done
+		return true
 	}
 }
 
