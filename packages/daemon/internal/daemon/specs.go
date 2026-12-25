@@ -281,12 +281,29 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews, assigned bool, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
 		pr, reviews, assigned = nil, false, false
-		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews {
+		held, err := w.records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		var run record.Run
+		var ran bool
+		if held != nil {
+			run, ran, err = w.records.RunOfClaim(ctx, tx, issue, held.Generation, token)
+			if err != nil {
+				return err
+			}
+		}
+		if pr, reviews, err = w.runReviewPR(ctx, tx, held, role, run, ran); err != nil || role != claim.RoleReviewer || !reviews {
 			return err
 		}
 		pr, assigned, err = w.assignedReviewPR(ctx, tx, issue, pr)
+		if err != nil || pr != nil || held == nil {
+			return err
+		}
+		var readsInput bool
+		readsInput, err = w.reviewsPinnedInput(ctx, tx, *held, token, run, ran)
+		reviews = !readsInput
 		return err
 	})
 	if err != nil {
@@ -295,21 +312,10 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 	return pr, reviews, assigned, nil
 }
 
-func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews bool, err error) {
-	held, err := w.records.Issue(ctx, tx, issue)
-	if err != nil {
-		return nil, false, err
-	}
-	var run record.Run
-	ran := false
-	if held != nil {
-		if run, ran, err = w.records.RunOfClaim(ctx, tx, issue, held.Generation, token); err != nil {
-			return nil, false, err
-		}
-	}
+func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, held *record.Issue, role claim.Role, run record.Run, ran bool) (pr *record.PullRequest, reviews bool, err error) {
 	if !ran {
 		if held != nil {
-			if pr, err = w.records.MergePullRequestRow(ctx, tx, issue); err != nil {
+			if pr, err = w.records.MergePullRequestRow(ctx, tx, held.Key); err != nil {
 				return nil, false, err
 			}
 		}
@@ -322,7 +328,7 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 		return nil, false, err
 	}
 	if pr == nil && run.Mark == record.RunEnded && claim.IsPlanRoleName(role) && run.Ref.Kind() == record.PlaceStep {
-		before, err := w.precedesItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Task().String(), run.Ref.Position())
+		before, err := w.precedesItsImplementer(ctx, tx, held.Key, run.Ref.Generation(), run.Ref.Task().String(), run.Ref.Position())
 		if err != nil {
 			return nil, false, err
 		}
@@ -334,9 +340,47 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 	}
 	reviews = pr != nil || !claim.IsPlanRoleName(role)
 	if !reviews && run.Ref.Kind() == record.PlaceStep {
-		reviews, err = w.followsItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Place().Task, run.Ref.Position())
+		reviews, err = w.followsItsImplementer(ctx, tx, held.Key, run.Ref.Generation(), run.Ref.Place().Task, run.Ref.Position())
 	}
 	return pr, reviews, err
+}
+
+func (w *workflowRuntime) reviewsPinnedInput(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, run record.Run, ran bool) (bool, error) {
+	if ran && (run.Mark != record.RunOpen || run.Ref.Kind() != record.PlaceStep) {
+		return false, nil
+	}
+	stored, err := w.records.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return false, err
+	}
+	for _, task := range stored.Tasks {
+		if task.State != record.TaskRunning {
+			continue
+		}
+		if ran {
+			if task.ID != run.Ref.Task() {
+				continue
+			}
+		} else {
+			step, ok := record.StepAt(stored.Steps[task.Task], task.Place)
+			if !ok || record.PlaceRole(task.Place.Kind, step) != claim.RoleReviewer {
+				continue
+			}
+			worker, err := record.StepRunClaim(issue.Project, issue.Key, claim.RoleReviewer, step, true)
+			if err != nil {
+				return false, err
+			}
+			if worker != token {
+				continue
+			}
+		}
+		if stored.ReadOnlyInput(task) == "" {
+			return false, nil
+		}
+		pr, err := w.records.PullRequestRowOfTask(ctx, tx, task.ID)
+		return pr == nil, err
+	}
+	return false, nil
 }
 
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {

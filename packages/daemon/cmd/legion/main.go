@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/control"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -485,21 +484,15 @@ func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	for key, issue := range issues {
 		if issue.MergeWait != nil {
 			var pull *api.PullRequestView
-			if len(issue.Tasks) > 0 {
-				tasks := make([]plan.Task, len(issue.Tasks))
-				for i := range issue.Tasks {
-					task := &issue.Tasks[i]
-					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
+			for _, task := range issue.Tasks {
+				if task.PullRequest == nil || !reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
+					continue
 				}
-				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-					for i := range issue.Tasks {
-						task := &issue.Tasks[i]
-						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
-							pull = task.PullRequest
-							break
-						}
-					}
+				if pull != nil {
+					pull = issue.PullRequest
+					break
 				}
+				pull = task.PullRequest
 			}
 			if pull == nil {
 				pull = issue.PullRequest

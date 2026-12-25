@@ -154,6 +154,27 @@ func TestOnANextChangeOnlyTheFirstStepOfAMergingTaskWithNoImplementerIsMarkedToP
 	}
 }
 
+func TestOnANextChangeTheImplementersMarkComesFromThePreparationRule(t *testing.T) {
+	issue := record.Issue{Key: joinTextKey, Generation: 1, NextChange: 1, DefaultBranch: "main", Repo: "acme/widgets",
+		NextChangeStart: record.Merge{Number: 7, Head: "merged-head", Base: "main"}}
+	stored := wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "implementer reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Tasks[1].Branch = ""
+	row, _ := stored.TaskOf("b")
+	s := scopeOfTask(issue, stored, row, "b")
+	s.walk.Place = stepPlace(1)
+	want := record.StartAt{Bookmark: "legion/LEGION-208", Base: "main", MergedHead: "merged-head", PreparesBranch: true}
+	engine := &Engine{}
+	if at, err := engine.startAtOf(t.Context(), nil, s, claim.RoleImplementer, record.PullRequestSnapshot{Known: true}); err != nil || at == nil || *at != want {
+		t.Errorf("the implementer's start at step 1 of b = %+v, %v; want %+v", at, err, want)
+	}
+	s.walk.Place = record.TaskPlace{Kind: record.PlaceMerge}
+	legacy := record.StartAt{Bookmark: "legion/LEGION-208", Base: "main", MergedHead: "merged-head"}
+	if at, err := engine.startAtOf(t.Context(), nil, s, claim.RoleImplementer, record.PullRequestSnapshot{Known: true}); err != nil || at == nil || *at != legacy {
+		t.Errorf("the implementer's start at a place that is no step = %+v, %v; want %+v, the start a saved delivery reads", at, err, legacy)
+	}
+}
+
 func TestTheDefaultPlannerGetsNoBranchPreparationOffer(t *testing.T) {
 	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
 	stored := wordsPlan(t, map[string]string{"default": "planner implementer"}, textTask{id: "default"})

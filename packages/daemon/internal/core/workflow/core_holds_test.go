@@ -66,6 +66,32 @@ func TestRetroWaitsForItsOwnReviewApproval(t *testing.T) {
 	})
 }
 
+func TestAReviewOfAPinnedInputEndsAnOlderNonAttestingTasksReview(t *testing.T) {
+	t.Parallel()
+	review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}
+	for _, tc := range []struct {
+		name, commit string
+		want         TaskState
+	}{
+		{name: "the pinned commit", commit: "a1", want: TaskDone},
+		{name: "a different commit", commit: "a2", want: TaskRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := State{Issue: "LEG-7", Generation: 3, Tasks: []Task{
+				{ID: "a", State: TaskDone, PassedHead: "a1"},
+				{ID: "b", State: TaskRunning, Line: []LineStep{review}, At: 1, Needs: []string{"a"},
+					JoinedInputs: []Input{{Key: "a", Head: "a1"}}},
+			}, Runs: []Run{{Task: "b", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}}
+			next, effects := Step(start, NewReport(200, Report{Key: "input-review", Claim: cReviewer, Role: Reviewer,
+				Task: "b", Generation: 3, Serving: 3, Entry: 1, Commit: tc.commit, Summary: "Review input",
+				Body: `{"head":"` + tc.commit + `"}`, Record: "rec-review", Version: 1}))
+			if got := next.Tasks[1].State; got != tc.want {
+				t.Fatalf("task b after reviewing %s is %s, want %s. Effects: %s", tc.commit, got, tc.want, encoded(effects))
+			}
+		})
+	}
+}
+
 func TestFailedStepWithoutReturnRunsAgain(t *testing.T) {
 	t.Parallel()
 	start := with(atTesting(), func(s *State) {

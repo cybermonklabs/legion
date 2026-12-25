@@ -131,8 +131,10 @@ type StartAt struct {
 }
 
 // RolePreparesNextChange permits the built-in implementer and a step recorded as the one that
-// prepares its task's branch. A saved delivery from before the mark cannot give a reader the
-// writer's command.
+// prepares its task's branch. The implementer clause reads deliveries saved before the mark
+// existed, which carry none and would otherwise lose the command their writer gave them. It holds
+// until no served store keeps such a delivery; `record.StoredPlan.PreparesAt` decides for every
+// delivery written since.
 func RolePreparesNextChange(role claim.Role, preparesBranch bool) bool {
 	return role == claim.RoleImplementer || (preparesBranch && claim.IsRole(role))
 }

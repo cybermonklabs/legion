@@ -132,7 +132,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 
 func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
 	merging, ok := stored.MergingTask()
-	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
+	if !ok || slices.Contains(plan.Merging(next.Tasks), merging) || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
 		return nil
 	}
 	if task, _ := stored.TaskOf(merging); !task.State.RunningOrHeld() && task.State != record.TaskPassed {
@@ -152,17 +152,17 @@ func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []
 }
 
 func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	sinks := plan.Sinks(next.Tasks)
-	if len(sinks) != 1 || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == sinks[0] }) {
+	merging := plan.Merging(next.Tasks)
+	if len(merging) != 1 || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging[0] }) {
 		return nil
 	}
-	if merging, ok := stored.MergingTask(); ok && merging == sinks[0] {
+	if held, ok := stored.MergingTask(); ok && held == merging[0] {
 		return nil
 	}
-	if task, ok := stored.TaskOf(sinks[0]); !ok || !task.State.StepsPassed() {
+	if task, ok := stored.TaskOf(merging[0]); !ok || !task.State.StepsPassed() {
 		return nil
 	}
-	return []plan.Refusal{intake.MergeMovedToPassedTask(sinks[0])}
+	return []plan.Refusal{intake.MergeMovedToPassedTask(merging[0])}
 }
 
 func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {

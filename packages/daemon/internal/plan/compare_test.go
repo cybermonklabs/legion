@@ -188,3 +188,19 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestARunningInputTaskCanRecordARedundantMergeVeto(t *testing.T) {
+	t.Parallel()
+	upstream := Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer"}, Text: "Write a."}
+	downstream := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "tester", "needs": "a"}, Text: "Check a."}
+	held := planOf(t, 1, upstream, downstream)
+	upstream.Attributes["merges"] = "false"
+	next := planOf(t, 2, upstream, downstream)
+	accepted, changes := CompareTasks(held, next, nil)
+	if len(changes.Changed) != 0 || RunningChange(held, accepted, "a") != nil {
+		t.Fatalf("recording a's merge veto without changing what it does changed the workflow: %+v", changes)
+	}
+	if !accepted.Tasks[0].MergeVeto {
+		t.Fatal("the plan lost a's explicit merge veto")
+	}
+}

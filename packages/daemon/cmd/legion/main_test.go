@@ -1788,6 +1788,11 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"tasks":[{"id":"a","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
 		`"pullRequest":{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
 		`"mergeWait":` + sameHeadWait + `}],"mergeWait":` + sameHeadWait + `}`
+	waitsOnExplicitMerger := `"LEGION-217":{"key":"LEGION-217","generation":1,"phase":"reviewing","status":"needs_review",` +
+		`"pullRequest":{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open"},` +
+		`"tasks":[{"id":"a","needs":[],"pullRequest":{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `"},"mergeWait":` + sameHeadWait + `},` +
+		`{"id":"b","needs":["a"],"pullRequest":{"repo":"acme/widgets","number":1313,"head":"` + ownHead + `"},"mergeWait":` + sameHeadWait + `}],` +
+		`"mergeWait":` + sameHeadWait + `}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -1840,6 +1845,11 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			name:   "the merging task names its own pull request when two share a head",
 			issues: `{` + waitsOnMergingTask + `}`,
 			want:   "merge waits: 1; the oldest head, LEGION-216 #1312, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
+		{
+			name:   "the daemon selects the merging task when the sink waits on the same head",
+			issues: `{` + waitsOnExplicitMerger + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-217 #1312, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
 		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},

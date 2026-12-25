@@ -99,8 +99,9 @@ func taskOf(block Block) (Task, error) {
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
 	}
-	if merges, ok := attributes["merges"]; ok && merges != "false" {
-		task.Merges = true
+	if merges, ok := attributes["merges"]; ok {
+		task.MergeVeto = merges == "false"
+		task.Merges = !task.MergeVeto
 	}
 	steps, err := ParseSteps(attributes["steps"])
 	if err != nil {
@@ -266,7 +267,7 @@ func CompareTasks(held, next Plan, keepsHeld func(slug string) bool) (Plan, Task
 			}
 			replaced[task.ID] = true
 			changed = append(changed, task.ID)
-		} else if was == nil || !sameBlock(*was, *task) || !sameRoles(*task, heldRoles, nextRoles) {
+		} else if was == nil || !sameBlock(*was, *task) || mergeVetoChangesTask(held, next, *was, *task) || !sameRoles(*task, heldRoles, nextRoles) {
 			changed = append(changed, task.ID)
 		}
 	}
@@ -335,6 +336,11 @@ func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
 
+func mergeVetoChangesTask(held, next Plan, before, after Task) bool {
+	return before.MergeVeto != after.MergeVeto &&
+		slices.Contains(Merging(held.Tasks), before.ID) != slices.Contains(Merging(next.Tasks), after.ID)
+}
+
 func (t Task) Replaces(held Task, heldVersion int) bool {
 	if t.ID != held.ID || t.BlockID == "" || held.BlockID == "" || t.BlockID == held.BlockID {
 		return false
@@ -345,7 +351,8 @@ func (t Task) Replaces(held Task, heldVersion int) bool {
 }
 
 func sameBesideText(a, b Task) bool {
-	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
+	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner &&
+		a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
@@ -358,6 +365,7 @@ func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
 	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
+		!mergeVetoChangesTask(held, next, held.Tasks[at], next.Tasks[to]) &&
 		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
 		return nil
 	}

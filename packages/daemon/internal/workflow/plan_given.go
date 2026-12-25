@@ -206,7 +206,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	if given.recorded && given.stored != nil {
-		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Merging(fact.Plan.Tasks), []string{merging}) {
 			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
 			}
@@ -350,7 +350,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			}
 		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges, MergeVeto: task.MergeVeto,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

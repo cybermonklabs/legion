@@ -150,6 +150,71 @@ func TestACustomCheckWithoutAnImplementerReadsTheInputWithoutCreatingItsBranch(t
 	}
 }
 
+func TestAMergeVetoKeepsTheOnlySinkFromPreparingABranch(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	text := r.planText(tasksPlan{
+		order: []string{"a", "b"},
+		needs: map[string][]string{"b": {"a"}},
+		steps: map[string]string{"a": "implementer", "b": "tester"},
+		text:  map[string]string{"b": "Check task a's work."},
+	})
+	text = strings.Replace(text, "{#b ", `{#b merges="false" `, 1)
+	r.registeredRunning(r.document("plan.md", text), 1)
+	r.openGate(phase.Implementing)
+	worker, first := r.nextStep("a's implementation")
+	r.workStep(worker, first)
+	tester, step := r.nextStep("the tester of the only sink")
+	if step.task != "b" || step.place != 1 || tester.role != claim.RoleTester {
+		t.Fatalf("the next step = %+v from %s, want b's tester", step, tester.role)
+	}
+	if strings.Contains(step.text, "`legion working-copy --branch ") || strings.Contains(step.text, "`gh pr create") {
+		t.Fatalf("task b vetoed merging but its tester was asked to prepare a branch or open a pull request: %q", step.text)
+	}
+}
+
+func TestABuiltinReviewerAttestsToOneInputWithoutAPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{
+		order: []string{"a", "b", "c"},
+		needs: map[string][]string{"b": {"a"}, "c": {"b"}},
+		steps: map[string]string{"a": "implementer", "b": "reviewer", "c": "implementer"},
+		text:  map[string]string{"b": "Review task a's work."},
+	})
+	r.openGate(phase.Implementing)
+	worker, first := r.nextStep("a's implementation")
+	r.workStep(worker, first)
+	reviewer, step := r.nextStep("the fresh reviewer of task b")
+	if step.task != "b" || step.phase != string(phase.Reviewing) || reviewer.role != claim.RoleReviewer {
+		t.Fatalf("the next step = %+v from %s, want b's reviewer", step, reviewer.role)
+	}
+	head := r.lasts["a"]
+	if head == "" || step.dir != r.issueDir() ||
+		!strings.Contains(step.text, "Input revisions: a at `"+head+"`.") ||
+		!strings.Contains(step.text, "read-only inspection") ||
+		strings.Contains(step.text, "`legion working-copy --branch ") || strings.Contains(step.text, "`gh pr create") {
+		t.Fatalf("b's reviewer got directory %q and brief %q, want the issue copy %q and a read-only review of %q", step.dir, step.text, r.issueDir(), head)
+	}
+	r.inPod(step.dir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", head)
+	if got := r.inPod(step.dir, "show", head+":a.txt"); got != strings.TrimSpace(r.workOf("a")["a.txt"]) {
+		t.Fatalf("b reads %q at %s, want a's work", got, head)
+	}
+	if status, body := r.complete(reviewer, api.HandoffCompleteRequest{
+		Summary: "Reviewed the pinned input.", Commit: head, Report: r.report(reviewer.session, "review"),
+	}); status != 200 {
+		t.Fatalf("complete b's input review: %d %s", status, body)
+	}
+	reviewer.endTurn()
+	_, next := r.nextStep("c's implementation after b's input review")
+	if next.task != "c" || next.phase != string(phase.Implementing) {
+		t.Fatalf("after completing b's review, got %+v, want c's implementation", next)
+	}
+	if branch := claim.TaskBranch(r.key, "b"); r.repo.Head(t, branch) != "" || r.openPullOf(branch) != 0 {
+		t.Fatalf("the input review wrote a branch or opened a pull request for %s", branch)
+	}
+}
+
 func (r *tasksRig) noStepWaitsForItsAgent(tasks ...string) {
 	r.t.Helper()
 	var rows map[string]taskRow

@@ -271,6 +271,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.goesOnFailed(ti, carried, ended, worked)
 		case onMain(t) && len(namedFailed(st.s, t, row)) > 0:
 			st.returnWork(ti, 0, carried, "", ended, worked)
+		case pr.State == "" && r.Role == Reviewer && r.Commit != "" && r.Commit == readOnlyReviewHead(t):
+			if len(row.FailedTasks) > 0 {
+				st.returnWork(ti, 0, carried, "", ended, worked)
+			} else if st.approveAttestation(t, row, r.Commit) {
+				st.moveOn(ti, carried, ended, worked)
+			}
 		default:
 			st.settleRound(ti, row, before, at, carried, ended, worked)
 		}

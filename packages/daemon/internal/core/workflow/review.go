@@ -125,6 +125,13 @@ func (o mergeOutcome) hold() string {
 	return ""
 }
 
+func readOnlyReviewHead(t Task) string {
+	if t.PullState != "" || len(t.Needs) != 1 || implements(t) || Merges(t) {
+		return ""
+	}
+	return headOf(t.JoinedInputs, t.Needs[0])
+}
+
 func reviewRound(s State, t Task, row Row, at core.Time) round {
 	if standing(t) != Reviewing {
 		return round{}
@@ -275,7 +282,7 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		}
 		st.returnWork(ti, 0, carried, r.body, ended, worked)
 	case roundApproved:
-		if !st.approveAttestation(t, row) {
+		if !st.approveAttestation(t, row, row.Decision.Head) {
 			st.openRound(ti, worked)
 			return
 		}
@@ -312,12 +319,11 @@ func (st *stepping) openRound(ti int, worked StepRecord) {
 		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}})
 }
 
-func (st *stepping) approveAttestation(t Task, row Row) bool {
+func (st *stepping) approveAttestation(t Task, row Row, head string) bool {
 	inputs := attestedInputs(st.s, t, t.At)
 	if len(inputs) == 0 {
 		return true
 	}
-	head := row.Decision.Head
 	if head == "" || t.Wait != "" {
 		return false
 	}

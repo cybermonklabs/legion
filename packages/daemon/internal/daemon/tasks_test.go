@@ -422,20 +422,15 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 		exec(`insert into slots (issue, index, admitted_at) values ($1, 1, $2)`, r.key, now)
 		exec(`insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
 			values ($1, 1, $1, $2, true, true)`, r.key, now)
-		version := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
-			ArtifactID: artifact, GivenBy: r.token(claim.RoleArchitect), GivenAt: now}
-		plan := []record.PlanTask{
-			{Issue: r.key, Generation: 1, PlanVersion: 1, Task: "a", State: record.TaskPassed, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
-			{Issue: r.key, Generation: 1, PlanVersion: 1, Task: "join", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Needs: []string{"a"}, Merges: true},
-		}
-		steps := []record.PlanStep{
-			{Issue: r.key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: stepplan.TypeImplementation},
-			{Issue: r.key, Generation: 1, Task: "join", Position: 1, Role: "planner", Type: stepplan.TypePlanning},
-			{Issue: r.key, Generation: 1, Task: "join", Position: 2, Role: "reviewer", Type: stepplan.TypeReview},
-		}
-		if err := r.records.PutPlan(ctx, tx, version, plan, steps); err != nil {
-			return err
-		}
+		exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, 1, 1, 'owner', $2, $3, $4)`, r.key, artifact, r.token(claim.RoleArchitect), now)
+		exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, state, running_kind, position)
+			values ($1, 1, 'a', 1, '', '{}', false, 'passed', 'step', 1),
+			       ($1, 1, 'join', 1, '', '{a}', true, 'running', 'step', 2)`, r.key)
+		exec(`insert into plan_steps (issue, generation, task, position, role, type)
+			values ($1, 1, 'a', 1, 'implementer', 'implementation'),
+			       ($1, 1, 'join', 1, 'planner', 'planning'),
+			       ($1, 1, 'join', 2, 'reviewer', 'review')`, r.key)
 		exec(`update plan_tasks set branch = $2, passed_head = $3, joined_head = $3 where issue = $1 and task = 'a'`, r.key, inputBranch, input)
 		exec(`update plan_tasks set branch = $2 where issue = $1 and task = 'join'`, r.key, joinBranch)
 		exec(`insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, false), ($1, 1, $3, false)`,

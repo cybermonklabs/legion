@@ -113,8 +113,12 @@ func gitBranchPushEnvironment(ctx context.Context, git string, args []string, su
 			}
 			dst = strings.TrimSpace(out)
 		}
-	}
-	if dst != credential.Branch && dst != "refs/heads/"+credential.Branch {
+		if dst != credential.Branch && dst != "refs/heads/"+credential.Branch {
+			return env
+		}
+	} else if dst != "refs/heads/"+credential.Branch {
+		// Git resolves a destination outside refs/ against the remote's refs, so an unqualified
+		// name can land on a tag of that name.
 		return env
 	}
 	if !gitPushConfigAllowsPreparation(ctx, git, args[:sub], env, push, explicit) {

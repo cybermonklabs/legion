@@ -162,6 +162,7 @@ type PlanTask struct {
 	BlockText         string
 	Needs             []string
 	Merges            bool
+	MergeVeto         bool
 	StepsByDefault    bool
 	State             TaskState
 	StoppedReason     string
@@ -336,12 +337,12 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-func sinksOf(tasks []PlanTask) []string {
-	shape := make([]plan.Task, len(tasks))
-	for i, row := range tasks {
-		shape[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+func taskBlocks(tasks []PlanTask) []plan.Task {
+	blocks := make([]plan.Task, len(tasks))
+	for i := range tasks {
+		blocks[i] = tasks[i].Block()
 	}
-	return plan.Sinks(shape)
+	return blocks
 }
 
 func (p *StoredPlan) MergingTask() (string, bool) {
@@ -352,13 +353,21 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 }
 
 func MergingTaskOf(tasks []PlanTask) (string, bool) {
-	sinks := sinksOf(tasks)
+	blocks := taskBlocks(tasks)
+	sinks := plan.Sinks(blocks)
 	if len(sinks) == 1 {
-		return sinks[0], true
+		merging := plan.Merging(blocks)
+		if slices.Contains(merging, sinks[0]) {
+			return sinks[0], true
+		}
+		if len(merging) == 1 {
+			return merging[0], true
+		}
+		return "", false
 	}
 	merging := ""
 	for _, task := range tasks {
-		if !slices.Contains(sinks, task.Task) {
+		if task.MergeVeto || !slices.Contains(sinks, task.Task) {
 			continue
 		}
 		switch {
@@ -375,8 +384,9 @@ func CanCarryPlan(p *StoredPlan, keepsProgress bool) bool {
 	if p == nil || len(p.Tasks) < 2 {
 		return true
 	}
-	if !keepsProgress {
-		return len(sinksOf(p.Tasks)) <= 1
+	sinks := plan.Sinks(taskBlocks(p.Tasks))
+	if !keepsProgress || len(sinks) == 1 {
+		return len(sinks) <= 1
 	}
 	_, merges := MergingTaskOf(p.Tasks)
 	return merges
@@ -384,6 +394,16 @@ func CanCarryPlan(p *StoredPlan, keepsProgress bool) bool {
 
 func (p StoredPlan) Implements(id string) bool {
 	return implements(p.Steps[id])
+}
+
+func (p *StoredPlan) ReadOnlyInput(task PlanTask) string {
+	if len(task.Needs) != 1 || p.Implements(task.Task) {
+		return ""
+	}
+	if merging, _ := p.MergingTask(); merging == task.Task {
+		return ""
+	}
+	return task.JoinedInputs[task.Needs[0]]
 }
 
 func implements(steps []PlanStep) bool {
@@ -505,13 +525,14 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
-func (t *PlanTask) Block() plan.Task {
+func (t PlanTask) Block() plan.Task {
 	return plan.Task{
-		ID:      t.Task,
-		BlockID: t.BlockID,
-		Needs:   t.Needs,
-		Merges:  t.Merges,
-		Text:    t.BlockText,
+		ID:        t.Task,
+		BlockID:   t.BlockID,
+		Needs:     t.Needs,
+		Merges:    t.Merges,
+		MergeVeto: t.MergeVeto,
+		Text:      t.BlockText,
 	}
 }
 
@@ -651,13 +672,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, merge_veto,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, block_id)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default,
+			needs = excluded.needs, merges = excluded.merges, merge_veto = excluded.merge_veto, steps_by_default = excluded.steps_by_default,
 			block_id = coalesce(nullif(excluded.block_id, ''), plan_tasks.block_id)`,
-			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
+			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges, task.MergeVeto,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
 			task.Counts.Pass, moves, task.BlockID); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
@@ -1018,7 +1039,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 }
 
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
+	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges, plan_tasks.merge_veto,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
@@ -1060,7 +1081,7 @@ type planTaskScan struct {
 func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
-		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
+		&task.Merges, &task.MergeVeto, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
@@ -1213,19 +1234,19 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state, block_id)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting', block_id
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, merge_veto, steps_by_default, state, block_id)
+		select issue, $3, task, plan_version, block_text, needs, merges, merge_veto, steps_by_default, 'waiting', block_id
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, merge_veto,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to, block_id)
-			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
+			select issue, $3, task, plan_version, block_text, needs, merges, merge_veto, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,

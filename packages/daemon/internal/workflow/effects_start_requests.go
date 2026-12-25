@@ -175,11 +175,14 @@ func (e *Engine) startAtOf(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		return nil, nil
 	}
 	at := nextChangeStartAt(issue)
-	if at == nil || role == claim.RoleImplementer {
+	if at == nil {
 		return at, nil
 	}
 	step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
 	if !ok || step.Role != string(role) {
+		if role == claim.RoleImplementer {
+			return at, nil
+		}
 		return nil, nil
 	}
 	givenPull, _, err := record.ResolvePreparation(ctx, tx, e.store, s.plan, s.taskID, s.walk.Place, givenPull)

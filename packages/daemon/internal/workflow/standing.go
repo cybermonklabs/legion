@@ -566,6 +566,7 @@ type planTold struct {
 	preparesAt             int
 	legacyJoin             bool
 	hasOwnPull             bool
+	readOnlyReview         bool
 	keepIssueBranchDeleted bool
 }
 
@@ -581,7 +582,8 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string, plac
 	}
 	told := planTold{implements: stored.Implements(task), preparesAt: stored.PreparesAt(task, place, givenPull)}
 	if !told.prepares() {
-		return planTold{inputs: of.JoinedInputs}, nil
+		told.inputs, told.readOnlyReview = of.JoinedInputs, stored.ReadOnlyInput(of) != ""
+		return told, nil
 	}
 	told.hasImplementer = slices.ContainsFunc(stored.Steps[task], func(step record.PlanStep) bool {
 		return step.Role == string(claim.RoleImplementer)
@@ -725,10 +727,11 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
 	}
 	needs := w.Needs
-	_, hasStep := record.StepAt(w.Steps, place)
+	step, hasStep := record.StepAt(w.Steps, place)
 	prepares := hasStep && place.Position == told.preparesAt
 	singleInputCheck := !told.prepares() && !w.Merges && len(needs) == 1 && workPhase == phase.Step
-	if hasStep && !prepares && (!told.hasOwnPull || workPhase != phase.Step) && (place.Position < told.preparesAt || singleInputCheck) {
+	inputReview := workPhase == phase.Reviewing && step.Role == string(claim.RoleReviewer) && !told.hasOwnPull && told.readOnlyReview
+	if hasStep && !prepares && (!told.hasOwnPull || workPhase != phase.Step) && (place.Position < told.preparesAt || singleInputCheck || inputReview) {
 		at := workingCopyOf(issue, workPhase, issue.Key, dir)
 		if name == issue.Key && len(needs) == 0 {
 			return at, nil
@@ -744,7 +747,10 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 			at.branchInputs += missingInputRevisions
 		}
 		at.offer += " Do not create or check out the task branch, and merge or push nothing."
-		if workPhase == phase.Step {
+		if inputReview {
+			at.offer += " Follow this brief for the input review. Report the findings in `handoff_complete` without submitting a pull request review."
+		}
+		if workPhase == phase.Step || inputReview {
 			at.offer += " In `handoff_complete`, give `report` as JSON text with `head` set to the commit you checked."
 		}
 		at.offer += workingCopyEnd
