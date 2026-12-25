@@ -3,20 +3,24 @@
 
 bazel/go/go_build_tags.py derives the same sets with `go list` as its oracle, which needs the Go
 toolchain and a minute of listings, so a vet cannot ask it while Bazel loads its packages. This
-reads the constraints as text instead: every set it prints is a choice of the tags the module's
-packages declare (`# gazelle:build_tags`), and between them the sets satisfy the constraint of
-every file that any choice of those tags can satisfy. `<name>_tag_sets` then checks the sets it
-printed against what go list compiles (go_build_tags.py --covers), so a set this misses is named
-by a test rather than left to a vet that never reads the file.
+reads the constraints as text instead, for the platforms the vets actually check (the goos/goarch
+pairs the request names): every set it prints is a choice of the tags the module's packages
+declare (`# gazelle:build_tags`), and between them the sets build, on each platform that builds
+it, every file some choice of those tags builds there. `<name>_tag_sets` then checks the sets it
+printed against what `go list` compiles (go_build_tags.py --covers), so a set this misses is
+named by a test rather than left to a vet that never reads the file.
 
-A name the module declares is a variable here. Any other name a constraint uses (a platform, a Go
-release, cgo, a tag of go_build_tags.py's NOT_TAGS) is unknown, and a formula holding one can be
-true or false whatever the tags are: such a formula asks for no set of its own, and asks for none
-to be dropped either (MAYBE below).
+Each name is read as the go command reads it for a build: a declared tag is on only in a set that
+holds it; a platform name (a GOOS, a GOARCH, `unix`) is decided by the platform the set is for;
+`cgo`, `gc` are on and the sanitizer tags off, as the vets build; a `go1.<n>` is on, since the
+toolchain is newer than any this tree names; a tag no package declares is off, so a file under one
+asks for no set, and `go_build_tags.py --covers` is what names it. A file's own name suffix
+(`_linux`, `_amd64`, `_linux_amd64`) is read too.
 
 Usage: vet_tag_matrix.py <input.json>, whose object maps a module's directory to
-{"tags": [declared tag], "files": [path of a Go file, relative to the workspace]}. It prints
-{"<module>": ["<tag>,<tag>", ...]} on standard output.
+{"tags": [declared tag], "files": [path of a Go file, relative to the workspace],
+"platforms": [[goos, goarch], ...]}. It prints {"<module>": ["<tag>,<tag>", ...]} on standard
+output.
 """
 
 import itertools
@@ -24,7 +28,7 @@ import json
 import sys
 from pathlib import Path
 
-TRUE, FALSE, MAYBE = True, False, None
+TRUE, FALSE = True, False
 
 
 def tokens(line: str) -> list:
@@ -57,7 +61,7 @@ def tokens(line: str) -> list:
 
 
 class Parser:
-    """A build-constraint expression as go/build reads it, in three-valued logic.
+    """A build-constraint expression as go/build reads it, as a tree of and/or/not/name/const.
 
     `//go:build` takes `!`, `&&`, `||` and parentheses. The older `// +build` line takes a space
     for or and a comma for and, which `old` turns into the same tree.
@@ -99,7 +103,7 @@ class Parser:
                 self.take()
             return value
         word = self.take()
-        return ("name", word) if word else ("const", MAYBE)
+        return ("name", word) if word else ("const", TRUE)
 
 
 def parse(line: str):
@@ -128,36 +132,72 @@ def old(line: str):
     return value
 
 
-def _not(value):
-    return MAYBE if value is MAYBE else not value
+GOOS = frozenset({
+    "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js", "linux",
+    "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos",
+})
+GOARCH = frozenset({
+    "386", "amd64", "amd64p32", "arm", "arm64", "arm64be", "armbe", "loong64", "mips", "mips64",
+    "mips64le", "mips64p32", "mips64p32le", "mipsle", "ppc", "ppc64", "ppc64le", "riscv",
+    "riscv64", "s390", "s390x", "sparc", "sparc64", "wasm",
+})
+UNIX = frozenset({
+    "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "linux",
+    "netbsd", "openbsd", "solaris",
+})
+# What the vets set beyond the tags and the platform: they build with cgo and without the
+# sanitizers, and the toolchain is newer than any go1.<n> a constraint of this tree names.
+SET_BY_THE_BUILD = frozenset({"cgo", "gc", "unix"})
+NOT_SET_BY_THE_BUILD = frozenset({"gccgo", "race", "msan", "asan", "ignore"})
 
+def _name_value(name: str, on: set, goos: str, goarch: str):
+    """Whether a build with the tags `on`, for goos/goarch, makes `name` true.
 
-def _and(left, right):
-    if left is FALSE or right is FALSE:
-        return FALSE
-    return MAYBE if MAYBE in (left, right) else TRUE
+    A tag the vet does not pass is false, as it is for the go command, so a file under a name no
+    package declares asks for no set here; `go_build_tags.py --covers` is what names such a file.
+    """
+    if name in GOOS:
+        return name == goos
+    if name in GOARCH:
+        return name == goarch
+    if name == "unix":
+        return goos in UNIX
+    if name in SET_BY_THE_BUILD:
+        return True
+    if name in NOT_SET_BY_THE_BUILD or name.startswith("goexperiment."):
+        return False
+    if name.startswith("go1.") and name[4:].replace(".", "").isdigit():
+        return True
+    return name in on
 
-
-def _or(left, right):
-    if left is TRUE or right is TRUE:
-        return TRUE
-    return MAYBE if MAYBE in (left, right) else FALSE
-
-
-def evaluate(tree, on: set, known: set):
-    """The value of `tree` where each name of `known` is a declared tag, true where `on` holds it,
-    and every other name is unknown."""
+def evaluate(tree, on: set, goos: str, goarch: str) -> bool:
+    """Whether a build of goos/goarch with the tags `on` compiles a file whose constraint is
+    `tree`, as far as the constraint says: a file name's own platform suffix is `suffix_platform`,
+    and nothing else here decides."""
     kind = tree[0]
     if kind == "const":
-        return tree[1]
+        return bool(tree[1])
     if kind == "name":
-        name = tree[1]
-        return (name in on) if name in known else MAYBE
+        return _name_value(tree[1], on, goos, goarch)
     if kind == "not":
-        return _not(evaluate(tree[1], on, known))
+        return not evaluate(tree[1], on, goos, goarch)
     if kind == "and":
-        return _and(evaluate(tree[1], on, known), evaluate(tree[2], on, known))
-    return _or(evaluate(tree[1], on, known), evaluate(tree[2], on, known))
+        return evaluate(tree[1], on, goos, goarch) and evaluate(tree[2], on, goos, goarch)
+    return evaluate(tree[1], on, goos, goarch) or evaluate(tree[2], on, goos, goarch)
+
+def suffix_platform(path: Path, goos: str, goarch: str) -> bool:
+    """Whether goos/goarch builds a file of this name: the go command reads `_<goos>`,
+    `_<goarch>` and `_<goos>_<goarch>` before the extension, after any `_test`."""
+    parts = path.name[:-len(".go")].split("_")
+    if len(parts) > 1 and parts[-1] == "test":
+        parts = parts[:-1]
+    if len(parts) > 2 and parts[-2] in GOOS and parts[-1] in GOARCH:
+        return parts[-2] == goos and parts[-1] == goarch
+    if len(parts) > 1 and parts[-1] in GOOS:
+        return parts[-1] == goos
+    if len(parts) > 1 and parts[-1] in GOARCH:
+        return parts[-1] == goarch
+    return True
 
 
 def constraint(path: Path):
@@ -183,10 +223,6 @@ def constraint(path: Path):
     return value
 
 
-def possible(tree, on: set, known: set) -> bool:
-    return evaluate(tree, on, known) is not FALSE
-
-
 def _off_choices(names: list):
     """Every subset of `names`, fewest off first, each sorted, so a set that drops less comes
     first and the choice is the same on every machine."""
@@ -195,50 +231,64 @@ def _off_choices(names: list):
             yield set(chosen)
 
 
-def matrix(tags: list, files: list) -> list:
-    """The tag sets covering `files`, each a list of the tags that are on.
+def wanted(path: Path, tree, first: set, platforms: list) -> list:
+    """The platforms of `platforms` that build `path` under some choice of the declared tags, so
+    the sets must build it there. A file the platform never builds, and a file under a name no
+    set can turn on, such as a tag no package declares, wants nothing."""
+    names = sorted(_names(tree))
+    out = []
+    for goos, goarch in platforms:
+        if not suffix_platform(path, goos, goarch):
+            continue
+        if any(evaluate(tree, first - off, goos, goarch) for off in _off_choices(names)):
+            out.append((goos, goarch))
+    return out
 
-    The first set holds every declared tag. A file no set so far can satisfy takes the fewest tags
-    off that satisfy it: it extends a later set where that keeps every file that set was added for,
-    and else becomes a set of its own. So a module whose files need one tag off and another on gets
-    one set for each such file, and a module whose off tags never meet gets one set for them all.
+
+def matrix(tags: list, files: list, platforms: list) -> list:
+    """The tag sets covering `files` on each platform of `platforms`, each a list of tags that
+    are on.
+
+    The first set holds every declared tag. A file a platform builds and no set so far builds
+    there takes the fewest tags off that build it: it extends a later set where that keeps every
+    file that set was added for, on the platform it was added for, and else becomes a set of its
+    own. So a module whose files disagree about which tag is off gets a set for each, and a
+    module whose off tags never meet gets one set for them all.
     """
-    known = set(tags)
     first = set(tags)
     sets, held = [], []
-    trees = [constraint(Path(path)) for path in files]
-    for tree in trees:
-        if evaluate(tree, first, known) is not FALSE:
-            continue
-        names = sorted(name for name in _names(tree) if name in known)
-        if not any(possible(tree, first - off, known) for off in _off_choices(names)):
-            continue
-        taken = False
-        for index, chosen in enumerate(sets):
-            if possible(tree, chosen, known):
-                held[index].append(tree)
-                taken = True
-                break
-        if taken:
-            continue
-        for index, chosen in enumerate(sets):
-            for off in _off_choices(sorted(name for name in names if name in chosen)):
-                if not off or not possible(tree, chosen - off, known):
-                    continue
-                if all(possible(other, chosen - off, known) for other in held[index]):
-                    sets[index] = chosen - off
-                    held[index].append(tree)
+    for path in files:
+        tree = constraint(Path(path))
+        names = sorted(name for name in _names(tree) if name in first)
+        for goos, goarch in wanted(Path(path), tree, first, platforms):
+            if evaluate(tree, first, goos, goarch):
+                continue
+            taken = False
+            for index, chosen in enumerate(sets):
+                if evaluate(tree, chosen, goos, goarch):
+                    held[index].append((tree, goos, goarch))
                     taken = True
                     break
             if taken:
-                break
-        if taken:
-            continue
-        for off in _off_choices(names):
-            if off and possible(tree, first - off, known):
-                sets.append(first - off)
-                held.append([tree])
-                break
+                continue
+            for index, chosen in enumerate(sets):
+                for off in _off_choices(sorted(name for name in names if name in chosen)):
+                    if not off or not evaluate(tree, chosen - off, goos, goarch):
+                        continue
+                    if all(evaluate(other, chosen - off, os_, arch) for other, os_, arch in held[index]):
+                        sets[index] = chosen - off
+                        held[index].append((tree, goos, goarch))
+                        taken = True
+                        break
+                if taken:
+                    break
+            if taken:
+                continue
+            for off in _off_choices(names):
+                if off and evaluate(tree, first - off, goos, goarch):
+                    sets.append(first - off)
+                    held.append([(tree, goos, goarch)])
+                    break
     return [sorted(first)] + [sorted(chosen) for chosen in sets]
 
 
@@ -257,7 +307,9 @@ def main() -> None:
     out = {}
     for module, entry in request.items():
         tags = sorted(entry["tags"])
-        out[module] = [",".join(chosen) for chosen in matrix(tags, sorted(entry["files"]))]
+        platforms = [tuple(pair) for pair in entry["platforms"]]
+        out[module] = [",".join(chosen)
+                       for chosen in matrix(tags, sorted(entry["files"]), platforms)]
     json.dump(out, sys.stdout, sort_keys=True)
 
 
