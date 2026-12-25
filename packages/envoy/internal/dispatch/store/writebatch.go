@@ -141,6 +141,17 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		what, sql, args := statement.build(statement.values)
 		b.Queue(what, sql, args...)
 	}
+	if tracked, ok := tx.(*trackedTx); ok && b.batch.Len() != 0 &&
+		tracked.queueBeforeCommit != nil && tracked.queueBeforeCommit(b) {
+		tracked.queueBeforeCommit = nil
+		err := b.send(ctx, tx)
+		tracked.beforeCommitAtEnd = err == nil
+		return err
+	}
+	return b.send(ctx, tx)
+}
+
+func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 	if b.batch.Len() == 0 {
 		return nil
 	}
@@ -248,7 +259,7 @@ func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) err
 
 func (b *WriteBatch) SendFailed(ctx context.Context, tx pgx.Tx, err error) error {
 	b.last = nil
-	if sendErr := b.Send(ctx, tx); sendErr != nil {
+	if sendErr := b.send(ctx, tx); sendErr != nil {
 		return sendErr
 	}
 	return err
