@@ -20,7 +20,6 @@ refused() {
     contains "$(<"$work/err")" "$1 does not match its digest line"
   fi
 }
-# A copy that differs from the lock in exactly one line, so a refusal cannot come from an empty file.
 one_line_off() { [[ $(diff "$lock" "$1" | grep -E '^[0-9]') =~ ^[0-9]+[acd][0-9]+$ ]] && echo true || echo false; }
 
 echo "the lock's lines and its digest line"

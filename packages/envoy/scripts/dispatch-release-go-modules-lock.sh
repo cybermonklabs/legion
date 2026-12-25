@@ -6,8 +6,6 @@ root=$(cd -- "$here/../../.." && pwd)
 lock=$root/packages/envoy/scripts/dispatch-release-go-modules.lock
 remote=${DISPATCH_RELEASE_REMOTE:-https://github.com/cybermonklabs/legion.git}
 
-# The lock's first line is the sha256 of every line after it. A row that a hand edit or a textual
-# merge of two regenerations drops would otherwise only leave its module out of the proxy tree.
 sum() { sha256sum | cut -d ' ' -f 1; }
 
 if [ "${1:-}" = --check ]; then
