@@ -1064,9 +1064,25 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 
 func TestBootReadmitsTheCaughtUpRootWhileTheDispatchBacklogRemains(t *testing.T) {
 	t.Parallel()
+	bootReadmitsCaughtUpRoot(t, "")
+}
+
+func TestBootReadmitsARootWithACommentAfterItsLastIssueUpdate(t *testing.T) {
+	t.Parallel()
+	bootReadmitsCaughtUpRoot(t, "comment.created")
+}
+
+func TestBootReadmitsARootWithACheckAfterItsLastIssueUpdate(t *testing.T) {
+	t.Parallel()
+	bootReadmitsCaughtUpRoot(t, "check.state_changed")
+}
+
+func bootReadmitsCaughtUpRoot(t *testing.T, tail string) {
+	t.Helper()
 	ctx := t.Context()
 	p := newLiveProofWith(t, workflowNATS(t), false, true)
 	p.cfg.AdmissionCap = 2
+	p.cfg.WorkerRPCTimeout = time.Minute
 	project := p.cfg.Project
 	returned, removing := project+"-501", project+"-502"
 	first, later := project+"-503", project+"-504"
@@ -1084,6 +1100,17 @@ func TestBootReadmitsTheCaughtUpRootWhileTheDispatchBacklogRemains(t *testing.T)
 		p.board.show(r.key, "todo")
 		p.board.sequence(r.key, r.rank, 2)
 		p.board.retainStatusChange(r.key, 2, "todo", "", false)
+	}
+	var tailPayload map[string]any
+	switch tail {
+	case "comment.created":
+		tailPayload = map[string]any{"id": "ordinary-comment", "body": "The latest update is ready."}
+	case "check.state_changed":
+		tailPayload = map[string]any{"issue": returned, "repo": liveRepo, "head": strings.Repeat("a", 40),
+			"checks": []string{"smoke"}, "check": "smoke", "state": "yes"}
+	}
+	if tailPayload != nil {
+		p.board.sequence(returned, "A", 3)
 	}
 	p.board.listing()
 	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -1140,12 +1167,26 @@ func TestBootReadmitsTheCaughtUpRootWhileTheDispatchBacklogRemains(t *testing.T)
 	send(returned, "todo", "A", 2, []string{"legion"}, []string{"status"})
 	send(removing, "todo", "B", 2, []string{"legion"}, []string{"status"})
 	send(later, "triage", "Z", 1, []string{}, []string{"labels"})
+	if tailPayload != nil {
+		stored, id := p.board.storeNext(map[string]any{
+			"issue_key": returned, "project": project, "seq": 3, "type": tail, "notify": true,
+			"actor": map[string]string{"kind": "user", "id": "operator"}, "payload": tailPayload,
+		})
+		p.board.mu.Lock()
+		p.board.retained[returned] = append(p.board.retained[returned], liveDispatchEvent{seq: 3, raw: stored})
+		p.board.mu.Unlock()
+		p.publishEnvelope("notifications.dispatch.issue."+project+"."+returned+"."+tail, "dispatch", id, string(stored))
+	}
 	send(removing, "todo", "B", 3, []string{}, []string{"labels"})
 
 	const backlog = 512
 	const streamName = "ENVOY_NOTIFICATIONS"
-	for range backlog {
-		p.publish("notifications.dispatch.issue."+project+"."+later+".check.state_changed", "dispatch", "backlog", "{}")
+	for i := range backlog {
+		p.publishDispatch("notifications.dispatch.issue."+project+"."+later+".comment.created", map[string]any{
+			"issue_key": later, "project": project, "seq": i + 2, "type": "comment.created", "notify": true,
+			"actor":   map[string]string{"kind": "user", "id": "operator"},
+			"payload": map[string]any{"id": "backlog", "body": "An unrelated comment."},
+		})
 	}
 	stream, err := p.js.Stream(ctx, streamName)
 	if err != nil {
@@ -1184,7 +1225,7 @@ func TestBootReadmitsTheCaughtUpRootWhileTheDispatchBacklogRemains(t *testing.T)
 			t.Fatalf("%s has workflow sequence %d and applied event sequence %d, want both 2", key, last, applied)
 		}
 	}
-	testwait.Eventually(t, "the caught-up returned root takes a slot with the removing event still pending", func() bool {
+	testwait.WithinPolling(t, 12*time.Second, 20*time.Millisecond, "the caught-up returned root to take a slot with the removing event pending", func() bool {
 		slots := tickSlotted(t, p.st.Pool())
 		if slices.Contains(slots, removing) {
 			t.Fatalf("the root with a pending label removal took a slot: %v", slots)

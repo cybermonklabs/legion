@@ -2500,17 +2500,23 @@ func (a *Admission) holdSnapshot() (int64, map[string]heldSummary) {
 	return a.target, maps.Clone(a.pending)
 }
 
-func (a *Admission) CaughtUpKeys(ctx context.Context, tx pgx.Tx) (intake.DispatchHoldProof, error) {
+func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx) (int64, map[string]intake.DispatchHold, error) {
 	target, pending := a.holdSnapshot()
-	ready, err := a.caughtUpHolds(ctx, tx, pending, nil)
+	if len(pending) == 0 {
+		return target, nil, nil
+	}
+	progress, err := a.store.DispatchHoldProgress(ctx, tx, slices.Collect(maps.Keys(pending)))
 	if err != nil {
-		return intake.DispatchHoldProof{}, err
+		return 0, nil, fmt.Errorf("read how far the daemon applied the held issues' events: %w", err)
 	}
-	stamps := make(map[string]uint64, len(ready))
-	for key, hold := range ready {
-		stamps[key] = hold.stamp
+	candidates := make(map[string]intake.DispatchHold, len(progress))
+	for key, row := range progress {
+		if row.Seq > 0 {
+			hold := pending[key]
+			candidates[key] = intake.DispatchHold{Stamp: hold.stamp, AppliedSeq: row.Seq, ListedSeq: hold.summary.Seq}
+		}
 	}
-	return intake.DispatchHoldProof{Target: target, Stamps: stamps}, nil
+	return target, candidates, nil
 }
 
 func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) (map[string]heldSummary, bool, error) {
@@ -2519,17 +2525,17 @@ func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.D
 		return pending, true, nil
 	}
 	proof := position.HoldProof
-	if proof == nil || proof.Target != target || len(proof.Stamps) == 0 {
+	if proof == nil || proof.Target != target || len(proof.Keys) == 0 {
 		return nil, false, nil
 	}
-	ready, err := a.caughtUpHolds(ctx, tx, pending, proof.Stamps)
+	ready, err := a.caughtUpHolds(ctx, tx, pending, proof.Keys)
 	return ready, false, err
 }
 
-func (a *Admission) caughtUpHolds(ctx context.Context, tx pgx.Tx, pending map[string]heldSummary, verified map[string]uint64) (map[string]heldSummary, error) {
+func (a *Admission) caughtUpHolds(ctx context.Context, tx pgx.Tx, pending map[string]heldSummary, verified map[string]intake.DispatchHold) (map[string]heldSummary, error) {
 	var keys []string
-	for key, hold := range pending {
-		if verified == nil || verified[key] == hold.stamp {
+	for key, proof := range verified {
+		if hold, held := pending[key]; held && hold.stamp == proof.Stamp && hold.summary.Seq == proof.ListedSeq {
 			keys = append(keys, key)
 		}
 	}
@@ -2544,7 +2550,7 @@ func (a *Admission) caughtUpHolds(ctx context.Context, tx pgx.Tx, pending map[st
 	dependents := make(map[string][]string)
 	for key, row := range progress {
 		hold := pending[key]
-		if row.Seq < hold.summary.Seq {
+		if row.Seq < verified[key].AppliedSeq {
 			continue
 		}
 		ready[key] = hold

@@ -25,6 +25,7 @@ go_library(
         "fixed_names.go",
         "giveup.go",
         "handoff.go",
+        "hold_release.go",
         "kept.go",
         "label_setter.go",
         "linked_pull_requests.go",

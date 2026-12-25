@@ -1138,8 +1138,8 @@ Legion](/legion/legion/running-legion/)), and no other notification subject; the
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
 back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) lets `legion state` find each
 consumer's oldest waiting message and report its age as lag. Admission uses the same read to
-check for pending events before it releases a caught-up issue. The daemon also uses the read to
-confirm that the Dispatch consumer is idle when the consumer reports no waiting messages.
+check whether pending events could still change a held issue's admission. The daemon also uses
+the read to confirm that the Dispatch consumer is idle when it reports no waiting messages.
 
 NATS does not answer a refused request. A daemon whose user lacks the grant can still read each
 consumer's waiting count. Its state reports the oldest message as

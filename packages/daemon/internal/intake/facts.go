@@ -575,11 +575,6 @@ type DispatchConsumerPosition struct {
 	HoldProof      *DispatchHoldProof
 }
 
-type DispatchHoldProof struct {
-	Target int64
-	Stamps map[string]uint64
-}
-
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
 func (p DispatchConsumerPosition) Reached(target int64) bool {

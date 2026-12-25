@@ -684,42 +684,6 @@ func (c *Consumers) firstStoredFor(ctx context.Context, after uint64, filters []
 	return first, nil
 }
 
-func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor int64, proof DispatchHoldProof) (DispatchHoldProof, error) {
-	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
-	defer cancel()
-	confirmed := DispatchHoldProof{Target: proof.Target, Stamps: make(map[string]uint64)}
-	var mu sync.Mutex
-	var group errgroup.Group
-	group.SetLimit(consumerOldestReads)
-	for key, stamp := range proof.Stamps {
-		if read.Err() != nil {
-			break
-		}
-		if !projectIssueKey(key, c.spec.Project) {
-			continue
-		}
-		group.Go(func() error {
-			subject := subjectforms.IssueTopicPrefix
-			filters := []string{
-				subject + c.spec.Project + "." + key + ".issue.>",
-				subject + key + ".issue.>",
-			}
-			next, err := c.firstStoredFor(read, uint64(floor), filters)
-			if err != nil {
-				return fmt.Errorf("read the pending Dispatch events of %s: %w", key, err)
-			}
-			if next == nil || next.Sequence > uint64(proof.Target) {
-				mu.Lock()
-				confirmed.Stamps[key] = stamp
-				mu.Unlock()
-			}
-			return nil
-		})
-	}
-	err := group.Wait()
-	return confirmed, errors.Join(err, read.Err())
-}
-
 var errFirstStoredFound = errors.New("the first stored message was found")
 
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {

@@ -21,7 +21,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -89,21 +91,124 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 func TestTheHoldReadFindsPendingIssueEventsInBothSubjectForms(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
-	consumers := &Consumers{stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
-	floor := publish(t, js, "notifications.dispatch.issue.CAPTURE-11.issue.updated", []byte("{}")).Sequence
-	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-11.check.state_changed", []byte("{}"))
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-12.issue.updated", []byte("{}"))
-	target := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-13.issue.closed", []byte("{}")).Sequence
-	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-11.issue.updated", []byte("{}"))
-	if floor >= target {
-		t.Fatalf("the stream acknowledged floor %d and target %d, want the target after the floor", floor, target)
-	}
-	proof := DispatchHoldProof{Target: int64(target), Stamps: map[string]uint64{
-		"CAPTURE-11": 11, "CAPTURE-12": 12, "CAPTURE-13": 13,
+	feed := newDispatchFeed()
+	pool := testpg.ForProject(migratedPool(t))
+	consumers := &Consumers{pool: pool, stream: stream, spec: ConsumerSpec{
+		Project: "CAPTURE", Clock: clock.Real(), ReadDispatchEvent: feed.read,
 	}}
-	confirmed, err := consumers.CheckDispatchHolds(t.Context(), int64(floor), proof)
-	if want := map[string]uint64{"CAPTURE-11": 11}; err != nil || !maps.Equal(confirmed.Stamps, want) {
-		t.Fatalf("holds with no pending event through the target = %v, error %v, want %v", confirmed.Stamps, err, want)
+	send := func(subject, event string) uint64 {
+		t.Helper()
+		return publish(t, js, "notifications.dispatch.issue."+subject, feed.published(t, event)).Sequence
+	}
+	floor := send("CAPTURE-11.issue.updated", `{"id":101,"issue_key":"CAPTURE-11","seq":2,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-11","status":"todo","labels":["legion"]}}`)
+	send("CAPTURE.CAPTURE-11.check.state_changed", `{"id":102,"issue_key":"CAPTURE-11","seq":3,"notify":true,"type":"check.state_changed","payload":{"issue":"CAPTURE-11","repo":"acme/widgets","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","check":"smoke","state":"yes"}}`)
+	send("CAPTURE-12.issue.updated", `{"id":103,"issue_key":"CAPTURE-12","seq":3,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-12","status":"todo","labels":[]}}`)
+	send("CAPTURE.CAPTURE-13.issue.closed", `{"id":104,"issue_key":"CAPTURE-13","seq":3,"notify":true,"type":"issue.closed","payload":{"key":"CAPTURE-13","status":"done"}}`)
+	send("CAPTURE.CAPTURE-14.comment.answered", `{"id":105,"issue_key":"CAPTURE-14","seq":3,"notify":true,"type":"comment.answered","payload":{"id":"reply","ask_id":"ask","ask_state":"answered"}}`)
+	target := send("CAPTURE.CAPTURE-15.check.state_changed", `{"id":106,"issue_key":"CAPTURE-15","seq":3,"notify":true,"type":"check.state_changed","payload":{"issue":"CAPTURE-15","repo":"acme/widgets","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","check":"smoke","state":"yes"}}`)
+	feed.store("CAPTURE-15", 106, []byte(`{"id":106,"issue_key":"CAPTURE-15","seq":3,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`))
+	send("CAPTURE.CAPTURE-11.issue.updated", `{"id":107,"issue_key":"CAPTURE-11","seq":4,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-11","status":"backlog"}}`)
+	candidates := map[string]DispatchHold{}
+	for _, key := range []string{"CAPTURE-11", "CAPTURE-12", "CAPTURE-13", "CAPTURE-14", "CAPTURE-15"} {
+		candidates[key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 2}
+	}
+	confirmed, err := consumers.CheckDispatchHolds(t.Context(), int64(floor), int64(target), candidates, nil)
+	if got := slices.Sorted(maps.Keys(confirmed.Keys)); err != nil || !slices.Equal(got, []string{"CAPTURE-11"}) {
+		t.Fatalf("holds with no pending admission events through the target = %v, error %v, want only CAPTURE-11", got, err)
+	}
+}
+
+func TestTheHoldHistoryNeedsItsOwnAdmissionEventsThroughTheListing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	js, stream := testJetStream(t)
+	pool := testpg.ForProject(migratedPool(t))
+	consumers := &Consumers{pool: pool, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
+	const claimed = "CAPTURE-24"
+	if _, err := ApplyFact(ctx, pool, "dispatch", "dispatch-204", DispatchClaim{Key: claimed, Seq: 3, ClaimedBy: "user:operator"}); err != nil {
+		t.Fatal(err)
+	}
+	target := publish(t, js, "notifications.dispatch.issue.CAPTURE-99.comment.created", []byte("{}")).Sequence
+	history := map[string]json.RawMessage{
+		"CAPTURE-21": json.RawMessage(`{"id":201,"issue_key":"CAPTURE-21","seq":3,"notify":true,"type":"comment.created","payload":{"id":"note"}}`),
+		"CAPTURE-22": json.RawMessage(`{"id":202,"issue_key":"CAPTURE-22","seq":3,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-22","status":"backlog"}}`),
+		"CAPTURE-23": json.RawMessage(`{"id":203,"issue_key":"CAPTURE-23","seq":4,"notify":true,"type":"comment.created","payload":{"id":"note"}}`),
+		claimed:      json.RawMessage(`{"id":204,"issue_key":"CAPTURE-24","seq":3,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`),
+		"CAPTURE-25": json.RawMessage(`{"id":205,"issue_key":"CAPTURE-25","seq":3,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`),
+	}
+	page := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if event := history[key]; event != nil && after == 2 {
+			return dispatch.EventPage{Events: []json.RawMessage{event}}, nil
+		}
+		return dispatch.EventPage{}, nil
+	}
+	candidates := map[string]DispatchHold{}
+	for key := range history {
+		candidates[key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 3}
+	}
+	confirmed, err := consumers.CheckDispatchHolds(ctx, 0, int64(target), candidates, page)
+	if got := slices.Sorted(maps.Keys(confirmed.Keys)); err != nil || !slices.Equal(got, []string{"CAPTURE-21", claimed}) {
+		t.Fatalf("confirmed holds = %v, error %v, want the passive comment and recorded claim only", got, err)
+	}
+}
+
+func TestHoldReceiptReadersCanOverlapOnTheSupervisionPool(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	js, stream := testJetStream(t)
+	pool := testpg.ForProject(migratedPool(t))
+	overlap := &overlappingHoldReads{BeginPool: pool, firstHeld: make(chan struct{}), secondTried: make(chan struct{})}
+	consumers := &Consumers{pool: overlap, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
+	feed := newDispatchFeed()
+	candidates := map[string]DispatchHold{}
+	var target uint64
+	for n, key := range []string{"CAPTURE-31", "CAPTURE-32"} {
+		id := int64(n + 301)
+		event := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":3,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`, id, key)
+		if _, err := ApplyFact(ctx, pool, "dispatch", fmt.Sprintf("dispatch-%d", id), DispatchClaim{Key: key, Seq: 3, ClaimedBy: "user:operator"}); err != nil {
+			t.Fatal(err)
+		}
+		target = publish(t, js, "notifications.dispatch.issue.CAPTURE."+key+".issue.claimed", feed.published(t, event)).Sequence
+		candidates[key] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 2}
+	}
+	confirmed, err := consumers.CheckDispatchHolds(pg.Track(ctx, pg.ClassSupervise), 0, int64(target), candidates, nil)
+	if got, want := slices.Sorted(maps.Keys(confirmed.Keys)), []string{"CAPTURE-31", "CAPTURE-32"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("confirmed holds = %v, error %v, want both issues whose claims already applied", got, err)
+	}
+	if reads := overlap.calls.Load(); reads != 2 {
+		t.Fatalf("receipt transactions = %d, want one from each of the two overlapping workers", reads)
+	}
+}
+
+type overlappingHoldReads struct {
+	pg.BeginPool
+	calls       atomic.Int32
+	firstHeld   chan struct{}
+	secondTried chan struct{}
+}
+
+func (p *overlappingHoldReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if p.calls.Add(1) == 1 {
+		tx, err := p.BeginPool.BeginTx(ctx, options)
+		close(p.firstHeld)
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case <-p.secondTried:
+			return tx, nil
+		case <-ctx.Done():
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, ctx.Err()
+		}
+	}
+	select {
+	case <-p.firstHeld:
+		tx, err := p.BeginPool.BeginTx(ctx, options)
+		close(p.secondTried)
+		return tx, err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
