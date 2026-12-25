@@ -175,7 +175,8 @@ an attestation is read by its key before `20261222161400_attestation_block_ident
 Only `defects`, `close_reads` and `production_checks` exist in the earlier releases' schema, and the writers' seed writes no row to any of the seven; a real-copy seed can.
 While `dispatch read` still shows the legacy parent's child open, the parent stands in `awaiting_children`, its wait on the child holding the start of implementing.
 The person then closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`, with a personal token of the person.
-The parent then returns to implementing, and its implementer claim continues in the session it held while it waited.
+The parent then returns to implementing and queues the implementer's start.
+The proof waits for the launch and checks that it resumes the same session.
 Each owner gives its plan versions with `dispatch artifact --force` in its own session, the architect claim's session the earlier release recorded, with the scratch Dispatch's agent token.
 Both run this checkout's command line client against Dispatch's own routes.
 For each textless entry the migration writes the original open obligation but no empty start.
