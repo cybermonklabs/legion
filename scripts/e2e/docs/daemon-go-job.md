@@ -104,6 +104,13 @@ The directory is relative to the repository root; optional `.` and empty path co
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 The Job passes `--config=race` to Bazel for a `--race` Job.
+The Job's Bazel actions run without a sandbox, so they share one Zig cache, and Zig links that fill that cache at the same time can wait on each other forever.
+So the Job first builds the compilation outputs of the fixtures in parallel, which compiles their Go packages and runs `nogo` on them.
+It then builds the fixtures with `--jobs=1`, which runs the links, and builds any fixture that is not a Go program, one action at a time.
+A build that exits with a nonzero status gives a notice.
+Each of the two builds stops after 30 minutes: the Job interrupts the Bazel client, records a notice, and then stops the Bazel server, killing it if `bazel shutdown` does not return within a minute, so that no later Bazel command waits on a stuck server.
+It kills the process that `server/server.pid.txt` in the output base names only if that process's command line has the `--output_base=<output base>` argument; otherwise it kills nothing and records a notice that names the process.
+Each later Bazel command of the fixture step stops after 5 minutes.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 If the Job cannot supply a fixture, it still runs the tests.
 It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
@@ -113,7 +120,7 @@ The Job does not run a test if all its selected Bazel targets require Docker, an
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
+It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_before_starting_state`, `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_replicas`, or `clickhouse_volume`.
 On the current Bazel targets, all tests in `packages/envoy/internal/dispatch/files` are CI only because those targets require `seaweedfs`.
 This includes tests that do not use SeaweedFS themselves if their only target requires it.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.

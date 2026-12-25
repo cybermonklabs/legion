@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -452,7 +453,7 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 			} else if len(pulls) != 0 {
 				t.Errorf("LinkedPullRequests(%q) = %+v, want none", tc.url, pulls)
 			}
-			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -495,7 +496,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 	assertHeads := func() {
 		t.Helper()
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -537,7 +538,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 			t.Fatal(err)
 		}
 	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1969,6 +1970,43 @@ func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) 
 	}
 }
 
+func TestAStaleCompareCannotOverwriteStoredBranchMembership(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, branch = "acme/widgets", "main"
+	asked := time.Now()
+	var compares atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": branch})
+	})
+	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+		if compares.Add(1) == 1 {
+			if err := writeBranchCommit(r.Context(), pool, repo, branch, landedCommit, true, asked.Add(time.Second)); err != nil {
+				t.Errorf("write branch membership while compare is in flight: %v", err)
+				http.Error(w, "failed to record the merge", http.StatusInternalServerError)
+				return
+			}
+		}
+		mustEncode(t, w, map[string]any{"status": "diverged"})
+	})
+	branches := &Branches{}
+	client := fake.newTestClient()
+	if got := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repo, branch, landedCommit, asked, nil); got != BranchDoesNotCarry {
+		t.Fatalf("in-flight compare = %v, want its stale no", got)
+	}
+	stored, held, err := readBranchCommit(ctx, pool, repo, branch, landedCommit)
+	if err != nil || !held || !stored.OnBranch {
+		t.Fatalf("stored branch membership after a stale no = %+v, held %t, error %v; want the concurrent yes", stored, held, err)
+	}
+	if got := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repo, branch, landedCommit, asked.Add(time.Minute), nil); got != BranchCarries {
+		t.Fatalf("next branch read = %v, want carries", got)
+	}
+	if got := compares.Load(); got != 1 {
+		t.Errorf("asked GitHub for %d comparisons, want only the initial read", got)
+	}
+}
+
 func TestARepositoryReadThatFailedHoldsOnlyTheStepsOfItsOwnRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2122,7 +2160,7 @@ func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (
 		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitsMigration); err != nil {
 			t.Fatalf("forget the migration of branch_commits: %v", err)
 		}
-		if err := (&store.Store{Pool: pool}).Migrate(ctx); err != nil {
+		if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
 			t.Fatalf("put branch_commits back: %v", err)
 		}
 	}
@@ -2449,7 +2487,7 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
 	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
 	repos := func() []string {
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 		if err != nil {
 			t.Fatalf("read the heads of %s: %v", issue, err)
 		}

@@ -4,7 +4,7 @@
 # Each row's `version` agrees with the pin that decides which version a job installs.
 # A row that none of the files below pins, and that is no platform variant, is its own pin: its
 # installers, and for the rows a test reads as a declared input the Bazel repository rule that
-# fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel names each such row to),
+# fetches them (bazel/ci_tools.bzl's ci_tools_archive, which bazel/tools/tools.MODULE.bazel names each such row to),
 # read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
@@ -600,7 +600,7 @@ tools:
 
   # The Pulumi CLI for an arm64 machine: the release of the row above, built for arm64, which
   # bazel/ci_tools.bzl's ci_tools_archive reads for the repository pulumi_cli_linux_arm64 that
-  # MODULE.bazel names it to, so a test that runs pulumi on an arm64 leg reads a declared CLI.
+  # bazel/tools/tools.MODULE.bazel names it to, so a test that runs pulumi on an arm64 leg reads a declared CLI.
   # Its two sides are the row above's: one tarball at both addresses. The digest is the one the
   # release's own pulumi-3.268.0-checksums.txt gives for it.
   - name: pulumi-cli-aarch64
@@ -651,7 +651,7 @@ tools:
   # promtool, with which the alert rules harness, packages/envoy/alerts/test-rules.sh
   # (//packages/envoy/alerts:test_rules, tagged x86_64 so it runs on an x86_64 test leg), checks
   # and tests the alert rules. bazel/ci_tools.bzl's ci_tools_archive reads this row for the
-  # repository promtool_linux_amd64 that MODULE.bazel names it to, which that test takes as data
+  # repository promtool_linux_amd64 that bazel/tools/tools.MODULE.bazel names it to, which that test takes as data
   # and the script runs, refusing it at another version than its PROMTOOL_VERSION= line names. Off
   # Bazel the script runs an installed promtool only where it answers that version, and fetches
   # this archive and holds it to its PROMTOOL_SHA256= line otherwise, so this row's version and

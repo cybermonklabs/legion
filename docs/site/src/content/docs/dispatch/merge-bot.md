@@ -330,9 +330,11 @@ and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/pack
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
 public API routes.
 
-Legion's `.github/workflows/ci.yaml` runs `ci` on pull requests and `main-cache` on pushes to `main`.
-Both jobs build affected targets and run affected small tests with the same steps. Only `main-cache`
-saves the Bazel repository cache. Neither job runs on a staging push or supplies a staging verdict.
+Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests and on the bot's
+pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
+against the `main` commit the group is built on and runs their small tests.
+`.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`, and only its
+`main-cache` job saves the Bazel repository cache.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
@@ -954,9 +956,9 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
-  Actions (App 15368), not the `main-cache` job. It also accepts `merge-bot` from App 5341240
-  and `Dispatch verification` from App 5341305. A recorded split workflow instead requires
-  `ci-ok`, `pr-title` and `merge-bot`.
+  Actions (App 15368). The ruleset may also require `merge-bot` from App 5341240 and
+  `Dispatch verification` from App 5341305. A recorded split workflow requires `ci-ok` and
+  `pr-title` from App 15368 and `merge-bot` from App 5341240.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
@@ -966,11 +968,18 @@ retains the collected evidence, including an unsuccessful check.
   The check also requires that only the repository Admin role can bypass the ruleset, through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch
-  protection. It verifies `ci.yaml` on `main` by its Git blob hash. The current workflow
-  runs `ci` only on non-draft pull requests and `main-cache` only on pushes to `main`.
+  protection. It verifies `ci.yaml` on `main` by its Git blob hash. The workflow must trigger on
+  pull requests and on pushes to `automation/merge-bot/**` alone. `ci` must be its only job
+  because GitHub includes skipped jobs in its job list and the merge bot expects one job on a
+  staging run. The job runs on every staging push and on every pull request head that is ready
+  for review. A job with the literal name `ci` or no explicit name must run unconditionally.
+  A job that skips drafts must use the workflow's paired condition and name expression so a
+  skipped draft cannot satisfy the required `ci` check. The `pull_request` trigger must cover
+  `opened`, `synchronize`, and `reopened`, plus `ready_for_review` when the job skips drafts.
+  Any `branches`, `branches-ignore`, `paths` or `paths-ignore` filter on that trigger fails.
   A recorded split workflow must have `merge_group`.
 - `staging` checks the bound ref and commit, attempt-1 jobs and shared-cache evidence of a
-  GitHub Actions staging push. The current Legion workflow does not produce those runs.
+  GitHub Actions staging push.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of
   one plain pull request and a native stack. An agent profile's token of an App other than App
   5341240 opens the pull requests, App 5341240 approves each one at its tested head through its
@@ -1000,6 +1009,10 @@ retains the collected evidence, including an unsuccessful check.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
+  A live run needs `--source-manifest <file>`, a separate capture of all source events for the
+  repository and UTC day. Without that capture, or if the credited pull request list changes
+  between pages, the check reports UNKNOWN. A captured event missing from the checker's timing
+  inputs fails the check.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

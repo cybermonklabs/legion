@@ -1,36 +1,15 @@
 #!/usr/bin/env bash
-# Release support for archive validation, the pinned AWS provider, the Dispatch
-# comparison branch and changelog validation.
-# GitHub Releases, npm and image publication are driven by release.yaml.
 set -euo pipefail
-# A function run in a command substitution keeps -e, so a command failing in it
-# fails the assignment, as it would outside one. bash still ignores -e in a
-# function called as a condition (if, &&, ||), so a read there is checked by hand.
-# A listing is read through a pipeline whose last part, the loop that reads it,
-# runs in this shell (lastpipe), and pipefail gives the status of every part, so
-# a read that failed is refused rather than taken for an empty one. A process
-# substitution's status read with `wait "$!"` is not reliable: bash 5.2 answers
-# it with a status that is not the command's (-1) about once in 2,000 reads of
-# a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
 command=${1:?usage: release-push.sh <add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
 
-# is_plain_version <value>: true when <value> is X.Y.Z, each field a number
-# without leading zeros (release-bump.sh does arithmetic on the fields, where a
-# leading zero reads as octal).
 is_plain_version() { [[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
 
-# The tag prefix of the patched AWS provider plugin's own releases, whose
-# version is the Pulumi AWS release it is built from, then infra8591 and a
-# build number N (packages/envoy/infra/aws-provider/pins.json).
 provider_prefix=envoy-infra-aws-v
 
 is_provider_version() { [[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-infra8591\.[1-9][0-9]*$ ]]; }
 
-# is_release_version <tag-prefix> <value>: true when <value> is a version of
-# <tag-prefix>'s releases: X.Y.Z-infra8591.N for the provider's prefix, X.Y.Z
-# for every other. version_shape and version_rule name that form in a refusal.
 is_release_version() {
   if [ "$1" = "$provider_prefix" ]; then is_provider_version "$2"; else is_plain_version "$2"; fi
 }
@@ -92,15 +71,8 @@ deploy_key_env() {
   remote="git@github.com:$GITHUB_REPOSITORY.git"
 }
 
-# Every role loads its rebuilt generated plugins under legion/roles/<role>/<plugin>:
-# one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json).
-# No legacy root plugin is generated or packed.
 built_roles=(architect planner implementer tester reviewer merger controller)
 built_plugins='legion|superpowers|compound-engineering'
-# skill_scripts: the scripts of a superpowers skill that a skill runs by their path, by skill; and
-# skill_siblings: the sibling skills whose scripts that skill runs in turn (SKILL_EXECUTABLES in
-# packages/claude-envoy/scripts/build.ts, which keeps their execute bits). They are the only
-# executable files a build holds.
 declare -A skill_scripts=(
   [executing-plans]='task-done task-start'
   [subagent-driven-development]='review-package sdd-workspace task-brief'
@@ -114,8 +86,6 @@ check_built() {
   roles=$(IFS='|' && printf '%s' "${built_roles[*]}")
   root="legion/roles/($roles)"
   shown_tar=$(quote_all "$tar_file")
-  # Every member's name from -t, one per line (GNU tar escapes a newline in a
-  # name), and its type and mode from the first field of the same line of -tv.
   names=$(tar -tf "$tar_file") || fail_error "listing $shown_tar failed"
   listing=$(tar -tvf "$tar_file") || fail_error "listing $shown_tar failed"
   [ -n "$names" ] || fail_error "$shown_tar holds no member"
@@ -169,8 +139,6 @@ check_built() {
       fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
     fi
   done
-  # Each row's generated plugins, which a role's launch loads all of, and the agents and hooks of
-  # its Legion plugin: a role whose plugin the build left out could not start.
   for role in "${built_roles[@]}"; do
     for need in "legion/roles/$role/"{legion,superpowers,compound-engineering}/.claude-plugin/plugin.json \
       "legion/roles/$role/"{superpowers,compound-engineering}/LICENSE "legion/roles/$role/legion/hooks/hooks.json"; do
@@ -181,8 +149,6 @@ check_built() {
     if [ -z "${role_agents[$role]:-}" ]; then
       fail_error "$shown_tar holds no file under legion/roles/$role/legion/agents/, which every build of the plugin fills"
     fi
-    # The scripts a skill of the row runs by their path: executable wherever that skill is, and
-    # beside each sibling skill whose scripts it runs.
     for skill in "${!skill_scripts[@]}"; do
       [ -n "${regular[legion/roles/$role/superpowers/skills/$skill/SKILL.md]:-}" ] || continue
       for sibling in ${skill_siblings[$skill]:-}; do
@@ -202,14 +168,11 @@ check_built() {
 
 extract_built() {
   local tar_file=$1 root shown_tar
-  # The tar's path is made absolute before the move to the checkout's root,
-  # where the package's paths below are read.
   case $tar_file in /*) ;; *) tar_file=$PWD/$tar_file ;; esac
   shown_tar=$(quote_all "$tar_file")
   root=$(git rev-parse --show-toplevel) || fail_error "finding the repository's root failed"
   cd "$root"
   check_built "$tar_file"
-  # The tar is the whole of both directories: a file it lacks is deleted.
   rm -rf packages/claude-envoy/dist packages/claude-envoy/legion
   tar -xf "$tar_file" -C packages/claude-envoy --no-same-owner || fail_error "extracting $shown_tar into packages/claude-envoy failed"
 }
@@ -218,8 +181,6 @@ legion_targets() {
   local file listed entry
   local -a entries targets=()
   file="$(dirname -- "${BASH_SOURCE[0]}")/../go-release-targets.json"
-  # One line for each entry, as JSON, so an entry that holds a newline or is no string is still
-  # one line, and is refused below.
   if ! listed=$(jq -r '.legion | if type == "array" then .[] | tojson else error("its legion key is no list") end' "$file" 2>&1); then
     echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: could not read the legion targets of $file: $listed" >&2
     exit 1
@@ -258,10 +219,6 @@ check_hand_over() {
       missing+=("$file")
     fi
   done
-  # Everything under <dir>, at any depth, sorted so a refusal names it the same
-  # way every time. Read through a pipeline, not a temporary file, so nothing is
-  # left to remove and no EXIT trap is needed; pipefail gives the status of find
-  # and sort.
   if ! find "$dir" -mindepth 1 -print0 | sort -z |
     while IFS= read -r -d '' entry; do
       entry=${entry#"$dir"/}
@@ -291,18 +248,11 @@ check_hand_over() {
   fi
 }
 
-# handed_version <tag-prefix> <version>: refuse a <version> that is not of
-# <tag-prefix>'s version form (is_release_version), as `handed` does: it is a
-# build job's output, and the publish job names files and a tag after it.
 handed_version() {
   is_release_version "$1" "$2" ||
     fail_error "version $(quote_all "$2") is not $(version_rule "$1"); refusing it"
 }
 
-# handed_tag <tag-prefix> <version> <dir> <file>...: the `handed` command after
-# its version check, which `hand-over` and `legion-assets` run too: each of
-# those three commands runs handed_version on <version> first. Print the release
-# tag once <dir> holds exactly the <file>s.
 handed_tag() {
   local prefix=$1 version=$2 dir=${3%/}
   shift 3
@@ -310,7 +260,6 @@ handed_tag() {
   printf '%s\n' "$prefix$version"
 }
 
-# `tag` and `checkout_run_commit` use the same pin and refuse a different source claim.
 run_commit_sha() {
   is_commit_sha "${GITHUB_SHA:-}" ||
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
@@ -324,13 +273,6 @@ readonly pin_branch=release-pin
 readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
 readonly pin_tag_prefix=legion-envoy-v
 
-# pin_commit_for <tag> [<run commit>]: write the commit that moves PREVIOUS_RELEASE_COMMIT of
-# $pins_file to the release commit <tag> names, on that commit, with git's plumbing alone (no
-# checkout, index or work tree of the clone is written), and set pin_commit to it. Its author is
-# github-actions[bot], both its dates are the release commit's, it is never signed, and its
-# message names the release, so one release has one pin commit wherever it is written: push-pin
-# pushes it and pin-commit prints it. With <run commit>, a tag on another commit is refused before
-# anything is written. It also sets release_commit and pinned (the commit the release's file pins).
 pin_commit_for() {
   local tag=$1 listed mode text blob scratch tree date pin_message
   release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
@@ -353,11 +295,8 @@ pin_commit_for() {
   GIT_INDEX_FILE=$scratch/index git read-tree "$release_commit" || fail_error "reading the tree of $release_commit failed"
   GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$mode,$blob,$pins_file" || fail_error "moving $pins_file in the index failed"
   tree=$(GIT_INDEX_FILE=$scratch/index git write-tree) || fail_error "writing the tree failed"
-  # Gone before any push, so nothing of this command is on disk while it pushes.
   rm -rf -- "$scratch"
   date=$(git -c log.showSignature=false log -1 --format=%cI "$release_commit") || fail_error "reading the date of $release_commit failed"
-  # The identity as environment variables, which git takes over any user.name or GIT_AUTHOR_* of
-  # the reader's own, so pin-commit in an agent's pane prints the commit push-pin pushed.
   pin_commit=$(GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
     GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
     GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
@@ -365,24 +304,15 @@ pin_commit_for() {
     fail_error "writing the commit failed"
 }
 
-# genuine_pin <head> <held>: true when <head> is the commit pin-commit gives a $pin_tag_prefix tag
-# of this clone that names <held>, as push-pin pushed it; a head anyone else wrote is not.
 genuine_pin() {
   local head=$1 held=$2 candidate expected
   while IFS= read -r candidate; do
-    # An empty exit list in the subshell: pin_commit_for's on_exit_remove sets the EXIT trap over
-    # the list it holds, and a copy holding push-pin's key directory would delete the key on exit.
     expected=$( (exit_removes=(); pin_commit_for "$candidate" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
     [ "$expected" = "$head" ] && return 0
   done < <(git tag --points-at "$held" --list "$pin_tag_prefix*")
   return 1
 }
 
-# A package directory for fold-orphans and fold-check.
-# It goes into paths and pathspecs, so package_dir_re keeps it free of
-# pathspec magic (a leading ':') and of glob characters and it needs no
-# --literal-pathspecs; a fragment's name is anything git holds, so each git
-# call given one reads it literally.
 package_dir_re='^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'
 
 check_package_dirs() {
@@ -395,11 +325,6 @@ check_package_dirs() {
   done
 }
 
-# changie_config_at_head <package-dir>: true when HEAD's tree holds
-# <package-dir>/.changie.yaml, false when it does not. The tree is listed with
-# its status read, and only the entry decides: a listing git fails to make is
-# refused as what failed, never taken for a package with no .changie.yaml, and
-# a blob git cannot read is left to the render, which refuses it by name.
 changie_config_at_head() {
   local listed
   listed=$(git ls-tree HEAD -- "$1/.changie.yaml") ||
@@ -407,19 +332,10 @@ changie_config_at_head() {
   [ -n "$listed" ]
 }
 
-# fragments_of <package-dir>: set fragments to the changelog fragments of
-# <package-dir> that HEAD holds, in name order, for fold-check to render: regular .yaml files
-# directly in <package-dir>/.changes/unreleased/ in Git's tree, not the working tree. Any other
-# entry there is not rendered, so one ::error:: names every such entry of
-# the package, sorted, and the command fails.
 fragments_of() {
   local dir=$1 entry meta path
   local -a unexpected=()
   fragments=()
-  # No -r, so a subdirectory is one tree entry, refused below with the rest.
-  # pipefail gives git's status. A listing git could not make, as in a copy of
-  # the tree with no repository, read no fragment: it is refused, never taken
-  # for a package with none.
   if ! git ls-tree -z HEAD -- "$dir/.changes/unreleased/" |
     while IFS= read -r -d '' entry; do
       meta=${entry%%$'\t'*} path=${entry#*$'\t'}
@@ -439,20 +355,12 @@ fragments_of() {
   fi
 }
 
-# unlisted_files <package-dir>...: set unlisted to every path HEAD's tree holds
-# under the .changes/ of a package no <package-dir> names, sorted; an empty
-# array when there is none. fold-orphans refuses them (the header's paragraph
-# for it). It reads HEAD's tree, as fragments_of does, never the working tree,
-# and the package a path belongs to is read from the path with a bash regex, so
-# the only pathspec is packages/, which holds no magic.
 unlisted_files() {
   local dir path listed=' '
   unlisted=()
   for dir in "$@"; do
     listed+="$dir "
   done
-  # pipefail gives git's status: a listing git could not make read no file, and
-  # is refused rather than taken for a tree holding none.
   if ! git ls-tree -r -z --name-only HEAD -- packages/ |
     while IFS= read -r -d '' path; do
       [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
@@ -466,25 +374,13 @@ unlisted_files() {
   fi
 }
 
-# unlisted_message <package-dir>...: what fold-orphans' ::error:: says about the
-# paths unlisted_files left in unlisted: every one of them, the directories the
-# command was given, and what to do with the file.
 unlisted_message() {
   printf '%s at HEAD: each is under the .changes/ of a package this command was not given, here %s, and it reads the fragments of the packages it is given alone, so no release renders it and it stays where it is; remove it, or give its package a .changie.yaml and a CHANGELOG.md and add it to .github/changelog-packages' "$(quote_all "${unlisted[@]}")" "$(quote_all "$@")"
 }
 
-# render_notes <package-dir> <out> <fragment>...: run `changie batch 0.0.0` over
-# those fragments, as HEAD holds them, in a directory of their own beside a copy
-# of <package-dir>/.changie.yaml, and copy the notes it renders to <out> (none
-# when <out> is empty). On a failure changie_output says why, and the status
-# says whose: 1 when changie refused the fragments, 2 when a step around it
-# failed (the directory to render in, a read at HEAD, the copy of the notes),
-# so changie's verdict was never had and no fragment may be named refused.
 render_notes() {
   local package_dir=$1 out=$2 fragment render status=0
   shift 2
-  # An empty render would run changie in the current directory, over the
-  # checkout's own fragments.
   render=$(mktemp -d) || {
     changie_output='making a directory to render in failed, so changie did not run'
     return 2
@@ -521,8 +417,6 @@ case "$command" in
     on_exit_remove "$answers"
     # shellcheck source=.github/scripts/gh-read.sh
     source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
-    # GitHub's REST route for a tag answers a published release alone, and a 404 for a draft or
-    # for no release (docs.github.com, REST API, "Get a release by tag name").
     draft=$(gh_wait_reset --stderr "$answers/read" gh api "repos/$repo/releases/tags/$tag" --jq .draft) &&
       looked=0 || looked=$?
     if [ "$looked" -ne 0 ]; then
@@ -534,18 +428,12 @@ case "$command" in
     fi
     [ "$draft" = false ] ||
       fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
-    # No --clobber: an asset of that name the release holds is refused, by gh from its own read of
-    # the release, or by GitHub for one an asset took since (docs.github.com, REST API, "Upload a
-    # release asset": a second asset of one name is refused until the first is deleted), and
-    # never replaced.
     uploaded=0
     gh_wait_reset gh release upload "$tag" "$asset" --repo "$repo" || uploaded=$?
     if [ "$uploaded" -eq 0 ]; then
       echo "Put $name on the published release $tag"
       exit 0
     fi
-    # Which refusal it was is read from what the release holds now, not from gh's words: an asset
-    # of that name there is one this upload did not replace, whatever refused it.
     names=$(gh_wait_reset gh api "repos/$repo/releases/tags/$tag" --jq '.assets[].name') &&
       looked=0 || looked=$?
     if [ "$looked" -eq 0 ] && grep -qxF -- "$name" <<< "$names"; then
@@ -647,15 +535,16 @@ case "$command" in
     tag=$2
     [[ $tag == "$pin_tag_prefix"* ]] ||
       fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
+    tag_ref="refs/tags/$tag"
+    git check-ref-format "$tag_ref" || fail_error "invalid release tag $(quote_all "$tag")"
     run_commit_sha
+    if ! git show-ref --verify --quiet "$tag_ref"; then
+      git fetch -q --no-tags --no-write-fetch-head origin "$tag_ref:$tag_ref" ||
+        fail_error "fetching release tag $(quote_all "$tag") from origin failed"
+    fi
     pin_commit_for "$tag" "$GITHUB_SHA"
     commit=$pin_commit
     deploy_key_env
-    # A re-run of an older release's job must not move the pin back. main is protected, so a main
-    # that already pins a commit this release's commit is an ancestor of (as after the pin pull
-    # request merged and the branch was deleted) means no move. The branch is not protected, so it
-    # is believed only when its head is the pin commit of the release it names (genuine_pin);
-    # any other head is replaced.
     main_head=$(git ls-remote "$remote" refs/heads/main | cut -f1) || fail_error "reading main's head failed"
     if [ -n "$main_head" ]; then
       git fetch -q --no-tags --no-write-fetch-head "$remote" "$main_head" ||
@@ -678,9 +567,6 @@ case "$command" in
         exit 0
       fi
     fi
-    # One branch for every release, moved to each, so no release leaves a branch nobody merges:
-    # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
-    # moves the pins").
     if ! git push --force "$remote" "$commit:refs/heads/$pin_branch"; then
       head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
       fail_error "pushing $pin_branch was refused; its head is $(quote_all "${head:-none}"), not this job's commit $commit"
@@ -726,32 +612,21 @@ case "$command" in
     ;;
   fold-check)
     shift
-    # Every fragment below is rendered with changie, so a missing changie is
-    # one refusal naming it: rendering without it would report each fragment
-    # refused, with `changie: command not found` inside the message.
     command -v changie >/dev/null ||
       fail_error "changie is not on PATH, and this command renders every fragment with it; .github/actions/install-changie installs the version the packages' .changie.yaml files are written for"
     check_package_dirs "$@"
     refused=() unconfigured=()
     for dir in "$@"; do
       fragments_of "$dir"
-      # fragments_of read HEAD's tree, so a .changie.yaml HEAD's tree does not
-      # list is absent: the directory is no package, and its empty listing is no
-      # package without fragments. Every such directory is named below.
       if ! changie_config_at_head "$dir"; then
         unconfigured+=("$dir")
         continue
       fi
       [ ${#fragments[@]} -gt 0 ] || continue
-      # A render that could not run (status 2) is refused as what failed:
-      # changie never judged the fragments, so none is named refused.
       rendered=0
       render_notes "$dir" '' "${fragments[@]}" || rendered=$?
       [ "$rendered" != 2 ] || fail_error "$changie_output"
       if [ "$rendered" != 0 ]; then
-        # changie does not name the fragment of every refusal (an unknown
-        # kind): each is rendered alone to find which ones it refuses and what
-        # it says about each.
         batch=${changie_output//$'\n'/ }
         named=false
         for fragment in "${fragments[@]}"; do
@@ -763,8 +638,6 @@ case "$command" in
             named=true
           fi
         done
-        # Every fragment renders alone but not together: changie's own words
-        # about the package are all there is to name.
         "$named" || refused+=("every fragment of $dir, which render one by one but not together, where changie said: $batch")
       fi
     done
@@ -780,9 +653,6 @@ case "$command" in
   no-credential)
     status=0
     echo "git config entries matching credential|insteadof|sshcommand|extraheader (names only):"
-    # --get-regexp exits 1 on no match, in or out of a repository (outside one
-    # it still reads the global and system files); any other failure means the
-    # configuration could not be read, which is not the clean case.
     rc=0
     matches=$(git config --show-origin --name-only --get-regexp 'credential|insteadof|sshcommand|extraheader') || rc=$?
     case $rc in
@@ -799,12 +669,8 @@ case "$command" in
     esac
     # shellcheck disable=SC2088 # the label of the listing, not a path
     echo "~/.ssh:"
-    # The trailing slash follows a ~/.ssh that is a symlink to a directory; anything else at that
-    # path (a file, a dangling link) is no runner's own and is refused like a key.
     if [ -d ~/.ssh/ ]; then
       ls -la ~/.ssh/
-      # find's status is read: a listing it fails to make is no ~/.ssh
-      # holding known_hosts alone.
       rc=0
       extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts) || rc=$?
       if [ "$rc" != 0 ]; then
