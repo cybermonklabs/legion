@@ -671,15 +671,15 @@ func TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName(t *testing.T) {
 // writes, each landing on a record of the issue its path names (a record the copy held or a new
 // run of one), the two uploads and the read of named handoffs, each naming an item the copy holds,
 // and each answered 2xx; an issue's upload, which a closed issue refuses 409 ISSUE_CLOSED, lands on
-// an open issue though half the issues the seed did not work are closed. Taken for a copy of
-// production, the same database holds the mix to its day and its issues, and refuses the uploads
-// and the handoffs read.
+// an open issue though the seed closed some issues and the test closes half the open ones it did
+// not work. Taken for a copy of production, the same database holds the mix to its day and its
+// issues, and refuses the uploads and the handoffs read.
 func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 	t.Parallel()
 	database, handler, start, end := seedTestDatabase(t)
 	ctx := context.Background()
-	idle, err := database.Pool.Query(ctx, `select i.key from issues i
-		where not exists (select 1 from workflow_nodes n where n.attributes->>'issue' = i.key) order by i.key`)
+	idle, err := database.Pool.Query(ctx, `select i.key from issues i where i.closed_at is null
+		and not exists (select 1 from workflow_nodes n where n.attributes->>'issue' = i.key) order by i.key`)
 	if err != nil {
 		t.Fatal(err)
 	}
