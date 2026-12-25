@@ -449,6 +449,13 @@ var carryResults = map[SiteKey]ResultCarry{
 		"(closeCheckRead.refusal) is the basis refusal startCloseCheckRead alone sets there, which the judge returns as its error (if read.refusal " +
 		"!= nil) right after the read's own error, as readClosingChecks returns it and writeIssueAttempt answers it through confirmCloseCheckRead; " +
 		"the read's inputs then decide the at-call", Code: "c2d87a1c7872fb7d"},
+
+	{Function: "api.server.closeSettlesAtCall", Form: "api.server.startCloseCheckRead", Ordinal: 1}: {Reason: "the judge asks of the read only " +
+		"whether the write settles, which it does for a read that holds no refusal; a refusal the read holds is answered by closeChecksAtCall, whose " +
+		"startCloseCheckRead reads the same issue and edit again and which returns it as its error, and which judgeIssueWrite calls after this " +
+		"call; between the two judgeIssueWrite only refuses, since its two allowed returns there are a status change's step that leaves its issue " +
+		"and a reopen already kept, and an update that closes at an expected_sequence is neither", Code: "64e3ed83d224c4a5"},
+
 	{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: {Reason: "judgeStep tests the layer's error first; then it answers layerJudgement's refusal through " +
 		"refused (a carry helper), its inputRefusal at-call INPUT_REFUSED through inputRefused, and its atCall through atCallStep, each in its own case", Code: "626fe5a1daec873f"},
 	{Function: "api.unaddressed", Form: "store.ReadSQLState", Ordinal: 1}:                                                     {Reason: "the state's Postgres error is err's own, which the function only tests for SQLSTATE 22P02 (InvalidTextRepresentation); it answers a bool", Code: "08074cc776a786a2"},

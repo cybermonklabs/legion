@@ -721,6 +721,9 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.blankUploadAtCall", Form: atCallForm, Ordinal: 2}:          {"api.blankUploadRefusal"},
 	{Function: "api.blankUploadAtCall", Form: atCallForm, Ordinal: 3}:          {"api.blankUploadRefusal"},
 	{Function: "api.server.judgeDelegatedWrite", Form: atCallForm, Ordinal: 1}: {"api.delegatedReplierRefusal"},
+
+	{Function: "api.server.closeSettlesAtCall", Form: atCallForm, Ordinal: 1}: {"api.issueSequenceRefusal"},
+	{Function: "api.statusChangeSettlesAtCall", Form: atCallForm, Ordinal: 1}: {"api.issueWriteFence.refuseForeignEvents"},
 }
 
 var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
@@ -730,6 +733,13 @@ var afterUploadText = append([]string{"docs.Ledger.CommitReading", "graphstore.Q
 	specFormCarry...)
 
 var atCallReasons = map[string]string{
+	"api.issueSequenceRefusal": "a close whose checks refuse nothing saves the issue's pending document edits (settleIssueBeforeClose) before " +
+		"writeIssueAttempt compares expected_sequence with the issue's last event, and each version it saves is such an event; an edit " +
+		"reaches its row only after its room appends it, so no read of the check shows that nothing is pending",
+	"api.issueWriteFence.refuseForeignEvents": "a status change to done saves the pending document edits of each issue it closes " +
+		"(settleClosingChecks) before its first step reads the named issue's events after expected_sequence, and each version it saves of " +
+		"that issue is such an event, which only the call itself writes",
+
 	"api.SpecForm.approvedSpecTexts": "it reads the approved spec texts of the issue's tree (refs.IssueDescendants, approvedSpecTextsQuery) in the " +
 		"write's own transaction, after the document write that transaction queued, which only the call makes",
 	"api.artifactDeletedError": "it refuses the ask's document where the row the owner write locks is deleted; the setter's repeat is a no-op " +

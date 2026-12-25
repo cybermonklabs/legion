@@ -247,8 +247,10 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		}},
 	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit of the reopen's follow of stored versions (docs.Service.FollowClosedIssueVersions), graph writes over " +
 		"nodes and words the server builds from stored versions; of the close's and the reopen's writes of the issue's ask states into its documents " +
-		"(docs.Service.WriteIssueAskStates), whose refusals the judge answers at-call with this commit where the issue holds an ask to write, and " +
-		"which write nothing where it holds none (issueAskStatesAtCall); of the close's sweep of its asks' blocks, which runs once the close has " +
+		"(docs.Service.WriteIssueAskStates), whose refusals the judge answers at-call with this commit where the issue holds an ask to write, or " +
+		"where a close finds a document of the issue in doc_settlements_pending, whose settlement can open the issue's first ask " +
+		"(issueAskStatesAtCall), and which write nothing where neither holds, but for an edit that no stored row shows yet, which is outside " +
+		"the check; of the close's sweep of its asks' blocks, which runs once the close has " +
 		"committed and logs its failure, so it is never the call's answer (sweepClosedIssueAsks); of a status change's comment of Dispatch's system " +
 		"actor, which has no anchor and writes no document (statusChangeRun.finish, queueIssueComment); and " + newerContentReason + "; " +
 		ledgerPublishReason, Facts: ledgerPublishFacts},

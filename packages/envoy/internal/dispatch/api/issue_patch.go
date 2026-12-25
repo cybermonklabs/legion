@@ -376,7 +376,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			read, err := s.readCloseChecks(ctx, key, edit)
+			read, err := s.readCloseChecks(ctx, key, call.writer.callerProject, edit)
 			if err != nil {
 				return issueWriteResult{}, err
 			}

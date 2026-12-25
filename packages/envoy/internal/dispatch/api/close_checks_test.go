@@ -203,6 +203,21 @@ func TestAnIssueWithNoMergedPullRequestReadsNoCheck(t *testing.T) {
 	closeCheckStatus(t, database, issue, "done", true)
 }
 
+func TestACloseOfAMergedIssueWhoseStoredParentsLoopAnswers500(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged below a loop of parents").Key
+	filed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CLOSE", "title": "Its parent and its child"}, "alice")
+	requireTaken(t, "file the other issue of the loop", filed, http.StatusCreated)
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckStoredMerge(t, database, issue)
+	seedExec(t, database, "a loop of parents", `update issues set parent_key = case key when $1 then $2 else $1 end where key in ($1, $2)`,
+		issue, decodeBody[model.Issue](t, filed).Key)
+
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusInternalServerError, "INTERNAL")
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
 func TestACloseOfAMergedIssueWithNoVerificationDocumentIsTaken(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

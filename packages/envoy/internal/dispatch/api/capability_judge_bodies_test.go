@@ -158,6 +158,31 @@ func TestTheJudgeBodyWalkFaultsEachReadItCannotMatch(t *testing.T) {
 			shapes: targeted,
 		},
 		{
+			name: "the step's route read through another name, keying the body-target read, which the walk follows",
+			source: judge + "\troute := step.route\n\tif route == nil {\n\t\treturn nil, nil\n\t}\n" +
+				"\tif read := judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets; read != nil {\n" +
+				"\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
+			shapes: targeted,
+		},
+		{
+			name: "the step's route changed through another name, keying the body-target read",
+			source: judge + "\troute := step.route\n\troute.Pattern = \"/other\"\n" +
+				"\tif read := judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets; read != nil {\n" +
+				"\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
+			shapes: targeted,
+			want: []string{"server.judgeOne hands the step or its body to read, which holds " +
+				"judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets, a key the walk cannot tie to its route"},
+		},
+		{
+			name: "the step's route changed through a copy of the step, keying the body-target read",
+			source: judge + "\tother := step\n\t*other.route = apiRoute{}\n" +
+				"\tif read := judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets; read != nil {\n" +
+				"\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n" + oneTargets,
+			shapes: targeted,
+			want: []string{"server.judgeOne hands the step or its body to read, which holds " +
+				"judgedRoutes[step.route.Method + \" \" + step.route.Pattern].bodyTargets, a key the walk cannot tie to its route"},
+		},
+		{
 			name: "a copy of the step given another route, keying the body-target read",
 			source: judge + "\tother := step\n\tother.route = &apiRoute{}\n" +
 				"\tif read := judgedRoutes[other.route.Method + \" \" + other.route.Pattern].bodyTargets; read != nil {\n" +

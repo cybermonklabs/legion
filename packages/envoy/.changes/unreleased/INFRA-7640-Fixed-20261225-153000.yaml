@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A close that names a parent already at the depth cap is refused with `409
+  PARENT_TOO_DEEP` by `PATCH /api/v2/issues/{key}` on an issue with a Verification
+  document, where it answered `500 INTERNAL`. `PATCH /api/v1/issues/{key}` answers
+  `409 PARENT_INPUT`. A dry run of a status change to done that names a parent the
+  close would refuse answers that refusal instead of previewing the checks' basis
+  under that parent or answering `500 INTERNAL`.
+time: 2026-12-25T15:30:00Z
+custom:
+    Issue: INFRA-7640

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -226,12 +227,12 @@ type closeCheckRead struct {
 	refusal      error
 }
 
-func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
+func (s *server) readCloseChecks(ctx context.Context, key, callerProject string, edit *closeBasisEdit) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
 	}
-	read, err := s.startCloseCheckRead(ctx, pool, key, edit)
+	read, err := s.startCloseCheckRead(ctx, pool, key, callerProject, edit)
 	if err != nil || read == nil || read.basisRefused || read.inputs.artifact == "" {
 		return read, err
 	}
@@ -251,9 +252,21 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	return read, nil
 }
 
-func (s *server) startCloseCheckRead(ctx context.Context, q queryer, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
+func proposedParentRefusal(ctx context.Context, q queryer, key, callerProject, parent string) error {
+	if _, err := foreignDependencyTargets(ctx, q, callerProject, callerProject, issueWaitsInput{}, parent); err != nil {
+		return err
+	}
+	return validateIssueParent(ctx, q, key, callerProject, parent)
+}
+
+func (s *server) startCloseCheckRead(ctx context.Context, q queryer, key, callerProject string, edit *closeBasisEdit) (*closeCheckRead, error) {
 	if _, open, err := issueStatus(ctx, key, pooledOwnerRead(q)); err != nil || !open {
 		return nil, err
+	}
+	if edit != nil && edit.parent != nil {
+		if err := proposedParentRefusal(ctx, q, key, callerProject, *edit.parent); err != nil {
+			return &closeCheckRead{edit: edit, basisRefused: true, refusal: err}, nil
+		}
 	}
 	inputs, err := s.readCloseCheckInputs(ctx, q, key)
 	if err != nil {
@@ -384,19 +397,29 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 	return reason
 }
 
+func (change statusChange) closingSteps(named string, steps []statusChangeStep) iter.Seq2[string, *closeBasisEdit] {
+	return func(yield func(string, *closeBasisEdit) bool) {
+		for _, step := range steps {
+			if !step.changesStatus() || *step.statusAfter != "done" {
+				continue
+			}
+			var edit *closeBasisEdit
+			if step.key == named {
+				edit = change.closeEdit
+			}
+			if !yield(step.key, edit) {
+				return
+			}
+		}
+	}
+}
+
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
 	if run.change.dryRun {
 		ctx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
 	}
-	for _, step := range steps {
-		if !step.changesStatus() || *step.statusAfter != "done" {
-			continue
-		}
-		var edit *closeBasisEdit
-		if step.key == run.key {
-			edit = run.change.closeEdit
-		}
-		read, err := run.server.readCloseChecks(ctx, step.key, edit)
+	for key, edit := range run.change.closingSteps(run.key, steps) {
+		read, err := run.server.readCloseChecks(ctx, key, run.writer.callerProject, edit)
 		if err != nil {
 			return err
 		}
@@ -409,7 +432,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if run.closeReads == nil {
 			run.closeReads = make(map[string]*closeCheckRead)
 		}
-		run.closeReads[step.key] = read
+		run.closeReads[key] = read
 	}
 	return nil
 }
@@ -432,7 +455,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		}
 		_, err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
 		if errors.Is(err, errStaleCloseChecks) {
-			read, err = s.readCloseChecks(ctx, step.key, read.edit)
+			read, err = s.readCloseChecks(ctx, step.key, run.writer.callerProject, read.edit)
 			if err == nil && read != nil {
 				err = read.refusal
 			}
