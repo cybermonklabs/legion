@@ -21,6 +21,15 @@ func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
+func (l FileStoreLimit) StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
+	t.Helper()
+	l.require(t)
+	requireMemoryFilesystem(t, memoryRoot)
+	cluster := l.startCluster(t, memoryRoot, n, "")
+	cluster.awaitInitial(t)
+	return cluster
+}
+
 func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
 	l.require(t)
