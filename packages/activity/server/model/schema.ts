@@ -2,7 +2,8 @@ import type { Database } from "bun:sqlite";
 import { activityIndexMigrationSql } from "./activity-index";
 import { experimentMembershipColumns, experimentMembershipMigrationSql } from "./experiments";
 import { membershipClaimColumns, sessionSpansMigrationSql } from "./session-spans";
-import { workSumsMigrationSql } from "./work-sums";
+import { workComparisonMigrationSql } from "./work-comparison";
+import { workHistoryMigrationSql, workSumsMigrationSql } from "./work-sums";
 
 export interface Migration {
   id: string;
@@ -227,8 +228,13 @@ const surfacePreparations: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
-const surfaceHistoryStatus: Migration = {
+const workHistory: Migration = {
   id: "core.019",
+  sql: workHistoryMigrationSql + workComparisonMigrationSql,
+};
+
+const surfaceHistoryStatus: Migration = {
+  id: "surface-history.001",
   sql: `CREATE TABLE surface_history_status (
     surface TEXT PRIMARY KEY,
     last_attempt_at INTEGER,
@@ -257,6 +263,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     stageMarksMissing,
     refreshTimes,
     surfacePreparations,
+    workHistory,
     surfaceHistoryStatus,
     ...migrations,
   ];

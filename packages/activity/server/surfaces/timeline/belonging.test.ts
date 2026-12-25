@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
-import { rolesSchema, sessionsSchema, timelineSchema } from "../../../shared/timeline";
+import {
+  rolesSchema,
+  sessionsSchema,
+  timelineSchema,
+  workTimeClassification,
+} from "../../../shared/timeline";
 import { createHandler } from "../../http";
-import { openModel } from "../../model";
-import type { Evidence, Sources } from "../../sources/types";
+import { type Model, migrate, openModel } from "../../model";
+import { createSources } from "../../sources";
+import { queries } from "../../sources/queries";
+import type { Evidence, ReadCut, Sources } from "../../sources/types";
 import { migrations, refresh, routes } from "./index";
 import { timelineBucketMs } from "./prepared-density";
 
@@ -715,6 +722,991 @@ test("after an older writer's generation, the next publish prepares the numbers 
       model.db.run("UPDATE timeline_density_windows SET generation_id = ?", [generation]);
       expect({ ...live, receipt: null }).toEqual({ ...prepared, receipt: null });
     }
+  } finally {
+    model.close();
+  }
+});
+
+type WorkSession = {
+  id: string;
+  host?: string;
+  links: string[];
+  work: [from: number, to: number, state: "model" | "tool_work"][];
+  certified: boolean;
+  revision: string;
+  intervalRevision?: string;
+  span?: [from: number, to: number];
+  claims?: [from: number, to: number];
+  resetAt?: number;
+};
+
+function workSource(sessions: WorkSession[], through: number, incremental = true): Sources {
+  const selected = (cut: ReadCut, s: WorkSession) =>
+    cut.sessions === undefined ||
+    cut.sessions.some((key) => key.host === (s.host ?? host) && key.sessionId === s.id);
+  return {
+    ...fixture(),
+    experiments: undefined,
+    changedSessions: incremental
+      ? async function* () {
+          for (const s of sessions) yield { host: s.host ?? host, sessionId: s.id };
+        }
+      : undefined,
+    async *memberships() {
+      for (const s of sessions)
+        for (const issueKey of s.links)
+          yield {
+            issueKey,
+            host: s.host ?? host,
+            sessionId: s.id,
+            title: null,
+            role: "worker",
+            startedAt: s.claims?.[0] ?? t0,
+            endedAt: s.claims?.[1] ?? null,
+            evidence: [s.claims ? "claim" : "title"],
+          };
+    },
+    async *intervalRevisions() {
+      for (const s of sessions)
+        yield {
+          host: s.host ?? host,
+          sessionId: s.id,
+          revision: s.revision,
+          certified: s.certified,
+        };
+    },
+    async *workReplacements(cut, candidates) {
+      for (const s of sessions)
+        if (
+          s.resetAt !== undefined &&
+          cut.previous !== null &&
+          s.resetAt >= cut.previous &&
+          s.resetAt < (cut.observedAt ?? cut.to) &&
+          candidates.some(
+            ({ host: candidateHost, sessionId }) =>
+              candidateHost === (s.host ?? host) && sessionId === s.id
+          )
+        )
+          yield { host: s.host ?? host, sessionId: s.id };
+    },
+    async *intervals(cut) {
+      for (const s of sessions) {
+        if (!selected(cut, s)) continue;
+        const intervals = s.work.map(([from, to, state]) => ({
+          from,
+          to,
+          state,
+          classifier: workTimeClassification.classifierVersion,
+          revision: s.intervalRevision ?? s.revision,
+        }));
+        const start = intervals[0];
+        const end = intervals.at(-1);
+        if (start && end && end.to > cut.from && start.from < cut.to)
+          yield {
+            host: s.host ?? host,
+            sessionId: s.id,
+            classified: { from: start.from, to: end.to },
+            intervals: intervals.filter(({ from, to }) => to > cut.from && from < cut.to),
+          };
+      }
+    },
+    async *activity() {},
+    async *transcriptSpans(cut) {
+      for (const s of sessions)
+        if (s.span && selected(cut, s) && s.span[1] > cut.from && s.span[0] < cut.to)
+          yield { host: s.host ?? host, sessionId: s.id, from: s.span[0], to: s.span[1] };
+    },
+    async coverage() {
+      return [...new Set(sessions.map((s) => s.host ?? host))].flatMap((host) =>
+        ["transcripts", "intervals"].map((source) => ({
+          source,
+          host,
+          through,
+          state: "complete" as const,
+          detail: null,
+        }))
+      );
+    },
+  };
+}
+
+const firstWorkCut = { from: W, to: cut.to, observedAt: cut.to };
+const nextWorkCut = { from: W, to: cut.to + 2 * H, observedAt: cut.to + 2 * H };
+const priorWork: WorkSession = {
+  id: "kept",
+  links: ["DEMO-1"],
+  work: [[W + 15 * M, W + 6 * H, "model"]],
+  certified: true,
+  revision: "10",
+};
+
+async function refreshWork(model: Model, sources: Sources, cut: typeof firstWorkCut) {
+  return model.refresh(sources, cut, new AbortController().signal, refresh());
+}
+
+async function readWorkTimeline(
+  model: Model,
+  sources: Sources,
+  scope: string,
+  from: number,
+  to: number
+) {
+  const search = new URLSearchParams({
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+  });
+  const response = await createHandler(routes({ model, sources }))(
+    new Request(`http://localhost/api/timeline?${scope}&${search}`, { headers: header })
+  );
+  expect(response.status).toBe(200);
+  return timelineSchema.parse(await response.json());
+}
+
+async function readWorkSession(model: Model, sources: Sources, from: number, to: number) {
+  const search = new URLSearchParams({
+    project: "DEMO",
+    issue: "DEMO-1",
+    role: "worker",
+    generation: model.current()?.id ?? "",
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+  });
+  const response = await createHandler(routes({ model, sources }))(
+    new Request(`http://localhost/api/timeline/sessions?${search}`, { headers: header })
+  );
+  expect(response.status).toBe(200);
+  const { sessions } = sessionsSchema.parse(await response.json());
+  expect(sessions.rows).toHaveLength(1);
+  return sessions.rows[0];
+}
+
+test.each([true, false])(
+  "T15 append retains work and the old frontier (incremental = %s)",
+  async (incremental) => {
+    const model = openModel(":memory:", migrations);
+    try {
+      const oldThrough = W + 5 * H + 30 * M;
+      await refreshWork(model, workSource([priorWork], oldThrough), firstWorkCut);
+      const next = workSource(
+        [
+          {
+            ...priorWork,
+            work: [[W + 2 * H, W + 12 * H, "tool_work"]],
+            span: [W + 8 * H, cut.to + H],
+            certified: false,
+            revision: "11",
+          },
+        ],
+        nextWorkCut.to,
+        incremental
+      );
+      const nextCut = { ...nextWorkCut, from: W + 45 * M };
+      await refreshWork(model, next, nextCut);
+      const response = await readWorkTimeline(
+        model,
+        next,
+        "project=DEMO",
+        nextCut.from,
+        nextCut.to
+      );
+      expect(response.totals.timeByState?.model).toBe(4 * H + 45 * M);
+      expect(response.totals.timeByState?.tool_work).toBeUndefined();
+      expect(response.totals.partialWorkSessions).toBe(1);
+      expect(
+        response.receipt.coverage.some(({ source }) => source === "work being measured again")
+      ).toBe(false);
+      const session = await readWorkSession(model, next, nextCut.from, nextCut.to);
+      expect(session).not.toHaveProperty("workBeingMeasuredAgain");
+      expect(model.db.query("SELECT complete_through FROM session_work_coverage").all()).toEqual([
+        { complete_through: oldThrough },
+      ]);
+      expect(model.db.query("SELECT from_at, to_at FROM session_spans").all()).toEqual([
+        { from_at: nextCut.from, to_at: cut.to + H + 1 },
+      ]);
+      const widerCut = { ...nextWorkCut, from: W, observedAt: nextWorkCut.observedAt + M };
+      await refreshWork(model, next, widerCut);
+      const wider = await readWorkTimeline(model, next, "project=DEMO", W, widerCut.to);
+      expect(wider.totals.timeByState?.model).toBe(4 * H + 45 * M);
+      model.db.run("UPDATE timeline_work_generation SET generation_id = 'older'");
+      const fallback = await readWorkTimeline(model, next, "project=DEMO", W, widerCut.to);
+      expect(fallback.totals.timeByState?.model).toBe(4 * H + 45 * M);
+
+      const resumeCut = { ...nextWorkCut, to: nextWorkCut.to + H, observedAt: nextWorkCut.to + H };
+      const resumed = workSource(
+        [{ ...priorWork, work: [[W + 2 * H, W + 12 * H, "tool_work"]], revision: "11" }],
+        resumeCut.to
+      );
+      await refreshWork(model, resumed, resumeCut);
+      const updated = await readWorkTimeline(model, resumed, "project=DEMO", W, resumeCut.to);
+      expect(updated.totals.timeByState?.tool_work).toBe(10 * H);
+      expect(updated.totals.timeByState?.model).toBeUndefined();
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("T15 reset keeps old work and reports its amount only in affected receipts", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const unaffected = { ...priorWork, id: "other", links: ["OTHER-1"] };
+    await refreshWork(model, workSource([priorWork, unaffected], cut.to), firstWorkCut);
+    const pending = { ...priorWork, work: [], certified: false, revision: "11" };
+    const reset = workSource([{ ...pending, resetAt: cut.to + H }, unaffected], nextWorkCut.to);
+    await refreshWork(model, reset, nextWorkCut);
+    const checking = workSource([pending, unaffected], nextWorkCut.to);
+    await refreshWork(model, checking, { ...nextWorkCut, observedAt: nextWorkCut.observedAt + H });
+    const scoped = await readWorkTimeline(model, checking, "project=DEMO", W + 30 * M, W + 3 * H);
+    expect(scoped.totals.timeByState?.model).toBe(2 * H + 30 * M);
+    expect(scoped.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "work being measured again",
+        detail:
+          "1 session is being measured again. The total includes 2.5 hours from its earlier measurement. Those hours can still change.",
+      })
+    );
+    const session = await readWorkSession(model, checking, W + 30 * M, W + 3 * H);
+    expect(session).toMatchObject({ sessionId: "kept", workBeingMeasuredAgain: true });
+    const other = await readWorkTimeline(model, checking, "project=OTHER", W, cut.to);
+    expect(other.receipt.coverage.map(({ source }) => source)).not.toContain(
+      "work being measured again"
+    );
+
+    const certified = workSource(
+      [{ ...pending, certified: true, work: [[W + H, W + 2 * H, "tool_work"]] }, unaffected],
+      nextWorkCut.to
+    );
+    certified.changedSessions = async function* () {};
+    await refreshWork(model, certified, {
+      ...nextWorkCut,
+      observedAt: nextWorkCut.observedAt + 2 * H,
+    });
+    const updated = await readWorkTimeline(model, certified, "project=DEMO", W, cut.to);
+    const certifiedSession = await readWorkSession(model, certified, W, cut.to);
+    expect(certifiedSession).not.toHaveProperty("workBeingMeasuredAgain");
+    expect(updated.totals.timeByState?.tool_work).toBe(H);
+    expect(updated.totals.timeByState?.model).toBeUndefined();
+    expect(updated.receipt.coverage.map(({ source }) => source)).not.toContain(
+      "work being measured again"
+    );
+  } finally {
+    model.close();
+  }
+});
+
+test("T15 never-certified control stays uncounted after a load and reset", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const pending = {
+      ...priorWork,
+      certified: false,
+      span: [W + H, W + 2 * H] as [number, number],
+    };
+    const other = { ...pending, id: "outside-project", links: ["OTHER-1"] };
+    const sibling = { ...pending, id: "waiting-too", host: "second-host" };
+    const measured = { ...priorWork, id: "measured-then-pending" };
+    await refreshWork(model, workSource([pending, other, sibling, measured], cut.to), firstWorkCut);
+    const next = workSource(
+      [
+        { ...pending, revision: "11", resetAt: cut.to + H },
+        other,
+        sibling,
+        { ...measured, certified: false, revision: "11", work: [] },
+      ],
+      nextWorkCut.to
+    );
+    await refreshWork(model, next, nextWorkCut);
+    const response = await readWorkTimeline(model, next, "project=DEMO", W, cut.to);
+    expect(response.totals.sessions).toBe(3);
+    expect(response.totals.partialWorkSessions).toBe(2);
+    expect(response.totals.timeByState?.model).toBe(5 * H + 45 * M);
+    expect(response.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "intervals",
+        detail: expect.stringContaining("1 session waiting for the classifier."),
+      })
+    );
+    expect(response.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "work not measured yet",
+        detail: "2 sessions are not measured yet and not counted.",
+      })
+    );
+    const outside = await readWorkTimeline(model, next, "project=OTHER", W, cut.to);
+    expect(outside.totals.timeByState).toBeNull();
+    expect(outside.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "work not measured yet",
+        detail: "1 session is not measured yet and not counted.",
+      })
+    );
+    expect(response.receipt.coverage.map(({ source }) => source)).not.toContain(
+      "work being measured again"
+    );
+  } finally {
+    model.close();
+  }
+});
+
+test.each([
+  "fall",
+  "day lost",
+  "at threshold",
+  "above threshold",
+  "below threshold",
+  "no fall",
+  "removed session",
+  "moved project",
+  "day outside overlap",
+  "stale previous spans",
+] as const)("T15 closed UTC day comparison publishes with %s", async (scenario) => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const shared: WorkSession = {
+      id: "shared",
+      links: ["DEMO-1", "DEMO-2"],
+      work: [
+        [W, W + 12 * H, "model"],
+        [W + 12 * H, W + 24 * H, "tool_work"],
+      ],
+      claims: [W + 30 * M, W + 23 * H + 30 * M],
+      certified: true,
+      revision: "21",
+    };
+    const peer: WorkSession = {
+      ...shared,
+      host: "other-host",
+      work: [[W + 30 * M, W + H, "tool_work"]],
+      claims: undefined,
+    };
+    const initial = workSource([shared, peer], cut.to);
+    const before = await refreshWork(model, initial, firstWorkCut);
+    const initialView = await readWorkTimeline(model, initial, "project=DEMO", W, cut.to);
+    expect(initialView.receipt.coverage.map(({ source }) => source)).not.toContain(
+      "work comparison"
+    );
+    if (scenario === "stale previous spans")
+      model.db.run("UPDATE generation SET session_spans_generation_id = 'older'");
+    const changed: WorkSession = {
+      ...shared,
+      work: [[W + 30 * M, W + H, "tool_work"]],
+      revision: "22",
+    };
+    if (scenario === "day lost") {
+      changed.claims = undefined;
+      changed.work = [[cut.to, nextWorkCut.to, "tool_work"]];
+    }
+    if (scenario === "moved project") changed.links = ["OTHER-1"];
+    if (
+      scenario === "at threshold" ||
+      scenario === "above threshold" ||
+      scenario === "below threshold"
+    ) {
+      const loss =
+        scenario === "above threshold" ? 84_601 : scenario === "below threshold" ? 84_599 : 84_600;
+      changed.work = [
+        [W, W + 12 * H, "model"],
+        [W + 12 * H, W + 23 * H + 30 * M - loss, "tool_work"],
+      ];
+    }
+    const following = workSource(
+      scenario === "removed session" ? [peer] : [scenario === "no fall" ? shared : changed, peer],
+      nextWorkCut.to
+    );
+    const followingCut =
+      scenario === "day outside overlap" ? { ...nextWorkCut, from: W + M } : nextWorkCut;
+    const after = await refreshWork(model, following, followingCut);
+    const response = await readWorkTimeline(
+      model,
+      following,
+      "project=DEMO",
+      followingCut.from,
+      cut.to
+    );
+    expect(after.id).not.toBe(before.id);
+    expect(response.receipt.generation).toBe(after.id);
+    const warning = response.receipt.coverage.find(({ source }) => source === "work comparison");
+    if (scenario === "fall") {
+      expect(response.totals.timeByState?.tool_work).toBe(H);
+      expect(warning?.detail).toContain(
+        "Working hours in DEMO for 21 December (UTC) fell by 22.5 hours since the last update."
+      );
+      expect(
+        model.db
+          .query("SELECT host, session_id, previous_ms, current_ms FROM project_work_day_losses")
+          .all()
+      ).toEqual([{ host, session_id: "shared", previous_ms: 23 * H, current_ms: 30 * M }]);
+      const otherDay = await readWorkTimeline(
+        model,
+        following,
+        "project=DEMO",
+        cut.to,
+        nextWorkCut.to
+      );
+      expect(otherDay.receipt.coverage.map(({ source }) => source)).not.toContain(
+        "work comparison"
+      );
+    } else if (scenario === "day lost") {
+      expect(response.totals.timeByState?.tool_work).toBe(30 * M);
+      expect(warning?.detail ?? "").toMatch(/23 hours/);
+      expect(
+        model.db
+          .query("SELECT host, session_id, previous_ms, current_ms FROM project_work_day_losses")
+          .all()
+      ).toEqual([{ host, session_id: "shared", previous_ms: 23 * H, current_ms: null }]);
+    } else if (scenario === "above threshold") {
+      expect(warning?.detail ?? "").toContain("fell by");
+    } else {
+      expect(warning).toBeUndefined();
+    }
+  } finally {
+    model.close();
+  }
+});
+
+test.each([false, true])(
+  "T15 reports a complete day loss below the threshold (offset: %s)",
+  async (offset) => {
+    const model = openModel(":memory:", migrations);
+    try {
+      const steady: WorkSession = {
+        ...priorWork,
+        id: "steady",
+        work: [[W, W + 23 * H, "model"]],
+      };
+      const missing: WorkSession = {
+        ...priorWork,
+        id: "missing",
+        links: ["DEMO-1", "DEMO-2"],
+        work: [[W + M, W + 2 * M, "tool_work"]],
+      };
+      const before = await refreshWork(model, workSource([steady, missing], cut.to), firstWorkCut);
+      const next = workSource(
+        [
+          { ...steady, work: [[W, W + 23 * H + (offset ? M : 0), "model"]], revision: "11" },
+          { ...missing, work: [[cut.to, cut.to + H, "tool_work"]], revision: "11" },
+        ],
+        nextWorkCut.to
+      );
+      const published = await refreshWork(model, next, nextWorkCut);
+      const result = await readWorkTimeline(model, next, "project=DEMO", W, cut.to);
+      expect(published.id).not.toBe(before.id);
+      expect(result.receipt.generation).toBe(published.id);
+      expect(result.totals.timeByPart?.work).toBe(23 * H + (offset ? M : 0));
+      const warning = result.receipt.coverage.find(({ source }) => source === "work comparison");
+      expect(warning?.detail).toContain("0.02 hours");
+      expect(warning?.detail).toContain("1 session");
+      if (offset) {
+        expect(warning?.detail).toContain("missing");
+        expect(warning?.detail).not.toContain("fell");
+      } else {
+        expect(warning?.detail).toContain("fell");
+        expect(warning?.detail).toContain("lost all recorded hours");
+      }
+      expect(
+        model.db
+          .query("SELECT host, session_id, previous_ms, current_ms FROM project_work_day_losses")
+          .all()
+      ).toEqual([{ host, session_id: "missing", previous_ms: M, current_ms: null }]);
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test.each([false, true])(
+  "T15 reports the earlier hours of waiting sessions separately from other losses (dropped saved work: %s)",
+  async (dropSavedWork) => {
+    const model = openModel(":memory:", migrations);
+    try {
+      const waiting: WorkSession = {
+        ...priorWork,
+        id: "waiting",
+        work: [[W, W + 2 * H, "model"]],
+      };
+      const corrected: WorkSession = {
+        ...priorWork,
+        id: "corrected",
+        work: [[W, W + 3 * H, "model"]],
+      };
+      const increased: WorkSession = {
+        ...priorWork,
+        id: "increased",
+        work: [[W, W + 4 * H, "model"]],
+      };
+      const initial = workSource([waiting, corrected, increased], cut.to);
+      await refreshWork(model, initial, firstWorkCut);
+      const before = await readWorkTimeline(model, initial, "project=DEMO", W, cut.to);
+      expect(before.totals.timeByPart?.work).toBe(9 * H);
+
+      if (dropSavedWork)
+        model.db.run(`
+          CREATE TEMP TRIGGER drop_waiting_work BEFORE INSERT ON stage_session_work_history
+          WHEN NEW.session_id = 'waiting' BEGIN SELECT RAISE(IGNORE); END
+        `);
+      const next = workSource(
+        [
+          { ...waiting, certified: false, work: [], revision: "11" },
+          { ...corrected, work: [[cut.to, cut.to + H, "model"]], revision: "11" },
+          { ...increased, work: [[W, W + 10 * H, "model"]], revision: "11" },
+        ],
+        nextWorkCut.to
+      );
+      const published = await refreshWork(model, next, nextWorkCut);
+      const result = await readWorkTimeline(model, next, "project=DEMO", W, cut.to);
+      expect(result.receipt.generation).toBe(published.id);
+      expect(result.totals.timeByPart?.work).toBe((dropSavedWork ? 10 : 12) * H);
+      const warning =
+        result.receipt.coverage.find(({ source }) => source === "work comparison")?.detail ?? "";
+      expect(warning).not.toContain("fell");
+      if (dropSavedWork) {
+        expect(warning).toMatch(/missing 5 hours from 2 sessions/);
+        expect(warning).toMatch(/waiting for a new measurement.*previous update included 2 hours/i);
+      } else {
+        expect(warning).toMatch(/missing 3 hours from 1 session/);
+        expect(warning).not.toContain("waiting for a new measurement");
+      }
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test.each(["failed", "empty", "retry"] as const)(
+  "T15 exact recovery publishes saved hours after a %s read",
+  async (outcome) => {
+    const model = openModel(":memory:", migrations);
+    let historicalReads = 0;
+    using store = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        if (sql === queries.intervalSizes)
+          return Response.json({ host, sessionId: "kept", intervals: "0" });
+        expect(sql).toBe(queries.previousIntervals);
+        historicalReads++;
+        if (outcome === "empty") return new Response("");
+        if (historicalReads === 1)
+          return new Response(null, {
+            status: 500,
+            headers: { "X-ClickHouse-Exception-Code": "241" },
+          });
+        return Response.json({
+          host,
+          sessionId: "kept",
+          from: W + 15 * M,
+          to: W + 6 * H,
+          state: "model",
+          classifier: workTimeClassification.classifierVersion,
+          revision: "10",
+          classifiedFrom: W + 15 * M,
+          classifiedTo: W + 6 * H,
+        });
+      },
+    });
+    try {
+      const before = await refreshWork(model, workSource([priorWork], cut.to), firstWorkCut);
+      const pending = workSource(
+        [{ ...priorWork, certified: false, revision: "11", work: [] }],
+        cut.to
+      );
+      pending.previousIntervals = createSources({
+        ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
+      }).previousIntervals;
+      const wider = { ...nextWorkCut, from: W - H, to: cut.to };
+      const published = await refreshWork(model, pending, wider);
+      expect(published.id).not.toBe(before.id);
+      expect(historicalReads).toBe(1);
+      const held = await readWorkTimeline(model, pending, "project=DEMO", W, cut.to);
+      const receipt = held.receipt.coverage.find(({ source }) => source === "intervals");
+      expect(held.totals.timeByPart?.work).toBe(5 * H + 45 * M);
+      expect(held.totals.partialWorkSessions).toBe(outcome === "empty" ? 0 : 1);
+      expect(receipt?.detail?.includes("failed work recovery read") ?? false).toBe(
+        outcome !== "empty"
+      );
+      expect(held.receipt.coverage.map(({ source }) => source)).not.toContain(
+        "work not measured yet"
+      );
+      expect(held.receipt.coverage.map(({ source }) => source)).not.toContain(
+        "work being measured again"
+      );
+
+      if (outcome === "retry") {
+        await refreshWork(model, pending, { ...wider, observedAt: wider.observedAt + M });
+        const retried = await readWorkTimeline(model, pending, "project=DEMO", W, cut.to);
+        expect(historicalReads).toBe(2);
+        expect(retried.totals.timeByPart?.work).toBe(5 * H + 45 * M);
+        expect(retried.totals.partialWorkSessions).toBe(0);
+      }
+
+      const fresh = workSource(
+        [
+          {
+            ...priorWork,
+            revision: "11",
+            work: [[W + H, W + 2 * H, "tool_work"]],
+          },
+        ],
+        cut.to
+      );
+      await refreshWork(model, fresh, { ...wider, observedAt: wider.observedAt + H });
+      const result = await readWorkTimeline(model, fresh, "project=DEMO", W, cut.to);
+      expect(result.totals.timeByPart?.work).toBe(H);
+      expect(result.totals.partialWorkSessions).toBe(0);
+      expect(model.db.query("SELECT cause FROM uncounted_work").all()).toEqual([]);
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test.each(["visible", "retained raw", "wrong revision"] as const)(
+  "T15 expanding the window reads certified history only when its prior revision matches (%s)",
+  async (scenario) => {
+    const model = openModel(":memory:", migrations);
+    try {
+      const original: WorkSession = {
+        ...priorWork,
+        span: [W - 3 * H, W + 3 * H],
+        work: [
+          [W - 2 * H, W + H, "model"],
+          [W + 2 * H, W + 3 * H, "model"],
+        ],
+      };
+      const frontier = W + 2 * H + 30 * M;
+      await refreshWork(model, workSource([original], frontier), firstWorkCut);
+      const pending = { ...original, revision: "11", certified: false };
+      const oldWindow = workSource([pending], nextWorkCut.to);
+      await refreshWork(model, oldWindow, nextWorkCut);
+      const widerCut = { ...nextWorkCut, from: W - 3 * H, observedAt: nextWorkCut.observedAt + H };
+      const current = workSource(
+        [
+          {
+            ...pending,
+            intervalRevision: scenario === "visible" ? original.revision : pending.revision,
+          },
+        ],
+        widerCut.to
+      );
+      if (scenario !== "visible") {
+        const older = workSource(
+          [{ ...original, revision: scenario === "retained raw" ? original.revision : "12" }],
+          widerCut.to
+        );
+        current.previousIntervals = (cut, revisions, signal) => {
+          expect(revisions).toEqual([{ host, sessionId: "kept", revision: "10" }]);
+          return older.intervals({ ...cut, sessions: revisions }, signal);
+        };
+      }
+      await refreshWork(model, current, widerCut);
+      const result = await readWorkTimeline(model, current, "project=DEMO", widerCut.from, cut.to);
+      expect(result.totals.timeByState).toEqual({
+        model: scenario === "wrong revision" ? H + 30 * M : 3 * H + 30 * M,
+        residual_gap: H,
+        ...(scenario === "wrong revision" ? {} : { outside_classifier: H }),
+      });
+      expect(model.db.query("SELECT complete_through FROM session_work_coverage").all()).toEqual([
+        { complete_through: frontier },
+      ]);
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("T15 restores the classifier gap across the previous end of a rolling window", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const original: WorkSession = {
+      ...priorWork,
+      revision: "7",
+      span: [W + 60_000, W + 200_000],
+      work: [
+        [W + 60_000, W + 100_000, "model"],
+        [W + 180_000, W + 200_000, "model"],
+      ],
+    };
+    const frontier = W + 240_000;
+    const first = { from: W, to: W + 150_000, observedAt: W + 250_000 };
+    const certified = workSource([original], frontier);
+    await refreshWork(model, certified, first);
+    const prior = await readWorkTimeline(model, certified, "project=DEMO", W, first.to);
+    expect(prior.totals.timeByState).toEqual({ model: 40_000, residual_gap: 50_000 });
+
+    const wider = { from: W, to: W + 300_000, observedAt: W + 300_000 };
+    const pending = workSource(
+      [{ ...original, revision: "8", certified: false, work: [] }],
+      wider.to
+    );
+    pending.previousIntervals = (cut, revisions, signal) =>
+      certified.intervals({ ...cut, sessions: revisions }, signal);
+    await refreshWork(model, pending, wider);
+    const expanded = await readWorkTimeline(model, pending, "project=DEMO", W, frontier);
+    expect(expanded.totals.timeByState).toEqual({ model: 60_000, residual_gap: 80_000 });
+    expect(expanded.totals.partialWorkSessions).toBe(0);
+  } finally {
+    model.close();
+  }
+});
+
+test("T15 project warning sums its fallen days without adding another project's shared work", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const before = [
+      { ...priorWork, links: ["DEMO-1", "OTHER-1"], work: [[W, W + 5 * H, "model"]] },
+      { ...priorWork, id: "another", work: [[t0, t0 + 5 * H, "model"]] },
+    ] satisfies [WorkSession, WorkSession];
+    await refreshWork(model, workSource(before, cut.to), cut);
+    const after = workSource(
+      [
+        { ...before[0], work: [[W, W + H, "model"]], revision: "11" },
+        { ...before[1], work: [[t0, t0 + H, "model"]], revision: "11" },
+      ],
+      nextWorkCut.to
+    );
+    await refreshWork(model, after, { ...nextWorkCut, from: t0 });
+    for (const scope of ["project=DEMO", "scope=all"]) {
+      const response = await readWorkTimeline(model, after, scope, t0, cut.to);
+      const warnings = response.receipt.coverage.filter(
+        ({ source }) => source === "work comparison"
+      );
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.detail).toContain(
+        "Working hours in DEMO fell by 8 hours across 2 closed UTC days since the last update."
+      );
+    }
+  } finally {
+    model.close();
+  }
+});
+
+test("T15 migration keeps a saved proof and a rollback stamp hides an earlier reset notice", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const prior = workSource([priorWork], cut.to);
+    const saved = await refreshWork(model, prior, firstWorkCut);
+    model.db.exec(`DROP TABLE project_work_day_losses; DROP TABLE project_work_day_falls;
+      DROP TABLE session_work_history; DELETE FROM schema_migrations WHERE id = 'core.019'`);
+    migrate(model.db, migrations);
+    const older = await readWorkTimeline(model, prior, "project=DEMO", W, cut.to);
+    expect(older.receipt.generation).toBe(saved.id);
+    expect(older.totals.timeByState?.model).toBe(5 * H + 45 * M);
+
+    const next = workSource(
+      [{ ...priorWork, revision: "11", certified: false, resetAt: cut.to + H }],
+      nextWorkCut.to
+    );
+    await refreshWork(model, next, nextWorkCut);
+    const reset = await readWorkTimeline(model, next, "project=DEMO", W, cut.to);
+    expect(reset.receipt.coverage.map(({ source }) => source)).toContain(
+      "work being measured again"
+    );
+    model.db.run(`UPDATE generation SET id = 'rollback',
+      work_sums_generation_id = 'rollback', session_spans_generation_id = 'rollback',
+      membership_claims_generation_id = 'rollback'`);
+    const rollback = await readWorkTimeline(model, next, "project=DEMO", W, cut.to);
+    expect(rollback.receipt.generation).toBe("rollback");
+    expect(rollback.receipt.coverage.map(({ source }) => source)).not.toContain(
+      "work being measured again"
+    );
+  } finally {
+    model.close();
+  }
+});
+
+test("T15 recovery anchors the effective revision through missing raw work and remeasurement", async () => {
+  const model = openModel(":memory:", migrations);
+  const frontier = W + 5 * H + 30 * M;
+  const saved = { ...priorWork, revision: "7" };
+  const pending: WorkSession = {
+    ...priorWork,
+    revision: "9",
+    certified: false,
+    work: [],
+    span: [W + 15 * M, W + 8 * H],
+  };
+  const sources = workSource([pending], nextWorkCut.to);
+  const recovered = workSource([saved], frontier);
+  const exact: string[] = [];
+  const scans: number[] = [];
+  let payloads = 0;
+  let available = true;
+  sources.changedSessions = async function* () {};
+  sources.recoverableWorkProofs = async function* () {
+    if (available) yield { host, sessionId: pending.id, revision: "7", completeThrough: frontier };
+  };
+  sources.recoverableWork = async function* (request, signal) {
+    payloads++;
+    expect(request.sessions.map(({ revision }) => revision)).toEqual(["7"]);
+    for await (const group of recovered.intervals(request, signal))
+      yield { ...group, completeThrough: frontier };
+  };
+  sources.previousIntervals = async function* (_cut, revisions) {
+    exact.push(...revisions.map(({ revision }) => revision));
+  };
+  const readReplacements = sources.workReplacements;
+  sources.workReplacements = (request, candidates, signal) => {
+    scans.push(request.previous ?? 0);
+    return readReplacements?.(request, candidates, signal) ?? (async function* () {})();
+  };
+  const priorRevision = () =>
+    model.db
+      .query("SELECT revision FROM interval_revisions WHERE host = ? AND session_id = ?")
+      .get(host, pending.id);
+  const history = () =>
+    model.db
+      .query(
+        "SELECT revision, observed_revision, from_at, measuring_again FROM session_work_history WHERE host = ? AND session_id = ?"
+      )
+      .get(host, pending.id);
+  try {
+    await refreshWork(model, sources, firstWorkCut);
+    expect(priorRevision()).toEqual({ revision: "7" });
+    expect(history()).toEqual({
+      revision: "7",
+      observed_revision: "9",
+      from_at: W,
+      measuring_again: 0,
+    });
+    expect(scans).toEqual([frontier + 1]);
+
+    await refreshWork(model, sources, nextWorkCut);
+    expect(payloads).toBe(1);
+    expect(exact).toEqual([]);
+    expect(history()).toEqual({
+      revision: "7",
+      observed_revision: "9",
+      from_at: W,
+      measuring_again: 0,
+    });
+
+    available = false;
+    pending.revision = "10";
+    pending.resetAt = nextWorkCut.observedAt + M;
+    const expanded = { ...nextWorkCut, from: W - H, observedAt: nextWorkCut.observedAt + H };
+    await refreshWork(model, sources, expanded);
+    const held = await readWorkTimeline(model, sources, "project=DEMO", expanded.from, expanded.to);
+    expect(exact).toEqual(["7"]);
+    expect(payloads).toBe(1);
+    expect(priorRevision()).toEqual({ revision: "7" });
+    expect(history()).toEqual({
+      revision: "7",
+      observed_revision: "10",
+      from_at: W,
+      measuring_again: 1,
+    });
+    expect(model.db.query("SELECT complete_through FROM session_work_coverage").all()).toEqual([
+      { complete_through: frontier },
+    ]);
+    expect(held.totals.timeByState?.model).toBe(5 * H + 15 * M);
+    expect(held.totals.partialWorkSessions).toBe(1);
+    expect(held.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "work being measured again",
+        detail: expect.stringMatching(/1 session.*5\.25 hours/),
+      })
+    );
+    await refreshWork(model, sources, { ...expanded, observedAt: expanded.observedAt + M });
+    expect(exact).toEqual(["7"]);
+    expect(history()).toEqual({
+      revision: "7",
+      observed_revision: "10",
+      from_at: W,
+      measuring_again: 1,
+    });
+
+    pending.certified = true;
+    pending.work = [[W + H, W + 4 * H, "tool_work"]];
+    await refreshWork(model, sources, { ...expanded, observedAt: expanded.observedAt + H });
+    const fresh = await readWorkTimeline(
+      model,
+      sources,
+      "project=DEMO",
+      expanded.from,
+      expanded.to
+    );
+    expect(priorRevision()).toEqual({ revision: "10" });
+    expect(history()).toBeNull();
+    expect(fresh.totals.timeByState?.model).toBeUndefined();
+    expect(fresh.totals.timeByState?.tool_work).toBe(3 * H);
+    expect(fresh.totals.partialWorkSessions).toBe(0);
+    expect(fresh.receipt.coverage.map(({ source }) => source)).not.toContain(
+      "work being measured again"
+    );
+  } finally {
+    model.close();
+  }
+});
+
+test.each(["revision", "frontier"] as const)(
+  "T15 keeps the saved frontier when the latest certified %s retreats",
+  async (retreat) => {
+    const model = openModel(":memory:", migrations);
+    try {
+      const earlier = { ...priorWork, revision: "7" };
+      await refreshWork(model, workSource([earlier], cut.to), firstWorkCut);
+      const older = workSource(
+        [
+          retreat === "revision"
+            ? { ...earlier, revision: "6", work: [[W + H, W + 2 * H, "tool_work"]] }
+            : earlier,
+        ],
+        retreat === "revision" ? nextWorkCut.to : cut.to - H
+      );
+      if (retreat === "revision") {
+        older.recoverableWorkProofs = async function* () {};
+        older.recoverableWork = async function* () {};
+      }
+      await refreshWork(model, older, nextWorkCut);
+      const result = await readWorkTimeline(model, older, "project=DEMO", W, cut.to);
+      expect(result.totals.timeByState?.model).toBe(5 * H + 45 * M);
+      expect(result.totals.timeByState?.tool_work).toBeUndefined();
+      expect(
+        model.db
+          .query(`SELECT r.revision, w.complete_through
+      FROM interval_revisions r JOIN session_work_coverage w USING (host, session_id)`)
+          .get()
+      ).toEqual({ revision: "7", complete_through: cut.to });
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("T15 does not substitute a 180-second proof for the saved 240-second frontier of a 150-second window", async () => {
+  const model = openModel(":memory:", migrations);
+  const previousCut = { from: W, to: W + 150_000, observedAt: W + 250_000 };
+  const first = {
+    ...priorWork,
+    revision: "7",
+    work: [[W + 60_000, W + 200_000, "model"]],
+  } satisfies WorkSession;
+  let payloads = 0;
+  const pending = { ...first, revision: "8", certified: false, work: [] };
+  const next = workSource([pending], W + 240_000);
+  next.recoverableWorkProofs = async function* () {
+    yield { host, sessionId: pending.id, revision: "8", completeThrough: W + 180_000 };
+  };
+  next.recoverableWork = async function* (request, signal) {
+    payloads++;
+    const source = workSource([{ ...first, revision: "8" }], W + 180_000);
+    for await (const group of source.intervals(request, signal))
+      yield { ...group, completeThrough: W + 180_000 };
+  };
+  try {
+    await refreshWork(model, workSource([first], W + 240_000), previousCut);
+    await refreshWork(model, next, { ...previousCut, observedAt: previousCut.observedAt + 1 });
+    expect(payloads).toBe(0);
+    expect(model.db.query("SELECT complete_through FROM session_work_coverage").get()).toEqual({
+      complete_through: W + 240_000,
+    });
+    expect(
+      model.db.query("SELECT revision, observed_revision, to_at FROM session_work_history").get()
+    ).toEqual({ revision: "7", observed_revision: "8", to_at: W + 150_000 });
+    const result = await readWorkTimeline(model, next, "project=DEMO", W, previousCut.to);
+    expect(result.totals.timeByPart?.work).toBe(90_000);
   } finally {
     model.close();
   }

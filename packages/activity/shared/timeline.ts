@@ -157,6 +157,7 @@ export const sessionRowSchema = z.strictObject({
   buckets,
   ...measures,
   partialWorkSessions: count.max(1),
+  workBeingMeasuredAgain: z.literal(true).optional(),
 });
 /** A marker label holds at most this many characters (Unicode code points). */
 export const markerLabelCharacters = 600;

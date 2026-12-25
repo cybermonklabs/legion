@@ -38,12 +38,11 @@ import {
 } from "./inspector";
 import { Lane, Ruler } from "./plot";
 import {
-  activeEffortLabel,
+  ActiveEffort,
   cellCount,
   cellHours,
   classifiedWaitingLabel,
   countLabel,
-  measuredThroughLabel,
   roundedHoursTitle,
   rowEffortLabel,
   stamp,
@@ -672,13 +671,6 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     first !== undefined &&
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
-  const coverage =
-    first && workCoverageLabel(first.totals.partialWorkSessions, first.totals.sessions);
-  const unknown = first && unknownTimeLabel(first.totals.timeByPart);
-  // The import's lag is one fact for the page, not a mark on each row or session.
-  const through = first
-    ? measuredThroughLabel(first.totals.activityThrough, first.receipt.window.to)
-    : null;
   const legacyNotConfigured =
     experimentScope &&
     first?.receipt.coverage.some(
@@ -740,13 +732,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               )}
             </span>
             <span>{countLabel(first.totals.sessions, "linked session")}</span>
-            <span>
-              Active effort:{" "}
-              {activeEffortLabel(first.totals.timeByPart, first.totals.partialWorkSessions)}
-              {coverage && <small className="work-coverage-note"> ({coverage})</small>}
-              {through && <small className="work-coverage-note"> ({through})</small>}
-              {unknown && <small className="work-coverage-note"> ({unknown})</small>}
-            </span>
+            <ActiveEffort receipt={first.receipt} totals={first.totals} />
             <span>Classified waiting: {classifiedWaitingLabel(first.totals)}</span>
             <span className="window-caption">
               {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC

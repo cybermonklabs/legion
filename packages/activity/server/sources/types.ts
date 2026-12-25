@@ -25,6 +25,15 @@ export interface SessionKey {
   sessionId: string;
 }
 
+export interface WorkReplacementCandidate extends SessionKey {
+  completeThrough: number;
+  since?: number;
+}
+
+export interface PriorIntervalRevision extends SessionKey {
+  revision: string;
+}
+
 export interface IntervalRevision extends SessionKey {
   revision: string;
   certified?: boolean;
@@ -128,6 +137,16 @@ export interface TranscriptRecord extends TranscriptCursor {
 export interface Sources {
   changedSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
   intervalRevisions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<IntervalRevision>;
+  workReplacements?(
+    cut: ReadCut,
+    candidates: readonly WorkReplacementCandidate[],
+    signal: AbortSignal
+  ): AsyncIterable<SessionKey>;
+  previousIntervals?(
+    cut: Omit<RecoverableWorkCut, "sessions">,
+    revisions: readonly PriorIntervalRevision[],
+    signal: AbortSignal
+  ): AsyncIterable<SessionIntervals>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;
   memberships(cut: ReadCut, signal: AbortSignal): AsyncIterable<MembershipRecord>;
   experiments?(cut: ReadCut, signal: AbortSignal): AsyncIterable<ExperimentMembership>;

@@ -1,10 +1,20 @@
 import type { Database } from "bun:sqlite";
-import type { Receipt, Scope, Selection } from "../shared/contract";
+import {
+  type Receipt,
+  type Scope,
+  type Selection,
+  workComparisonSource,
+  workNotMeasuredSource,
+  workRemeasurementSource,
+} from "../shared/contract";
+import { workTimeParts } from "../shared/timeline";
 import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
 import { belongingPeriods } from "./model/session-spans";
+import { workDayMs } from "./model/work-comparison";
+import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
 
 export type Bindings = Record<string, number | string | null>;
 
@@ -85,10 +95,15 @@ export function idleHostDetail(newest: number) {
 export function readHostCoverage(
   db: Database,
   window: { from: number; to: number },
-  members: { sql: string; bindings: Bindings }
+  members: { sql: string; bindings: Bindings; periods?: string }
 ): Coverage[] {
-  return db
-    .query<CoverageRow & UncountedWork & { known: number; newest: number | null }, Bindings>(`
+  const bindings = { ...members.bindings, from: window.from, to: window.to };
+  let notMeasured = 0;
+  const coverage = db
+    .query<
+      CoverageRow & UncountedWork & { known: number; not_measured: number; newest: number | null },
+      Bindings
+    >(`
     WITH member_hosts AS MATERIALIZED (
       SELECT DISTINCT m.host, u.session_id FROM (${members.sql}) m
       LEFT JOIN uncounted_work u USING (host, session_id)
@@ -98,7 +113,10 @@ export function readHostCoverage(
         count(*) FILTER (WHERE u.cause = 'waiting') AS waiting,
         count(*) FILTER (WHERE u.cause = 'refused') AS refused,
         count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured,
-        count(*) FILTER (WHERE u.cause = 'recovery_unavailable') AS recovery_unavailable
+        count(*) FILTER (WHERE u.cause = 'recovery_unavailable') AS recovery_unavailable,
+        count(*) FILTER (WHERE (SELECT work_sums_generation_id IS id FROM generation) AND NOT EXISTS (
+          SELECT 1 FROM session_work_coverage w WHERE (w.host, w.session_id) = (m.host, m.session_id)
+        )) AS not_measured
       FROM member_hosts m JOIN uncounted_work u USING (host, session_id)
       GROUP BY m.host
     ),
@@ -108,6 +126,7 @@ export function readHostCoverage(
       coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
       coalesce(u.unmeasured, 0) AS unmeasured,
       coalesce(u.recovery_unavailable, 0) AS recovery_unavailable,
+      coalesce(u.not_measured, 0) AS not_measured,
       s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known,
       -- Only a host whose import is older than idleHostMs before the window's end can be idle,
       -- so only such a host's records are read for its newest one.
@@ -119,39 +138,202 @@ export function readHostCoverage(
     LEFT JOIN uncounted u ON s.source = 'intervals' AND u.host = h.host
     ORDER BY s.source, h.host
   `)
-    .all({ ...members.bindings, from: window.from, to: window.to })
-    .map(({ waiting, refused, unmeasured, recovery_unavailable, known, newest, ...row }) => {
-      const coverage = coverageAt(row, window.to);
-      if (
-        row.source === "transcripts" &&
-        newest !== null &&
-        row.complete_through !== null &&
-        newest < window.to - idleHostMs &&
-        row.complete_through < window.to - idleHostMs
-      )
+    .all(bindings)
+    .map<Coverage>(
+      ({
+        waiting,
+        refused,
+        unmeasured,
+        recovery_unavailable,
+        not_measured,
+        known,
+        newest,
+        ...row
+      }) => {
+        if (known === 1 && row.source === "intervals") notMeasured += not_measured;
+        const coverage = coverageAt(row, window.to);
+        if (
+          row.source === "transcripts" &&
+          newest !== null &&
+          row.complete_through !== null &&
+          newest < window.to - idleHostMs &&
+          row.complete_through < window.to - idleHostMs
+        )
+          return {
+            ...coverage,
+            detail: [
+              idleHostDetail(newest),
+              ...(coverage.detail === null ? [] : [coverage.detail]),
+            ].join(" "),
+          };
+        const counts: UncountedWork = { waiting, refused, unmeasured, recovery_unavailable };
+        const named =
+          known === 1
+            ? uncountedWork.flatMap(([cause, label]) =>
+                counts[cause] === 0
+                  ? []
+                  : [`${counts[cause]} session${counts[cause] === 1 ? "" : "s"} ${label}.`]
+              )
+            : ["Sessions without counted work are not known for this generation."];
+        if (named.length === 0) return coverage;
         return {
           ...coverage,
-          detail: [
-            idleHostDetail(newest),
-            ...(coverage.detail === null ? [] : [coverage.detail]),
-          ].join(" "),
+          state: coverage.state === "unknown" ? "unknown" : "partial",
+          detail: [...named, ...(coverage.detail === null ? [] : [coverage.detail])].join(" "),
         };
-      const counts: UncountedWork = { waiting, refused, unmeasured, recovery_unavailable };
-      const named =
-        known === 1
-          ? uncountedWork.flatMap(([cause, label]) =>
-              counts[cause] === 0
-                ? []
-                : [`${counts[cause]} session${counts[cause] === 1 ? "" : "s"} ${label}.`]
-            )
-          : ["Sessions without counted work are not known for this generation."];
-      if (named.length === 0) return coverage;
-      return {
-        ...coverage,
-        state: coverage.state === "unknown" ? "unknown" : "partial",
-        detail: [...named, ...(coverage.detail === null ? [] : [coverage.detail])].join(" "),
-      };
+      }
+    );
+  if (members.periods && notMeasured > 0) {
+    coverage.push({
+      source: workNotMeasuredSource,
+      host: null,
+      through: null,
+      state: "partial",
+      detail: `${notMeasured} session${notMeasured === 1 ? " is" : "s are"} not measured yet and not counted.`,
     });
+  }
+  if (
+    !members.periods ||
+    !db
+      .query(`WITH ${currentWorkHistory}
+    SELECT 1 FROM current_work_history WHERE measuring_again = 1 LIMIT 1`)
+      .get()
+  )
+    return coverage;
+
+  const affected = `WITH ${currentWorkHistory}, population AS (
+    SELECT '' AS rowKey, p.host, p.session_id, p.from_at, p.to_at
+    FROM (${members.periods}) p JOIN current_work_history h USING (host, session_id)
+    JOIN session_work_coverage w USING (host, session_id)
+    WHERE ${remeasurementOverlaps}
+  )`;
+  const count =
+    db
+      .query<{ sessions: number }, Bindings>(`${affected}
+    SELECT count(*) AS sessions FROM (SELECT DISTINCT host, session_id FROM population)`)
+      .get(bindings)?.sessions ?? 0;
+  if (count !== 0) {
+    const ms = workTimeParts(readWork(db, affected, bindings))?.work;
+    const older =
+      ms === undefined
+        ? ""
+        : ` The total includes ${workHoursLabel(ms)} from ${count === 1 ? "its" : "their"} earlier measurement.`;
+    coverage.push({
+      source: workRemeasurementSource,
+      host: null,
+      through: null,
+      state: "partial",
+      detail:
+        `${count} session${count === 1 ? " is" : "s are"} being measured again.` +
+        older +
+        " Those hours can still change.",
+    });
+  }
+  return coverage;
+}
+
+const decimalHours = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const utcDay = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+
+function workHoursLabel(ms: number) {
+  if (ms > 0 && ms < workHourMs / 200) return "less than 0.01 hours";
+  const hours = Number((ms / workHourMs).toFixed(2));
+  return `${decimalHours.format(hours)} hour${hours === 1 ? "" : "s"}`;
+}
+
+/** Reports recorded work losses on closed UTC days. */
+export function readProjectWorkFall(
+  db: Database,
+  { from, to, receipt }: SelectionRead
+): Coverage[] {
+  const { scope } = receipt;
+  if (scope.kind !== "project" && scope.kind !== "all") return [];
+  const row = db
+    .query<{ project: string; day: number | null; days: number; fall: number }, Bindings>(`
+    SELECT project, min(day) FILTER (WHERE previous_ms > current_ms) AS day,
+      count(*) FILTER (WHERE previous_ms > current_ms) AS days,
+      sum(max(previous_ms - current_ms, 0)) AS fall
+    FROM project_work_day_falls
+    WHERE generation_id = $generation AND day < $to AND day + ${workDayMs} > $from
+      ${scope.kind === "project" ? "AND project = $project" : ""}
+    GROUP BY project ORDER BY fall DESC, project LIMIT 1`)
+    .get({
+      from,
+      to,
+      generation: receipt.generation,
+      ...(scope.kind === "project" && { project: scope.project }),
+    });
+  if (row === null) return [];
+  const missing = db
+    .query<
+      {
+        sessions: number;
+        ms: number | null;
+        day: number | null;
+        days: number;
+        waiting: number;
+        waiting_ms: number | null;
+      },
+      Bindings
+    >(`
+    SELECT count(DISTINCT json_array(l.host, l.session_id)) AS sessions, sum(l.previous_ms) AS ms,
+      min(l.day) AS day, count(DISTINCT l.day) AS days,
+      count(DISTINCT json_array(l.host, l.session_id)) FILTER (WHERE u.cause = 'waiting') AS waiting,
+      sum(l.previous_ms) FILTER (WHERE u.cause = 'waiting') AS waiting_ms
+    FROM project_work_day_losses l
+    LEFT JOIN uncounted_work u ON (u.host, u.session_id) = (l.host, l.session_id)
+      AND (SELECT uncounted_work_generation_id IS id FROM generation)
+    WHERE l.project = $project AND l.day < $to AND l.day + ${workDayMs} > $from
+      AND coalesce(l.current_ms, 0) = 0
+  `)
+    .get({ project: row.project, from, to });
+  const notices: string[] = [];
+  if (row.fall > 0) {
+    const date = row.days === 1 && row.day !== null ? ` for ${utcDay.format(row.day)} (UTC)` : "";
+    const days = row.days === 1 ? "" : ` across ${row.days} closed UTC days`;
+    notices.push(
+      `Working hours in ${row.project}${date} fell by ${workHoursLabel(row.fall)}${days} since the last update.`
+    );
+    if (scope.kind === "all") notices.push("This was the largest project decrease.");
+  }
+  if (missing?.ms) {
+    const days =
+      missing.days === 1 && missing.day !== null
+        ? ` for ${utcDay.format(missing.day)} (UTC)`
+        : ` across ${missing.days} closed UTC days`;
+    const project = row.fall === 0 ? ` for ${row.project}` : "";
+    if (missing.ms === row.fall && missing.days === row.days)
+      notices.push(
+        `${missing.sessions} session${missing.sessions === 1 ? "" : "s"} lost all recorded hours on the affected ${missing.days === 1 ? "day" : "days"}.`
+      );
+    else
+      notices.push(
+        `The latest update${project} is missing ${workHoursLabel(missing.ms)} from ` +
+          `${missing.sessions} session${missing.sessions === 1 ? "" : "s"}${days}.`
+      );
+    if (missing.waiting === 1)
+      notices.push(
+        `${missing.sessions === 1 ? "That session" : "One of those sessions"} is still waiting for a new measurement.`
+      );
+    else if (missing.waiting > 1)
+      notices.push(`${missing.waiting} of those sessions are still waiting for a new measurement.`);
+    if (missing.waiting_ms !== null)
+      notices.push(
+        `The previous update included ${workHoursLabel(missing.waiting_ms)} from ${missing.waiting === 1 ? "that session" : "those sessions"}.`
+      );
+  } else if (row.fall > 0) {
+    notices.push("The comparison uses sessions in both updates.");
+  }
+  if (notices.length === 0) return [];
+  return [
+    {
+      source: workComparisonSource,
+      host: null,
+      through: null,
+      state: "partial",
+      detail: notices.join(" "),
+    },
+  ];
 }
 
 export function iso(ms: number): string {
