@@ -1,19 +1,54 @@
-Control mm-vmail-lapse-while-stopped of marks-v-mail (7): a core whose marks lapse while fan-out
-is stopped: the activation drops the marked view of each session whose last presence is older than
-the absence bound, so its contexts owe absence retirements as an unmarked session's do.
+Control mm-vmail-lapse-while-stopped of marks-v-mail (7): a core whose marks lapse while fan-out is
+stopped. MarksLoaded records the standing cohort whose last presence is older than the absence
+bound and drops its views, so its contexts owe absence retirements as an unmarked session's do.
+The Partition field holds that cohort. The SetMarked hunk ignores reinstallation of that same
+pre-activation standing record by binding generation, N and version, including the reconcile's
+write-back and gate-opening refill; a genuinely newer mark, an ended record and nil still apply.
 It must fail TestAMarkedSessionsContextsNeverRetireForAbsence, then TestMarksVMail7:
   go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAMarkedSessionsContextsNeverRetireForAbsence$' ./internal/fanout/protocol/
 
+--- a/packages/envoy/internal/fanout/protocol/protocol.go
++++ b/packages/envoy/internal/fanout/protocol/protocol.go
+@@ -469,6 +469,7 @@
+ 	// marked session's copy ages and last wake, and each presence key's last entry.
+ 	views       map[string]MarkView
+ 	marksLoaded bool
++	lapsed      map[string]Standing
+ 	released    map[ContextKey]time.Time
+ 	releaseRead map[ContextKey]time.Time
+ 	ages        map[string]*sessionAge
 --- a/packages/envoy/internal/fanout/protocol/marks.go
 +++ b/packages/envoy/internal/fanout/protocol/marks.go
-@@ -129,6 +129,11 @@
+@@ -96,6 +96,14 @@
+ 	if err := checkView(v); err != nil {
+ 		return err
+ 	}
++	if standing, ok := v.(Standing); ok {
++		if lapsed, found := p.lapsed[sid]; found &&
++			lapsed.Record.BindingGeneration == standing.Record.BindingGeneration &&
++			lapsed.Record.N == standing.Record.N && lapsed.Record.Version == standing.Record.Version {
++			return nil
++		}
++	}
++	delete(p.lapsed, sid)
+ 	p.setView(sid, v)
+ 	return nil
+ }
+@@ -129,6 +137,18 @@
  // waiting copy.
  func (p *Partition) MarksLoaded(activatedAt time.Time) {
  	p.marksLoaded = true
 +	for key := range p.state.Contexts {
-+		if activatedAt.Sub(p.state.Presence[key.Session]) >= p.absenceBound() {
-+			delete(p.views, key.Session)
++		sid := key.Session
++		standing, ok := p.views[sid].(Standing)
++		if !ok || activatedAt.Sub(p.state.Presence[sid]) < p.absenceBound() {
++			continue
 +		}
++		if p.lapsed == nil {
++			p.lapsed = map[string]Standing{}
++		}
++		p.lapsed[sid] = standing
++		delete(p.views, sid)
 +	}
  	for _, age := range p.ages {
  		age.pending, age.from = true, activatedAt

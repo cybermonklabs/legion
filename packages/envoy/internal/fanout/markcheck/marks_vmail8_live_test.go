@@ -82,6 +82,15 @@ func mail8NotDone(t *testing.T, what, sid string, done <-chan mail8Retire) {
 	}
 }
 
+func mail8NotDoneDuringQuiet(t *testing.T, what, sid string, done <-chan mail8Retire) {
+	t.Helper()
+	select {
+	case got := <-done:
+		t.Fatalf("%s: retire of %s answered %+v, %v; want it not done yet", what, sid, got.replies, got.err)
+	case <-time.After(vcopyQuiet):
+	}
+}
+
 // mail8Head is c's head key's newest value in envoy_context_records, read at its leader.
 func mail8Head(t *testing.T, r *Rig, c *fanouttest.HeadContext) listenerwire.CatchupContextHead {
 	t.Helper()
@@ -472,6 +481,7 @@ func TestMarksVMail8(t *testing.T) {
 				return got, slices.ContainsFunc(got, func(req listenerwire.CatchupOwnerRetirementRequest) bool { return req.ContextID == c.Ctx })
 			})
 		}
+		mail8NotDoneDuringQuiet(t, "while the third session's heads still read live", held, done)
 		put := hooks.HoldRecordWrite(held)
 		t.Cleanup(put.Release)
 		ownerMark(t, owner, nativeaccounts.RigOwner, held, 1, 1)
@@ -480,6 +490,7 @@ func TestMarksVMail8(t *testing.T) {
 			vcopyRetireAtRequest(t, r, c)
 		}
 		testwait.Receive(t, "retire to reach the hook while the third session's record write is held", hookCalled.seen)
+		mail8NotDoneDuringQuiet(t, "while the third session's record write is held", held, done)
 		mail8NotDone(t, "while the third session's record write is held", held, done)
 		put.Release()
 		got := mail8AwaitDone(t, "the mark held across retire's hook", held, done)

@@ -1,7 +1,7 @@
 Control mm-vcopy-cr07-kind-lost of copy-rules CR7 (Derived): the reconcile writes a restored ended
 copy forward standing, losing its end's case.
 It must fail TestARepairLosesNoAppliedMark:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestARepairLosesNoAppliedMark$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestARepairLosesNoAppliedMark' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

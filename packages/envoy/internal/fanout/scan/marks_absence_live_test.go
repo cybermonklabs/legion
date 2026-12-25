@@ -144,6 +144,8 @@ func startAbsenceWith(t *testing.T, prefix string, start time.Time, rec func(*ma
 		c := w.heads.ContextOf(a.sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, ctxN(1)), nativeaccounts.RigOwner, binding))
 		landed := c.Register()
 		testwait.Until(t, "the core's decision of context "+strconv.Itoa(i)+"'s head", func() (uint64, bool) {
+			// A held registration retries on the owner's clock.
+			a.fake.Advance(100 * time.Millisecond)
 			at := decided.Load()
 			return at, at >= landed
 		})

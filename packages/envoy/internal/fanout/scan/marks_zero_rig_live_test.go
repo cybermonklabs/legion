@@ -354,11 +354,16 @@ type keyWatch struct {
 func (w *marksWorld) watchKeys(t *testing.T, kw *keyWatch, bucket string, keys ...string) {
 	t.Helper()
 	stream := "KV_" + bucket
+	status, err := w.ops.Leader(stream).StreamStatus(testnats.Context(t), stream, "")
+	if err != nil {
+		t.Fatalf("read %s's tail before its watch: %v", stream, err)
+	}
 	var filters []string
 	for _, k := range keys {
 		filters = append(filters, "$KV."+bucket+"."+k)
 	}
-	c, err := w.ops.JetStream(stream).OrderedConsumer(testnats.Context(t), stream, jetstream.OrderedConsumerConfig{FilterSubjects: filters, DeliverPolicy: jetstream.DeliverNewPolicy})
+	// A reset before the first delivery must retain the same observation boundary.
+	c, err := w.ops.JetStream(stream).OrderedConsumer(testnats.Context(t), stream, jetstream.OrderedConsumerConfig{FilterSubjects: filters, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: status.LastSequence + 1})
 	if err != nil {
 		t.Fatalf("watch %v of %s: %v", keys, bucket, err)
 	}

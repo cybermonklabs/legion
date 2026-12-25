@@ -4,6 +4,7 @@ package markcheck
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +30,27 @@ const guardProbe = "$JS.API.STREAM.INFO.KV_" + native.MarksBucket
 // answerBound bounds the wait for a mark's answer that comes at once: refused: off is answered
 // ahead of every hold.
 const answerBound = time.Minute
+
+func requireNoOffGuardProbe(t *testing.T) {
+	t.Helper()
+	stacks := make([]byte, 1<<20)
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		n := runtime.Stack(stacks, true)
+		if n == len(stacks) {
+			t.Fatal("the off-phase guard observation filled its stack buffer; no complete observation")
+		}
+		for _, stack := range strings.Split(string(stacks[:n]), "\n\n") {
+			if strings.Contains(stack, "github.com/sjawhar/envoy/internal/fanout/store.(*StartGuard).Run(") &&
+				strings.Contains(stack, "github.com/sjawhar/envoy/internal/bus.(*Client).StreamStatus(") {
+				t.Errorf("with ENVOY_FANOUT_MARKS off the start guard sent its probe: its Run and StreamStatus share the blocked stack:\n%s", stack)
+				return
+			}
+		}
+		if time.Now().After(until) {
+			return
+		}
+	}
+}
 
 // guardScraper scrapes envoy_marks_start_guard_failing from the replica it watches once a second.
 type guardScraper struct {
@@ -185,8 +207,13 @@ func TestMarksVMail10(t *testing.T) {
 
 	offOpts := declared(r.FanoutOptions("fanout-off"))
 	offOpts.Settings.Marks = false
-	off := r.StartFanout(t, 0, offOpts, withhold)
+	var offProbe *testnats.Withheld
+	off := r.StartFanout(t, 0, offOpts, func(p *testnats.Proxy) { offProbe = p.Withhold(guardProbe, "") })
+	defer offProbe.Release()
 	awaitOwns(t, r, off)
+	requireNoOffGuardProbe(t)
+	withheld = off.Proxy.RefuseRequests(guardProbe, "")
+	offProbe.Release()
 	scraper := startGuardScraper(t, off)
 	c := r.Context(sid, 1, 1)
 	c.Register()
@@ -267,6 +294,10 @@ func TestMarksVMail10(t *testing.T) {
 		<-release
 	}}}))
 	gated := r.StartFanout(t, 0, held)
+	defer func() {
+		once.Do(func() { close(release) })
+		r.AwaitMarksOn(t, gated)
+	}()
 	testwait.Receive(t, "the reconcile after envoy_session_marks' new identity to hold its gate", reached)
 	awaitOwns(t, r, gated)
 	id = ownerMark(t, owner, undeclared, other, 1, 2)

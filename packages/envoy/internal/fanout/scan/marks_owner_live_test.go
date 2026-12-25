@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -260,7 +261,7 @@ func TestTheOwnerCheckReadsEachContextsAuthorityExceptAtTheOwnersEndA(t *testing
 		_, release := fanouttest.UndecodedAuthorityHead(t, w.ops, proxy, sid, fanouttest.Unanswered, ownerCheckAuthority(t, nativeaccounts.RigOwner, 1))
 		t.Cleanup(release)
 		w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
-		if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseA, 1) {
+		if answer := w.awaitEndAnswerWithin(t, sid, ownerEndKey(t, sid), 40*time.Second); !endedBy(answer, native.MarkEndCaseA, 1) {
 			t.Errorf("while the head stays undecoded the end (a) is answered %+v, want ended (a) at N 1", answer)
 		}
 		w.awaitEnded(t, sid, native.MarkEndCaseA, 1)
@@ -280,7 +281,7 @@ func TestTheOwnerCheckReadsEachContextsAuthorityExceptAtTheOwnersEndB(t *testing
 		lost, release := fanouttest.UndecodedAuthorityHead(t, w.ops, proxy, sid, fanouttest.Unanswered, ownerCheckAuthority(t, nativeaccounts.RigOwner, 1))
 		t.Cleanup(release)
 		w.putOwnerEnd(t, sid, native.MarkEndCaseB, 1, 1)
-		if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseB, 1) {
+		if answer := w.awaitEndAnswerWithin(t, sid, ownerEndKey(t, sid), 40*time.Second); !endedBy(answer, native.MarkEndCaseB, 1) {
 			t.Errorf("while the head stays undecoded the end (b) is answered %+v, want ended (b) at N 1", answer)
 		}
 		w.awaitEnded(t, sid, native.MarkEndCaseB, 1)
@@ -308,7 +309,10 @@ func TestTheOwnerCheckReadsEachContextsAuthorityAfterTheOwnersEndBOnceItsReadAns
 		registered[sid] = w.owned(t, sid, ctxN(2), 1)
 		w.plantStanding(t, sid, 1)
 	}
-	p, proxy := w.startVia(t, w.marksConfig("fanout-a", marksOn()), nil)
+	fake := runPaced(t)
+	cfg := w.marksConfig("fanout-a", marksOn())
+	cfg.Clock = fake
+	p, proxy := w.startVia(t, cfg, nil)
 	awaitGate(t, p)
 	type undecoded struct {
 		key     protocol.ContextKey
@@ -346,12 +350,14 @@ func TestTheOwnerCheckReadsEachContextsAuthorityAfterTheOwnersEndBOnceItsReadAns
 		before[sid] = len(h.reads.Answers())
 		h.release()
 	}
-	released := time.Now()
-	retiredWithinAMinuteOfARead(t, w, named, heads[named].key.Context, heads[named].reads, before[named], released)
+	released := fake.Now()
+	retiredWithinAMinuteOfARead(t, w, fake, named, heads[named].key.Context, heads[named].reads, before[named], released)
 	h := heads[other]
-	if !testwait.Holds(endRetryLast+10*time.Second, 100*time.Millisecond, func() bool { return len(h.reads.Answers()) == before[other] }) {
-		testwait.Pause(time.Second)
-	}
+	awaitWithin(t, 10*time.Second, fake, time.Second, "the end's read of the other binding to answer", func() (int, bool) {
+		n := len(h.reads.Answers())
+		return n, n > before[other]
+	})
+	testwait.Pause(time.Second)
 	if got := w.retirementsOf(t, other); len(got[h.key.Context]) > 0 {
 		t.Errorf("after a read that names another binding, the end (b) of %s requested the undecoded context's retirement %v, want it left as it was", other, got)
 	}
@@ -370,13 +376,14 @@ func partReads(t *testing.T, proxy *testnats.Proxy, sid string, auth native.Cont
 	return proxy.RecordAnswers("$JS.API.STREAM.MSG.GET."+store.ContextRecordsStream, `"last_by_subj":"$KV.`+native.ContextRecordsBucket+`.`+first+`"`)
 }
 
-func retiredWithinAMinuteOfARead(t *testing.T, w *marksWorld, sid, ctx string, reads *testnats.RecordedAnswers, n int, released time.Time) {
+func retiredWithinAMinuteOfARead(t *testing.T, w *marksWorld, fake *clocktest.Fake, sid, ctx string, reads *testnats.RecordedAnswers, n int, released time.Time) {
 	t.Helper()
 	var answeredAt []time.Time
 	until := released.Add(endRetryLast + 10*time.Second + time.Minute)
 	for ; ; time.Sleep(100 * time.Millisecond) {
+		fake.Advance(time.Second)
 		retired := len(w.retirementsOf(t, sid)[ctx]) > 0
-		now := time.Now()
+		now := fake.Now()
 		for got := len(reads.Answers()); n < got; n++ {
 			answeredAt = append(answeredAt, now)
 		}

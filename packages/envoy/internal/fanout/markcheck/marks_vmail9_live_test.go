@@ -5,6 +5,7 @@ package markcheck
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -305,6 +307,94 @@ func TestMarksVMail9(t *testing.T) {
 		rec, ok := r.Record(t, refused)
 		if !ok || rec.N != 1 || rec.PublicationID != retryID || rec.Source.Seq != retryP {
 			t.Errorf("once the owner retried N 1 under %s at %d, %s's record reads %+v (present %t); want the retry decided afresh, with no field of the refused mark %s", retryID, retryP, refused, rec, ok, refusedID)
+		}
+	})
+	t.Run("raise while the refusing end writer still runs", func(t *testing.T) {
+		r := StartRig(t, RigOptions{MarksMaxBytes: fullMarksLimit})
+		ctx := testnats.Context(t)
+		opts := r.FanoutOptions("fanout-a")
+		logs := &logtest.Recorder{}
+		opts.Logger = slog.New(slog.NewMultiHandler(logs, slog.Default().Handler()))
+		f := r.StartFanout(t, 0, opts)
+		r.AwaitMarksOn(t, f)
+		mail := &mailed{sid: "ses_full_end_mail", send: func(ctx context.Context, data []byte) (uint64, error) {
+			return r.Senders.Daemon(ctx, "ses_full_end_mail", data)
+		}}
+		mail.contexts = []*fanouttest.HeadContext{r.RegisteredContext(t, mail.sid, 1)}
+		var copies int
+		var marked []string
+		contexts := map[string]*fanouttest.HeadContext{}
+		var refused string
+		for i := range fullMarkSessions {
+			sid := fmt.Sprintf("ses_full_end_%02d", i)
+			contexts[sid] = r.RegisteredContext(t, sid, 1)
+			answer, _, _ := r.MarkAnswered(t, sid, 1, 1)
+			copying(t, r, mail, &copies)
+			if answer.Applied != nil {
+				marked = append(marked, sid)
+				continue
+			}
+			if answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalFull {
+				t.Fatalf("the mark of %s is answered %+v, want applied or refused: %s", sid, answer.MarkAnswer, native.MarkRefusalFull)
+			}
+			refused = sid
+			break
+		}
+		if refused == "" || len(marked) < 3 {
+			t.Fatalf("marking %d sessions applied %d of them and none was refused %s, want at least 3 applied and then one refused at %d bytes", fullMarkSessions, len(marked), native.MarkRefusalFull, fullMarksLimit)
+		}
+		resumed, operated, retired := marked[0], marked[1], marked[2]
+		term := f.Owner(0).Term()
+		if _, err := r.Owner.End(ctx, resumed, native.MarkEndCaseA, 1, 1); err != nil {
+			t.Fatalf("the owner's end (a) of %s without a restart: %v", resumed, err)
+		}
+		if _, err := fanouttest.NewOperator(t, r.Rig, 0, r.Ops).End(ctx, nativeaccounts.RigOwner, operated, 2, fanouttest.OwnerActor, 1); err != nil {
+			t.Fatalf("the operator's end (b) of %s without a restart: %v", operated, err)
+		}
+		contexts[retired].Retire()
+		var full []string
+		for until := time.Now().Add(absenceSlack); ; time.Sleep(50 * time.Millisecond) {
+			full = full[:0]
+			for _, record := range logs.Records() {
+				if record.Message != "an end's write was refused for room; its copy stays ended and the end waits in the retry list" {
+					continue
+				}
+				record.Attrs(func(attr slog.Attr) bool {
+					if attr.Key == "session" && !slices.Contains(full, attr.Value.String()) {
+						full = append(full, attr.Value.String())
+					}
+					return true
+				})
+			}
+			if slices.Contains(full, resumed) && slices.Contains(full, operated) && slices.Contains(full, retired) {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatalf("within %s the running activation logged the full-store refusal of ends for %v, want %v", absenceSlack, full, []string{resumed, operated, retired})
+			}
+		}
+		for _, sid := range []string{resumed, operated, retired} {
+			requireStands(t, r, "the same activation refused the end while the store was full", sid, 1)
+			if answers := r.EndAnswersOf(t, nativeaccounts.RigOwner, sid); len(answers) != 0 {
+				t.Errorf("while the same activation's end write is refused full, %s has the end answers %+v, want none", sid, answers)
+			}
+		}
+		copying(t, r, mail, &copies)
+		raiseMarksLimit(t, r)
+		for _, row := range []struct {
+			sid, key, endCase string
+			n                 uint64
+		}{
+			{resumed, endKey(t, resumed, false), native.MarkEndCaseA, 1},
+			{operated, endKey(t, operated, true), native.MarkEndCaseB, 2},
+			{retired, "", native.MarkEndCaseC, 1},
+		} {
+			requireEnded(t, "after the raise without restarting the refusing end writer", endAnswered(t, r, "after the raise without restarting the refusing end writer", row.sid, row.key, row.endCase, row.n), row.endCase, row.n)
+			endedAt(t, r, "after the raise without restarting the refusing end writer", row.sid, row.endCase, row.n)
+		}
+		copying(t, r, mail, &copies)
+		if owner := f.Owner(0); owner == nil || owner.Term() != term {
+			t.Errorf("after the refused ends retried the partition's owner is %v, want the same activation at term %d", owner, term)
 		}
 	})
 }

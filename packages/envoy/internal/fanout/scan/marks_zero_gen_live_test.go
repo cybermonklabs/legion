@@ -110,6 +110,16 @@ func TestTheGenerationIsWrittenInItsOrder(t *testing.T) {
 		g := restore.Generation.Generation
 		marksID, fanoutID := w.streamIdentity(t, "KV_"+native.MarksBucket), w.streamIdentity(t, "KV_"+native.FanoutBucket)
 		w.awaitReconciled(t, "marks-reconciled naming the restore's identity and g + 1", native.MarksReconciled{MarksStreamID: marksID, FanoutStreamID: fanoutID, Generation: g + 1})
+		awaitWithin(t, 10*time.Second, nil, 0, "the watch to receive the final marks-reconciled write", func() (int, bool) {
+			seen := kw.seen()
+			return len(seen), slices.ContainsFunc(seen, func(s keyWrite) bool {
+				if s.key != native.FanoutBucket+"/"+native.MarksReconciledKey {
+					return false
+				}
+				m, err := native.DecodeMarksReconciled(s.data)
+				return err == nil && m.MarksStreamID == marksID && m.FanoutStreamID == fanoutID && m.Generation == g+1
+			})
+		})
 		var order []string
 		for _, s := range kw.seen() {
 			switch s.key {
