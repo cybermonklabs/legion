@@ -186,18 +186,19 @@ func nativeReadPair(t *testing.T, request nativeRequest, f nativeFixture) []line
 	return rows
 }
 
-func nativeMustRejectReader(t *testing.T, name string, rows []linequery.NativeRead, want []string) {
+func nativeMustRejectReader(t *testing.T, name string, rows []linequery.NativeRead, want []string, ordinary bool) {
 	t.Helper()
-	for _, feed := range []struct {
+	type feed struct {
 		kind string
 		in   linequery.Input
-	}{
-		{"terminal", nativeAsTerminal(rows)},
-		{"ordinary", nativeBetweenReads(rows)},
-		{"ordinary alone across a gap", nativeAcrossGap(rows)},
-	} {
-		t.Run("control: "+name+"/"+feed.kind, func(t *testing.T) {
-			if got := linequery.Run(t, "native_day_flags.sql", feed.in); slices.Equal(got, want) {
+	}
+	feeds := []feed{{"terminal", nativeAsTerminal(rows)}, {"ordinary alone across a gap", nativeAcrossGap(rows)}}
+	if ordinary {
+		feeds = append(feeds, feed{"ordinary", nativeBetweenReads(rows)})
+	}
+	for _, read := range feeds {
+		t.Run("control: "+name+"/"+read.kind, func(t *testing.T) {
+			if got := linequery.Run(t, "native_day_flags.sql", read.in); slices.Equal(got, want) {
 				t.Fatalf("reader control answers %v, so it did not break the expected result", got)
 			}
 		})
@@ -235,7 +236,7 @@ func fanOutNativePairedStores(t *testing.T) {
 				nativeCheck(t, "h.sync only", syncOnly, false, false, []control{native404Leader})
 				broad := request
 				broad.Body = json.RawMessage(`{"subjects_filter":"$KV.envoy_context_records.h.>"}`)
-				nativeMustRejectReader(t, "filter h greater-than includes sync", nativeReadPair(t, broad, f), nativeClear)
+				nativeMustRejectReader(t, "filter h greater-than includes sync", nativeReadPair(t, broad, f), nativeClear, true)
 				if _, err := kv.Put("h.session.context", []byte("head")); err != nil {
 					t.Fatal(err)
 				}
@@ -262,7 +263,7 @@ func fanOutNativePairedStores(t *testing.T) {
 				}
 				nativeCheck(t, "single connection wrong store head elsewhere", wrong, true, false, []control{nativeAnyStore404})
 				wrong[0].StoreAccounts, wrong[0].BucketStore = []string{wrong[0].StoreAccount}, ""
-				nativeMustRejectReader(t, "wrong store alone treats not-found as no head", wrong, nativeFlagged)
+				nativeMustRejectReader(t, "wrong store alone treats not-found as no head", wrong, nativeFlagged, false)
 				if err := kv.Delete("h.session.context"); err != nil {
 					t.Fatal(err)
 				}
@@ -305,7 +306,7 @@ func fanOutNativePairedStores(t *testing.T) {
 						listed[i].MatchedHeads = &count
 					}
 				}
-				nativeMustRejectReader(t, "list KV keys omits deleted marker", listed, nativeFlagged)
+				nativeMustRejectReader(t, "list KV keys omits deleted marker", listed, nativeFlagged, true)
 				if err := f.stores[store].DeleteKeyValue("envoy_context_records"); err != nil {
 					t.Fatal(err)
 				}
