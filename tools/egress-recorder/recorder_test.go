@@ -179,6 +179,51 @@ func TestTheRecorderReadsInsideTheDaemonsGitHubConnectionsAndRecordsEachRequestB
 	}
 }
 
+// recordFixture holds the bytes this recorder writes for an event feed read asked each way. The
+// counter that reads a record, scripts/e2e/daemon-inputs.ts, reads this same file in its own test,
+// so a field renamed on one side and not the other fails here or there.
+const recordFixture = "testdata/record.jsonl"
+
+func TestTheRecordedBytesAreTheOnesTheCounterReads(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	file := filepath.Join(t.TempDir(), "record.jsonl")
+	lines, err := openLog(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines.now = func() time.Time { return at }
+	for _, entry := range []line{
+		{Side: sideDispatch, Client: clientDaemon, Method: http.MethodGet, Host: "dispatch.example",
+			Path: "/api/v1/events/log", Status: http.StatusOK},
+		{Side: sideDispatch, Client: clientDaemon, Method: http.MethodGet, Host: "dispatch.example",
+			Path: "/api/v1/events/log", OmitDiffs: true, Status: http.StatusOK},
+		{Side: sideDispatch, Client: clientDaemon, Method: http.MethodGet, Host: "dispatch.example",
+			Path: "/api/v1/issues/LEGION-208/events", Status: http.StatusOK},
+		{Side: sideDispatch, Client: clientDaemon, Method: http.MethodGet, Host: "dispatch.example",
+			Path: "/api/v1/issues/LEGION-208/events", OmitDiffs: true, Status: http.StatusOK},
+	} {
+		if err := lines.write(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lines.close(); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := os.ReadFile(recordFixture)
+	if err != nil {
+		t.Fatalf("read %s, the record the counter's test reads: %v", recordFixture, err)
+	}
+	if string(written) != string(kept) {
+		t.Fatalf("this recorder writes\n%s\nand %s holds\n%s\nwrite the first into that file and read the counter's test: it reads each field by the name above",
+			written, recordFixture, kept)
+	}
+}
+
 func TestTheRecorderPassesAnotherProcessConnectionThroughUnread(t *testing.T) {
 	t.Parallel()
 	rig := startRig(t, pidFileNaming(t, os.Getppid()), time.Second)

@@ -1,0 +1,4 @@
+{"at":"2026-12-25T17:00:00Z","side":"dispatch","client":"daemon","method":"GET","host":"dispatch.example","path":"/api/v1/events/log","status":200}
+{"at":"2026-12-25T17:00:00Z","side":"dispatch","client":"daemon","method":"GET","host":"dispatch.example","path":"/api/v1/events/log","omit_diffs":true,"status":200}
+{"at":"2026-12-25T17:00:00Z","side":"dispatch","client":"daemon","method":"GET","host":"dispatch.example","path":"/api/v1/issues/LEGION-208/events","status":200}
+{"at":"2026-12-25T17:00:00Z","side":"dispatch","client":"daemon","method":"GET","host":"dispatch.example","path":"/api/v1/issues/LEGION-208/events","omit_diffs":true,"status":200}

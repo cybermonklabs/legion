@@ -9,8 +9,9 @@ export type RecordLine = {
   method: string;
   host: string;
   path: string;
-  // A line that names no omitDiffs is a read that did not ask for it.
-  omitDiffs?: boolean;
+  // omit_diffs is the recorder's own name for this field. A line that names none is a read that
+  // did not ask for it.
+  omit_diffs?: boolean;
   status: number;
 };
 
@@ -19,7 +20,7 @@ export type RecordLine = {
 export const omitDiffsFeeds: readonly string[] = ["/api/v1/events/log", "/api/v1/issues/{key}/events"];
 
 export function omitsDiffs(line: RecordLine): boolean {
-  return line.omitDiffs === true;
+  return line.omit_diffs === true;
 }
 
 export const documentReadRoutes: readonly string[] = [

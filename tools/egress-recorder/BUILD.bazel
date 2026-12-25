@@ -22,5 +22,6 @@ go_test(
     name = "egress-recorder_test",
     size = "small",
     srcs = ["recorder_test.go"],
+    data = ["testdata/record.jsonl"],
     embed = [":egress-recorder_lib"],
 )
