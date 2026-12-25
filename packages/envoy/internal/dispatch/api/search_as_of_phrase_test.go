@@ -7,12 +7,20 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"text/tabwriter"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -185,9 +193,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
 	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
-	for range phraseBoundFiller {
-		w.comment(t, phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
-	}
+	phraseSeedFiller(t, w, random)
 	posts := make([]string, 0, phraseBoundChaff+phraseBoundNeedles)
 	holds := map[string]phraseBoundHolds{}
 	needles := map[string]bool{}
@@ -204,16 +210,38 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	}
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
-	for range phraseBoundEditsAfter {
-		for _, id := range posts {
-			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
-		}
+	for range phraseBoundEditsAfter - 1 {
+		phraseSeedEditRound(t, w, random, posts, holds)
 	}
-	w.fill(t, cut)
+	for _, id := range posts {
+		w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
+	}
+	phase := time.Now()
+	w.settle(t)
+	t.Logf("PHRASE_SETUP settle %s", time.Since(phase))
+	var indexing sync.WaitGroup
+	var indexErr error
+	indexing.Go(func() {
+		started := time.Now()
+		indexErr = w.served.drainSearchItemsBeforeSearch(ctx)
+		t.Logf("PHRASE_SETUP search items %s", time.Since(started))
+	})
+	defer indexing.Wait()
+	phase = time.Now()
+	fillOfflineTextVersionsPast(t, w.database, cut)
+	t.Logf("PHRASE_SETUP fill %s", time.Since(phase))
+	indexing.Wait()
+	if indexErr != nil {
+		t.Fatalf("drain the search items queue before the two reads: %v", indexErr)
+	}
+	phase = time.Now()
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
+	t.Logf("PHRASE_SETUP vacuum and analyze %s", time.Since(phase))
+	phase = time.Now()
 	phraseBoundCorpus(t, w.database, cut)
+	t.Logf("PHRASE_SETUP proof of the corpus %s", time.Since(phase))
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + keywords(phrase).Encode()
@@ -263,6 +291,94 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	}
 }
 
+func phraseSeedFiller(t *testing.T, w *searchAtCutWorld, random *rand.Rand) {
+	t.Helper()
+	started := time.Now()
+	ctx := t.Context()
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	ctx, ledger := w.served.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	if err := lockPatchOwners(ctx, tx, w.issue); err != nil {
+		t.Fatal(err)
+	}
+	alice := model.BrowserActor("alice")
+	for range phraseBoundFiller {
+		body := phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone)
+		if _, _, err := w.served.queueIssueComment(ctx, tx, ledger, w.issue, alice, body); err != nil {
+			t.Fatalf("write a filler comment: %v", err)
+		}
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the filler comments: %v", err)
+	}
+	var count int
+	if err := w.database.Pool.QueryRow(t.Context(), "select count(*) from comments where issue_key = $1", w.issue).Scan(&count); err != nil {
+		t.Fatalf("count the filler comments: %v", err)
+	}
+	if count != phraseBoundFiller {
+		t.Fatalf("the ledger wrote %d filler comments, want %d", count, phraseBoundFiller)
+	}
+	t.Logf("PHRASE_SETUP filler %s (%d real comment writes)", time.Since(started), count)
+}
+
+func phraseSeedEditRound(t *testing.T, w *searchAtCutWorld, random *rand.Rand, posts []string, holds map[string]phraseBoundHolds) {
+	t.Helper()
+	ctx := t.Context()
+	alice := model.BrowserActor("alice")
+	started := time.Now()
+	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
+		if err := lockPatchOwners(ctx, tx, w.issue); err != nil {
+			t.Fatal(err)
+		}
+		kept := make([]docs.WriteStep, 0, len(posts))
+		events := make([]model.Event, 0, len(posts))
+		for _, id := range posts {
+			var previous string
+			if err := tx.QueryRow(ctx, `select body from comments where id = $1`, id).Scan(&previous); err != nil {
+				t.Fatalf("read the body replaced for %s: %v", id, err)
+			}
+			body := phraseBoundText(random, phraseBoundChars, holds[id])
+			var created, edited time.Time
+			if err := tx.QueryRow(ctx, `update comments set body = $2, edited_at = clock_timestamp() where id = $1
+				returning created_at, edited_at`, id, body).Scan(&created, &edited); err != nil {
+				t.Fatalf("replace the body for %s: %v", id, err)
+			}
+			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, testOrigins, edited, nil, nil); err != nil {
+				t.Fatalf("index the edited comment %s: %v", id, err)
+			}
+			step, err := postBodyHistoryStep(refs.ItemComment, id, previous, alice)
+			if err != nil {
+				t.Fatalf("plan the prior body for %s: %v", id, err)
+			}
+			kept = append(kept, step)
+			payload := model.CommentEventPayload{Comment: model.Comment{
+				ID: id, IssueKey: &w.issue, Author: alice, CreatedAt: created, EditedAt: timestampPtr(&edited),
+				Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+			}}
+			payload.Body, payload.BodyTruncated = model.EventBody(body)
+			events = append(events, model.Event{IssueKey: &w.issue, Type: "comment.edited", Actor: alice, Payload: payload})
+		}
+		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			for _, step := range kept {
+				if err := step(batch); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("write the replaced comment bodies: %v", err)
+		}
+		if ids := textversionstest.AppendEvents(t, tx, w.served.deps.Events, events...); len(ids) != len(posts) {
+			t.Fatalf("wrote %d edit events, want %d", len(ids), len(posts))
+		}
+	})
+	t.Logf("PHRASE_SETUP one edit round %s (%d real revisions)", time.Since(started), len(posts))
+}
+
 func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	var all, after, replaced, outOfLine, versions, pages int
@@ -284,6 +400,13 @@ func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 	}
 	t.Logf("the keyword table holds %d versions in %d pages; %d of them hold the phrase's words: %d started after the cut, %d were replaced before it, %d are versions at the cut; %d have their vector stored out of line, of %.0f bytes on average",
 		versions, pages, all, after, replaced, all-after-replaced, outOfLine, size)
+	posts := phraseBoundChaff + phraseBoundNeedles
+	replacements := (posts + phraseBoundReplacedEvery - 1) / phraseBoundReplacedEvery
+	if after != posts*phraseBoundEditsAfter || replaced != replacements || all-after-replaced != posts ||
+		versions != phraseBoundFiller+all+1 {
+		t.Fatalf("incomplete phrase fixture: %d versions (%d after the cut, %d replaced, %d at the cut)",
+			versions, after, replaced, all-after-replaced)
+	}
 	if all == 0 || 2*(after+replaced) <= all || outOfLine != all {
 		t.Fatalf("the corpus is not the one the bound is about: want most of the versions that hold the words to be no version at the cut, and every one of them stored out of line")
 	}
