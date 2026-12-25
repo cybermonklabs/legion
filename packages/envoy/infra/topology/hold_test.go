@@ -262,9 +262,10 @@ func recordInput(t *testing.T, hold string) {
 // refused, naming the difference; failed, naming the error. Outside the stand-up input, on a stack
 // with a callout, generations that are empty or missing write no job-hold and fail the run, naming
 // the input; under the stand-up input and on a stack with no callout the run writes no job-hold,
-// no failure for it, and passes. A run whose id another run's replaced writes no result, and so
-// does an end write that meets another write: under another run's id it exits by its other rules,
-// under its own it exits 1. A run with the variable unset reads and writes no record.
+// no failure for it, and passes. A run whose id another run's replaced writes no result, and exits
+// by its other rules. A write that meets another write is written again, an end write while the
+// run's own id stands, and a run whose every try of one write meets another exits 1. A run with the
+// variable unset reads and writes no record.
 func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	digest := listingDigest(t)
 	other := strings.Repeat("e", 32)
@@ -341,14 +342,24 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	})
 
 	for _, row := range []struct {
-		name  string
-		runID string
-		code  int
-	}{{"a conflicting write under another run's id", other, 0}, {"a conflicting write under its own id", "", 1}} {
+		name      string
+		runID     string
+		from      int
+		overtaken int
+		code      int
+		writes    int
+		result    string
+	}{
+		{"a conflicting first write", "", 1, 1, 0, 2, "passed"},
+		{"a conflicting first write at each try", "", 1, 100, 1, 0, ""},
+		{"a conflicting write under another run's id", other, 2, 1, 0, 1, ""},
+		{"a conflicting write under its own id", "", 2, 1, 0, 2, "passed"},
+		{"a conflicting write at each try", "", 2, 100, 1, 1, ""},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			recordInput(t, "off")
-			record := &command.FakeRecord{BeforeWrite: func(f *command.FakeRecord, write int) {
-				if write == 2 {
+			record := &command.FakeRecord{Data: map[string]string{}, BeforeWrite: func(f *command.FakeRecord, write int) {
+				if write >= row.from && write < row.from+row.overtaken {
 					if row.runID != "" {
 						f.Data["run-id"] = row.runID
 					}
@@ -358,8 +369,9 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 			}}
 			code, stderr := apply(t, record)
 			require.Equal(t, row.code, code, stderr)
-			require.Equal(t, 1, record.Writes)
-			require.NotContains(t, record.Data, "result")
+			require.Equal(t, row.writes, record.Writes)
+			require.Equal(t, row.result, record.Data["result"])
+			require.Equal(t, "another writer's", record.Data["kept"])
 		})
 	}
 

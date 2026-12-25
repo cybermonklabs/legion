@@ -17,6 +17,8 @@ import (
 	"maps"
 	"strings"
 
+	"k8s.io/client-go/util/retry"
+
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
@@ -243,38 +245,37 @@ func NewRun(configMap ConfigMap) Run {
 
 // Start writes the run's id and digest, the SHA-256 of the listing its binary prints, and removes
 // the last run's result, refused, owed and failure. It states hold where it is not nil, and keeps
-// every other key.
+// every other key. Where another write overtook it, it reads and writes again.
 func (r Run) Start(ctx context.Context, digest string, hold *JobHold) error {
-	object, err := r.ConfigMap.Read(ctx)
-	if err != nil {
-		return err
-	}
-	object.Data = startData(object.Data, r.ID, digest, hold)
-	return r.ConfigMap.Write(ctx, object)
+	return onConflict(func() error {
+		object, err := r.ConfigMap.Read(ctx)
+		if err != nil {
+			return err
+		}
+		object.Data = startData(object.Data, r.ID, digest, hold)
+		return r.ConfigMap.Write(ctx, object)
+	})
 }
 
-// End writes o on the version it read with the run's own id. It writes nothing and reports
-// superseded where another run's id stands, since that later run owns the record, and it writes
-// nothing and fails where the record changed under its own id.
+// End writes o on the version it read with the run's own id, and reads and writes again where
+// another write overtook it. It writes nothing and reports superseded where another run's id
+// stands, since that later run owns the record.
 func (r Run) End(ctx context.Context, o Outcome) (superseded bool, err error) {
-	object, err := r.ConfigMap.Read(ctx)
-	if err != nil {
-		return false, err
-	}
-	if object.Data[runIDKey] != r.ID {
-		return true, nil
-	}
-	object.Data = endData(object.Data, o)
-	err = r.ConfigMap.Write(ctx, object)
-	if !errors.Is(err, ErrConflict) {
-		return false, err
-	}
-	again, readErr := r.ConfigMap.Read(ctx)
-	if readErr != nil {
-		return false, readErr
-	}
-	if again.Data[runIDKey] != r.ID {
-		return true, nil
-	}
-	return false, fmt.Errorf("the record changed under this run's own id, so the run wrote no result: %w", err)
+	err = onConflict(func() error {
+		object, err := r.ConfigMap.Read(ctx)
+		if err != nil {
+			return err
+		}
+		superseded = object.Data[runIDKey] != r.ID
+		if superseded {
+			return nil
+		}
+		object.Data = endData(object.Data, o)
+		return r.ConfigMap.Write(ctx, object)
+	})
+	return superseded, err
+}
+
+func onConflict(write func() error) error {
+	return retry.OnError(retry.DefaultRetry, func(err error) bool { return errors.Is(err, ErrConflict) }, write)
 }

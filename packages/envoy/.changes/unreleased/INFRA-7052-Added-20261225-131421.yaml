@@ -6,11 +6,12 @@ body: |-
   Kubernetes client, the pod's or `KUBECONFIG`'s, and records two keys more when it ends passed or
   refused: `lanes`, `on` where it was given the lanes, and `session-max-age`, the session bucket's
   age it applied. A topology run keeps both, and a held run keeps the topology run's `job-hold`.
-  Each update names the resource version its writer read, and a held run that another write
-  overtook reads the record and writes again, so neither writer drops a key of the other. A held
-  run records a passed or refused end only while its own hold stands, read again before each write,
-  so a run whose hold was ended for it puts no older age over a later run's. The record
-  `topology apply` writes is unchanged.
+  Each update names the resource version its writer read, and either run, where another write
+  overtook its own, reads the record and writes again, at its first write and at its end, so neither
+  writer drops a key of the other. An overtaken write fails `topology apply` only where another
+  write overtakes each of its five tries. A held run records a passed or refused end only while its
+  own hold stands, read again before each write, so a run whose hold was ended for it puts no older
+  age over a later run's. The form of the record `topology apply` writes is unchanged.
 time: 2026-12-25T13:14:21Z
 custom:
   Issue: INFRA-7052
