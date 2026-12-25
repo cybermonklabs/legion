@@ -63,7 +63,8 @@ allowed=(HOME USER LOGNAME LANG LC_ALL PATH TMPDIR GOPATH GOCACHE GOMODCACHE GOP
   XDG_CACHE_HOME BUN_INSTALL_CACHE_DIR BUN_RUNTIME_TRANSPILER_CACHE_PATH)
 
 clean() {
-  local name kept=(GOENV=off)
+  local name kept=(GOENV=off GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0=/dev/null)
   for name in "${allowed[@]}"; do
     [[ -z "${!name+set}" ]] || kept+=("$name=${!name}")
   done

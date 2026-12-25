@@ -40,6 +40,8 @@ cat >"$repo/packages/envoy/scripts/dispatch-build-prepare.sh" <<STUB
 #!/usr/bin/env bash
 source "$work/seen"
 seen prepare
+printf 'prepare-git autocrlf=%s eol=%s\n' "\$(git -C "$repo" config --get core.autocrlf || echo none)" \
+  "\$(git -C "$repo" check-attr eol -- a.go | sed 's/.*: //')" >>"$work/calls"
 mkdir -p "\$3"
 STUB
 cat >"$work/bin/go" <<STUB
@@ -99,6 +101,16 @@ check "the previous build takes none of them, but DISPATCH_BUILD_CACHE" \
   "$(contains "$calls" "^prepare GOFLAGS= GOEXPERIMENT= GOWORK= DISPATCH_FOO=unset ENVOY_TEST_FOO=unset TEST_BAR=unset DISPATCH_BUILD_CACHE=$work/cache$")"
 check "go test takes none of them" \
   "$(contains "$calls" "^go-test GOFLAGS= GOEXPERIMENT= GOWORK= DISPATCH_FOO=unset ENVOY_TEST_FOO=unset TEST_BAR=unset DISPATCH_BUILD_CACHE=unset$")"
+
+echo "the caller's git configuration and attributes reach no git the previous build runs"
+mkdir -p "$work/home/.config/git"
+printf '[core]\n\tautocrlf = true\n' >"$work/home/.gitconfig"
+printf '* text eol=crlf\n' >"$work/home/.config/git/attributes"
+run "$reading" "$reading_passed"
+rm -r "$work/home/.gitconfig" "$work/home/.config"
+check "it passes" "$(is "$status" 0)"
+check "the previous build's git takes neither core.autocrlf nor the eol attribute" \
+  "$(contains "$calls" "^prepare-git autocrlf=none eol=unspecified$")"
 
 echo "a Go environment file under HOME reaches neither build nor go test"
 mkdir -p "$work/home/.config/go"
