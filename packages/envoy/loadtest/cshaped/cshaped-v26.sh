@@ -138,6 +138,16 @@ live_slot() {
 live_port() {
   if [ "$(pg_port "$1")" = 5432 ]; then echo "$2"; else echo $(($2 + 1)); fi
 }
+# issue_query <form> <head|base>: ISSUE_QUERY, the query of GET /api/v1/issues/{key} that the form's
+# page sends at that build (packages/dispatch/web/src/api/queries.ts). Today's page (stored_or_live)
+# reads the issue's documents at their latest version at both builds and the new page (stored) the
+# whole issue; each names its count's form at the head alone, since the base refuses both forms.
+issue_query() {
+  ISSUE_QUERY=''
+  [ "$1" != stored_or_live ] || ISSUE_QUERY='artifacts=documents&versions=latest'
+  [ "$1" = noform ] || [ "$2" = base ] || ISSUE_QUERY="${ISSUE_QUERY:+$ISSUE_QUERY&}referenced_by_count=$1"
+  ISSUE_QUERY=${ISSUE_QUERY:+?$ISSUE_QUERY}
+}
 CSHAPED_DIR=/work/harness/packages/envoy/loadtest/cshaped
 case $ROLE in
   record | rerun | control | calibration | diagnostic) ;;
@@ -409,21 +419,21 @@ live_start() {
   fail "server $name"
 }
 
-# live_read <name> <port> <kind> <pair> <issue> <form> <delay> <seq>: one read as its page sends it,
-# its start and end on the client, the count it answered and curl's time_total in microseconds in
-# the server's client file. The base's page names no count form (the base refuses the parameter), so
-# every base read, and in calibration or a BB pair the base's in the head's place too, is the read
-# with no parameter. The second control's build reads its delay from X-Cshaped-Delay-Ms, which both
-# sides are sent alike.
+# live_read <name> <port> <kind> <pair> <issue> <form> <delay> <seq>: one read as its page sends it
+# (issue_query), its start and end on the client, the count it answered and curl's time_total in
+# microseconds in the server's client file. In calibration and in a BB pair the base runs in the
+# head's place, so its reads there are the base page's too. The second control's build reads its
+# delay from X-Cshaped-Delay-Ms, which both sides are sent alike.
 live_read() {
-  local ua="cs26-$1-$3-$4-$5-$6-$8" body="/work/tmp/body-$1-$8" query="" out status total us=0 answer start t
+  local ua="cs26-$1-$3-$4-$5-$6-$8" body="/work/tmp/body-$1-$8" build=base out status total us=0 answer start t
   local -a delay=()
-  if [ "$6" != noform ] && [[ $1 == h-* ]] && [ "$ROLE" != calibration ] && [ "$HEAD_SIDE_BASE" = 0 ]; then query="?referenced_by_count=$6"; fi
+  if [[ $1 == h-* ]] && [ "$ROLE" != calibration ] && [ "$HEAD_SIDE_BASE" = 0 ]; then build=head; fi
+  issue_query "$6" "$build"
   [ "$ROLE" != control ] || delay=(-H "X-Cshaped-Delay-Ms: $7")
   t=${EPOCHREALTIME/[.,]/}
   start=$((t / 1000))
   out=$(curl -sS -A "$ua" -H 'X-Dispatch-User: alice' -H 'Dispatch-Trees: 1' "${delay[@]}" -o "$body" -w '%{http_code} %{time_total}' \
-    "http://127.0.0.1:$2/api/v1/issues/$5$query" 2> /dev/null)
+    "http://127.0.0.1:$2/api/v1/issues/$5$ISSUE_QUERY" 2> /dev/null)
   t=${EPOCHREALTIME/[.,]/}
   status=${out%% *} total=${out#* }
   # curl writes time_total in seconds with six decimals.
@@ -979,14 +989,14 @@ if [ "$RECORD_STORED" = 1 ]; then
 DEFAULT_PASSES=$(sed -n 's/^\tbacklinkCountPassesShipped *= *\([0-9]*\)$/\1/p' /work/head/packages/envoy/cmd/dispatch/settings_backlink_count.go)
 [ -n "$DEFAULT_PASSES" ] || fail "read the build's default passes (backlinkCountPassesShipped)"
 say "PASSES the build's default DISPATCH_BACKLINK_COUNT_PASSES=$DEFAULT_PASSES (cmd/dispatch/settings_backlink_count.go)"
-# read_issue <port> <form> <ua> <key>: one read as the page sends it; prints the status and the
-# answered referenced_by_count.
+# read_issue <port> <form> <ua> <key>: one read of the head as the form's page sends it
+# (issue_query); prints the status and the answered referenced_by_count.
 read_issue() {
-  local query="" out status
-  [ "$2" = noform ] || query="?referenced_by_count=$2"
+  local out status
+  issue_query "$2" head
   out=$(mktemp /work/tmp/answer.XXXXXX)
   status=$(curl -sS -A "$3" -H 'X-Dispatch-User: alice' -H 'Dispatch-Trees: 1' -o "$out" -w '%{http_code}' \
-    "http://127.0.0.1:$1/api/v1/issues/$4$query")
+    "http://127.0.0.1:$1/api/v1/issues/$4$ISSUE_QUERY")
   echo "$status $(jq -c '.referenced_by_count' "$out" 2> /dev/null)"
   rm -f "$out"
 }
@@ -1005,7 +1015,8 @@ trace() { # trace <db> <label>
   issue_calls "$1" > "/work/trace-$2.calls"
   say "TRACE $2 issue-count-statement calls=$(cat "/work/trace-$2.calls")"
 }
-trace_verdict() { # trace_verdict <label>: no read of the set sent the issue's count statement
+# trace_verdict <label>: no read of the set sent the issue's count statement.
+trace_verdict() {
   local calls
   calls=$(cat "/work/trace-$1.calls")
   say "VERDICT trace $1 issue-count-statement calls=$calls want=0 $([ "$calls" = 0 ] && echo pass || echo FAIL)"
@@ -1281,7 +1292,7 @@ say "STUB roster answers=$ROSTER_ANSWERS of $roster_reads reads"
 
 # ---- No stored counts, counting held (DISPATCH_TEST_BACKLINK_WORKER=0), on a clone of the copy at
 # the base's schema that the head migrates: the new page's form with the roster answered after
-# 150 ms and without that wait.
+# 150 ms, without that wait, and in the first read of a process.
 clone copy cs_unfilled
 route_issues cs_unfilled
 answers=$(grep -c 'answered /v1/sessions' /work/stub.log)
@@ -1310,6 +1321,24 @@ done
 stop_server unfilled
 trace cs_unfilled unfilled-stored
 instances unfilled "cs-unfilled-stored-" "unfilled-stored"
+# The new page's first read of each of the three on a process that has just started: first-stored's
+# starts and reads with no count to answer. The trace is reset before each start, not after it as
+# above, so that nothing stands between the process's /healthz and its read.
+set_unfilled_first() {
+  local k r name
+  for k in $THREE; do
+    name=unfilled-first-$k
+    reset_trace
+    start_server "$name" "$HEAD_BIN" cs_unfilled 8852 DISPATCH_TEST_BACKLINK_WORKER=0
+    r=$(read_issue 8852 stored "cs-unfilled-first-stored-$k#1" "$k")
+    [ "${r#* }" = null ] || say "UNFILLED $k stored form answered ${r#* }, want null"
+    stop_server "$name"
+    trace cs_unfilled "unfilled-first-stored-$k"
+    set_result "$name" "cs-unfilled-first-stored-$k#" "unfilled-first-stored-$k"
+    say "FIRST unfilled-stored $k other-requests=$(($(grep -c 'msg="dispatch: request"' "/work/server-$name.log") - 1))"
+  done
+}
+set_unfilled_first
 say "STORED unfilled rows=$(q cs_unfilled "select count(*) from issue_backlink_counts")"
 
 # ---- A start from a cutover's state whose fill runs to its end, at the build's default passes, on
@@ -1429,10 +1458,12 @@ for k in $THREE; do
   source_verdict "unfilled-roster-stored-$k" none
   within200 "unfilled-stored-$k"
   source_verdict "unfilled-stored-$k" none
+  within200 "unfilled-first-stored-$k"
+  source_verdict "unfilled-first-stored-$k" none
 done
-# The starts over the counts stored are judged by their STORED-TRACE lines; these two sets have no
+# The starts over the counts stored are judged by their STORED-TRACE lines; these sets have no
 # stored count and their worker off, so any call of the count statement is a read's.
-for set in unfilled-roster-stored unfilled-stored; do trace_verdict "$set"; done
+for set in unfilled-roster-stored unfilled-stored $(printf 'unfilled-first-stored-%s ' $THREE); do trace_verdict "$set"; done
 say "VERDICT fill passes default=$DEFAULT_PASSES logged=${logged:-none} peak=$peak ${void:+VOID: $void}"
 fi
 run_live_sets

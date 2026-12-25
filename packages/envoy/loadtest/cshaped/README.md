@@ -12,12 +12,13 @@ over the counts stored.
 
 `ROLE` picks what one Job runs:
 
-- `record`: first the sets with the counts stored, the new page's reads with no stored count, a
-  start from a cutover's state whose fill runs to its end, one sweep, and the first, third, fourth
-  and sixth controls; then the live sets. The sets with the counts stored run soon after
-  `copy_head`'s first start, because a server over those counts sweeps every issue at its start on
-  a UTC day the lease has not served. Before each such start the Job logs the sweep lease's rows
-  and whether they serve today (`sweep-lease.sql`, `SWEEP-LEASE` lines).
+- `record`: first the sets with the counts stored, the new page's reads with no stored count (10 of
+  each issue during a roster wait, 10 without it, and the first read of each on a process that has
+  just started), a start from a cutover's state whose fill runs to its end, one sweep, and the
+  first, third, fourth and sixth controls; then the live sets. The sets with the counts stored run
+  soon after `copy_head`'s first start, because a server over those counts sweeps every issue at its
+  start on a UTC day the lease has not served. Before each such start the Job logs the sweep lease's
+  rows and whether they serve today (`sweep-lease.sql`, `SWEEP-LEASE` lines).
 - `rerun`: the live kinds that `LIVE_KINDS` names, for a set that a Job found too noisy.
 - `control`: the live sets against the second control's build, each read naming its delay in
   `X-Cshaped-Delay-Ms`, from the table in `CONTROL_DELAYS`.
@@ -64,6 +65,37 @@ how the wait ended, `kept_up`; and whether its reads ended before that count's c
 commit overlapped its reads, by the fill or the mark loop, a figure that gates nothing), with
 their sums in `LIVE-COMMENT-COUNTS`. A count whose commit the stop cut off writes no line, so
 neither figure names it.
+
+## The query each read sends
+
+`issue_query` gives every read of an issue, a warm-up's too, the query that the form's page sends at
+the build it reads (`packages/dispatch/web/src/api/queries.ts`), wherever the base runs: on its own
+side, in the head's place in the calibration, and in a BB pair of the attribution Job.
+
+| Form | Page | At the head | At the base |
+|---|---|---|---|
+| `stored_or_live` | today's page | `artifacts=documents&versions=latest&referenced_by_count=stored_or_live` | `artifacts=documents&versions=latest` |
+| `stored` | the new page, which reads the whole issue | `referenced_by_count=stored` | none; no set reads it there |
+| `noform` | the read with no form | none | none |
+
+The sets are paired and named by the form, never by the query.
+
+## The new page's reads with no stored count
+
+The three sets run over `cs_unfilled`, a clone of the copy that the head's first start on it
+migrates, with every start's count worker off (`DISPATCH_TEST_BACKLINK_WORKER=0`), so no count of
+an issue is ever stored there (`STORED unfilled` gives the rows). `unfilled-first-stored` is the
+twin of `first-stored`, the first reads over the counts stored: one start for each of the three
+issues and one read in it, in the issues' order, sent as soon as the process answers `/healthz`. It
+runs after the other two sets, whose starts leave the database serving and warm.
+
+Their `VERDICT` lines hold each issue's reads to three rules, with no comparison with the base: the
+p90 is at most 200 ms with every read answered 200, each access line names `none` as the count's
+source, and the statements hold no call of the count statement (one line for the whole set in the
+two sets of 10 reads, one for each issue in `unfilled-first-stored`). A set that did not run has FAIL
+on each of its lines, and the frozen tools' analyzer (`../frozen/analyze/cshaped.sh`) fails a record
+whose log lacks a passing line of `unfilled-first-stored`. No seed draws these sets and m does not
+count them: m is the number of live sets.
 
 ## Each server over its own Postgres
 
@@ -162,7 +194,10 @@ write, and a count statement on a backend that ran no read's issue row statement
 `db_calls` and the steps of no listed text on a read's own connection inside its window, a figure
 that gates nothing. A Job that the noise test or an early end sends to a new Job gives no result and
 no offset decision. `loadgen cshaped-statement-list` writes the list from the read's statements and
-names the record's trace lines that hold each.
+names the record's trace lines that hold each. The list holds the statements of the two builds that
+`prepare-attribution.sh` names, whose servers answer the whole issue whatever `artifacts` and
+`versions` say; a build that narrows them reads by other statements, so a Job of such a build needs
+its list written again.
 
 `prepare-attribution.sh <harness commit> <out dir> [smoke]` writes the Job, the record's timed Job
 with preferences for the record's machine type and pool, or with `smoke` the run before it, one
@@ -174,13 +209,13 @@ type before its first read or has no node after 30 minutes.
 
 `split.json` splits the check's run kinds into parts, each one Job: `a` the first reads (with the
 reads until the count), `b` the minute reads, `c` the reads after a comment and the warm reads,
-with the record's sets with the counts stored, its fill, its sweep and its controls (`stored`).
-Each run kind is whole in exactly one part, so every set's pairs, its noise test and its minute
-schedule stay in one Job on one node. A Job runs one part with `SPLIT` (the split's JSON) and
-`SPLIT_PART`, in the record, the second control (`ROLE=control`) and the calibration alike;
-`loadgen cshaped-plan -split -part` draws each of the part's kinds from the kind's own stream of
-the seed, so the part's order is the whole plan's, and keeps m at the whole check's. A change of the
-split is a change of `split.json` (or of the `SPLIT` a Job is given), not of code.
+with the record's sets with the counts stored, its sets with none, its fill, its sweep and its
+controls (`stored`). Each run kind is whole in exactly one part, so every set's pairs, its noise
+test and its minute schedule stay in one Job on one node. A Job runs one part with `SPLIT` (the
+split's JSON) and `SPLIT_PART`, in the record, the second control (`ROLE=control`) and the
+calibration alike; `loadgen cshaped-plan -split -part` draws each of the part's kinds from the kind's
+own stream of the seed, so the part's order is the whole plan's, and keeps m at the whole check's. A
+change of the split is a change of `split.json` (or of the `SPLIT` a Job is given), not of code.
 
 `loadgen cshaped-judge-split -job <evidence dir> ...` judges one check over every part's Job, each
 directory holding the Job's `plan.json`, `live-starts.jsonl` and `live-reads.jsonl`: every set at
@@ -215,7 +250,9 @@ cut: such an issue was not compared, so `cut` above 0 fails the verdict, and a l
   refusal of a check with a part missing, the script's part and its placement guard, the sweep's
   verdict over its end line's `cut`, the settle's reads of the unversioned count at its start and
   its end, and each warm-up's one read of the loop's version of every document (`VERSION-READ`) on
-  both sides.
+  both sides; each read's query by form, side and role against an HTTP server, the record's sets
+  beside the live sets in their order and sizes, each part's plan at the check's seed byte for byte,
+  and the verdicts of the new page's first reads with no stored count.
 - `reset-test.sh`, in a test pod with the tested head as its second ref: the reset over a
   definition that filled, swept and holds a row in each table, and a start after it; and the
   candidate readers that `readers.sql` counts against the head's own statement, and a start on a
