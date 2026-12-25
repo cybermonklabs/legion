@@ -28,7 +28,7 @@ var listedFencedReads = []string{
 	"record Postgres.ControllerNoticePending",
 	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
 	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
-	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
+	"record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
 	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
@@ -65,7 +65,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.RecentClaimIssues(ctx, tx, "TEST", now.Add(-time.Hour), now)
 			return err
 		},
-		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
 		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, fenceSeed+`;

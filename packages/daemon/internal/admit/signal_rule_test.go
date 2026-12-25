@@ -85,9 +85,7 @@ func TestASignalDeadlineFactRunsOnlyThePass(t *testing.T) {
 	if got := count(`select count(*) from dispatch_issues`); got != mirrored {
 		t.Errorf("the mirror holds %d rows of Dispatch's issues after the deadline, want the %d it held: it writes none for the fact", got, mirrored)
 	}
-	if ticks := count(`select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'tick'`); ticks != 0 {
-		t.Errorf("tick notices after the deadline's pass = %d, want none: it is no controller tick", ticks)
-	}
+	assertControllerNotices(t, pool, nil)
 }
 
 func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {

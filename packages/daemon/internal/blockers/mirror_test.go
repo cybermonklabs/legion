@@ -57,9 +57,9 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	}
 	rows := []row{
 		{fact: intake.DispatchIssue{Key: "LEGION-900", Seq: 4, Status: "todo"}, rows: []string{"LEGION-900"}},
-		{name: "ControllerTick with observations", fact: intake.ControllerTick{Observed: []intake.IssueStatus{
+		{name: "ReconcileTick with observations", fact: intake.ReconcileTick{Observed: []intake.IssueStatus{
 			{Key: "LEGION-901", Project: testProject, Status: "done", Seq: 6}}}, rows: []string{"LEGION-901"}},
-		{name: "ControllerTick with no observation", fact: intake.ControllerTick{}},
+		{name: "ReconcileTick with no observation", fact: intake.ReconcileTick{}},
 		{fact: intake.ChildAdoption{Tree: "LEGION-800", Children: []intake.AdoptedChild{
 			{Issue: "LEGION-902", Parent: "LEGION-800", Status: "todo", Seq: 7}}}, rows: []string{"LEGION-902"}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
@@ -160,7 +160,7 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 		{name: "an issue event", key: testProject + "-3", read: apply(capturedIssueEvent(t, 20, parent, blockedBy, labels)), want: b},
 		{name: "an Observed fact", key: "LEGION-911", read: apply(intake.ObservedIssue(dispatch.Issue{Key: "LEGION-911", Project: testProject,
 			Status: "todo", Parent: &parent, Rank: "UUU", Labels: labels, BlockedBy: blockedBy, LastSeq: 20})), want: b},
-		{name: "the turn's re-read", key: "LEGION-912", read: apply(intake.ControllerTick{Observed: []intake.IssueStatus{{Key: "LEGION-912",
+		{name: "the turn's re-read", key: "LEGION-912", read: apply(intake.ReconcileTick{Observed: []intake.IssueStatus{{Key: "LEGION-912",
 			Project: testProject, Status: "todo", Blockers: blockedBy, Seq: 20, Parent: parent, Labels: labels, Rank: "UUU"}}}), want: read},
 		{name: "a listing", key: "LEGION-913", read: func(tx pgx.Tx) error {
 			return Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{{Key: "LEGION-913", Status: "todo",
@@ -187,7 +187,7 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	}
 }
 
-func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
+func TestMirrorWritesEveryRowAReconcileTickObserved(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
 	mirror := NewMirror(records, testProject)
@@ -196,12 +196,12 @@ func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
 			t.Fatalf("seed a fresher event's row: %v", err)
 		}
-		result, err := mirror.Apply(context.Background(), tx, intake.ControllerTick{Observed: []intake.IssueStatus{
+		result, err := mirror.Apply(context.Background(), tx, intake.ReconcileTick{Observed: []intake.IssueStatus{
 			{Key: "LEGION-900", Project: testProject, Status: "todo", Seq: 4},
 			{Key: "LEGION-901", Project: testProject, Status: "done", Blockers: []string{"LEGION-902"}, Seq: 6},
 		}})
 		if err != nil {
-			t.Fatalf("apply the controller tick: %v", err)
+			t.Fatalf("apply the reconciliation tick: %v", err)
 		}
 		if result.Refusal != nil {
 			t.Fatalf("the mirror refused %#v; it decides nothing", result.Refusal)

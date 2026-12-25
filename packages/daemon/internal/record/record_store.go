@@ -57,8 +57,6 @@ type Store interface {
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
-	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
-
 	UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	FillIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string) error
 

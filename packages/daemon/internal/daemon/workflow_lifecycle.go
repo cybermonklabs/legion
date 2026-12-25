@@ -186,7 +186,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickController(pg.Worker(running, pg.ClassSupervise))
+		w.tickReconcile(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {

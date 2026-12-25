@@ -56,7 +56,7 @@ func TestAReadAfterTheUpgradesEntryClosesAnIssueThatWaitedBeforeIt(t *testing.T)
 		t.Fatalf("%s's stored entry after the upgrade = %s in generation %d, want the upgrade's moment in generation %d", waitRoot, entered, generation, waitGeneration)
 	}
 	rig.now = time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
-	rig.fact(intake.ControllerTick{})
+	rig.fact(intake.ReconcileTick{})
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	notClosedByItself(t, rig, waitRoot)
 

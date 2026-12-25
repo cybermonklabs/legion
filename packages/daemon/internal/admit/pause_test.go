@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -71,7 +70,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 			t.Fatalf("start rows of %s while paused = %+v, want none: a paused project sends no owed entry", c.key, starts)
 		}
 	}
-	tickNoticeOf(t, pool, testProject)
+	assertControllerNotices(t, pool, nil)
 
 	endTestPause(t, pool, pause, fixedNow)
 	tick(t, pool, admission, "resumed-tick")
@@ -81,7 +80,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	assertConverged(t, pool, behind)
 }
 
-func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
+func TestTheResumesPassPromotesWithoutAControllerNotice(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
@@ -103,14 +102,7 @@ func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
 	if got := slottedKeys(t, pool); !slices.Equal(got, []string{"LEGION-NEXT"}) {
 		t.Fatalf("slots after the resume's pass = %v, want LEGION-NEXT: the pass promotes", got)
 	}
-	var ticks int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox
-		where kind = 'controller_notice' and payload->>'kind' = 'tick'`).Scan(&ticks); err != nil {
-		t.Fatalf("read the tick notices: %v", err)
-	}
-	if ticks != 0 {
-		t.Fatalf("tick notices after the resume's pass = %d, want none: the resume wakes nobody by itself", ticks)
-	}
+	assertControllerNotices(t, pool, nil)
 }
 
 func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
@@ -408,41 +400,5 @@ func TestTheEntrySweepsGateOwesNothingWhileTheProjectIsPaused(t *testing.T) {
 	endTestPause(t, pool, pause, fixedNow.Add(time.Minute))
 	if !entrySweepGateOpens(t, pool, admission) {
 		t.Fatalf("the gate over %s answers no once the pause has ended: its architect is still owed its entry", root)
-	}
-}
-
-func TestTheStalledTreeNoticeCountsNoTimeAPauseHeldTheProject(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	admission.UseStalledTreeNotice(6 * time.Hour)
-	registerController(t, pool)
-	const root = "LEGION-880"
-	seedQuietRoot(t, pool, root, "Q", phase.Implementing)
-	seedClaim(t, claimStore(t, pool), root, root, claim.RoleImplementer, supervise.StateIdle)
-	settled := settleMovements(t, pool, root)
-
-	pause := pauseTestProject(t, pool, settled.Add(30*time.Minute))
-	admission.now = func() time.Time { return settled.Add(7 * time.Hour) }
-	tick(t, pool, admission, "while-paused")
-	if got := stalledNotices(t, pool); len(got) != 0 {
-		t.Fatalf("the controller was told %#v while the project is paused, want nothing: the pause stopped every role of the tree", got)
-	}
-	resumed := settled.Add(7*time.Hour + time.Minute)
-	endTestPause(t, pool, pause, resumed)
-
-	admission.now = func() time.Time { return resumed.Add(time.Minute) }
-	tick(t, pool, admission, "after-the-resume")
-	if got := stalledNotices(t, pool); len(got) != 0 {
-		t.Fatalf("the controller was told %#v at the first pass after the resume, want nothing: the pause held the project "+
-			"for most of the tree's quiet time", got)
-	}
-
-	admission.now = func() time.Time { return resumed.Add(6*time.Hour + time.Minute) }
-	tick(t, pool, admission, "past-the-bound-since-the-resume")
-	got := stalledNotices(t, pool)
-	if len(got) != 1 || got[0].issue != root || !strings.Contains(got[0].reason, "The tree has been quiet for 13.0 hours.") {
-		t.Fatalf("the controller was told %#v once the bound had passed since the pause ended, want one notice of %s that "+
-			"says how long the tree has been quiet", got, root)
 	}
 }

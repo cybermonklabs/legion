@@ -169,7 +169,7 @@ func (r *mainPathRig) apply(id string, fact intake.Fact) {
 func (r *mainPathRig) admitPass() {
 	r.t.Helper()
 	r.tick++
-	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ControllerTick{})
+	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ReconcileTick{})
 }
 
 func (r *mainPathRig) park() {

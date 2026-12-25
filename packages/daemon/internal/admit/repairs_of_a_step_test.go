@@ -275,14 +275,8 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 				reportedBackground(t, pool, twoStepsKey, reported)
 			}
 			admission := quiet(t, 2)
-			admission.UseWorkerSilence(silenceBound, backgroundBound)
 			inTx(t, pool, func(tx pgx.Tx) {
-				ctx, records := context.Background(), record.NewStore()
-				issues, err := records.LiveIssues(ctx, tx, testProject)
-				if err != nil {
-					t.Fatal(err)
-				}
-				issue, err := records.Issue(ctx, tx, twoStepsKey)
+				issue, err := record.NewStore().Issue(context.Background(), tx, twoStepsKey)
 				if err != nil || issue == nil {
 					t.Fatalf("read the mixed-phase member: %v, recorded %t", err, issue != nil)
 				}
@@ -290,35 +284,6 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 					issue.Running[0].Task != "a" || issue.Running[0].Phase != phase.Implementing ||
 					issue.Running[1].Task != "b" || issue.Running[1].Phase != phase.Reviewing {
 					t.Fatalf("premise: the member reads phase %s with steps %+v, want a implementing beside b reviewing", issue.Phase, issue.Running)
-				}
-				facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
-				if err != nil {
-					t.Fatal(err)
-				}
-				silent, err := admission.silentWorkers(ctx, tx, issues, facts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if tc.covered && len(silent) != 0 || !tc.covered && (len(silent) != 1 || silent[0].Issue != twoStepsKey || silent[0].Role != claim.RoleReviewer) {
-					t.Fatalf("the silent list names %+v with b covered %t; want b's reviewer only when its own reviewing work is missing", silent, tc.covered)
-				}
-				wantReport := time.Time{}
-				if tc.background {
-					wantReport = reported
-				}
-				if !tc.covered && !silent[0].BackgroundSince.Equal(wantReport) {
-					t.Fatalf("the silent list records background report %s, want %s", silent[0].BackgroundSince, wantReport)
-				}
-				_, claims, err := admission.quietTrees(ctx, tx, issues, fixedNow)
-				if err != nil {
-					t.Fatal(err)
-				}
-				working, err := admission.workingTrees(ctx, tx, issues, facts, claims, fixedNow)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, atWork := working[twoStepsRoot]; atWork != (tc.covered || tc.background) {
-					t.Fatalf("the tree is at work %t, want %t: only b's ready claim can keep it working", atWork, tc.covered || tc.background)
 				}
 			})
 			before := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)

@@ -77,7 +77,7 @@ func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source
 
 func tickThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
-	applyThrough(t, pool, admission, "controller", id, intake.ControllerTick{})
+	applyThrough(t, pool, admission, "controller", id, intake.ReconcileTick{})
 }
 
 func acmeRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase, status, rank string, waits []string, shape func(*record.Issue)) {

@@ -47,7 +47,7 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 				return intake.Result{}, fmt.Errorf("mirror the release's read of %s: %w", child.Issue, err)
 			}
 		}
-	case intake.ControllerTick:
+	case intake.ReconcileTick:
 		for _, observed := range fact.Observed {
 			if err := m.put(ctx, tx, readingOf(observed)); err != nil {
 				return intake.Result{}, fmt.Errorf("mirror the turn's re-read of %s: %w", observed.Key, err)

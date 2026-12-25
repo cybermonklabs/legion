@@ -91,7 +91,7 @@ func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	chain := append(Handlers(record.NewStore(), acmeProject, admission.engine, admission), failingHandler{})
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "the pass", intake.ReconcileTick{}, chain...); err == nil {
 		t.Fatalf("the fact applied, want it to fail and roll back after the pass")
 	}
 }
@@ -311,10 +311,6 @@ func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 		t.Fatalf("the record line = %+v, want the slots of %v taken back, none given out, the %d slots left in use and the cap of 1",
 			got[0], tree, len(slots(t, pool)))
 	}
-	for _, row := range effects(t, pool) {
-		if notice, isNotice := row.payload.(record.ControllerNotice); isNotice && notice.Kind == record.SlotFreeNotice {
-			t.Fatalf("the re-admission during the pause queued a slot-free wake %#v, want none while the project is paused", row)
-		}
-	}
+	assertControllerNotices(t, pool, nil)
 	endTestPause(t, pool, pause, fixedNow)
 }

@@ -63,7 +63,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ForeignIssue":                ForeignIssue{Key: "OTHER-1"},
 		"RankDecisionRead":            RankDecisionRead{Ask: RankAsk{Starting: []string{issue}}},
 		"RankExpired":                 RankExpired{},
-		"ControllerTick":              ControllerTick{},
+		"ReconcileTick":               ReconcileTick{},
 		"ControllerMemoryGuardKill":   ControllerMemoryGuardKill{},
 		"EntrySweep":                  EntrySweep{},
 		"OwedPass":                    OwedPass{},

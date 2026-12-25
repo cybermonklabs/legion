@@ -168,7 +168,7 @@ func readmittedAdmission(t *testing.T, cap int) (*Admission, *strings.Builder) {
 
 func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *strings.Builder, id string, members ...string) {
 	t.Helper()
-	applyFact(t, pool, admission, id, intake.ControllerTick{})
+	applyFact(t, pool, admission, id, intake.ReconcileTick{})
 	for line := range strings.SplitSeq(lines.String(), "\n") {
 		if !strings.Contains(line, "no held word is true of") {
 			continue
@@ -226,8 +226,8 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 
 	before := membersStarted(t, pool)
-	applyFact(t, pool, admission, "tick-1", intake.ControllerTick{})
-	applyFact(t, pool, admission, "tick-2", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick-1", intake.ReconcileTick{})
+	applyFact(t, pool, admission, "tick-2", intake.ReconcileTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the members after two more passes = %#v, want them as the registration left them, %#v: once in a generation", got, before)
 	}
@@ -245,7 +245,7 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 
 	before := membersStarted(t, pool)
 	registerApprovedSpec(t, pool, admission, "root-gate")
-	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick", intake.ReconcileTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the members after the registration = %#v, want them as the promotion left them, %#v: once in a generation", got, before)
 	}
@@ -503,7 +503,7 @@ func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.
 	}
 	before := membersStarted(t, pool)
 
-	applyFact(t, pool, admission, "first-pass", intake.ControllerTick{})
+	applyFact(t, pool, admission, "first-pass", intake.ReconcileTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the members after the first pass = %#v, want them as they stood, %#v: its root's promotion before the change brought them back", got, before)
 	}
@@ -543,7 +543,7 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 			}
 
 			openRootGate(t, pool)
-			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+			applyFact(t, pool, admission, "tick", intake.ReconcileTick{})
 			if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 				t.Fatalf("the members after the gate opened = %#v, want them as the earlier release's promotion left them, %#v", got, before)
 			}

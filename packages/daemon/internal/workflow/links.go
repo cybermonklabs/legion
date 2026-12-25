@@ -532,21 +532,6 @@ func openLinkRowHoldsClose(issue, rowIssue string, state record.PullRequestState
 	return rowIssue == issue && state == record.PullRequestOpen
 }
 
-func (e *Engine) OpenLinkedHolds(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]*record.LinkedPullRequestRow, error) {
-	rows, err := record.LinkedPullRequestRows(ctx, tx, issues, e.cfg.RepositoryRenames)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	open := make(map[string][]*record.LinkedPullRequestRow)
-	for i := range rows {
-		pr := &rows[i]
-		if openLinkRowHoldsClose(pr.LinkIssue, pr.Issue, pr.State) {
-			open[pr.LinkIssue] = append(open[pr.LinkIssue], pr)
-		}
-	}
-	return open, nil
-}
-
 type scopedPulls struct {
 	scoped  []record.PullRequest
 	holding []heldLink

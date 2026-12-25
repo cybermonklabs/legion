@@ -33,8 +33,8 @@ func TestAStartQueuedForNewsAloneIsNoStartOfItsPhase(t *testing.T) {
 
 			worker := aSilentImplementer()
 			worker.run.Queued = tc.queued
-			if got := worker.answer(); got == tc.starts {
-				t.Errorf("SilentPhaseWorker = %t with %s, want %t: a worker between turns holding nothing is silent until a start of its phase is queued", got, tc.name, !tc.starts)
+			if got := worker.unprompted(); got == tc.starts {
+				t.Errorf("unprompted phase worker = %t with %s, want %t", got, tc.name, !tc.starts)
 			}
 
 			architect := record.RoleRun{Queued: tc.queued, Claim: &record.RoleClaim{State: supervise.StateIdle, Tree: silent.root.Key}}

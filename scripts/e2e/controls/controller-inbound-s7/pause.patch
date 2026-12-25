@@ -1,0 +1,99 @@
+diff --git a/packages/daemon/internal/pause/pause.go b/packages/daemon/internal/pause/pause.go
+index 366d52c8c8ff..1f91f282141a 100644
+--- a/packages/daemon/internal/pause/pause.go
++++ b/packages/daemon/internal/pause/pause.go
+@@ -175,12 +175,19 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
+ 	ctx = context.WithoutCancel(ctx)
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
++	tell, err := s.tellsController(ctx, by)
++	if err != nil {
++		return store.Pause{}, err
++	}
+ 	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
++	if tell {
++		req.Notice = pausedNotice
++	}
+ 	var (
+ 		pause store.Pause
+ 		asked []store.PauseStopClaim
+ 	)
+-	err := store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
++	err = store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+ 		var err error
+ 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
+ 			return err
+@@ -336,3 +343,35 @@ func StopKey(pause store.Pause, issue string) string {
+ 	}
+ 	return pause.Project
+ }
++
++func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (bool, error) {
++	if by.Kind != store.PauseByOperator {
++		return false, nil
++	}
++	var registered bool
++	if err := store.TransactWith(ctx, s.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
++		session, err := s.records.ControllerSession(ctx, tx, s.project)
++		registered = session != ""
++		return err
++	}); err != nil {
++		return false, fmt.Errorf("pause %s: %w", s.project, err)
++	}
++	return registered, nil
++}
++
++func pausedNotice(pause store.Pause) (store.PauseRow, error) {
++	return pauseRow(pause.Project, record.ControllerNotice{Kind: record.ProjectPausedNotice,
++		Pause: &record.ProjectPause{ID: pause.ID, By: actor(pause.By), At: pause.Since, Reason: pause.Reason}}, pause.Since)
++}
++
++func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.PauseRow, error) {
++	row, err := record.NewOutboxRow(issue, payload, at)
++	if err != nil {
++		return store.PauseRow{}, err
++	}
++	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
++}
++
++func actor(a store.PauseActor) record.PauseActor {
++	return record.PauseActor{Kind: string(a.Kind), Session: a.Session}
++}
+diff --git a/packages/daemon/internal/store/pause.go b/packages/daemon/internal/store/pause.go
+index 47653d0cfb1e..8d04b478bb00 100644
+--- a/packages/daemon/internal/store/pause.go
++++ b/packages/daemon/internal/store/pause.go
+@@ -100,6 +100,7 @@ type PauseRequest struct {
+ 	Reason  string
+ 	At      time.Time
+ 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
++	Notice func(pause Pause) (PauseRow, error)
+ }
+ 
+ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
+@@ -150,6 +151,9 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
+ 			}
+ 			stops = append(stops, stop)
+ 		}
++		if req.Notice != nil {
++			return queuePauseNotice(ctx, tx, pause, req.Notice)
++		}
+ 		return nil
+ 	})
+ 	if err != nil {
+@@ -479,3 +483,15 @@ func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopCl
+ 	}
+ 	return live, nil
+ }
++
++func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error)) error {
++	row, err := notice(pause)
++	if err != nil {
++		return fmt.Errorf("build the controller's notice of pause %d: %w", pause.ID, err)
++	}
++	if row.Issue != pause.Project {
++		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
++	}
++	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
++	return err
++}

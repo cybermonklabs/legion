@@ -1002,7 +1002,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		before, _, _ := admission.OwedPasses()
 
-		applyUnsettled(t, pool, "controller", "tick-returns", intake.ControllerTick{}, admission.engine, admission)
+		applyUnsettled(t, pool, "controller", "tick-returns", intake.ReconcileTick{}, admission.engine, admission)
 		if back := issue(t, pool, spParent); back.Phase != phase.Testing || back.ChildrenWait != nil || holdsSlot(t, pool, spParent) {
 			t.Fatalf("the parent after the tick = phase %s, held start %+v, holding a slot %t; want testing, holding none yet",
 				back.Phase, back.ChildrenWait, holdsSlot(t, pool, spParent))
@@ -1019,7 +1019,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 
 		settled, _, _ := admission.OwedPasses()
-		applyUnsettled(t, pool, "controller", "tick-after", intake.ControllerTick{}, admission.engine, admission)
+		applyUnsettled(t, pool, "controller", "tick-after", intake.ReconcileTick{}, admission.engine, admission)
 		if owed, paid, _ := admission.OwedPasses(); owed != settled || paid != settled {
 			t.Fatalf("after the next tick, owed %d and paid %d; want both %d: the parent holds its slot, and nothing new waits for one", owed, paid, settled)
 		}
@@ -1424,7 +1424,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnInNeitherList(t, state, member)
 	})
 
-	t.Run("a tree whose root waits only on a child filed and not released, quiet past the measure's bound, raises no stalled notice", func(t *testing.T) {
+	t.Run("a root keeps waiting on an unreleased child while another tree works", func(t *testing.T) {
 		t.Parallel()
 		const (
 			root    = "LEGION-950"
@@ -1436,13 +1436,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedQuietRoot(t, pool, working, "B", phase.Implementing)
 		seedMirror(t, pool, working, "in_progress")
 		seedClaim(t, claimStore(t, pool), working, working, claim.RoleImplementer, supervise.StateWorking)
-		for pass, roots := range waitPasses(t, pool, admission, nil, root, working) {
-			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits by design on its child", pass+1, roots, root)
-			}
-		}
+		tick(t, pool, admission, "unreleased-child")
 		if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the passes = %s, want it waiting still", root, got.Phase)
+			t.Fatalf("%s after reconciliation = %s, want it waiting still", root, got.Phase)
 		}
 	})
 }

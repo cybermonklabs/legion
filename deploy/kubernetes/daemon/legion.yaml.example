@@ -63,15 +63,7 @@ consumer_names: fixed                  # how the daemon names its durable consum
                                        # and then a random part of up to one interval more.
 worker_wake_burst: 1                   # how many wakes may leave at once before the rate holds the next one
                                        # back; 1 by default, and a value below 1 is refused
-# worker_silence_minutes: 30           # how long a phase worker that is up, between turns and holding
-#                                      # no task may go with no recorded step before the controller's
-#                                      # tick lists it as silent; 30 by default, and a value under 6 is
-#                                      # refused, since a healthy worker that has not completed its phase
-#                                      # stays quiet for 5 minutes before its own reminder comes again
-# worker_background_hours: 4           # how long a session may report background work running in
-#                                      # every report since it began before the controller's tick
-#                                      # lists its worker as silent. A report that nothing runs ends
-#                                      # that count. Default 4.
+# worker_silence_minutes: 30           # the released acceptance owner's backstop
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 # state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
@@ -393,19 +385,6 @@ github_apps:
 #                                      # start ending healthy turns. The issue's architect is told
 #                                      # what the record held, and a tree architect's own stall
 #                                      # reaches the controller too.
-# stalled_tree_notice_hours: 6         # how long a tree this daemon runs may be quiet before the
-#                                      # project's controller is told about it once: a tree is quiet
-#                                      # while no issue of it moves — no Dispatch event of the issue,
-#                                      # no GitHub event of its pull request, no phase change, no
-#                                      # handoff, no start, no completion — and no agent of it steps,
-#                                      # so a turn that runs for a day keeps its tree moving. A tree
-#                                      # with a role at work is never told, and neither is a tree
-#                                      # that waits by design: the documentation site's "Running
-#                                      # Legion" page says which, under this key. 6 by
-#                                      # default, a decimal number of hours. No value turns the
-#                                      # notice off; a deployment that wants fewer notices raises
-#                                      # the number, to 596 at most, and 0, a negative number and a
-#                                      # value that is not a number are each refused at load by name.
 # Under runtime: tmux — the daemon and every pane on one host, as one Unix user — the runtime block
 # is instead (docs/deployment.md, "The runtime.tmux block"):
 # runtime:

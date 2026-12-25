@@ -12,5 +12,4 @@
 ["TestASecondPauseIsRefusedWithThePauseThatStands"]	300
 ["TestLoadAndRefreshFollowAPauseAnotherDaemonMade"]	300
 ["TestTheControllersPauseAndResumeSetAndClearTheFlag"]	300
-["TestTheOperatorsActsTellTheControllerOnlyWhileOneIsRegistered"]	300
 ["TestThePauseAndTheResumeLogTheirLines"]	300

@@ -191,15 +191,6 @@ func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at 
 	return nil
 }
 
-func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error {
-	tag, err := tx.Exec(ctx, "update issues set tree_stalled_told_at = $2 where key = $1", root, at)
-	if err != nil {
-		return fmt.Errorf("mark the tree of %s told stalled at %s: %w", root, at, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}
-
 func (s *Postgres) FillIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string) error {
 	if repo == "" || defaultBranch == "" || githubRepo == "" {
 		return fmt.Errorf("fill the repository of %s: the repository, its default branch and GitHub's spelling of it are required", key)

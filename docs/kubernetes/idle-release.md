@@ -11,7 +11,7 @@ When the read fails or gets no answer within 3 seconds (`OWED_READ_BOUND_MS`), t
 The agent of a retro after a close is reminded too, since the answer says it owes that retro, but its reminder holds no pod: its issue is done, so it owes no phase, and it is released once its turn ends and woken by a message to its role.
 An architect's timer asks the daemon for the task it records for the architect, an open acceptance's owner step, and its reminder holds no pod either, since an architect owes no phase.
 The daemon sends no task on its own to a worker that goes quiet: the reminder above, which asks for the claim's current task (`POST /legion/v1/claims/task`), is what gives such a worker the task the daemon's record holds, the task delivery the claim holds or else the phase's resume task.
-`worker_silence_minutes` (30 minutes by default) bounds only what the daemon names and measures: the controller tick's list of silent workers, the stalled-tree measure, and the backstop of a released architect at an acceptance (below); none of them sends a worker a task.
+`worker_silence_minutes` (30 minutes by default) bounds the backstop of a released architect at an acceptance (below).
 A phase worker whose phase is open is reminded five minutes after a turn that did not complete it (`reminderMs`, `packages/pi-shared/src/stall-limits.ts`), a turn that ended with background work of its own still running included; that work's result wakes the session sooner.
 A worker whose declared wait stands (`declare_wait`) is not reminded until the wait ends, so of the workers in an open phase only one that declared what it waits on is released.
 Each live claim of the pod must also have reported to the daemon, after its last turn, that it runs no background work.

@@ -158,7 +158,7 @@ func (h *pauseHarness) pauseCount() int {
 	return n
 }
 
-func (h *pauseHarness) pauseNotices() []record.ControllerNotice {
+func (h *pauseHarness) controllerNotices() []record.ControllerNotice {
 	h.t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select issue, payload from outbox where kind = $1 order by id`,
 		string(record.OutboxKindControllerNotice))
@@ -176,10 +176,7 @@ func (h *pauseHarness) pauseNotices() []record.ControllerNotice {
 		if err != nil {
 			h.t.Fatalf("decode the notice %s: %v", row.Payload, err)
 		}
-		notice := payload.(record.ControllerNotice)
-		if notice.Kind == record.ProjectPausedNotice || notice.Kind == record.ProjectResumedNotice {
-			notices = append(notices, notice)
-		}
+		notices = append(notices, payload.(record.ControllerNotice))
 	}
 	if err := rows.Err(); err != nil {
 		h.t.Fatal(err)
@@ -260,46 +257,10 @@ func TestPauseRoutes(t *testing.T) {
 		if _, open := h.svc.Paused(); open {
 			t.Fatal("the flag still reads a pause after the resume")
 		}
-		if notices := h.pauseNotices(); len(notices) != 0 {
+		if notices := h.controllerNotices(); len(notices) != 0 {
 			t.Fatalf("the controller's own pause and resume queued %+v, want no notice", notices)
 		}
 		h.wantActs(1, 1, "controller", "ses_controller")
-	})
-
-	t.Run("the operator's routes record the operator and tell the controller", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
-		h.controllerSession()
-
-		const reason = "a provider outage"
-		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: reason}, bearer))
-		if began.By != operator || began.Reason != reason {
-			t.Fatalf("the operator's pause = %+v, want one by the operator for %q", began, reason)
-		}
-		h.clock.advance(5 * time.Minute)
-		var resumed ProjectResumeResponse
-		decodeInto(t, h.pauseOK(operatorResumeRoute, nil, bearer), &resumed)
-		if resumed.Pause.ID != began.ID || resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
-			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator", resumed.Pause, began.ID)
-		}
-
-		notices := h.pauseNotices()
-		if len(notices) != 2 {
-			t.Fatalf("the operator's pause and resume queued %d notices, want one each: %+v", len(notices), notices)
-		}
-		pausedNotice, resumedNotice := notices[0], notices[1]
-		if pausedNotice.Kind != record.ProjectPausedNotice || pausedNotice.Pause == nil || pausedNotice.Pause.ID != began.ID ||
-			pausedNotice.Pause.By.Kind != record.PauseByOperator || !pausedNotice.Pause.At.Equal(pauseStartsAt) || pausedNotice.Pause.Reason != reason {
-			t.Fatalf("the pause's notice = %+v, want project-paused naming the operator, %s and %q", pausedNotice, pauseStartsAt, reason)
-		}
-		if resumedNotice.Kind != record.ProjectResumedNotice || resumedNotice.Pause == nil || resumedNotice.Pause.ID != began.ID ||
-			resumedNotice.Pause.By.Kind != record.PauseByOperator || !resumedNotice.Pause.At.Equal(pauseStartsAt.Add(5*time.Minute)) {
-			t.Fatalf("the resume's notice = %+v, want project-resumed naming the operator and when", resumedNotice)
-		}
-		h.wantActs(1, 1, "operator", "")
-
-		if named := h.request(http.MethodPost, operatorResumeRoute, `{"project":"LEGION"}`, bearer); named.Code != http.StatusBadRequest {
-			t.Fatalf("an operator resume naming a project = %d, want 400; body %s", named.Code, named.Body)
-		}
 	})
 
 	t.Run("a grant the operator's token minted records the operator", func(t *testing.T) {
@@ -316,8 +277,8 @@ func TestPauseRoutes(t *testing.T) {
 		if resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
 			t.Fatalf("a resume through the operator's grant = %+v, want it the operator's", resumed.Pause)
 		}
-		if notices := h.pauseNotices(); len(notices) != 2 {
-			t.Fatalf("the pause and resume through the operator's grant queued %d notices, want one each: %+v", len(notices), notices)
+		if notices := h.controllerNotices(); len(notices) != 0 {
+			t.Fatalf("the pause and resume through the operator's grant queued %+v, want no controller notice", notices)
 		}
 		h.wantActs(1, 1, "operator", "")
 	})
@@ -626,6 +587,66 @@ func TestPauseRoutes(t *testing.T) {
 				}
 			}
 		})
+	})
+}
+
+func TestAPauseAndAResumeQueueNoControllerNotice(t *testing.T) {
+	t.Parallel()
+	const reason = "a provider outage"
+	operator := PauseActorView{Kind: "operator"}
+	pauseAsTheOperator := func(t *testing.T, h *pauseHarness) PauseView {
+		t.Helper()
+		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: reason}, bearer))
+		if began.ID == 0 || began.By != operator || began.Reason != reason || !began.Since.Equal(pauseStartsAt) || began.EndedAt != nil {
+			t.Fatalf("operator pause = %+v, want an open pause by the operator at %s for %q", began, pauseStartsAt, reason)
+		}
+		return began
+	}
+
+	t.Run("pause", func(t *testing.T) {
+		h := newPauseHarness(t, pauseCapable())
+		h.controllerSession()
+
+		began := pauseAsTheOperator(t, h)
+		if notices := h.controllerNotices(); len(notices) != 0 {
+			t.Errorf("operator pause queued controller notices %+v, want none", notices)
+		}
+		if id, open := h.svc.Paused(); !open || id != began.ID {
+			t.Fatalf("pause flag = %d, %t; want pause %d", id, open, began.ID)
+		}
+		h.wantActs(1, 0, "", "")
+	})
+
+	t.Run("resume", func(t *testing.T) {
+		h := newPauseHarness(t, pauseCapable())
+		h.controllerSession()
+
+		began := pauseAsTheOperator(t, h)
+		beforeResume := len(h.controllerNotices())
+		h.clock.advance(5 * time.Minute)
+		var resumed ProjectResumeResponse
+		decodeInto(t, h.pauseOK(operatorResumeRoute, nil, bearer), &resumed)
+		if notices := h.controllerNotices(); len(notices) != beforeResume {
+			t.Errorf("operator resume changed the controller notices from %d to %+v, want no new notice", beforeResume, notices)
+		}
+		if resumed.Pause.ID != began.ID || resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator ||
+			resumed.Pause.EndedAt == nil || !resumed.Pause.EndedAt.Equal(h.clock.Now()) {
+			t.Fatalf("operator resume = %+v, want pause %d ended by the operator at %s", resumed.Pause, began.ID, h.clock.Now())
+		}
+		if id, open := h.svc.Paused(); open || id != 0 {
+			t.Fatalf("pause flag = %d, %t after resume; want no pause", id, open)
+		}
+		audit, found, err := h.svc.LastEndedPause(t.Context())
+		actor := store.PauseActor{Kind: store.PauseByOperator}
+		if err != nil || !found || audit.ID != began.ID || audit.By != actor || audit.EndedBy != actor ||
+			audit.Reason != reason || !audit.Since.Equal(pauseStartsAt) || !audit.EndedAt.Equal(h.clock.Now()) {
+			t.Fatalf("stored pause = %+v, found=%t, error=%v; want pause %d and both operator acts", audit, found, err, began.ID)
+		}
+		h.wantActs(1, 1, "operator", "")
+
+		if named := h.request(http.MethodPost, operatorResumeRoute, `{"project":"LEGION"}`, bearer); named.Code != http.StatusBadRequest {
+			t.Fatalf("an operator resume naming a project = %d, want 400; body %s", named.Code, named.Body)
+		}
 	})
 }
 

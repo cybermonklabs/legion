@@ -18,23 +18,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time) {
-	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
+func (w *workflowRuntime) applyReconcileTick(ctx context.Context, at time.Time) {
+	eventID := fmt.Sprintf("reconcile-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
 	fact := w.observeWaitedOn(ctx)
 	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
-		w.log.Warn("apply the controller wake tick failed", "error", err)
+		w.log.Warn("apply the reconciliation tick failed", "error", err)
 	}
 	w.queueBasisSeedsOfOtherProjects(ctx)
+	if w.reconcileCapabilities != nil {
+		w.reconcileCapabilities()
+	}
 }
 
-func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {
+func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ReconcileTick {
 	reads, mergeOrder, err := w.waitedOn(ctx)
 	if err != nil {
-		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
-		return intake.ControllerTick{}
+		w.log.Warn("the reconciliation tick's read of what this project waits on failed", "error", err)
+		return intake.ReconcileTick{}
 	}
 	if len(reads.IssueKeys) == 0 && len(reads.ParentKeys) == 0 {
-		return intake.ControllerTick{}
+		return intake.ReconcileTick{}
 	}
 	readings := make(map[string]intake.DispatchIssue)
 	observed := w.readObserved(ctx, reads.IssueKeys, reads.ParentKeys, readings)
@@ -64,7 +67,7 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.Controller
 		})
 	}
 	observed = w.sourceTodoReadings(ctx, observed, readings)
-	return intake.ControllerTick{Observed: observed, BlockerMerges: merges}
+	return intake.ReconcileTick{Observed: observed, BlockerMerges: merges}
 }
 
 func (w *workflowRuntime) waitedOn(ctx context.Context) (reads blockers.WaitReads, mergeOrder []string, err error) {
@@ -91,7 +94,7 @@ func (w *workflowRuntime) readObserved(ctx context.Context, keys, parents []stri
 	for _, parent := range parents {
 		children, err := w.dispatch.ListChildren(ctx, parent)
 		if err != nil {
-			w.log.Warn("the controller tick's read of an issue's children in every project failed", "parent", parent, "error", err)
+			w.log.Warn("the reconciliation tick's read of an issue's children in every project failed", "parent", parent, "error", err)
 			continue
 		}
 		for _, child := range children {

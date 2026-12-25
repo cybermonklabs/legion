@@ -37,7 +37,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		w := tickRuntime(t, pool, client)
 		seedStartedParent(t, pool, startedParent)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
 			t.Fatalf("the first turn read %v singly and listed the project %d times, want no single read and the one listing of the children", asked, listings)
@@ -57,7 +57,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		iceboxed.Status, iceboxed.LastSeq = "icebox", 2
 		client.summaries = []dispatch.IssueSummary{listedParent, iceboxed}
 
-		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
+		w.applyReconcileTick(context.Background(), time.Now().Add(time.Second))
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 2 {
 			t.Fatalf("the turns read %v singly and listed the project %d times, want no single read and a listing on each", asked, listings)
@@ -80,7 +80,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		seedStartedParent(t, pool, startedParent)
 		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
 			t.Fatalf("the turn read %v singly and listed the project %d times, want the one listing and no single read", asked, listings)
@@ -102,7 +102,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		seedStartedParent(t, pool, startedParent)
 		seedBlockedRoots(t, pool, 2)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if asked, listings := slices.Sorted(slices.Values(client.asked())), client.listings(); !slices.Equal(asked, []string{ownBlocker(1), ownBlocker(2)}) || listings != 1 {
 			t.Fatalf("the turn read %v singly and listed the project %d times, want the one failed listing and %s and %s read singly",

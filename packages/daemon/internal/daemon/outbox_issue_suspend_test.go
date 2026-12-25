@@ -962,7 +962,7 @@ func checkReopenedMembers(t *testing.T) {
 
 	run("the re-admitted tree's branches and relaunches")
 	run("the relaunches left over the branches")
-	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
+	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ReconcileTick{}, engine, admission)
 	run("the member's resume task, once its slot came")
 	for _, tc := range []struct {
 		token   claim.Token

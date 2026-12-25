@@ -33,15 +33,14 @@ import (
 )
 
 type Admission struct {
-	store             record.Store
-	engine            *workflow.Engine
-	cap               int
-	project           string
-	log               *slog.Logger
-	now               func() time.Time
-	rank              rankReads
-	experiments       []config.Experiment
-	stalledTreeNotice time.Duration
+	store       record.Store
+	engine      *workflow.Engine
+	cap         int
+	project     string
+	log         *slog.Logger
+	now         func() time.Time
+	rank        rankReads
+	experiments []config.Experiment
 
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
@@ -60,12 +59,7 @@ type Admission struct {
 	waitsLogged map[string][]string
 	waitsPass   uint64
 
-	openCapabilities func() []string
-
 	unclassifiedLogged map[string]uint64
-
-	workerSilence    time.Duration
-	workerBackground time.Duration
 
 	releasedWakes func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)
 
@@ -87,25 +81,12 @@ func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
 }
 
-func (a *Admission) ReportCapabilities(open func() []string) {
-	a.openCapabilities = open
-}
-
 func (a *Admission) UseReleasedWakes(read func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)) {
 	a.releasedWakes = read
 }
 
 func (a *Admission) UseExperiments(experiments []config.Experiment) {
 	a.experiments = experiments
-}
-
-func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
-	a.stalledTreeNotice = bound
-}
-
-func (a *Admission) UseWorkerSilence(silence, background time.Duration) {
-	a.workerSilence = silence
-	a.workerBackground = background
 }
 
 func (a *Admission) UseClock(clock func() time.Time) {
@@ -175,13 +156,13 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	} else if err := op.observeRankFact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	released, refusal, err := op.applyFact(ctx, tx, fact)
+	refusal, err := op.applyFact(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	block := op.last != nil
 	switch fact.(type) {
-	case intake.ControllerTick, intake.LingerDeadline:
+	case intake.ReconcileTick, intake.LingerDeadline:
 		block = true
 	}
 	if run := op.fact.pass; run != nil && run.paysWrite {
@@ -194,60 +175,47 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 			op.fact.owes, op.fact.wrote = true, true
 		}
 	}
-	_, tick := fact.(intake.ControllerTick)
-	if err := op.endPass(ctx, tx, released, tick, block); err != nil {
+	_, tick := fact.(intake.ReconcileTick)
+	if err := op.endPass(ctx, tx, tick, block); err != nil {
 		return intake.Result{}, err
 	}
 	op.endFact(ctx)
 	return intake.Result{Refusal: refusal}, nil
 }
 
-func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, tick, block bool) error {
-	var judged *passJudgement
-	final := func() (*passJudgement, error) {
-		if judged != nil {
-			return judged, nil
-		}
-		var err error
-		judged, err = a.finalJudgement(ctx, tx)
-		return judged, err
-	}
-	if block {
-		if err := a.queueAdmissionBlock(ctx, tx, final); err != nil {
-			return err
-		}
-	}
-	if err := a.wakeForOwedTodo(ctx, tx, final); err != nil {
-		return err
-	}
-	if err := a.wakeForFreeSlot(ctx, tx, released, final); err != nil {
-		return err
-	}
-	if tick {
-		if err := a.tickWake(ctx, tx, final); err != nil {
-			return err
-		}
-	}
-	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
-		a.askRank(ctx, rankAskOf(a.project, judged))
-	}
-	return nil
-}
-
-func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
-	if !a.store.StatePublished() {
+func (a *operation) endPass(ctx context.Context, tx pgx.Tx, tick, block bool) error {
+	publish := block && a.store.StatePublished()
+	run := a.fact.pass
+	admitted := run != nil && run.admitted > 0
+	if !publish && !tick && !(admitted && run.released > 0) {
 		return nil
 	}
-	judged, err := final()
+	judged, err := a.finalJudgement(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, judged.admission(a.cap).Block); err != nil {
-		return err
+	if publish || tick {
+		state := judged.admission(a.cap).Block
+		if publish {
+			if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, state); err != nil {
+				return err
+			}
+			if a.lingerWake != nil {
+				pass, deadline := a.passes.Add(1), record.NextLingerEnd(judged.issues, judged.judgedFacts.Roots, judged.judgedFacts.Now)
+				afterCommit(ctx, func() { a.lingerWake(pass, deadline) })
+			}
+		}
+		if tick {
+			a.logUnclassified(state.Held, judged.issues)
+			in := blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues, Slots: judged.slots,
+				Rows: judged.rows, Facts: judged.judgedFacts, Line: judged.line, Blocked: state.Blocked}
+			if err := a.logSlotsReading(ctx, tx, in); err != nil {
+				return err
+			}
+		}
 	}
-	if a.lingerWake != nil {
-		pass, deadline := a.passes.Add(1), record.NextLingerEnd(judged.issues, judged.judgedFacts.Roots, judged.judgedFacts.Now)
-		afterCommit(ctx, func() { a.lingerWake(pass, deadline) })
+	if admitted && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
+		a.askRank(ctx, rankAskOf(a.project, judged))
 	}
 	return nil
 }
@@ -258,23 +226,6 @@ func afterCommit(ctx context.Context, fn func()) {
 	} else {
 		fn()
 	}
-}
-
-func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
-	read, err := a.tickRead(ctx, tx, final)
-	if err != nil {
-		return err
-	}
-	if read.slots == nil {
-		unread := read.unread
-		pg.OnCommit(ctx, func() { a.log.Warn("admission: slots reading failed", "error", unread) })
-	} else {
-		reading := *read.slots
-		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
-	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Silent: read.silent, StalledMerges: read.stalledMerges, Slots: read.slots}, a.project, a.now())
-	return err
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
@@ -335,121 +286,89 @@ func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, *intake.Refusal, error) {
-	if owed, ok := fact.(intake.OwedPass); ok {
-		released, err := a.applyOwedPass(ctx, tx, owed)
-		return released, nil, err
-	}
-	if adoption, ok := fact.(intake.ChildAdoption); ok {
-		return a.adoptChildren(ctx, tx, adoption)
-	}
-	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
-		released, err := a.release(ctx, tx, position)
-		return released, nil, err
-	}
-	if _, ok := fact.(intake.EntrySweep); ok {
-		return nil, nil, a.convergeEntries(ctx, tx)
-	}
-	if _, ok := fact.(intake.LingerDeadline); ok {
-		return nil, nil, nil
-	}
-	if _, ok := fact.(intake.ControllerTick); ok {
-		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
-		return returned, nil, err
-	}
-	if handover, ok := fact.(intake.Handover); ok {
-		if err := a.consumeHandover(ctx, tx, handover); err != nil {
-			return nil, nil, err
+func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) (*intake.Refusal, error) {
+	switch f := fact.(type) {
+	case intake.OwedPass:
+		return nil, a.applyOwedPass(ctx, tx, f)
+	case intake.ChildAdoption:
+		return a.adoptChildren(ctx, tx, f)
+	case intake.DispatchConsumerPosition:
+		return nil, a.release(ctx, tx, f)
+	case intake.EntrySweep:
+		return nil, a.convergeEntries(ctx, tx)
+	case intake.LingerDeadline:
+		return nil, nil
+	case intake.ReconcileTick:
+		_, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
+		return nil, err
+	case intake.Handover:
+		if err := a.consumeHandover(ctx, tx, f); err != nil {
+			return nil, err
 		}
-		_, returned, err := a.promoteWritten(ctx, tx)
-		return returned, nil, err
-	}
-	if changed, ok := fact.(intake.P0BoundChanged); ok {
-		if err := a.recordP0BoundChange(ctx, tx, changed.Change); err != nil {
-			return nil, nil, err
+		return nil, a.promoteWritten(ctx, tx)
+	case intake.P0BoundChanged:
+		if err := a.recordP0BoundChange(ctx, tx, f.Change); err != nil {
+			return nil, err
 		}
-		_, returned, err := a.promote(ctx, tx)
-		return returned, nil, err
+		_, err := a.promote(ctx, tx)
+		return nil, err
+	case intake.MergeRead:
+		if err := a.applyMergeRead(ctx, tx, f); err != nil {
+			return nil, err
+		}
+		return nil, a.promoteWritten(ctx, tx)
+	case intake.DispatchIssue:
+		return nil, a.applyDispatchIssue(ctx, tx, f)
+	case intake.SignalDeadline:
+		_, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
+		return nil, err
+	case intake.TaskConfirmed:
+		a.fact.owes = true
+		return nil, nil
 	}
+	if passFact(fact) {
+		_, err := a.promote(ctx, tx)
+		return nil, err
+	}
+	a.oweWritten(ctx)
+	return nil, nil
+}
 
-	if read, ok := fact.(intake.MergeRead); ok {
-		if err := a.applyMergeRead(ctx, tx, read); err != nil {
-			return nil, nil, err
-		}
-		_, returned, err := a.promoteWritten(ctx, tx)
-		return returned, nil, err
-	}
-	observation, ok := fact.(intake.DispatchIssue)
-	if !ok {
-		if _, deadline := fact.(intake.SignalDeadline); deadline {
-			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
-			return returned, nil, err
-		}
-		if passFact(fact) {
-			_, returned, err := a.promote(ctx, tx)
-			return returned, nil, err
-		}
-		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
-			a.fact.owes = true
-			return nil, nil, nil
-		}
-		a.oweWritten(ctx)
-		return nil, nil, nil
-	}
+func (a *operation) applyDispatchIssue(ctx context.Context, tx pgx.Tx, observation intake.DispatchIssue) error {
 	if err := a.applyReread(ctx, tx, observation.Reread); err != nil {
-		return nil, nil, err
+		return err
 	}
 
 	stored, err := a.store.Issue(ctx, tx, observation.Key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read admission issue %s: %w", observation.Key, err)
+		return fmt.Errorf("read admission issue %s: %w", observation.Key, err)
 	}
 	if observation, err = workflow.SettleRetainedRepository(observation, stored); err != nil {
-		return nil, nil, err
+		return err
 	}
 	reparents := len(observation.Reread) > 0 || workflow.DispatchParentChangedInFact(ctx)
 	if stored != nil {
 		reparents = reparents || !stored.Outdates(record.EventSeq, observation.Seq) && !sameParent(stored.Parent, record.ParentOf(observation.Parent))
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
-			return nil, nil, err
+			return err
 		}
 		return a.issuePass(ctx, tx, reparents)
 	}
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
-	handed := observation.HandedOver
-	if observation.LabelledTriageRoot() {
-		if observation.LabelSetByPerson() {
-			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
-				return nil, nil, err
-			}
-		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
-			return nil, nil, err
+	if observation.LabelledTriageRoot() && observation.LabelSetByPerson() {
+		if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
+			return err
 		}
 	}
-	switch {
-	case observation.Status != "todo":
+	if observation.Status != "todo" || !observation.HandedOver {
 		a.refreshHeldSummary(observation)
-		return a.issuePass(ctx, tx, reparents)
-	case !handed:
-		a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
-		a.refreshHeldSummary(observation)
-		now := a.now()
-		if !reparents {
+		if observation.Status == "todo" && !reparents {
 			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
-			return nil, nil, a.holdTodoWake(ctx, tx, observation.Key, now)
+			return nil
 		}
-		_, released, err := a.promoteWritten(ctx, tx)
-		if err != nil {
-			return nil, nil, err
-		}
-		judged, err := a.finalJudgement(ctx, tx)
-		if err != nil || !a.slotFree(judged) {
-			return released, nil, err
-		}
-		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
-		return released, nil, err
+		return a.issuePass(ctx, tx, reparents)
 	}
 	a.mu.Lock()
 	hold, held := a.pending[observation.Key]
@@ -458,18 +377,17 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return a.issuePass(ctx, tx, reparents)
 	}
 	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
-		return nil, nil, err
+		return err
 	}
 	return a.issuePass(ctx, tx, reparents || observation.Parent != "")
 }
 
-func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, *intake.Refusal, error) {
-	if !reparents {
-		a.oweWritten(ctx)
-		return nil, nil, nil
+func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) error {
+	if reparents {
+		return a.promoteWritten(ctx, tx)
 	}
-	_, released, err := a.promoteWritten(ctx, tx)
-	return released, nil, err
+	a.oweWritten(ctx)
+	return nil
 }
 
 func (a *operation) oweWritten(ctx context.Context) {
@@ -480,12 +398,13 @@ func (a *operation) oweWritten(ctx context.Context) {
 	}
 }
 
-func (a *operation) promoteWritten(ctx context.Context, tx pgx.Tx) (int, []string, error) {
+func (a *operation) promoteWritten(ctx context.Context, tx pgx.Tx) error {
 	if !record.RecordsWritten(ctx) {
 		a.oweWritten(ctx)
-		return 0, nil, nil
+		return nil
 	}
-	return a.promote(ctx, tx)
+	_, err := a.promote(ctx, tx)
+	return err
 }
 
 func (a *Admission) catchUpPassOwed() bool {
@@ -538,39 +457,6 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 	return nil
 }
 
-func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []string, final func() (*passJudgement, error)) error {
-	if len(released) == 0 {
-		return nil
-	}
-	judged, err := final()
-	if err != nil || !a.slotFree(judged) {
-		return err
-	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
-	return err
-}
-
-const todoWakeDelay = 30 * time.Second
-
-func (a *Admission) slotFree(judged *passJudgement) bool {
-	if a.cap <= 0 {
-		return false
-	}
-	issues, facts := judged.issues, judged.judgedFacts
-	own := record.OwnSlots(issues, judged.slots)
-	rule := facts.Rule.OrMain()
-	held := record.HoldersOf(issues, own)
-	taking := 0
-	for _, candidate := range judged.line {
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
-			rule.StartsOutsideCap(candidate.Issue) {
-			continue
-		}
-		taking++
-	}
-	return rule.CapCounted(held)+taking < a.cap
-}
-
 func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
 	session, err := a.store.ControllerSession(ctx, tx, a.project)
 	if err != nil || session == "" {
@@ -583,9 +469,6 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, from, named)
 	if err != nil || pending {
 		return false, err
-	}
-	if notice.Kind == record.TickNotice && a.openCapabilities != nil {
-		notice.OpenCapabilities = a.openCapabilities()
 	}
 	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
 		return false, err
@@ -610,50 +493,24 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 	return nil
 }
 
-type tickReading struct {
-	held          []record.HeldIssue
-	blocked       []record.BlockedIssue
-	silent        []record.SilentIssue
-	stalledMerges []record.StalledMerge
-	slots         *record.SlotsReading
-	unread        error
-}
-
-func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) (tickReading, error) {
-	judged, err := final()
-	if err != nil {
-		return tickReading{}, err
-	}
-	silent, err := a.silentWorkers(ctx, tx, judged.issues, judged.facts)
-	if err != nil {
-		return tickReading{}, err
-	}
-	stalled, err := a.stalledMerges(ctx, tx, judged.issues)
-	if err != nil {
-		return tickReading{}, err
-	}
-	block := judged.admission(a.cap).Block
-	a.logUnclassified(block.Held, judged.issues)
-	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent, stalledMerges: stalled}
+func (a *Admission) logSlotsReading(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) error {
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return tickReading{}, fmt.Errorf("open the savepoint the slots reading is read under: %w", err)
+		return fmt.Errorf("open the savepoint the slots reading is read under: %w", err)
 	}
-	reading, err := a.slotsReading(ctx, savepoint, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
-		Slots: judged.slots, Rows: judged.rows, Facts: judged.judgedFacts,
-		Line: judged.line, Blocked: block.Blocked})
+	reading, err := a.slotsReading(ctx, savepoint, in)
 	if err != nil {
 		if ended := savepoint.Rollback(ctx); ended != nil {
-			return tickReading{}, errors.Join(err, fmt.Errorf("roll back the savepoint of the slots reading that failed: %w", ended))
+			return errors.Join(err, fmt.Errorf("roll back the savepoint of the slots reading that failed: %w", ended))
 		}
-		read.unread = err
-		return read, nil
+		pg.OnCommit(ctx, func() { a.log.Warn("admission: slots reading failed", "error", err) })
+		return nil
 	}
 	if err := savepoint.Commit(ctx); err != nil {
-		return tickReading{}, fmt.Errorf("release the savepoint of the slots reading: %w", err)
+		return fmt.Errorf("release the savepoint of the slots reading: %w", err)
 	}
-	read.slots = &reading
-	return read, nil
+	pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
+	return nil
 }
 
 func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (record.SlotsReading, error) {
@@ -787,49 +644,6 @@ func (a *Admission) readSteps(ctx context.Context, tx pgx.Tx, issues []record.Is
 	return stepReading{rows: rows, plans: plans, runs: runs}, nil
 }
 
-func stepRow(rows []record.PhaseRow, step record.RunningStep) record.PhaseRow {
-	row, _ := record.StepRowOf(rows, step.Role, step.Task, step.Place.Position)
-	return row
-}
-
-func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []record.Issue,
-	byKey map[string]record.Issue, facts record.LineFacts,
-) ([]phaseWorker, map[claim.Token]record.RoleRun, error) {
-	project, err := claim.ProjectToken(a.project)
-	if err != nil {
-		return nil, nil, err
-	}
-	type selected struct{ issue, root record.Issue }
-	var chosen []selected
-	var issues []string
-	for _, issue := range candidates {
-		if root, ok := phaseWorkerRoot(issue, byKey, facts); ok {
-			chosen = append(chosen, selected{issue: issue, root: root})
-			issues = append(issues, issue.Key)
-		}
-	}
-	open, err := a.store.OpenRuns(ctx, tx, issues)
-	if err != nil {
-		return nil, nil, err
-	}
-	var workers []phaseWorker
-	var keys []record.RoleRunKey
-	for _, c := range chosen {
-		for _, worker := range a.phaseWorkersOf(project, c.issue, c.root, open) {
-			workers = append(workers, worker)
-			keys = append(keys, record.RunKey(worker.token, c.issue, worker.role))
-		}
-	}
-	if len(keys) == 0 {
-		return nil, nil, nil
-	}
-	runs, err := a.store.RoleRuns(ctx, tx, keys)
-	if err != nil {
-		return nil, nil, err
-	}
-	return workers, runs, nil
-}
-
 func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWorker, bool) {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
 		return phaseWorker{}, false
@@ -839,52 +653,6 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 		return phaseWorker{}, false
 	}
 	return phaseWorker{issue: issue, root: issue, role: claim.RoleArchitect, token: token}, true
-}
-
-func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) ([]record.SilentIssue, error) {
-	byKey := make(map[string]record.Issue, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
-	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, issues, byKey, facts)
-	if err != nil {
-		return nil, err
-	}
-	now := a.now()
-	var silent []record.SilentIssue
-	rowsOf := map[string][]record.PhaseRow{}
-	for _, held := range workers {
-		run := runs[held.token]
-		gate := facts.Gates[held.issue.Tree]
-		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
-		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerBackground, now)
-		if !stepped && !background {
-			continue
-		}
-		rows, read := rowsOf[held.issue.Key]
-		if !read {
-			if rows, err = a.store.Phases(ctx, tx, held.issue.Key); err != nil {
-				return nil, err
-			}
-			rowsOf[held.issue.Key] = rows
-		}
-		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.step.Phase, stepRow(rows, held.step))
-		if err != nil {
-			return nil, err
-		}
-		if !owed {
-			continue
-		}
-		lastStep := run.Claim.Step.LastStep()
-		entry := record.SilentIssue{Issue: held.issue.Key, Role: held.role, LastStep: lastStep,
-			Silent: now.Sub(lastStep).Round(time.Minute).String()}
-		if background {
-			entry.BackgroundSince = run.Claim.ActivityBackgroundSince
-		}
-		silent = append(silent, entry)
-	}
-	slices.SortStableFunc(silent, func(x, y record.SilentIssue) int { return cmp.Compare(x.Issue, y.Issue) })
-	return silent, nil
 }
 
 func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition) ([]string, error) {
@@ -949,11 +717,10 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 			"count", len(deferred), "target", target, "ack_floor", position.AckFloorStream)
 	}
 
-	_, released, err := op.promote(ctx, tx)
-	if err != nil {
+	if _, err := op.promote(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := op.endPass(ctx, tx, released, false, true); err != nil {
+	if err := op.endPass(ctx, tx, false, true); err != nil {
 		return nil, err
 	}
 	op.endFact(ctx)
@@ -1581,10 +1348,10 @@ func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string
 	return a.store.DropReadmittedApproval(ctx, tx, key)
 }
 
-func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts, moves *passMoves) ([]string, error) {
+func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts, moves *passMoves) (int, error) {
 	own, err := a.store.SlottedIssues(ctx, tx, a.project)
 	if err != nil {
-		return nil, fmt.Errorf("list this project's slotted issues: %w", err)
+		return 0, fmt.Errorf("list this project's slotted issues: %w", err)
 	}
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
@@ -1592,7 +1359,6 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	}
 	live := record.LiveRoots(issues, facts)
 	inUse := len(own)
-	var released []string
 	for _, issue := range own {
 		_, running := live[issue.Tree]
 		root := byKey[issue.Tree]
@@ -1600,10 +1366,9 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 			continue
 		}
 		if err := a.store.ReleaseSlot(ctx, tx, issue.Key); err != nil {
-			return nil, fmt.Errorf("release the slot of %s: %w", issue.Key, err)
+			return 0, fmt.Errorf("release the slot of %s: %w", issue.Key, err)
 		}
 		inUse--
-		released = append(released, issue.Key)
 		a.logSlot(ctx, "released", issue.Key, inUse)
 		moves.take(issue.Key, releaseReason(issue, root, running), inUse)
 	}
@@ -1616,32 +1381,30 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 			continue
 		}
 		if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
-			return nil, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
+			return 0, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 		}
 	}
-	return released, nil
+	return len(own) - inUse, nil
 }
 
 func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 	slots []record.Slot, facts record.LineFacts, moves *passMoves,
-) ([]string, error) {
+) (int, error) {
 	own := record.OwnSlots(issues, slots)
 	inUse := len(own)
-	var released []string
 	for _, slot := range own {
 		waits, waiting := facts.Waits[slot.Issue]
 		if !waiting {
 			continue
 		}
 		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
-			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
+			return len(own) - inUse, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
 		}
 		inUse--
-		released = append(released, slot.Issue)
 		a.logSlot(ctx, "released", slot.Issue, inUse)
 		moves.take(slot.Issue, waitReason(slot.Issue, waits, facts), inUse)
 	}
-	return released, nil
+	return len(own) - inUse, nil
 }
 
 func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot, facts record.LineFacts,
@@ -1835,16 +1598,17 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 	pg.OnCommit(ctx, func() { a.log.Info(msg, args...) })
 }
 
-func (a *operation) promote(ctx context.Context, tx pgx.Tx) (int, []string, error) {
+func (a *operation) promote(ctx context.Context, tx pgx.Tx) (int, error) {
 	return a.promoteHolds(ctx, tx, true, signals.PassEvent)
 }
 
-func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
+func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, err error) {
 	run := a.beginPass()
+	released := 0
 	defer func() {
 		if run != nil {
 			run.admitted += admitted
-			run.released += len(released)
+			run.released += released
 		}
 	}()
 	var moves passMoves
@@ -1854,16 +1618,16 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if run != nil {
 			run.paused = paused
 		}
-		return 0, nil, err
+		return 0, err
 	}
 	a.passCatchUpReleases(ctx)
 	gate, err := a.gateFor(ctx, tx, kind)
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 	read, err := a.adoptQueuedRoots(ctx, tx, respectHolds)
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 	issues, slots, facts := read.issues, read.slots, read.facts
 	heldKeys := a.catchingUpFor
@@ -1872,47 +1636,47 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	_, changed, err := a.engine.ReconcileAwaiting(ctx, tx, a.project, issues, heldKeys)
 	if err != nil {
-		return 0, nil, fmt.Errorf("reconcile the roots waiting on a person: %w", err)
+		return 0, fmt.Errorf("reconcile the roots waiting on a person: %w", err)
 	}
 	if changed {
 		if read, err = a.readPass(ctx, tx); err != nil {
-			return 0, nil, err
+			return 0, err
 		}
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
 	waited, err := a.childrenWaits(ctx, tx, issues, slots, facts, heldKeys)
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 	if waited {
 		if read, err = a.readPass(ctx, tx); err != nil {
-			return 0, nil, err
+			return 0, err
 		}
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
 	released, err = a.releaseSlots(ctx, tx, issues, facts, &moves)
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
-	if len(released) > 0 {
+	if released > 0 {
 		if slots, err = a.store.Slots(ctx, tx); err != nil {
-			return 0, released, fmt.Errorf("list admission slots: %w", err)
+			return 0, fmt.Errorf("list admission slots: %w", err)
 		}
 	}
 	fenced, err := a.finishFencedStarts(ctx, tx, issues, facts)
 	if err != nil {
-		return 0, released, err
+		return 0, err
 	}
 	if fenced {
 		if read, err = a.readPass(ctx, tx); err != nil {
-			return 0, released, err
+			return 0, err
 		}
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
 	now := a.now()
 	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, now)
 	if err != nil {
-		return 0, released, err
+		return 0, err
 	}
 	refreshLine := func() error {
 		var err error
@@ -1925,62 +1689,59 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	acceptancesChanged, err := blockers.AcceptStartedMerges(ctx, tx, a.store, rows, issues, slots, facts, now)
 	if err != nil {
-		return 0, released, err
+		return 0, err
 	}
 	if acceptancesChanged {
 		if err := refreshLine(); err != nil {
-			return 0, released, err
+			return 0, err
 		}
 	}
 	read.slots = slots
 	judgement := a.judged(read, rows, facts, line, dropped)
 	waiting, err := a.releaseSlotsForWaits(ctx, tx, issues, slots, facts, &moves)
+	released += waiting
 	if err != nil {
-		return 0, append(released, waiting...), err
+		return 0, err
 	}
-	released = append(released, waiting...)
 	unslotted, err := a.releaseUnslotted(ctx, tx, issues, record.LiveRoots(issues, facts), facts.ChildWaits, respectHolds)
 	if err != nil {
-		return 0, released, err
+		return 0, err
 	}
-	if len(waiting) > 0 || unslotted {
+	if waiting > 0 || unslotted {
 		if err := refreshLine(); err != nil {
-			return 0, released, err
+			return 0, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
 	}
 	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys)
 	if err != nil {
-		return 0, released, err
+		return 0, err
 	}
 	if wrote {
 		if err := refreshLine(); err != nil {
-			return 0, released, err
+			return 0, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
 	}
 	restored, err := a.restoreOwedSlots(ctx, tx, issues, slots, facts, &moves)
 	if err != nil {
-		return 0, released, err
+		return 0, err
 	}
 	if restored {
 		if err := refreshLine(); err != nil {
-			return 0, released, err
+			return 0, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
 	}
 	if err := a.markSlotWaits(ctx, tx, issues, slots, rows, facts); err != nil {
-		return 0, released, err
+		return 0, err
 	}
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
-		return 0, released, err
-	}
-	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
-		return 0, released, err
+		return 0, err
 	}
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, judgement); err != nil {
-			return 0, released, err
+			return 0, err
 		}
 		if !facts.RankFallback {
 			line = line[:facts.RankRanked]
@@ -1989,7 +1750,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		a.askRank(ctx, rankAskOf(a.project, judgement))
 	}
 	if a.cap <= 0 {
-		return 0, released, nil
+		return 0, nil
 	}
 	waits := a.readWaits()
 	if !facts.RankCurrent && !facts.RankFallback {
@@ -2031,7 +1792,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			if candidate.Kind == record.LineAnswered {
 				reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
 				if err != nil {
-					return admitted, released, fmt.Errorf("check whether answered root %s can resume: %w", issue.Key, err)
+					return admitted, fmt.Errorf("check whether answered root %s can resume: %w", issue.Key, err)
 				}
 				if reason != "" {
 					a.log.Warn("admission skips an answered root it may not resume", "issue", issue.Key, "reason", reason)
@@ -2042,7 +1803,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			if candidate.Kind == record.LineQueuedRoot {
 				project, err := claim.ProjectToken(a.project)
 				if err != nil {
-					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
+					return admitted, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 				}
 				lifecycle, err := a.store.OpenTreeLifecycle(ctx, tx, project, issue.Tree, treelifecycle.AuthorityWorkflow)
 				if err != nil {
@@ -2056,22 +1817,22 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						moves.pass(candidate, place, record.PassedOperatorTree)
 						continue
 					}
-					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
+					return admitted, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 				}
 				if lifecycle.Created {
 					if err := a.drawExperiments(ctx, tx, issue.Tree, config.ExperimentTree, time.Time{}); err != nil {
-						return admitted, released, err
+						return admitted, err
 					}
 				}
 			}
 			now := a.now()
 			if err := a.openPromotedFlowRun(ctx, tx, candidate, now); err != nil {
-				return admitted, released, err
+				return admitted, err
 			}
 			if takes {
 				slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 				if err != nil {
-					return admitted, released, err
+					return admitted, err
 				}
 				slots = append(slots, slot)
 				held.Add(issue)
@@ -2085,7 +1846,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			switch candidate.Kind {
 			case record.LineReturning:
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
-					return admitted, released, err
+					return admitted, err
 				}
 				a.logOnCommit(ctx, "admission gives a slot back to an issue whose work came back", "issue", issue.Key, "phase", issue.Phase)
 			case record.LineWaitingOnIssue:
@@ -2100,15 +1861,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				issue.Ancestry = nil
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
-					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+					return admitted, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 				}
 				if writeInProgress {
 					if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
-						return admitted, released, err
+						return admitted, err
 					}
 				}
 				if err := a.engine.ResumeAwaitedRoot(ctx, tx, issue, *awaiting); err != nil {
-					return admitted, released, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
+					return admitted, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineQueuedRoot:
@@ -2117,33 +1878,33 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				issue.Ancestry = nil
 				issue.HandedOverFrom = ""
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
-					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+					return admitted, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 				}
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
-					return admitted, released, err
+					return admitted, err
 				}
 				if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
-					return admitted, released, err
+					return admitted, err
 				}
 				if !record.OnNextChange(issue) {
 					if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
-						return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+						return admitted, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 					}
 				}
 				if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {
-					return admitted, released, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
+					return admitted, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 				}
 				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
-					return admitted, released, err
+					return admitted, err
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineFirstPhase:
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
-					return admitted, released, err
+					return admitted, err
 				}
 			}
 			if err := blockers.AcceptMerges(ctx, tx, a.store, rows, issue); err != nil {
-				return admitted, released, err
+				return admitted, err
 			}
 			admitted++
 		}
@@ -2151,12 +1912,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			break
 		}
 		if err := refreshLine(); err != nil {
-			return admitted, released, err
+			return admitted, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
 		if !facts.RankCurrent {
 			if err := a.needRank(ctx, tx, judgement); err != nil {
-				return admitted, released, err
+				return admitted, err
 			}
 			if !facts.RankFallback {
 				line = line[:facts.RankRanked]
@@ -2165,9 +1926,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	a.logWaits(ctx, waits)
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
-		return admitted, released, err
+		return admitted, err
 	}
-	return admitted, released, nil
+	return admitted, nil
 }
 
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
@@ -2436,17 +2197,17 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 	}, stamp: a.stamps}
 }
 
-func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
+func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) error {
 	releasing := a.releasable(position)
 	caughtUp := releasing != nil
 	if caughtUp {
 		issues, err := a.liveIssues(ctx, tx)
 		if err != nil {
-			return nil, fmt.Errorf("list admission issues: %w", err)
+			return fmt.Errorf("list admission issues: %w", err)
 		}
 		facts, err := a.lineFacts(ctx, tx, issues)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		live := record.LiveRoots(issues, facts)
 		held := make([]intake.DispatchIssue, 0, len(releasing))
@@ -2457,7 +2218,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		for _, summary := range parentsFirst(held) {
 			outcome, err := a.applySummary(ctx, tx, summary, live, false)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if outcome == summaryStale {
 				key, listed := summary.Key, summary.Seq
@@ -2475,15 +2236,11 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
 		})
 	}
-	admitted, returned, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent)
-	if err != nil {
-		return nil, err
+	admitted, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent)
+	if err == nil && caughtUp {
+		pg.OnCommit(ctx, func() { a.clearReleased(releasing) })
 	}
-	if !caughtUp {
-		return returned, nil
-	}
-	pg.OnCommit(ctx, func() { a.clearReleased(releasing) })
-	return returned, nil
+	return err
 }
 
 func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {

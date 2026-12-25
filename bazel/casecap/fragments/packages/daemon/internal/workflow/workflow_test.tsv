@@ -765,7 +765,6 @@
 ["TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy"]	300
 ["TestASignOffBeforeAnotherStepAcceptsNothing"]	300
 ["TestASignOffNamesItsTask"]	300
-["TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPassedTheBound"]	300
 ["TestAStackRebasePastTheReviewSendsNothingBack"]	300
 ["TestAStaleApprovalDoesNotReopenAParkedRoot"]	300
 ["TestAStaleCountRecoversAfterItsCountTransactionRollsBack"]	300

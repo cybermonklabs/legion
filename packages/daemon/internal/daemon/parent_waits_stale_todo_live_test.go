@@ -218,7 +218,7 @@ func (r *parentWaitsCloseLive) readControllerTurn() {
 	case <-testwait.Context(r.t).Done():
 		r.t.Fatal("the real controller loop never received its tick")
 	}
-	id := fmt.Sprintf("controller-tick:%s:%%:%d", r.cfg.Project, at.UnixNano())
+	id := fmt.Sprintf("reconcile-tick:%s:%%:%d", r.cfg.Project, at.UnixNano())
 	testwait.Eventually(r.t, "the actual controller reading and deciding transaction to commit", func() bool {
 		var applied bool
 		if err := r.st.Pool().QueryRow(r.t.Context(), "select exists(select 1 from processed_events where source = 'controller' and event_id like $1)", id).Scan(&applied); err != nil {

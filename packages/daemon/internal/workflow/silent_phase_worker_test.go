@@ -18,16 +18,14 @@ type silentRun struct {
 	gate  record.TreeGate
 	role  claim.Role
 	run   record.RoleRun
-	bound time.Duration
-	now   time.Time
 }
 
-func (s silentRun) answer() bool {
+func (s silentRun) unprompted() bool {
 	if s.issue.Running == nil {
 		s.issue.Running = record.RunningOf(record.PhaseCopy{Phase: s.issue.Phase, Hold: s.issue.Hold}, false, nil)
 	}
 	step, _ := readyStep(s.issue, s.role)
-	return SilentPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run, s.bound, s.now)
+	return unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run)
 }
 
 func aSilentImplementer() silentRun {
@@ -37,22 +35,15 @@ func aSilentImplementer() silentRun {
 		issue: issue,
 		root:  root,
 		role:  claim.RoleImplementer,
-		run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady, Tree: root.Key,
-			Step: supervise.StepRecord{At: silentNow.Add(-2 * time.Hour)}}},
-		bound: 30 * time.Minute,
-		now:   silentNow,
+		run:   record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady, Tree: root.Key}},
 	}
-}
-
-func steppedAt(s *silentRun, at time.Time) {
-	s.run.Claim.Step = supervise.StepRecord{At: at}
 }
 
 func inState(s *silentRun, state supervise.ClaimState) {
 	s.run.Claim.State = state
 }
 
-func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPassedTheBound(t *testing.T) {
+func TestAnUnpromptedPhaseWorkerIsUpBetweenTurnsWithoutItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -60,12 +51,8 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 		want   bool
 	}{
 		{
-			name: "up, between turns, holding nothing, last seen two hours ago",
+			name: "up, between turns, holding nothing",
 			want: true,
-		},
-		{
-			name:   "a bound of zero switches the rule off",
-			change: func(s *silentRun) { s.bound = 0 },
 		},
 		{
 			name:   "this daemon holds no claim of the role's run",
@@ -122,28 +109,6 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			},
 		},
 		{
-			name: "its session reported background work of its own running",
-			change: func(s *silentRun) {
-				s.run.Claim.ActivityAt = silentNow.Add(-5 * time.Second)
-				s.run.Claim.ActivityBackground = true
-			},
-		},
-		{
-			name: "its session's phase reminder is due later than now, so its own process starts that turn",
-			change: func(s *silentRun) {
-				s.run.Claim.ActivityAt = silentNow.Add(-5 * time.Second)
-				s.run.Claim.ActivityNextReminderAt = silentNow.Add(time.Minute)
-			},
-		},
-		{
-			name: "its phase reminder came due and nothing happened, which is the timer this rule backs up",
-			change: func(s *silentRun) {
-				s.run.Claim.ActivityAt = silentNow.Add(-5 * time.Second)
-				s.run.Claim.ActivityNextReminderAt = silentNow.Add(-time.Minute)
-			},
-			want: true,
-		},
-		{
 			name: "a start for the phase is queued and the outbox has still to run it",
 			change: func(s *silentRun) {
 				s.run.Queued = []record.QueuedSupervise{{ID: 9, Request: record.SuperviseRequest{
@@ -164,26 +129,14 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			name:   "the claim is recorded in another tree, where its turn is live",
 			change: func(s *silentRun) { s.run.Claim.Tree = "LEGION-300" },
 		},
-		{
-			name:   "the last step is inside the bound",
-			change: func(s *silentRun) { steppedAt(s, silentNow.Add(-5*time.Minute)) },
-		},
-		{
-			name:   "the last step is exactly the bound old, which has not passed it",
-			change: func(s *silentRun) { steppedAt(s, silentNow.Add(-30*time.Minute)) },
-		},
-		{
-			name:   "the record holds no step and no turn start, so there is nothing to judge from",
-			change: func(s *silentRun) { s.run.Claim.Step = supervise.StepRecord{} },
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := aSilentImplementer()
 			if tc.change != nil {
 				tc.change(&s)
 			}
-			if got := s.answer(); got != tc.want {
-				t.Errorf("SilentPhaseWorker = %v, want %v, for %s", got, tc.want, tc.name)
+			if got := s.unprompted(); got != tc.want {
+				t.Errorf("unprompted phase worker = %v, want %v, for %s", got, tc.want, tc.name)
 			}
 		})
 	}

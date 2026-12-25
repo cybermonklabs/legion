@@ -26,8 +26,8 @@ func TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			worker := aSilentImplementer()
 			worker.run.Claim.Pending = &tc.pending
-			if got := worker.answer(); got == tc.works {
-				t.Errorf("SilentPhaseWorker = %t holding %s, want %t: a worker holding no task of its phase is silent", got, tc.name, !tc.works)
+			if got := worker.unprompted(); got == tc.works {
+				t.Errorf("unprompted phase worker = %t holding %s, want %t", got, tc.name, !tc.works)
 			}
 
 			uncertain := record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateLaunchUncertain, Tree: silent.root.Key, Pending: &tc.pending}}
