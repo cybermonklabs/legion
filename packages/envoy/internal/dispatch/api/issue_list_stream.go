@@ -101,12 +101,26 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	}()
 
 	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
+	paged := ""
+	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
+		switch stream.listing {
+		case shapes.unpaged:
+			paged = shapes.paged
+		case shapes.pinned:
+			paged = shapes.pinnedPaged
+		}
+	}
+	if paged != "" {
+		stream.blockSize = 250
+	}
 	batch := &pgx.Batch{}
 	store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
 		"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)",
 		fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
-	store.QueueExec(batch, "declare the cursor of a streamed issue listing",
-		"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
+	if paged == "" {
+		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
+			"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
+	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return accesslog.StreamEndDatabase, err
 	}
@@ -118,7 +132,14 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 				return accesslog.StreamEndDatabase, err
 			}
 		}
-		issues, fetched, err := stream.fetch(ctx, tx, fetch)
+		var issues []displaymodel.IssueSummary
+		var fetched int
+		var err error
+		if paged != "" {
+			issues, fetched, err = stream.fetchPage(ctx, tx, paged, (fetches-1)*stream.blockSize)
+		} else {
+			issues, fetched, err = stream.fetch(ctx, tx, fetch)
+		}
 		stream.line.Fetched()
 		if err != nil {
 			return accesslog.StreamEndDatabase, err
@@ -160,6 +181,46 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 		stream.row = issueSummaryRow{}
 		if err := rows.Scan(stream.targets...); err != nil {
 			return nil, 0, err
+		}
+		fetched++
+		issue, err := stream.row.resolveWith(stream.actors)
+		if err != nil {
+			return nil, 0, err
+		}
+		stream.roster.judge(&issue, stream.now)
+		if stream.routeStatus != "" && (issue.RouteStatus == nil || *issue.RouteStatus != stream.routeStatus) {
+			continue
+		}
+		stream.issues = append(stream.issues, issue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return stream.issues, fetched, nil
+}
+
+// fetchPage reads the page at offset of the listing's paged statement (listingTextsV1's paged
+// shape), stream.blockSize issues, as one statement of its own.
+func (stream *issueStream) fetchPage(ctx context.Context, tx pgx.Tx, paged string, offset int) ([]displaymodel.IssueSummary, int, error) {
+	arguments := append(append(make([]any, 0, len(stream.arguments)+2), stream.arguments...), stream.blockSize, offset)
+	rows, err := tx.Query(ctx, paged, arguments...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	stream.issues = stream.issues[:0]
+	clear(stream.actors)
+	var total int
+	var inPage bool
+	targets := stream.row.targets(&total, &inPage)
+	fetched := 0
+	for rows.Next() {
+		stream.row = issueSummaryRow{}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, 0, err
+		}
+		if !inPage {
+			continue
 		}
 		fetched++
 		issue, err := stream.row.resolveWith(stream.actors)
