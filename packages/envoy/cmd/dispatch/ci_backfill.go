@@ -129,12 +129,12 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 				acks, ids, err := publisher.PublishIDs(ctx, subject, r, f)
 				return lastSequence(acks), ids, err
 			},
-			publishWhole: func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, bool, error) {
-				acks, err := publisher.PublishWhole(ctx, subject, r, f)
+			publishWhole: func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, bool, error) {
+				acks, ids, err := publisher.PublishWhole(ctx, subject, r, f)
 				if errors.Is(err, bus.ErrTooLarge) {
-					return 0, true, nil
+					return 0, nil, true, nil
 				}
-				return lastSequence(acks), false, err
+				return lastSequence(acks), ids, false, err
 			},
 		},
 	}

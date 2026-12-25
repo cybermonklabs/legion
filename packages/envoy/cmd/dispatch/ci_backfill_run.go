@@ -35,7 +35,7 @@ type backfillLane struct {
 	copyBoundary   func(ctx context.Context) (seq uint64, epoch int64, err error)
 	answerBoundary func(ctx context.Context) (seq uint64, epoch int64, err error)
 	publish        func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
-	publishWhole   func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (seq uint64, tooLarge bool, err error)
+	publishWhole   func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (seq uint64, ids []string, tooLarge bool, err error)
 	durable        string
 }
 
@@ -71,7 +71,7 @@ type ciBackfillRun struct {
 	generation    int64
 	installations map[string]*backfillInstallation
 	listed        int
-	covers        []backfillHead
+	covers        []backfillCover
 	covered       int
 	unrecorded    int
 	stillHeld     int
@@ -624,7 +624,7 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h back
 	if err := r.checkLane(ctx); err != nil {
 		return err
 	}
-	last, tooLarge, err := r.lane.publishWhole(ctx, subject, cover, r.fields())
+	last, ids, tooLarge, err := r.lane.publishWhole(ctx, subject, cover, r.fields())
 	switch {
 	case err != nil:
 		return err
@@ -636,15 +636,24 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h back
 	}
 	r.published++
 	r.lastSeq, r.lastEpoch = max(r.lastSeq, last), epoch
-	r.covers = append(r.covers, h)
+	for _, id := range ids {
+		r.covers = append(r.covers, backfillCover{head: h, delivery: id})
+	}
 	return nil
 }
 
+type backfillCover struct {
+	head     backfillHead
+	delivery string
+}
+
 func (r *ciBackfillRun) countCovers(ctx context.Context) error {
-	for _, h := range r.covers {
+	for _, c := range r.covers {
+		h := c.head
 		var recorded bool
-		if err := r.pool.QueryRow(ctx, `select exists (select 1 from ci_lane_covers where generation = $1 and repo = lower($2) and head_sha = $3)`,
-			r.generation, h.repo, h.sha).Scan(&recorded); err != nil {
+		if err := r.pool.QueryRow(ctx, `select exists (select 1 from ci_lane_covers
+			where generation = $1 and repo = lower($2) and head_sha = $3 and covered_delivery = $4)`,
+			r.generation, h.repo, h.sha, c.delivery).Scan(&recorded); err != nil {
 			return err
 		}
 		if recorded {

@@ -201,12 +201,11 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 	return p.publish(ctx, subject, r, f, false)
 }
 
-// PublishWhole is Publish for answers that mean nothing without their bodies, the backfill's
+// PublishWhole is PublishIDs for answers that mean nothing without their bodies, the backfill's
 // lane_start_cover: an answer past the hub's max payload is refused with bus.ErrTooLarge, never
 // published with no body, and no answer after it is published.
-func (p *Publisher) PublishWhole(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, error) {
-	acks, _, err := p.publish(ctx, subject, r, f, true)
-	return acks, err
+func (p *Publisher) PublishWhole(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
+	return p.publish(ctx, subject, r, f, true)
 }
 
 func (p *Publisher) publish(ctx context.Context, subject string, r Read, f Fields, whole bool) ([]bus.StoredAck, []string, error) {
