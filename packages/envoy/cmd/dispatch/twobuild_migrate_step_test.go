@@ -300,22 +300,39 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	return askStated{opened: opened.At, marked: marked.At, started: started}
 }
 
+// tickCadenceSlack is what the gap between two of the candidate's ticks may exceed one
+// docs.BlockIndexReconcileInterval by: runEvery's sleep overshooting and the scheduler starting the
+// next tick late.
+const tickCadenceSlack = time.Second
+
 // requireStatedByTheNextTick fails unless the tick that stated the ask started no later than the
-// candidate's first tick to start after the earlier build's 201. The candidate starts one tick per
-// docs.BlockIndexReconcileInterval, so this holds the stating tick within one interval of the write
-// by the ticks' own cadence, which no wall-clock margin decides.
+// candidate's first tick to start after the earlier build's 201, and no later than one
+// docs.BlockIndexReconcileInterval, with tickCadenceSlack, after the last tick that started before
+// the write. The first holds the ask to the next tick, the second holds that tick to the cadence.
 func requireStatedByTheNextTick(t *testing.T, output, ask string, stated askStated, answered time.Time) {
 	t.Helper()
 	t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(stated.marked.Sub(stated.opened).Microseconds())/1000)
 	t.Logf("the tick that stated ask %s started %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, stated.started.Sub(answered), answered.Sub(stated.opened))
-	var next time.Time
+	var next, prev time.Time
 	for _, line := range completeLines(output, finishedDecisionTickLine) {
-		if tick := decisionStepLogTime(t, line, "tick_started"); tick.After(answered) && (next.IsZero() || tick.Before(next)) {
+		tick := decisionStepLogTime(t, line, "tick_started")
+		if tick.After(answered) && (next.IsZero() || tick.Before(next)) {
 			next = tick
+		}
+		if tick.Before(stated.opened) && tick.After(prev) {
+			prev = tick
 		}
 	}
 	if !next.IsZero() && stated.started.After(next) {
 		t.Errorf("the tick that stated ask %s started at %s, after %s, the candidate's first tick since the earlier build's 201", ask, stated.started.Format(time.RFC3339Nano), next.Format(time.RFC3339Nano))
+	}
+	switch gap := stated.started.Sub(prev); {
+	case prev.IsZero():
+		t.Errorf("no tick of the candidate finished that had started before ask %s was written", ask)
+	case gap > docs.BlockIndexReconcileInterval+tickCadenceSlack:
+		t.Errorf("the tick that stated ask %s started %s after the candidate's last tick before the write, want at most one %s interval and %s", ask, gap, docs.BlockIndexReconcileInterval, tickCadenceSlack)
+	default:
+		t.Logf("the tick that stated ask %s started %s after the candidate's last tick before the write", ask, gap)
 	}
 }
 
