@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
-import { type Model, openModel } from "../../model";
+import { type Model, migrate, openModel } from "../../model";
 import { withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { MembershipRecord, Sources } from "../../sources/types";
@@ -8,7 +8,11 @@ import * as timeline from "../timeline";
 import type { WorkEvent, WorkSummary } from "./contract";
 import * as agentWork from "./index";
 import { AgentWorkRead } from "./read";
-import { publishSummaries, rebuildSummaryCells } from "./summary-snapshot";
+import {
+  publishSummaries,
+  rebuildSummaryCells,
+  summaryIssueProjectsMigration,
+} from "./summary-snapshot";
 import { quarterHourMs } from "./window";
 
 const start = Date.UTC(2026, 0, 2);
@@ -705,4 +709,141 @@ test("warm cells match a rebuild and the comparison detects an unreported old sc
     const missedOldScope = cells();
     expect(missedOldScope).not.toEqual(full(q(5)));
   });
+});
+
+test("reassigns an ended issue's project cells without dirty sessions or a fact reread", async () => {
+  const sessions = [
+    { issue: "DEMO-1", session: "moved", count: 1 },
+    { issue: "DEMO-2", session: "demo", count: 4 },
+    { issue: "OTHER-1", session: "other", count: 4 },
+  ];
+  let movedProject = "DEMO";
+  let factReads = 0;
+  const endedAt = q(3);
+  const reassigned: Sources = {
+    ...sources,
+    async *issues() {
+      for (const { issue } of sessions) {
+        const project = issue === "DEMO-1" ? movedProject : issue === "DEMO-2" ? "DEMO" : "OTHER";
+        yield { key: issue, project, title: issue, status: null, ancestors: [] };
+      }
+    },
+    async *memberships() {
+      for (const { issue, session } of sessions) {
+        yield {
+          issueKey: issue,
+          host,
+          sessionId: session,
+          title: session,
+          role: null,
+          startedAt: from,
+          endedAt,
+          evidence: ["title"],
+        };
+      }
+    },
+    async *transcriptSpans(cut) {
+      for (const { session } of sessions) {
+        if (!cut.sessions || cut.sessions.some(({ sessionId }) => sessionId === session)) {
+          yield { host, sessionId: session, from, to: endedAt - 1 };
+        }
+      }
+    },
+    async *changedSessions() {},
+  };
+  const reader: StoreReader = async function* (sql, params, decode) {
+    if (!sql.includes("sumOrNull(f.durationMs)")) return;
+    factReads++;
+    for (const { session, count } of sessions) {
+      if (!(params.sessions as readonly string[]).includes(session)) continue;
+      yield decode({
+        host,
+        sessionId: session,
+        bucketAt: q(2),
+        kind: "command",
+        name: "git",
+        count,
+        timed: count,
+        durationMs: count * 100,
+        outputTokens: null,
+        channel: null,
+        peerSession: null,
+        firstAt: q(2) + 10,
+        lastAt: q(2) + 20,
+      });
+    }
+  };
+  const model = openModel(":memory:", agentWork.migrations);
+  try {
+    const [step] = agentWork.refresh(reader);
+    const signal = new AbortController().signal;
+    const cellRows = model.db.query(`SELECT * FROM agent_work_summary_cells
+      WHERE scope_kind IN ('all', 'issue') ORDER BY scope_kind, scope_id, bucket_at, kind, name`);
+    const projectRows = model.db.query(`SELECT scope_id, count FROM agent_work_summary_cells
+      WHERE scope_kind = 'project' AND kind = 'command' ORDER BY scope_id`);
+    const factRows = model.db.query(
+      "SELECT * FROM agent_work_activity ORDER BY host, session_id, bucket_at, kind, name"
+    );
+    await model.refresh(reassigned, { from, to, observedAt: to }, signal, [step]);
+    const originalFacts = factRows.all();
+    const originalIssueAndAll = cellRows.all();
+    expect(originalFacts).toHaveLength(3);
+    expect(projectRows.all()).toEqual([
+      { scope_id: "DEMO", count: 5 },
+      { scope_id: "OTHER", count: 4 },
+    ]);
+    expect(factReads).toBe(1);
+    const upgrade = () => {
+      model.db.transaction(() => {
+        model.db.run("DROP TABLE agent_work_summary_issue_projects");
+        model.db.run("DELETE FROM schema_migrations WHERE id = ?", [
+          summaryIssueProjectsMigration.id,
+        ]);
+      })();
+      migrate(model.db, agentWork.migrations);
+    };
+    upgrade();
+    const projects = model.db.query<{ issue_key: string; project: string }, []>(
+      "SELECT * FROM agent_work_summary_issue_projects ORDER BY issue_key"
+    );
+    expect(projects.all()).toEqual([
+      { issue_key: "DEMO-1", project: "DEMO" },
+      { issue_key: "DEMO-2", project: "DEMO" },
+      { issue_key: "OTHER-1", project: "OTHER" },
+    ]);
+    expect(cellRows.all()).toEqual(originalIssueAndAll);
+
+    movedProject = "OTHER";
+    await model.refresh(reassigned, { from, to, observedAt: to + 1 }, signal, [step]);
+    expect(model.db.query("SELECT * FROM temp.agent_work_refresh_sessions").all()).toEqual([]);
+    expect(model.db.query("SELECT * FROM temp.agent_work_refresh_quarters").all()).toEqual([]);
+    expect(factReads).toBe(1);
+    expect(factRows.all()).toEqual(originalFacts);
+    expect(cellRows.all()).toEqual(originalIssueAndAll);
+    expect(projectRows.all()).toEqual([
+      { scope_id: "DEMO", count: 4 },
+      { scope_id: "OTHER", count: 5 },
+    ]);
+    expect(
+      model.db
+        .query(
+          "SELECT DISTINCT scope_kind, scope_id FROM temp.agent_work_summary_jobs ORDER BY scope_kind, scope_id"
+        )
+        .all()
+    ).toEqual([
+      { scope_kind: "project", scope_id: "DEMO" },
+      { scope_kind: "project", scope_id: "OTHER" },
+    ]);
+    expect(projects.get()?.project).toBe("OTHER");
+
+    model.db.run("UPDATE agent_work_generation SET cells_id = 'old-stamp'");
+    upgrade();
+    expect(projects.all()).toEqual([]);
+    expect(model.db.query("SELECT cells_id FROM agent_work_generation").get()).toEqual({
+      cells_id: null,
+    });
+    expect(model.db.query("SELECT * FROM agent_work_summary_cell_state").get()).toBeNull();
+  } finally {
+    model.close();
+  }
 });

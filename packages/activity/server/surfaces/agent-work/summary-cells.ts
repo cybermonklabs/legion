@@ -39,9 +39,51 @@ export const summaryCellsMigration: Migration = {
   `,
 };
 
+const matchingCellGeneration = `SELECT 1 FROM generation g
+  JOIN agent_work_generation a ON a.id = g.id AND a.buckets_id = g.id AND a.cells_id = g.id
+  JOIN agent_work_summary_cell_state s ON s.generation_id = g.id`;
+
+export const summaryIssueProjectsMigration: Migration = {
+  id: "agent-work.006",
+  sql: `
+    CREATE TABLE agent_work_summary_issue_projects (
+      issue_key TEXT PRIMARY KEY NOT NULL, project TEXT NOT NULL
+    ) WITHOUT ROWID, STRICT;
+    INSERT INTO agent_work_summary_issue_projects
+      SELECT issue_key, project FROM issues WHERE EXISTS (${matchingCellGeneration});
+    UPDATE agent_work_generation SET cells_id = NULL WHERE NOT EXISTS (${matchingCellGeneration});
+    DELETE FROM agent_work_summary_cell_state WHERE NOT EXISTS (${matchingCellGeneration});
+  `,
+};
+
+function stageChangedSessions(db: Database) {
+  db.exec(`CREATE TEMP TABLE IF NOT EXISTS agent_work_summary_changed_issues (
+      issue_key TEXT PRIMARY KEY NOT NULL
+    ) WITHOUT ROWID, STRICT;
+    CREATE TEMP TABLE IF NOT EXISTS agent_work_summary_sessions (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT;
+    DELETE FROM temp.agent_work_summary_changed_issues;
+    INSERT INTO temp.agent_work_summary_changed_issues
+      SELECT p.issue_key FROM agent_work_summary_issue_projects p LEFT JOIN issues i USING (issue_key)
+        WHERE i.project IS NOT p.project
+      UNION ALL
+      SELECT i.issue_key FROM issues i LEFT JOIN agent_work_summary_issue_projects p USING (issue_key)
+        WHERE p.issue_key IS NULL;
+    DELETE FROM temp.agent_work_summary_sessions;
+    INSERT OR IGNORE INTO temp.agent_work_summary_sessions
+      SELECT host, session_id FROM temp.agent_work_refresh_sessions
+      UNION ALL
+      SELECT m.host, m.session_id FROM temp.agent_work_summary_changed_issues d
+        CROSS JOIN memberships m USING (issue_key)
+      UNION ALL
+      SELECT p.host, p.session_id FROM temp.agent_work_summary_changed_issues d
+        CROSS JOIN agent_work_summary_periods p ON p.scope_kind = 'issue' AND p.scope_id = d.issue_key;`);
+}
+
 function stagePeriods(db: Database, delta: boolean) {
   const filter = delta
-    ? `WHERE (m.host, m.session_id) IN (SELECT host, session_id FROM temp.agent_work_refresh_sessions)`
+    ? `WHERE (m.host, m.session_id) IN (SELECT host, session_id FROM temp.agent_work_summary_sessions)`
     : "";
   const issues = belongingPeriods(
     `SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key) ${filter}`,
@@ -71,7 +113,7 @@ function markPeriodChanges(db: Database, { from, to }: Window) {
   db.run(
     `INSERT OR IGNORE INTO temp.agent_work_summary_jobs
     WITH RECURSIVE old AS MATERIALIZED (
-      SELECT p.* FROM temp.agent_work_refresh_sessions s
+      SELECT p.* FROM temp.agent_work_summary_sessions s
         CROSS JOIN agent_work_summary_periods p USING (host, session_id)
     ), edges AS (
       SELECT ${key}, from_at AS at, 1 AS delta FROM old
@@ -183,7 +225,8 @@ export function writeSummaryCells(
       .get()?.n === 2;
 
   if (delta) {
-    const changedPeriods = db.query("SELECT 1 FROM temp.agent_work_refresh_sessions LIMIT 1").get();
+    stageChangedSessions(db);
+    const changedPeriods = db.query("SELECT 1 FROM temp.agent_work_summary_sessions LIMIT 1").get();
     if (changedPeriods) {
       stagePeriods(db, true);
       markPeriodChanges(db, window);
@@ -191,7 +234,7 @@ export function writeSummaryCells(
     markFactChanges(db, window);
     if (changedPeriods) {
       db.run(`DELETE FROM agent_work_summary_periods WHERE (host, session_id)
-        IN (SELECT host, session_id FROM temp.agent_work_refresh_sessions)`);
+        IN (SELECT host, session_id FROM temp.agent_work_summary_sessions)`);
       db.run(
         "INSERT INTO agent_work_summary_periods SELECT * FROM temp.agent_work_next_summary_periods"
       );
@@ -205,8 +248,15 @@ export function writeSummaryCells(
     db.run(
       "INSERT INTO temp.agent_work_summary_quarters SELECT DISTINCT bucket_at FROM temp.agent_work_summary_jobs"
     );
+    db.exec(`DELETE FROM agent_work_summary_issue_projects
+        WHERE issue_key IN (SELECT issue_key FROM temp.agent_work_summary_changed_issues);
+      INSERT INTO agent_work_summary_issue_projects
+        SELECT i.issue_key, i.project FROM temp.agent_work_summary_changed_issues d
+        CROSS JOIN issues i USING (issue_key);`);
   } else {
     db.exec("DELETE FROM agent_work_summary_cells; DELETE FROM agent_work_summary_periods;");
+    db.exec(`DELETE FROM agent_work_summary_issue_projects;
+      INSERT INTO agent_work_summary_issue_projects SELECT issue_key, project FROM issues;`);
     stagePeriods(db, false);
     db.run(
       "INSERT INTO agent_work_summary_periods SELECT * FROM temp.agent_work_next_summary_periods"

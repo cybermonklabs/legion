@@ -25,12 +25,16 @@ import {
   publishSummaries,
   readPreparedSummary,
   summaryCellsMigration,
+  summaryIssueProjectsMigration,
   summaryMigration,
 } from "./summary-snapshot";
 
-export const migrations = [...sourceMigrations, summaryMigration, summaryCellsMigration].sort(
-  (a, b) => a.id.localeCompare(b.id)
-);
+export const migrations = [
+  ...sourceMigrations,
+  summaryMigration,
+  summaryCellsMigration,
+  summaryIssueProjectsMigration,
+].sort((a, b) => a.id.localeCompare(b.id));
 
 /** Publishes prepared summaries in the same transaction as their evidence. */
 export function refresh(store: StoreReader) {

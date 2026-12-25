@@ -6,7 +6,7 @@ import { type CellScope, hasCurrentSummaryCells, readSummaryCells } from "./summ
 import { writeSummaryCells } from "./summary-cells";
 import { ceilQuarterHour, floorQuarterHour } from "./window";
 
-export { summaryCellsMigration } from "./summary-cells";
+export { summaryCellsMigration, summaryIssueProjectsMigration } from "./summary-cells";
 
 export const summaryMigration: Migration = {
   id: "agent-work.002",
