@@ -27,9 +27,11 @@
   If none of these routes matches, tell the architect once with the reads and end the turn.
 
 - **If a route is active, read the head and its source with `gh pr view -R cybermonklabs/legion <number> --json headRefOid,isCrossRepository`.**
-  When `isCrossRepository` is true, read the issue's comments, including any departure for this head whose `Reason:` says its head branch is in a fork.
-  Post once on the issue that the fork pull request, named by number and head, waits for a merge route.
-  Call the `legion` tool's `declare_wait` with `waiting_on` naming the pull request, head and missing merge route, and a `wake_at` to read the issue again.
+  When `isCrossRepository` is true, read the issue's comments, including any fork departure for this head.
+  The bot's departure records its exclusion.
+  Record the merger's wait on the issue with `dispatch comment --issue <issue> --body 'Fork pull request #<number> at <full head> waits for a merge route.'`
+  Send that comment once per head, using the issue's comments to find any previous merger note for that head.
+  Once the issue has the merger note, call the `legion` tool's `declare_wait` with `waiting_on` naming the pull request, head and missing merge route, and a `wake_at` to read the issue again.
   End the turn before any train submission, merge or enqueue.
 
 - **When you select the train, submit the head through its holder.**
@@ -74,7 +76,7 @@
   Read the latest attempt's `ci` job and the job's check-run annotations.
   If GitHub says `Build and test` reached its 20-minute limit, use that run's Bazel event records to look for a failed or aborted target or a failed test before the limit.
   A failure in another step, a complete annotation read without the timeout marker, or evidence of an earlier build or test failure shows that `ci` failed for another cause.
-  In that case, post once on the pull request's issue for the head and run.
+  In that case, use `dispatch comment` to post the note on the pull request's issue once for the head and run.
   Name the head, link the failed run and give the implementer the failure evidence.
   End the turn after the issue note.
   Dispatch still decides eligibility from the timeout evidence, including evidence that the role could not read.
