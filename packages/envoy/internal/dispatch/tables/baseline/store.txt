@@ -37,7 +37,7 @@ dynamic func cutTx.QueryRow sites=1 writes=
 dynamic func ensureTextTreePartitionInTx sites=2 writes=
 dynamic func guardedDropTextTreePartition sites=5 writes=
 dynamic func holdTextTreePartitionKey sites=1 writes=
-dynamic func lockOwnersAt sites=2 writes=
+dynamic func lockOwnersAt sites=3 writes=
 dynamic func readSearchItems sites=1 writes=
 dynamic func tryMachineLoginApprovals sites=1 writes=
 dynamic func withDetachTimeouts sites=3 writes=

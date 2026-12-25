@@ -19,7 +19,7 @@ dynamic func ItemBlockTextsAt sites=1 writes=
 dynamic func ItemIndexing.queueBlockRefs sites=2 writes=
 dynamic func ItemIndexing.queueBlocks sites=4 writes=
 dynamic func ItemIndexing.queueRecordIndexed sites=1 writes=
-dynamic func ItemIndexing.queueStateLock sites=1 writes=
+dynamic func ItemIndexing.queueStateLock sites=2 writes=
 dynamic func ItemsOwedWindows sites=1 writes=
 dynamic func KeptCounts.expand sites=1 writes=
 dynamic func KeptCounts.fillNext sites=1 writes=
@@ -195,7 +195,7 @@ place func ItemBlockTextsAt sites=1 writes=
 place func ItemIndexing.queueBlockRefs sites=2 writes=
 place func ItemIndexing.queueBlocks sites=5 writes=message_blocks
 place func ItemIndexing.queueRecordIndexed sites=2 writes=refs_decisions_forms_owed,refs_decisions_forms_seed_owed,refs_one_source_owed,refs_one_source_seed_owed,refs_result_forms_owed,refs_store_forms_owed
-place func ItemIndexing.queueStateLock sites=1 writes=
+place func ItemIndexing.queueStateLock sites=2 writes=
 place func ItemsOwedWindows sites=1 writes=
 place func KeepUnchangedVersion sites=1 writes=
 place func KeptCounts.count sites=2 writes=backlink_counts,backlink_marks
