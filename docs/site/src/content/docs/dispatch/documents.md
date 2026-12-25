@@ -103,7 +103,9 @@ Dispatch reads the `document_delete` flag from the file named by `DISPATCH_DOCUM
 Its values are `off` for no projects (the default), `project:<KEY>` for one project, and `on` for all projects.
 Where the flag allows it, **Delete** marks eligible documents as deleted, even if they hold writing or belong to a closed issue.
 Dispatch keeps the document and its history and increases its `delete_count`.
-A successful marked delete returns `204` without waiting for open editors to close.
+Dispatch confirms the delete without waiting for open editors to close.
+The delete route returns `204` with no body when the caller does not ask for recipient details.
+The command line asks for those details and receives `200` instead.
 The spec, documents with a role, and documents waiting for the decisions step to move them into the spec get `409 ARTIFACT_NOT_DELETABLE`.
 Files and images get `400 ARTIFACT_KIND_MISMATCH` on marked delete or restore.
 
