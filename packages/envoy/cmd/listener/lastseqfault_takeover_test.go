@@ -467,6 +467,7 @@ func (r *takeoverRace) claimOnly(ctx context.Context, claim func(context.Context
 func (r *takeoverRace) claimAndHandOver(ctx context.Context, claim func(context.Context) error, answered func(), afterRefusal bool) error {
 	answer := claim(ctx)
 	answered()
+	time.Sleep(2 * sendRequestBound(takeoverRecordWindow))
 	if answer != nil && !afterRefusal {
 		r.handedOver = "the claim's record write failed, so the claim and its handover were refused"
 		return answer
